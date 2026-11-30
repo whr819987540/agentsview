@@ -609,7 +609,8 @@ The conversation shows where it branched:
     of them shows them too. The **User inputs** list in the analysis panel
     folds the inherited prompts into a **Before the fork** group at its top,
     which opens when you click it or select one of them, and counts only the
-    fork's own prompts.
+    fork's own prompts. Opened, the group indents its prompts and ties them
+    to it with tree lines like the sidebar's.
 - A continuation opens with a card that says which parent turn it continues
     from and links there. When it picks up from an earlier turn, the card
     says how many of the parent's later turns it does not carry. For a

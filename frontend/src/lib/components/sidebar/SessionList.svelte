@@ -46,7 +46,7 @@
     subagentGroupKeyOf,
   } from "./session-list-utils.js";
   import { endSidebarDrag, isFolderDrag, sidebarDragFor } from "./session-drag.js";
-  import TreeGuides from "./TreeGuides.svelte";
+  import TreeGuides from "../shared/TreeGuides.svelte";
 
   const EXPANDED_FOLDERS_KEY = "agentsview-sidebar-expanded-folders";
 
