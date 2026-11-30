@@ -250,6 +250,10 @@ The latest published release is
   to. Tree lines now join every fork, continuation, subagent, teammate, and
   **Subagents** or **Team** group to the row above it that it belongs under,
   so a fork's subagents read as the fork's, not as the original session's.
+- The star and end buttons of a fork or continuation row in an expanded
+  sidebar group now line up with the group row's. A branch row shows no agent
+  or machine tag, so its buttons used to sit further right; it now keeps that
+  tag space empty, which leaves a little less room for its title.
 - Tabs you are not looking at stay quiet. A tab in the background no longer
   refetches its session and session list on every change while agents run, and
   pages that refresh on a timer skip those refreshes while hidden; the tab

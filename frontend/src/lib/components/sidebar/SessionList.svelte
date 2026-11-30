@@ -1071,6 +1071,9 @@
             hideProject={groupMode === "project"}
             compact
             branch={item.branch ?? false}
+            alignSession={item.group?.sessions.find(
+              (s) => s.id === item.group!.primarySessionId,
+            ) ?? item.group?.sessions[0]}
             depth={item.depth ?? 1}
             inset={item.inset ?? 0}
             guides={item.guides}
