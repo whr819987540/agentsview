@@ -452,5 +452,11 @@ func schemaColumnMigrations() []columnMigration {
 			`kind TEXT NOT NULL DEFAULT 'row'`,
 			"adding session_end_marks.kind",
 		},
+		{
+			// Marks made before later marks existed all mean done.
+			"session_end_marks", "state",
+			`state TEXT NOT NULL DEFAULT 'done'`,
+			"adding session_end_marks.state",
+		},
 	}
 }

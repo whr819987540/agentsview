@@ -19,6 +19,7 @@ type sessionEndMarkBody struct {
 	SessionID  string `json:"session_id"`
 	ActivityAt string `json:"activity_at"`
 	Kind       string `json:"kind"`
+	State      string `json:"state"`
 }
 
 type sessionEndMarksBody struct {
@@ -41,7 +42,7 @@ func TestSessionEndMarkHandlers(t *testing.T) {
 	for _, id := range []string{"a1", "a2"} {
 		w = te.put(t, "/api/v1/sessions/"+id+"/ended", "")
 		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-		assert.Equal(t, sessionEndMarkBody{SessionID: id, ActivityAt: tsSeedEnd, Kind: "row"},
+		assert.Equal(t, sessionEndMarkBody{SessionID: id, ActivityAt: tsSeedEnd, Kind: "row", State: "done"},
 			decode[sessionEndMarkBody](t, w), "the response holds the stored mark")
 	}
 	w = te.put(t, "/api/v1/sessions/missing/ended", "")
@@ -53,7 +54,7 @@ func TestSessionEndMarkHandlers(t *testing.T) {
 	w = te.del(t, "/api/v1/sessions/a1/ended")
 	require.Equal(t, http.StatusNoContent, w.Code, "unmarking twice succeeds: %s", w.Body.String())
 
-	assert.Equal(t, []sessionEndMarkBody{{SessionID: "a2", ActivityAt: tsSeedEnd, Kind: "row"}},
+	assert.Equal(t, []sessionEndMarkBody{{SessionID: "a2", ActivityAt: tsSeedEnd, Kind: "row", State: "done"}},
 		te.listEndMarks(t).Marks)
 
 	w = te.put(t, "/api/v1/sessions/a2/ended?kind=thread", "")
@@ -61,6 +62,46 @@ func TestSessionEndMarkHandlers(t *testing.T) {
 	w = te.del(t, "/api/v1/sessions/a2/ended?kind=thread")
 	require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
 	assert.Len(t, te.listEndMarks(t).Marks, 1, "an unknown kind changes nothing")
+}
+
+// The state query parameter picks done, the default, or later. Setting one
+// replaces the other on the session, and removing a mark removes it only in
+// the state named.
+func TestSessionEndMarkStates(t *testing.T) {
+	te := setup(t)
+	te.seedSession(t, "a1", "alpha", 2)
+
+	w := te.put(t, "/api/v1/sessions/a1/ended?state=later", "")
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	later := sessionEndMarkBody{SessionID: "a1", ActivityAt: tsSeedEnd, Kind: "row", State: "later"}
+	assert.Equal(t, later, decode[sessionEndMarkBody](t, w))
+	assert.Equal(t, []sessionEndMarkBody{later}, te.listEndMarks(t).Marks)
+
+	w = te.del(t, "/api/v1/sessions/a1/ended")
+	require.Equal(t, http.StatusNoContent, w.Code, "body: %s", w.Body.String())
+	assert.Equal(t, []sessionEndMarkBody{later}, te.listEndMarks(t).Marks,
+		"removing a done mark keeps the later mark")
+
+	w = te.put(t, "/api/v1/sessions/a1/ended", "")
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	done := sessionEndMarkBody{SessionID: "a1", ActivityAt: tsSeedEnd, Kind: "row", State: "done"}
+	assert.Equal(t, []sessionEndMarkBody{done}, te.listEndMarks(t).Marks,
+		"marking done replaces later")
+
+	w = te.put(t, "/api/v1/sessions/a1/ended?state=soon", "")
+	require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
+	w = te.del(t, "/api/v1/sessions/a1/ended?state=soon")
+	require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
+	assert.Equal(t, []sessionEndMarkBody{done}, te.listEndMarks(t).Marks,
+		"an unknown state changes nothing")
+
+	w = te.del(t, "/api/v1/sessions/a1/ended?state=later")
+	require.Equal(t, http.StatusNoContent, w.Code, "body: %s", w.Body.String())
+	assert.Equal(t, []sessionEndMarkBody{done}, te.listEndMarks(t).Marks,
+		"removing a later mark keeps the done mark")
+	w = te.del(t, "/api/v1/sessions/a1/ended?state=done")
+	require.Equal(t, http.StatusNoContent, w.Code, "body: %s", w.Body.String())
+	assert.Empty(t, te.listEndMarks(t).Marks)
 }
 
 func TestSessionEndMarkOnABranchCoversOnlyTheBranch(t *testing.T) {
@@ -79,7 +120,7 @@ func TestSessionEndMarkOnABranchCoversOnlyTheBranch(t *testing.T) {
 
 	w := te.put(t, "/api/v1/sessions/fork/ended?kind=branch", "")
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-	branch := sessionEndMarkBody{SessionID: "fork", ActivityAt: "2025-01-15T11:30:00Z", Kind: "branch"}
+	branch := sessionEndMarkBody{SessionID: "fork", ActivityAt: "2025-01-15T11:30:00Z", Kind: "branch", State: "done"}
 	assert.Equal(t, branch, decode[sessionEndMarkBody](t, w),
 		"the mark holds the fork's activity, not its sibling's later one")
 	assert.Equal(t, []sessionEndMarkBody{branch}, te.listEndMarks(t).Marks,
@@ -106,7 +147,7 @@ func TestSessionEndMarkCoversTheWholeRow(t *testing.T) {
 	// A client that loaded only the root still marks the whole row.
 	w := te.put(t, "/api/v1/sessions/root/ended", "")
 	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
-	assert.Equal(t, []sessionEndMarkBody{{SessionID: "root", ActivityAt: "2025-01-15T11:30:00Z", Kind: "row"}},
+	assert.Equal(t, []sessionEndMarkBody{{SessionID: "root", ActivityAt: "2025-01-15T11:30:00Z", Kind: "row", State: "done"}},
 		te.listEndMarks(t).Marks, "the mark holds the continuation's later activity")
 
 	// The continuation is resumed after the mark, then trashed.
@@ -166,11 +207,11 @@ func (m mirrorEndMarkStore) ListSessionEndMarks(context.Context) ([]db.SessionEn
 	return m.marks, nil
 }
 
-func (mirrorEndMarkStore) MarkSessionEnded(context.Context, string, string) (db.SessionEndMark, bool, error) {
+func (mirrorEndMarkStore) MarkSessionEnded(context.Context, string, string, string) (db.SessionEndMark, bool, error) {
 	return db.SessionEndMark{}, false, db.ErrReadOnly
 }
 
-func (mirrorEndMarkStore) UnmarkSessionEnded(context.Context, string, string) error {
+func (mirrorEndMarkStore) UnmarkSessionEnded(context.Context, string, string, string) error {
 	return db.ErrReadOnly
 }
 
@@ -179,12 +220,12 @@ func (mirrorEndMarkStore) SessionEndMarksEditable(context.Context) bool { return
 func TestSessionEndMarksOnMirrorAreListedAndReadOnly(t *testing.T) {
 	database := dbtest.OpenTestDB(t)
 	cfg := config.Config{Host: "127.0.0.1", DataDir: t.TempDir(), WriteTimeout: 30 * time.Second}
-	marks := []db.SessionEndMark{{SessionID: "a1", ActivityAt: tsSeedEnd, Kind: db.EndMarkRow}}
+	marks := []db.SessionEndMark{{SessionID: "a1", ActivityAt: tsSeedEnd, Kind: db.EndMarkRow, State: db.EndMarkDone}}
 	srv := server.New(cfg, mirrorEndMarkStore{Store: database, marks: marks}, nil)
 	te := &testEnv{srv: srv, handler: wrapTestHandler(cfg, srv.Handler()), db: database}
 
 	list := te.listEndMarks(t)
-	assert.Equal(t, []sessionEndMarkBody{{SessionID: "a1", ActivityAt: tsSeedEnd, Kind: "row"}}, list.Marks)
+	assert.Equal(t, []sessionEndMarkBody{{SessionID: "a1", ActivityAt: tsSeedEnd, Kind: "row", State: "done"}}, list.Marks)
 	assert.False(t, list.Editable)
 
 	w := te.put(t, "/api/v1/sessions/a1/ended", "")

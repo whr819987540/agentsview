@@ -2709,6 +2709,11 @@ func schemaColumnMigrations() []schemaColumnMigration {
 			"ALTER TABLE session_end_marks ADD COLUMN kind TEXT NOT NULL DEFAULT 'row'",
 		},
 		{
+			// Marks made before later marks existed all mean done.
+			"session_end_marks", "state",
+			"ALTER TABLE session_end_marks ADD COLUMN state TEXT NOT NULL DEFAULT 'done'",
+		},
+		{
 			// Folders made before nested folders all sit at their
 			// project's top level.
 			"session_folders", "parent_id",

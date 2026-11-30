@@ -303,15 +303,17 @@ CREATE TABLE IF NOT EXISTS starred_sessions (
         REFERENCES sessions(id) ON DELETE CASCADE
 );
 
--- Session end marks: a user marked sessions as ended as of their latest
--- activity, activity_at; the mark stops counting once they have newer
--- activity. kind 'row' covers the session's whole sidebar row, 'branch' the
--- session and its descendants.
+-- Session end marks: a user marked sessions as ended (state 'done') or as
+-- ones to come back to (state 'later') as of their latest activity,
+-- activity_at; a done mark stops counting once they have newer activity, a
+-- later mark stays. kind 'row' covers the session's whole sidebar row,
+-- 'branch' the session and its descendants.
 CREATE TABLE IF NOT EXISTS session_end_marks (
     session_id  TEXT PRIMARY KEY,
     activity_at TIMESTAMPTZ NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     kind        TEXT NOT NULL DEFAULT 'row',
+    state       TEXT NOT NULL DEFAULT 'done',
     FOREIGN KEY (session_id)
         REFERENCES sessions(id) ON DELETE CASCADE
 );

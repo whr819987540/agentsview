@@ -4,18 +4,25 @@ import { SessionsPage } from "./pages/sessions-page";
 // Later than any fixture session's activity, so a mark always holds.
 const MARK_AT = "2100-01-01T00:00:00Z";
 
+interface RoutedMark {
+  kind: string;
+  state: string;
+}
+
 /** Serve end marks from memory, so marking leaves the fixture archive
- *  alone. Returns the kind of each session's mark. */
-async function routeEndMarks(page: Page): Promise<Map<string, string>> {
-  const kinds = new Map<string, string>();
+ *  alone. Returns each session's mark; a session holds one, so a new state
+ *  replaces the old one, as the server does. */
+async function routeEndMarks(page: Page): Promise<Map<string, RoutedMark>> {
+  const marks = new Map<string, RoutedMark>();
   await page.route("**/api/v1/session-end-marks", (route) =>
     route.fulfill({
       json: {
         editable: true,
-        marks: [...kinds].map(([session_id, kind]) => ({
+        marks: [...marks].map(([session_id, { kind, state }]) => ({
           session_id,
           activity_at: MARK_AT,
           kind,
+          state,
         })),
       },
     }),
@@ -24,15 +31,17 @@ async function routeEndMarks(page: Page): Promise<Map<string, string>> {
     const url = new URL(route.request().url());
     const id = decodeURIComponent(url.pathname.split("/").at(-2)!);
     const kind = url.searchParams.get("kind") ?? "row";
+    const state = url.searchParams.get("state") ?? "done";
     if (route.request().method() === "PUT") {
-      kinds.set(id, kind);
-      await route.fulfill({ json: { session_id: id, activity_at: MARK_AT, kind } });
+      marks.set(id, { kind, state });
+      await route.fulfill({ json: { session_id: id, activity_at: MARK_AT, kind, state } });
       return;
     }
-    if (kinds.get(id) === kind) kinds.delete(id);
+    const held = marks.get(id);
+    if (held?.kind === kind && held.state === state) marks.delete(id);
     await route.fulfill({ status: 204 });
   });
-  return kinds;
+  return marks;
 }
 
 /** Serve stars from memory, so starring leaves the fixture archive alone. */
@@ -58,6 +67,7 @@ function measure(row: Locator) {
     const slot = el.querySelector<HTMLElement>(".end-slot")!;
     return {
       name: box(".session-name"),
+      later: box(".later-slot button"),
       end: box(".end-slot button"),
       star: box(".star-btn"),
       endOpacity: getComputedStyle(slot).opacity,
@@ -129,12 +139,61 @@ test("a fork row's star and end mark line up with its group row's", async ({ pag
 
   const rootBoxes = await measure(root);
   const forkBoxes = await measure(fork);
+  expect(forkBoxes.later).toEqual(rootBoxes.later);
   expect(forkBoxes.end).toEqual(rootBoxes.end);
   expect(forkBoxes.star).toEqual(rootBoxes.star);
+  // The later button comes first, then the end button and the star.
+  expect(rootBoxes.later.left).toBeLessThan(rootBoxes.end.left);
+  expect(rootBoxes.end.left).toBeLessThan(rootBoxes.star.left);
+});
+
+test("later and done light one at a time and keep their state on reload", async ({ page }) => {
+  const marks = await routeEndMarks(page);
+  const sp = new SessionsPage(page);
+  await sp.goto();
+
+  const root = page.locator('.session-item[data-session-id="test-session-medium-8"]');
+  const fork = page.locator('.session-item[data-session-id="test-session-fork-1"]');
+  await root.getByRole("button", { name: "Expand", exact: true }).click();
+  await expect(fork).toBeVisible();
+
+  await root.hover();
+  await root.getByRole("button", { name: "Mark to do later" }).click();
+  await expect(root.locator(".later-slot.later")).toBeVisible();
+  expect(marks.get("test-session-medium-8")).toEqual({ kind: "row", state: "later" });
+
+  await root.getByRole("button", { name: "Mark as ended" }).click();
+  await expect(root.locator(".end-slot.ended")).toBeVisible();
+  await expect(root.locator(".later-slot.later")).toHaveCount(0);
+  expect(marks.get("test-session-medium-8")).toEqual({ kind: "row", state: "done" });
+
+  await root.getByRole("button", { name: "Mark to do later" }).click();
+  await expect(root.locator(".later-slot.later")).toBeVisible();
+  await expect(root.locator(".end-slot.ended")).toHaveCount(0);
+
+  // A fork's later mark is its own.
+  await fork.hover();
+  await fork.getByRole("button", { name: "Mark to do later" }).click();
+  await expect(fork.locator(".later-slot.later")).toBeVisible();
+  expect(marks.get("test-session-fork-1")).toEqual({ kind: "branch", state: "later" });
+  await leaveSidebar(page);
+
+  await page.reload();
+  await expect(root.locator(".later-slot.later")).toBeVisible();
+  await expect(root.locator(".end-slot.ended")).toHaveCount(0);
+  await root.getByRole("button", { name: "Expand", exact: true }).click();
+  await expect(fork.locator(".later-slot.later")).toBeVisible();
+  const fill = await root.locator(".later-slot circle").evaluate((c) => getComputedStyle(c).fill);
+  expect(fill).not.toBe("none");
+
+  await root.hover();
+  await root.getByRole("button", { name: "Unmark to do later" }).click();
+  await expect(root.getByRole("button", { name: "Mark to do later" })).toBeVisible();
+  expect(marks.has("test-session-medium-8")).toBe(false);
 });
 
 test("a fork row holds its own star and end mark; subagent rows hold neither", async ({ page }) => {
-  const kinds = await routeEndMarks(page);
+  const marks = await routeEndMarks(page);
   await routeStars(page);
   const sp = new SessionsPage(page);
   await sp.goto();
@@ -160,7 +219,7 @@ test("a fork row holds its own star and end mark; subagent rows hold neither", a
 
   await fork.getByRole("button", { name: "Mark as ended" }).click();
   await expect(fork.getByRole("button", { name: "Unmark as ended" })).toBeVisible();
-  expect(kinds.get("test-session-fork-1")).toBe("branch");
+  expect(marks.get("test-session-fork-1")?.kind).toBe("branch");
   await leaveSidebar(page);
   await expect(fork.locator(".end-slot.ended")).toBeVisible();
   await expect(root.locator(".end-slot.ended")).toHaveCount(0);
@@ -169,7 +228,7 @@ test("a fork row holds its own star and end mark; subagent rows hold neither", a
   await root.hover();
   await root.getByRole("button", { name: "Mark as ended" }).click();
   await expect(root.getByRole("button", { name: "Unmark as ended" })).toBeVisible();
-  expect(kinds.get("test-session-medium-8")).toBe("row");
+  expect(marks.get("test-session-medium-8")?.kind).toBe("row");
   await root.getByRole("button", { name: "Unmark as ended" }).click();
   await expect(root.getByRole("button", { name: "Mark as ended" })).toBeVisible();
   await expect(fork.locator(".end-slot.ended")).toBeVisible();
@@ -182,4 +241,5 @@ test("a fork row holds its own star and end mark; subagent rows hold neither", a
   await subagent.hover();
   await expect(subagent.locator(".star-btn")).toHaveCount(0);
   await expect(subagent.locator(".end-slot")).toHaveCount(0);
+  await expect(subagent.locator(".later-slot")).toHaveCount(0);
 });

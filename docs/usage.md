@@ -369,6 +369,9 @@ Each session item shows:
   sessions persist in the SQLite database so they survive server restarts.
   Forks and continuations listed under an expanded session have their own star;
   subagent and teammate rows do not.
+- **Later button** — the clock before the circled check. Hover a session and
+  click it to [mark the session to come back to later](#mark-a-session-to-come-back-to-later).
+  It fills in blue and stays shown while the mark holds.
 - **End mark button** — the circled check next to the star. Hover a session and
   click it to [mark the session as ended](#mark-a-session-as-ended). Like the
   star, it fills in and stays shown while the mark holds.
@@ -469,6 +472,29 @@ button or menu items to change them. `pg serve` keeps its own marks in
 PostgreSQL, shared by everyone who uses that dashboard, as it does for stars;
 `pg push` does not copy the archive's marks. Hosted PostgreSQL does not support
 marks yet.
+
+### Mark a Session to Come Back To Later
+
+Mark a session to come back to later when you leave it unfinished, so the
+sidebar reminds you that it still needs you. Hover the session in the sidebar,
+or tab to it, and click the clock before the circled check. You can also
+right-click the session and choose **Mark to do later**, or choose it from the
+session actions menu in the session header. The clock fills in blue and stays
+shown. The row keeps its status dot and its place in the list. To remove the
+mark, click the clock again, or choose **Unmark to do later**. Later marks are
+unreleased.
+
+A session is either to do later or ended, never both. Marking an ended session
+to do later removes its ended mark, and marking a session to do later as ended
+removes its later mark, so only the button you clicked last stays filled. The
+star is separate and stays as it is.
+
+A later mark covers the same sessions as an
+[ended mark](#mark-a-session-as-ended): the whole row from a session's row, or
+one branch from a fork or continuation row. Unlike an ended mark, it stays when
+the sessions have new activity, so resuming a session keeps the reminder until
+you remove it or mark the session as ended. Later marks are saved, copied to
+mirrors, and moved by `agentsview curation` like ended marks.
 
 ### Group by Agent
 

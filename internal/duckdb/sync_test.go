@@ -126,10 +126,10 @@ func TestPushPreservesFilesystemSourceMachineAndCuration(t *testing.T) {
 func TestPushMirrorsSessionEndMarksReadOnly(t *testing.T) {
 	ctx := t.Context()
 	local, path := newPushFixture(t, 2)
-	mark, ok, err := local.MarkSessionEnded(ctx, "sess-1", db.EndMarkRow)
+	mark, ok, err := local.MarkSessionEnded(ctx, "sess-1", db.EndMarkRow, db.EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
-	branchMark, ok, err := local.MarkSessionEnded(ctx, "sess-2", db.EndMarkBranch)
+	branchMark, ok, err := local.MarkSessionEnded(ctx, "sess-2", db.EndMarkBranch, db.EndMarkLater)
 	require.NoError(t, err)
 	require.True(t, ok)
 	_, err = Push(ctx, path, local, "push-machine", storage.MirrorPushOptions{}, false, nil)
@@ -140,22 +140,25 @@ func TestPushMirrorsSessionEndMarksReadOnly(t *testing.T) {
 	store := NewStoreFromDB(conn)
 	marks, err := store.ListSessionEndMarks(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, []db.SessionEndMark{mark, branchMark}, marks, "marks keep their kind")
+	assert.Equal(t, []db.SessionEndMark{mark, branchMark}, marks, "marks keep their kind and state")
 	assert.False(t, store.SessionEndMarksEditable(ctx))
-	_, _, err = store.MarkSessionEnded(ctx, "sess-2", db.EndMarkRow)
+	_, _, err = store.MarkSessionEnded(ctx, "sess-2", db.EndMarkRow, db.EndMarkDone)
 	require.ErrorIs(t, err, db.ErrReadOnly)
-	require.ErrorIs(t, store.UnmarkSessionEnded(ctx, "sess-1", db.EndMarkRow), db.ErrReadOnly)
+	require.ErrorIs(t, store.UnmarkSessionEnded(ctx, "sess-1", db.EndMarkRow, db.EndMarkDone), db.ErrReadOnly)
 	require.NoError(t, conn.Close())
 
-	// The marked session is resumed: the next push drops the outdated mark.
-	sess, err := local.GetSession(ctx, "sess-1")
-	require.NoError(t, err)
-	require.NotNil(t, sess)
+	// Both marked sessions are resumed: the next push drops the outdated
+	// done mark and keeps the later mark.
 	modifiedAt := time.Now().UTC().Format(localSyncTimestampLayout)
-	sess.EndedAt = &modifiedAt
-	sess.LocalModifiedAt = &modifiedAt
-	_, err = local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{Session: *sess}})
-	require.NoError(t, err)
+	for _, id := range []string{"sess-1", "sess-2"} {
+		sess, err := local.GetSession(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, sess)
+		sess.EndedAt = &modifiedAt
+		sess.LocalModifiedAt = &modifiedAt
+		_, err = local.WriteSessionBatchAtomic(ctx, []db.SessionBatchWrite{{Session: *sess}})
+		require.NoError(t, err)
+	}
 	res, err := Push(ctx, path, local, "push-machine", storage.MirrorPushOptions{}, false, nil)
 	require.NoError(t, err)
 	assert.True(t, res.Diagnostics.CurationRefreshed)

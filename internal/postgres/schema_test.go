@@ -1160,6 +1160,7 @@ func TestEnsureSchemaGroupsMissingColumnMigrationsByTable(t *testing.T) {
 		},
 		"session_end_marks": {
 			"kind",
+			"state",
 		},
 	})
 

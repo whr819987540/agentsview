@@ -17,11 +17,24 @@ export interface EndMarkSession {
  */
 export type EndMarkKind = "row" | "branch";
 
+/**
+ * What a mark means. A done mark says the sessions ended and stops counting
+ * once they have newer activity. A later mark says to come back to them and
+ * stays until it is removed. A session holds one mark, so setting one state
+ * replaces the other.
+ */
+export type EndMarkState = "done" | "later";
+
 /** A mark as the store holds it. */
 export interface EndMark {
   /** The covered sessions' latest activity when the mark was set. */
   at: string;
   kind: EndMarkKind;
+  state: EndMarkState;
+}
+
+function otherState(state: EndMarkState): EndMarkState {
+  return state === "done" ? "later" : "done";
 }
 
 /** Delays before retrying a failed read of the marks. */
@@ -85,10 +98,11 @@ export function lastActivity(sessions: EndMarkSession[]): string {
 }
 
 /**
- * Sidebar rows the user marked as ended. A mark holds its sessions' latest
- * activity when it was set, and stops counting once they have newer
- * activity, so a resumed session no longer shows as ended. A session holds
- * at most one mark, of either kind.
+ * Sidebar rows the user marked as ended or as ones to come back to later. A
+ * mark holds its sessions' latest activity when it was set. A done mark
+ * stops counting once they have newer activity, so a resumed session no
+ * longer shows as ended; a later mark stays. A session holds at most one
+ * mark, of either kind and either state.
  */
 class SessionEndMarksStore {
   /** The mark on each marked session: the server's marks with this
@@ -145,8 +159,13 @@ class SessionEndMarksStore {
         marks = new Map(
           res.marks.map((mark) => [
             mark.session_id,
-            // A server from before kinds sends none; all its marks cover a row.
-            { at: mark.activity_at, kind: mark.kind === "branch" ? "branch" : "row" },
+            {
+              at: mark.activity_at,
+              // A server from before kinds sends none; all its marks cover a row.
+              kind: mark.kind === "branch" ? "branch" : "row",
+              // A server from before states sends none; all its marks mean done.
+              state: mark.state === "later" ? "later" : "done",
+            },
           ]),
         );
         editable = res.editable;
@@ -169,9 +188,9 @@ class SessionEndMarksStore {
   /**
    * Read the marks again after the sidebar loaded these rows, when the
    * first read never succeeded or when a row or one of its branches has a
-   * mark it has outlived. The server deletes an outlived mark; keeping it
-   * here would bring the check back if the newer session left the row, such
-   * as into the trash.
+   * done mark it has outlived. The server deletes an outlived mark; keeping
+   * it here would bring the check back if the newer session left the row,
+   * such as into the trash. Later marks are never outlived.
    */
   syncWithRows(rows: EndMarkSession[][]): void {
     if (!this.loaded) {
@@ -181,11 +200,10 @@ class SessionEndMarksStore {
     if (this.marks.size === 0) return;
     const outlived = rows.some(
       (row) =>
-        (row.some((s) => this.marks.get(s.id)?.kind === "row") && !this.isEnded(row)) ||
+        (row.some((s) => this.holds(s.id, "row", "done")) && !this.isEnded(row)) ||
         row.some(
           (s) =>
-            this.marks.get(s.id)?.kind === "branch" &&
-            !this.isEnded(branchSessions(s, row), "branch"),
+            this.holds(s.id, "branch", "done") && !this.isEnded(branchSessions(s, row), "branch"),
         ),
     );
     if (outlived) void this.refresh();
@@ -209,24 +227,48 @@ class SessionEndMarksStore {
     this.marks = next;
   }
 
+  /** Whether a session holds a mark of this kind and state. */
+  private holds(id: string, kind: EndMarkKind, state: EndMarkState): boolean {
+    const mark = this.marks.get(id);
+    return mark?.kind === kind && mark.state === state;
+  }
+
+  /** The sessions whose marks of this kind count for a row or branch: any
+   *  session of a row, only the first session of a branch. */
+  private candidates(sessions: EndMarkSession[], kind: EndMarkKind): EndMarkSession[] {
+    return kind === "branch" ? sessions.slice(0, 1) : sessions;
+  }
+
   /**
    * Whether a row standing for these sessions shows as ended. A row is
-   * ended when one of its sessions holds a row mark and none has activity
-   * after the newest one. A branch, listed by branchSessions, is ended when
-   * its first session holds a branch mark and none of its sessions has
-   * activity after it. Marks of the other kind do not count.
+   * ended when one of its sessions holds a done row mark and none has
+   * activity after the newest one. A branch, listed by branchSessions, is
+   * ended when its first session holds a done branch mark and none of its
+   * sessions has activity after it. Marks of the other kind, and later
+   * marks, do not count.
    */
   isEnded(sessions: EndMarkSession[], kind: EndMarkKind = "row"): boolean {
     if (this.marks.size === 0) return false;
     let markMs: number | null = null;
-    const candidates = kind === "branch" ? sessions.slice(0, 1) : sessions;
-    for (const s of candidates) {
+    for (const s of this.candidates(sessions, kind)) {
       const mark = this.marks.get(s.id);
-      if (mark?.kind === kind) markMs = Math.max(markMs ?? -Infinity, timeMs(mark.at));
+      if (mark?.kind === kind && mark.state === "done") {
+        markMs = Math.max(markMs ?? -Infinity, timeMs(mark.at));
+      }
     }
     if (markMs === null) return false;
     const latest = markMs;
     return sessions.every((s) => timeMs(activityAt(s)) <= latest);
+  }
+
+  /**
+   * Whether a row or branch standing for these sessions is marked to come
+   * back to later: one of the sessions whose marks count, as for isEnded,
+   * holds a later mark of the kind. Activity after the mark does not matter.
+   */
+  isLater(sessions: EndMarkSession[], kind: EndMarkKind = "row"): boolean {
+    if (this.marks.size === 0) return false;
+    return this.candidates(sessions, kind).some((s) => this.holds(s.id, kind, "later"));
   }
 
   /** Keep the row's place in the sidebar order until releaseSortHolds. */
@@ -252,36 +294,61 @@ class SessionEndMarksStore {
     return this.isEnded(sessions);
   }
 
-  /** Mark the row or branch if it is not ended, else remove its marks. */
+  /** Mark the row or branch done if it is not ended, else remove its done
+   *  marks. Marking it done replaces a later mark. */
   toggle(sessions: EndMarkSession[], kind: EndMarkKind = "row"): Promise<void> {
-    return this.isEnded(sessions, kind) ? this.unmark(sessions, kind) : this.mark(sessions, kind);
+    return this.isEnded(sessions, kind)
+      ? this.unmark(sessions, kind, "done")
+      : this.mark(sessions, kind, "done");
   }
 
-  /** Mark a row's or branch's sessions as ended. The mark goes on the first
-   *  session, replacing a mark of the other kind there, and the server
-   *  stamps it with the covered sessions' latest activity, including
-   *  sessions this client has not loaded. */
-  mark(sessions: EndMarkSession[], kind: EndMarkKind = "row"): Promise<void> {
+  /** Mark the row or branch to come back to later if it is not, else
+   *  remove its later marks. Marking it later replaces a done mark. */
+  toggleLater(sessions: EndMarkSession[], kind: EndMarkKind = "row"): Promise<void> {
+    return this.isLater(sessions, kind)
+      ? this.unmark(sessions, kind, "later")
+      : this.mark(sessions, kind, "later");
+  }
+
+  /** Mark a row's or branch's sessions as ended or as ones to come back to.
+   *  The mark goes on the first session, replacing a mark of the other kind
+   *  or state there, and the server stamps it with the covered sessions'
+   *  latest activity, including sessions this client has not loaded. A
+   *  row's other sessions lose their row marks of the other state, so the
+   *  row shows one state. */
+  mark(
+    sessions: EndMarkSession[],
+    kind: EndMarkKind = "row",
+    state: EndMarkState = "done",
+  ): Promise<void> {
     const first = sessions[0];
     if (!first) return Promise.resolve();
-    return this.change(first.id, { at: lastActivity(sessions), kind }, async () => {
+    const marked = this.change(first.id, { at: lastActivity(sessions), kind, state }, async () => {
       const mark = await SessionEndMarksService.putApiV1SessionsByIdEnded(
         { id: first.id },
-        { kind },
+        { kind, state },
       );
-      this.confirmed.set(mark.session_id, { at: mark.activity_at, kind });
+      this.confirmed.set(mark.session_id, { at: mark.activity_at, kind, state });
     });
+    if (kind === "branch") return marked;
+    const cleared = this.unmark(sessions.slice(1), kind, otherState(state));
+    return Promise.all([marked, cleared]).then(() => undefined);
   }
 
-  /** Remove a row's row marks, or a branch's mark on its first session.
-   *  Marks of the other kind stay. */
-  async unmark(sessions: EndMarkSession[], kind: EndMarkKind = "row"): Promise<void> {
-    const candidates = kind === "branch" ? sessions.slice(0, 1) : sessions;
-    const ids = candidates.map((s) => s.id).filter((id) => this.marks.get(id)?.kind === kind);
+  /** Remove a row's row marks, or a branch's mark on its first session, in
+   *  the given state. Marks of the other kind or state stay. */
+  async unmark(
+    sessions: EndMarkSession[],
+    kind: EndMarkKind = "row",
+    state: EndMarkState = "done",
+  ): Promise<void> {
+    const ids = this.candidates(sessions, kind)
+      .map((s) => s.id)
+      .filter((id) => this.holds(id, kind, state));
     await Promise.all(
       ids.map((id) =>
         this.change(id, null, async () => {
-          await SessionEndMarksService.deleteApiV1SessionsByIdEnded({ id }, { kind });
+          await SessionEndMarksService.deleteApiV1SessionsByIdEnded({ id }, { kind, state });
           this.confirmed.delete(id);
         }),
       ),

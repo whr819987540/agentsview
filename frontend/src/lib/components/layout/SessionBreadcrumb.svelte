@@ -614,6 +614,15 @@
     }
   }
 
+  async function toggleLater(row: EndMarkTarget) {
+    closeMenu();
+    try {
+      await sessionEndMarks.toggleLater(row.sessions, row.kind);
+    } catch {
+      showFlash(m.session_later_mark_failed(), { tone: "danger" });
+    }
+  }
+
   async function handleDelete() {
     if (!session) return;
     closeMenu();
@@ -1328,7 +1337,14 @@
             </button>
             {#if sessionEndMarks.editable}
               {@const endRow = endMarkRow(session)}
+              {@const later = sessionEndMarks.isLater(endRow.sessions, endRow.kind)}
               {@const ended = sessionEndMarks.isEnded(endRow.sessions, endRow.kind)}
+              <button
+                class="actions-menu-item"
+                onclick={() => void toggleLater(endRow)}
+              >
+                {later ? m.session_later_mark_unmark() : m.session_later_mark_mark()}
+              </button>
               <button
                 class="actions-menu-item"
                 onclick={() => void toggleEnded(endRow)}

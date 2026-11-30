@@ -26,6 +26,7 @@
     ChevronDownIcon,
     ChevronRightIcon,
     CircleCheckIcon,
+    ClockIcon,
     GitForkIcon,
     StarIcon,
     UserRoundIcon,
@@ -147,6 +148,8 @@
       : rowSessions(endMarkRoot ?? session, endMarkGroup ?? groupSessions),
   );
   let isEnded = $derived(hasMarks && sessionEndMarks.isEnded(endMarkSessions, endMarkKind));
+  // A later mark only lights its button: the row keeps its status and place.
+  let isLater = $derived(hasMarks && sessionEndMarks.isLater(endMarkSessions, endMarkKind));
   // An ended row sorts as quiet, so its dot is quiet too; the filled end
   // button shows the mark.
   let dotStatus = $derived(isEnded ? "quiet" : sessionStatus);
@@ -270,6 +273,14 @@
     void toggleEnded();
   }
 
+  function handleLater(e: MouseEvent) {
+    e.stopPropagation();
+    // Marking an ended row later removes its done mark, which re-sorts it;
+    // hold its place as the end button does.
+    if (endMarkKind === "row") sessionEndMarks.holdSortPlace(endMarkSessions);
+    void toggleLater();
+  }
+
   function handleToggle(e: MouseEvent) {
     e.stopPropagation();
     onToggleExpand?.();
@@ -361,6 +372,15 @@
       await sessionEndMarks.toggle(endMarkSessions, endMarkKind);
     } catch {
       showFlash(m.session_end_mark_failed(), { tone: "danger" });
+    }
+  }
+
+  async function toggleLater() {
+    closeContextMenu();
+    try {
+      await sessionEndMarks.toggleLater(endMarkSessions, endMarkKind);
+    } catch {
+      showFlash(m.session_later_mark_failed(), { tone: "danger" });
     }
   }
 
@@ -688,6 +708,24 @@
   </div>
 
   {#if hasMarks && sessionEndMarks.editable}
+    <span class="later-slot" class:later={isLater}>
+      <IconButton
+        size="sm"
+        tone="info"
+        ariaLabel={isLater ? m.session_later_mark_unmark() : m.session_later_mark_mark()}
+        onclick={handleLater}
+      >
+        <ClockIcon size="14" aria-hidden="true" />
+      </IconButton>
+    </span>
+  {:else if isLater}
+    <span class="later-slot later">
+      <span class="end-indicator" role="img" title={m.session_later_mark_label()} aria-label={m.session_later_mark_label()}>
+        <ClockIcon size="14" aria-hidden="true" />
+      </span>
+    </span>
+  {/if}
+  {#if hasMarks && sessionEndMarks.editable}
     <span class="end-slot" class:ended={isEnded}>
       <IconButton
         size="sm"
@@ -775,6 +813,9 @@
       </button>
     {/if}
     {#if hasMarks && sessionEndMarks.editable}
+      <button class="context-menu-item" onclick={() => void toggleLater()}>
+        {isLater ? m.session_later_mark_unmark() : m.session_later_mark_mark()}
+      </button>
       <button class="context-menu-item" onclick={() => void toggleEnded()}>
         {isEnded ? m.session_end_mark_unmark() : m.session_end_mark_mark()}
       </button>
@@ -1172,9 +1213,10 @@
     background: var(--bg-surface-hover);
   }
 
-  /* Like the star, the end button keeps its place in the row: it shows on
-     hover or focus, and stays shown, filled, while the row is ended. Read-only
-     servers show only the filled mark. */
+  /* Like the star, the later and end buttons keep their place in the row:
+     they show on hover or focus, and stay shown, filled, while the row holds
+     their mark. Read-only servers show only the filled mark. */
+  .later-slot,
   .end-slot {
     display: flex;
     flex-shrink: 0;
@@ -1182,10 +1224,25 @@
     transition: opacity 0.12s;
   }
 
+  .session-item:hover .later-slot,
+  .session-item:focus-within .later-slot,
+  .later-slot.later,
   .session-item:hover .end-slot,
   .session-item:focus-within .end-slot,
   .end-slot.ended {
     opacity: 1;
+  }
+
+  .later-slot.later :global(svg) {
+    color: var(--accent-blue);
+  }
+
+  .later-slot.later :global(circle) {
+    fill: currentColor;
+  }
+
+  .later-slot.later :global(path) {
+    stroke: var(--bg-surface);
   }
 
   .end-slot.ended :global(svg) {

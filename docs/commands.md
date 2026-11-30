@@ -1567,10 +1567,11 @@ Import is off when the server is read-only, including when it serves a
 PostgreSQL or ClickHouse replica; export there says it needs the local archive.
 
 The export holds every starred session, every ended mark that still applies,
-every folder (empty ones included) with the folder that holds it, and each
-session's folder. It names sessions by their IDs on the old machine, and lists
-their project names and folder names. `export` writes it to standard output
-unless you pass `-o`/`--output`; a file it creates is readable only by you.
+every later mark, every folder (empty ones included) with the folder that holds
+it, and each session's folder. It names sessions by their IDs on the old
+machine, and lists their project names and folder names. `export` writes it to
+standard output unless you pass `-o`/`--output`; a file it creates is readable
+only by you.
 
 The import matches each exported session to one session on the new machine:
 
@@ -1588,6 +1589,9 @@ For each matched session, the import adds only what the new machine lacks:
 - An ended mark is added when the session has none, with the old machine's
   activity time. If the new machine has seen newer activity for the session,
   the mark clears itself, as it does when you resume a session.
+- A later mark is added when the session has no mark. It stays whatever
+  activity the new machine has seen. Builds from before later marks import it
+  as an ended mark.
 - A folder is recreated in the project the session has on the new machine, and
   the session goes into it unless it is already in a folder there. A recreated
   folder goes inside the folder that held it on the old machine, which is

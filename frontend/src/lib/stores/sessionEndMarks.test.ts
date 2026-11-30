@@ -8,6 +8,7 @@ import {
   rowSessions,
   type EndMarkKind,
   type EndMarkSession,
+  type EndMarkState,
 } from "./sessionEndMarks.svelte.js";
 
 vi.mock("../api/generated/index", () => ({
@@ -48,6 +49,9 @@ class FakeServer {
   /** The kind of each mark; a mark without one is listed without a kind,
    *  as a server from before kinds does. */
   kinds = new Map<string, EndMarkKind>();
+  /** The state of each mark; a mark without one is listed without a state,
+   *  as a server from before later marks does. */
+  states = new Map<string, EndMarkState>();
   /** The time the server stamps on new marks. */
   stampAt = "2026-10-01T10:00:00Z";
   down = false;
@@ -63,6 +67,7 @@ class FakeServer {
         session_id,
         activity_at,
         kind: this.kinds.get(session_id),
+        state: this.states.get(session_id),
       })),
       editable: true,
     });
@@ -108,20 +113,24 @@ beforeEach(() => {
   server = new FakeServer();
   service.getApiV1SessionEndMarks.mockImplementation(() => server.list());
   service.putApiV1SessionsByIdEnded.mockImplementation(
-    ({ id }: { id: string }, params?: { kind?: EndMarkKind }) =>
+    ({ id }: { id: string }, params?: { kind?: EndMarkKind; state?: EndMarkState }) =>
       server.write(`put ${id}`, () => {
         const kind = params?.kind ?? "row";
+        const state = params?.state ?? "done";
         server.marks.set(id, server.stampAt);
         server.kinds.set(id, kind);
-        return { session_id: id, activity_at: server.stampAt, kind };
+        server.states.set(id, state);
+        return { session_id: id, activity_at: server.stampAt, kind, state };
       }),
   );
   service.deleteApiV1SessionsByIdEnded.mockImplementation(
-    ({ id }: { id: string }, params?: { kind?: EndMarkKind }) =>
+    ({ id }: { id: string }, params?: { kind?: EndMarkKind; state?: EndMarkState }) =>
       server.write(`delete ${id}`, () => {
         if ((server.kinds.get(id) ?? "row") !== (params?.kind ?? "row")) return;
+        if ((server.states.get(id) ?? "done") !== (params?.state ?? "done")) return;
         server.marks.delete(id);
         server.kinds.delete(id);
+        server.states.delete(id);
       }),
   );
 });
@@ -218,8 +227,15 @@ describe("SessionEndMarksStore", () => {
 
     await store.mark(row);
 
-    expect(service.putApiV1SessionsByIdEnded).toHaveBeenCalledWith({ id: "root" }, { kind: "row" });
-    expect(store.marks.get("root")).toEqual({ at: "2026-10-03T08:00:00Z", kind: "row" });
+    expect(service.putApiV1SessionsByIdEnded).toHaveBeenCalledWith(
+      { id: "root" },
+      { kind: "row", state: "done" },
+    );
+    expect(store.marks.get("root")).toEqual({
+      at: "2026-10-03T08:00:00Z",
+      kind: "row",
+      state: "done",
+    });
     expect(store.isEnded([...row, session("unloaded", "2026-10-03T08:00:00Z")])).toBe(true);
   });
 
@@ -364,7 +380,7 @@ describe("SessionEndMarksStore kinds", () => {
 
     expect(service.putApiV1SessionsByIdEnded).toHaveBeenCalledWith(
       { id: "fork" },
-      { kind: "branch" },
+      { kind: "branch", state: "done" },
     );
     expect(store.isEnded(branch, "branch")).toBe(true);
     expect(store.isEnded(row)).toBe(false);
@@ -413,7 +429,7 @@ describe("SessionEndMarksStore kinds", () => {
     await store.toggle(row);
 
     expect(service.deleteApiV1SessionsByIdEnded.mock.calls).toEqual([
-      [{ id: "root" }, { kind: "row" }],
+      [{ id: "root" }, { kind: "row", state: "done" }],
     ]);
     expect(store.isEnded(row)).toBe(false);
     expect(store.isEnded(branch, "branch")).toBe(true);
@@ -422,7 +438,7 @@ describe("SessionEndMarksStore kinds", () => {
 
     expect(service.deleteApiV1SessionsByIdEnded).toHaveBeenLastCalledWith(
       { id: "fork" },
-      { kind: "branch" },
+      { kind: "branch", state: "done" },
     );
     expect(store.isEnded(branch, "branch")).toBe(false);
     expect(server.marks.size).toBe(0);
@@ -431,12 +447,20 @@ describe("SessionEndMarksStore kinds", () => {
   it("replaces a row mark on the same session with a branch mark", async () => {
     server.marks.set("fork", "2026-10-01T11:00:00Z");
     await store.refresh();
-    expect(store.marks.get("fork")).toEqual({ at: "2026-10-01T11:00:00Z", kind: "row" });
+    expect(store.marks.get("fork")).toEqual({
+      at: "2026-10-01T11:00:00Z",
+      kind: "row",
+      state: "done",
+    });
     server.stampAt = "2026-10-01T10:30:00Z";
 
     await store.mark(branch, "branch");
 
-    expect(store.marks.get("fork")).toEqual({ at: "2026-10-01T10:30:00Z", kind: "branch" });
+    expect(store.marks.get("fork")).toEqual({
+      at: "2026-10-01T10:30:00Z",
+      kind: "branch",
+      state: "done",
+    });
     expect(store.isEnded(row)).toBe(false);
   });
 
@@ -455,6 +479,105 @@ describe("SessionEndMarksStore kinds", () => {
     ]);
     await settle();
     expect(service.getApiV1SessionEndMarks).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("SessionEndMarksStore later marks", () => {
+  const root = session("root", "2026-10-01T09:00:00Z");
+  const fork = session("fork", "2026-10-01T10:00:00Z", null, "root");
+  const forkSub = session("forksub", "2026-10-01T10:30:00Z", null, "fork");
+  const sibling = session("sibling", "2026-10-01T11:00:00Z", null, "root");
+  const row = [root, fork, forkSub, sibling];
+  const branch = branchSessions(fork, row);
+  let store: ReturnType<typeof createSessionEndMarksStore>;
+
+  beforeEach(async () => {
+    store = createSessionEndMarksStore();
+    await store.load();
+  });
+
+  it("marks a row later without ending it", async () => {
+    server.stampAt = "2026-10-01T11:00:00Z";
+
+    await store.toggleLater(row);
+
+    expect(service.putApiV1SessionsByIdEnded).toHaveBeenCalledWith(
+      { id: "root" },
+      { kind: "row", state: "later" },
+    );
+    expect(store.isLater(row)).toBe(true);
+    expect(store.isEnded(row)).toBe(false);
+    expect(store.sortsAsEnded(row)).toBe(false);
+    expect(server.states.get("root")).toBe("later");
+  });
+
+  it("lights only the state set last", async () => {
+    server.stampAt = "2026-10-01T11:00:00Z";
+
+    await store.toggle(row);
+    expect([store.isEnded(row), store.isLater(row)]).toEqual([true, false]);
+
+    await store.toggleLater(row);
+    expect([store.isEnded(row), store.isLater(row)]).toEqual([false, true]);
+    expect(server.states.get("root")).toBe("later");
+
+    await store.toggle(row);
+    expect([store.isEnded(row), store.isLater(row)]).toEqual([true, false]);
+    expect(server.states.get("root")).toBe("done");
+    expect(service.deleteApiV1SessionsByIdEnded).not.toHaveBeenCalled();
+  });
+
+  it("keeps a later mark through newer activity", async () => {
+    server.marks.set("fork", "2026-10-01T10:30:00Z");
+    server.kinds.set("fork", "branch");
+    server.states.set("fork", "later");
+    await store.refresh();
+    service.getApiV1SessionEndMarks.mockClear();
+    const resumed = [root, fork, session("forksub", "2026-10-01T12:00:00Z", null, "fork"), sibling];
+
+    expect(store.isLater(branchSessions(fork, resumed), "branch")).toBe(true);
+    store.syncWithRows([resumed]);
+    await settle();
+    expect(service.getApiV1SessionEndMarks).not.toHaveBeenCalled();
+  });
+
+  it("removes only the later mark when toggled off", async () => {
+    server.stampAt = "2026-10-01T10:30:00Z";
+    await store.toggleLater(branch, "branch");
+
+    await store.toggleLater(branch, "branch");
+
+    expect(service.deleteApiV1SessionsByIdEnded).toHaveBeenCalledWith(
+      { id: "fork" },
+      { kind: "branch", state: "later" },
+    );
+    expect(store.isLater(branch, "branch")).toBe(false);
+    expect(server.marks.size).toBe(0);
+  });
+
+  it("clears a done mark on another session of the row when marking it later", async () => {
+    // An older client put the row's done mark on the continuation.
+    server.marks.set("sibling", "2026-10-01T11:00:00Z");
+    await store.refresh();
+    expect(store.isEnded(row)).toBe(true);
+    server.stampAt = "2026-10-01T11:00:00Z";
+
+    await store.toggleLater(row);
+
+    expect(service.deleteApiV1SessionsByIdEnded).toHaveBeenCalledWith(
+      { id: "sibling" },
+      { kind: "row", state: "done" },
+    );
+    expect([store.isEnded(row), store.isLater(row)]).toEqual([false, true]);
+    expect([...server.marks.keys()]).toEqual(["root"]);
+  });
+
+  it("reads marks from a server without states as done", async () => {
+    server.marks.set("root", "2026-10-01T11:00:00Z");
+    await store.refresh();
+
+    expect(store.marks.get("root")?.state).toBe("done");
+    expect(store.isLater(row)).toBe(false);
   });
 });
 

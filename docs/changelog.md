@@ -11,6 +11,17 @@ The latest published release is
 
 **New features**
 
+- Mark a session to come back to later. Hover a session in the sidebar and
+  click the clock before the circled check, or choose **Mark to do later** from
+  the session's right-click menu or the session actions menu in the session
+  header. The clock fills in blue and stays shown, and the row keeps its status
+  and place. A session is either to do later or ended: marking it one way
+  removes the other mark, so only the button you clicked last stays filled.
+  Unlike an ended mark, a later mark stays when the session has new activity.
+  Forks and continuations under an expanded session have their own clock.
+  `agentsview curation` exports and imports later marks; builds from before
+  this one import them as ended marks. See
+  [Mark a Session to Come Back To Later](/docs/usage/#mark-a-session-to-come-back-to-later).
 - Go back to an earlier rolling build, and forward again, with one command.
   `agentsview switch <build>` takes a build tag such as
   `build-20261126-ae921ad3`, a commit hash, or `latest`, and downloads the
