@@ -325,14 +325,15 @@ func TestForkDetection_AbandonedBranchKeepsItsOwnLivePath(t *testing.T) {
 }
 
 func TestForkDetection_MultipleRoots(t *testing.T) {
-	// Two entries with empty parentUuid = two roots.
-	// A well-formed DAG has exactly one root, so multiple roots
-	// should fall back to linear parsing, returning all messages.
+	// Two entries with empty parentUuid = two roots. When they are not
+	// all prompts, as with a legacy sidechain tree embedded in the
+	// file, the roots are not a rewind to the first prompt, so the
+	// parser falls back to linear parsing, returning all messages.
 	content := testjsonl.NewSessionBuilder().
 		AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "root one", "a", "").
 		AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "reply one", "b", "a").
-		AddClaudeUserWithUUID("2024-01-01T10:00:02Z", "root two", "c", "").
-		AddClaudeAssistantWithUUID("2024-01-01T10:00:03Z", "reply two", "d", "c").
+		AddRaw(`{"type":"user","uuid":"c","isSidechain":true,"timestamp":"2024-01-01T10:00:02Z","message":{"role":"user","content":"root two"}}`).
+		AddRaw(`{"type":"assistant","uuid":"d","parentUuid":"c","isSidechain":true,"timestamp":"2024-01-01T10:00:03Z","message":{"content":[{"type":"text","text":"reply two"}]}}`).
 		String()
 
 	results := parseTestContent(t, "multi-root.jsonl", content, 1)

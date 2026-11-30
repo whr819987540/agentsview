@@ -1800,10 +1800,16 @@ func parseDAG(
 		}
 	}
 
-	// A well-formed DAG has exactly one root. If not, fall back
-	// to linear parsing to avoid dropping messages (for example
-	// legacy files with embedded sidechain trees).
-	if len(roots) != 1 {
+	// A well-formed DAG has one root. A rewind to the first prompt is the
+	// exception: Claude Code gives a prompt no parent when nothing
+	// precedes it, so the replacement starts a second root. When every
+	// root is such a prompt, the roots are siblings at the conversation's
+	// start, and the walk below treats them like any other fork point.
+	// Any other shape falls back to linear parsing to avoid dropping
+	// messages (for example legacy files with embedded sidechain trees,
+	// or the parentless boundary /compact writes).
+	if len(roots) == 0 ||
+		(len(roots) > 1 && !claudeRootsArePrompts(ctx, entries, roots)) {
 		return parseLinear(
 			ctx, entries, sessionID, project, machine,
 			parentSessionID, fileInfo, subagentMap,
@@ -1813,8 +1819,9 @@ func parseDAG(
 
 	// Any fork point means branch selection: a later parse of this
 	// file can rewrite an already-stored message tail in place, so
-	// flag every resulting session for replace-on-write.
-	forkedDAG := false
+	// flag every resulting session for replace-on-write. Several roots
+	// are a fork point at the conversation's start.
+	forkedDAG := len(roots) > 1
 	for _, kids := range children {
 		if len(kids) > 1 {
 			forkedDAG = true
@@ -1885,15 +1892,52 @@ func parseDAG(
 	// fork point the live child is the one whose subtree contains
 	// the latest write: after a rewind Claude Code only appends to
 	// the new branch, so an abandoned branch can never contain the
-	// file's last entry. Each abandoned sibling is preserved as a
-	// fork branch when it carries more than forkThreshold user
-	// turns. A shorter one is dropped from the transcript, and its
-	// user turns are kept as rewound inputs of the owning session.
-	// A sibling without user turns is dropped too, unless it is a
-	// result of a parallel tool call, which stays on the path.
+	// file's last entry. Each abandoned sibling with user turns goes
+	// to leaveBranch. A sibling without user turns is dropped, unless
+	// it is a result of a parallel tool call, which stays on the path.
 	// ownerID is the session ID of the branch that owns this walk.
 	var walkBranch func(startIdx int, ownerID string) ([]int, error)
 	var forkBranches []branch
+
+	// leaveBranch handles a branch a rewind abandoned, starting at
+	// entries[kid] and carrying turns user turns. from is the entry it
+	// branches off, or -1 when it starts the conversation. A branch of
+	// more than forkThreshold turns is preserved as a fork branch of
+	// ownerID. A shorter one is dropped from the transcript, and its
+	// user turns are kept as rewound inputs of ownerID, the first one
+	// following the last input at or above from.
+	leaveBranch := func(kid, from, turns int, ownerID string) error {
+		if turns <= forkThreshold {
+			after := ""
+			if from >= 0 {
+				var err error
+				if after, err = lastInputAt(from); err != nil {
+					return err
+				}
+			}
+			inputs, err := collectClaudeRewoundInputs(
+				ctx, entries, children, kid, after,
+			)
+			if err != nil {
+				return err
+			}
+			rewound[ownerID] = append(rewound[ownerID], inputs...)
+			return nil
+		}
+		forkSID := sessionID + "-" + entries[kid].uuid
+		forkPath, err := walkBranch(kid, forkSID)
+		if err != nil {
+			return err
+		}
+		forkBranches = append(
+			forkBranches,
+			branch{
+				indices:  forkPath,
+				parentID: ownerID,
+			},
+		)
+		return nil
+	}
 
 	walkBranch = func(startIdx int, ownerID string) ([]int, error) {
 		var path []int
@@ -1936,32 +1980,9 @@ func parseDAG(
 					}
 					continue
 				}
-				if turns <= forkThreshold {
-					after, err := lastInputAt(current)
-					if err != nil {
-						return nil, err
-					}
-					inputs, err := collectClaudeRewoundInputs(
-						ctx, entries, children, kid, after,
-					)
-					if err != nil {
-						return nil, err
-					}
-					rewound[ownerID] = append(rewound[ownerID], inputs...)
-					continue
-				}
-				forkSID := sessionID + "-" + entries[kid].uuid
-				forkPath, err := walkBranch(kid, forkSID)
-				if err != nil {
+				if err := leaveBranch(kid, current, turns, ownerID); err != nil {
 					return nil, err
 				}
-				forkBranches = append(
-					forkBranches,
-					branch{
-						indices:  forkPath,
-						parentID: ownerID,
-					},
-				)
 			}
 			current = live
 		}
@@ -1969,7 +1990,29 @@ func parseDAG(
 		return path, ctx.Err()
 	}
 
-	mainPath, err := walkBranch(roots[0], sessionID)
+	// Several roots are prompts at the conversation's start. As at any
+	// other fork point, the live one holds the latest write and the
+	// others were abandoned.
+	mainRoot := roots[0]
+	for _, root := range roots[1:] {
+		if subtreeMax[root] > subtreeMax[mainRoot] {
+			mainRoot = root
+		}
+	}
+	for _, root := range roots {
+		if root == mainRoot {
+			continue
+		}
+		turns, err := countUserTurnsContext(ctx, entries, children, root)
+		if err != nil {
+			return nil, err
+		}
+		if err := leaveBranch(root, -1, turns, sessionID); err != nil {
+			return nil, err
+		}
+	}
+
+	mainPath, err := walkBranch(mainRoot, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -3015,6 +3058,25 @@ func pathWithinDir(path, dir string) bool {
 		rel != "" &&
 		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) &&
 		rel != ".."
+}
+
+// claudeRootsArePrompts reports whether every root is a prompt without a
+// parentUuid of its own: the conversation's first prompt, or a replacement
+// a rewind to it wrote. A sidechain root, a root under a parentless
+// non-message record such as the boundary /compact writes, and a root that
+// is not a prompt do not qualify.
+func claudeRootsArePrompts(
+	ctx context.Context, entries []dagEntry, roots []int,
+) bool {
+	for _, root := range roots {
+		entry := entries[root]
+		if entry.parentUuid != "" ||
+			gjson.Get(entry.line, "isSidechain").Bool() ||
+			!isCountedClaudeUserTurn(ctx, entry) {
+			return false
+		}
+	}
+	return true
 }
 
 // countUserTurns counts real user entries reachable from a starting index

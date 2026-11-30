@@ -161,19 +161,195 @@ func TestClaudeRewoundInputs(t *testing.T) {
 	}
 }
 
+// Claude Code gives a prompt no parent when nothing precedes it, so a rewind
+// to the conversation's first prompt writes the replacement as a second
+// root. The parser follows the root with the latest write and treats the
+// others like any other abandoned branch.
+func TestClaudeRewindToFirstPrompt(t *testing.T) {
+	type wantResult struct {
+		id        string
+		parent    string
+		rel       RelationshipType
+		first     string
+		prompts   []string
+		rewound   []rewoundView
+		forkPoint string
+	}
+	tests := []struct {
+		name    string
+		content string
+		want    []wantResult
+	}{
+		{
+			// The user sent a prompt, pressed Esc Esc before any reply,
+			// and sent a corrected one.
+			name: "abandoned before any reply",
+			content: testjsonl.NewSessionBuilder().
+				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "first question with a typo", "u0", "").
+				AddRaw(claudeAttachmentLine("2024-01-01T10:00:00Z", "x0", "u0")).
+				AddClaudeUserWithUUID("2024-01-01T10:00:13Z", "first question", "u1", "").
+				AddRaw(claudeAttachmentLine("2024-01-01T10:00:13Z", "x1", "u1")).
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:20Z", "first answer", "a1", "x1").
+				AddClaudeUserWithUUID("2024-01-01T10:05:00Z", "second question", "u2", "a1").
+				AddClaudeAssistantWithUUID("2024-01-01T10:05:10Z", "second answer", "a2", "u2").
+				String(),
+			want: []wantResult{{
+				id:      "first-prompt",
+				first:   "first question",
+				prompts: []string{"first question", "second question"},
+				rewound: []rewoundView{
+					{"u0", "", "2024-01-01T10:00:00Z", "first question with a typo"},
+				},
+			}},
+		},
+		{
+			// A short abandoned conversation keeps its prompts as rewound
+			// inputs, each after the one it followed.
+			name: "abandoned after a short exchange",
+			content: testjsonl.NewSessionBuilder().
+				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "draft", "u0", "").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:05Z", "draft answer", "a0", "u0").
+				AddClaudeUserWithUUID("2024-01-01T10:00:10Z", "draft follow-up", "u0b", "a0").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:15Z", "follow-up answer", "a0b", "u0b").
+				AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "real start", "u1", "").
+				AddClaudeAssistantWithUUID("2024-01-01T10:01:05Z", "real answer", "a1", "u1").
+				String(),
+			want: []wantResult{{
+				id:      "first-prompt",
+				first:   "real start",
+				prompts: []string{"real start"},
+				rewound: []rewoundView{
+					{"u0", "", "2024-01-01T10:00:00Z", "draft"},
+					{"u0b", "u0", "2024-01-01T10:00:10Z", "draft follow-up"},
+				},
+			}},
+		},
+		{
+			// Rewinding to the first prompt twice leaves three roots.
+			name: "rewound twice",
+			content: testjsonl.NewSessionBuilder().
+				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "try one", "u0", "").
+				AddClaudeUserWithUUID("2024-01-01T10:00:05Z", "try two", "u0b", "").
+				AddClaudeUserWithUUID("2024-01-01T10:00:10Z", "try three", "u1", "").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:15Z", "answer", "a1", "u1").
+				String(),
+			want: []wantResult{{
+				id:      "first-prompt",
+				first:   "try three",
+				prompts: []string{"try three"},
+				rewound: []rewoundView{
+					{"u0", "", "2024-01-01T10:00:00Z", "try one"},
+					{"u0b", "", "2024-01-01T10:00:05Z", "try two"},
+				},
+			}},
+		},
+		{
+			// An abandoned conversation of more than three prompts stays
+			// a fork session of the one that replaced it.
+			name: "long abandoned conversation becomes a fork",
+			content: testjsonl.NewSessionBuilder().
+				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "q1", "u0", "").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "a1", "b0", "u0").
+				AddClaudeUserWithUUID("2024-01-01T10:00:02Z", "q2", "c0", "b0").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:03Z", "a2", "d0", "c0").
+				AddClaudeUserWithUUID("2024-01-01T10:00:04Z", "q3", "e0", "d0").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:05Z", "a3", "f0", "e0").
+				AddClaudeUserWithUUID("2024-01-01T10:00:06Z", "q4", "g0", "f0").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:07Z", "a4", "h0", "g0").
+				AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "start over", "u1", "").
+				AddClaudeAssistantWithUUID("2024-01-01T10:01:01Z", "sure", "a5", "u1").
+				String(),
+			want: []wantResult{
+				{
+					id:      "first-prompt",
+					first:   "start over",
+					prompts: []string{"start over"},
+					rewound: []rewoundView{},
+				},
+				{
+					id:      "first-prompt-u0",
+					parent:  "first-prompt",
+					rel:     RelFork,
+					first:   "q1",
+					prompts: []string{"q1", "q2", "q3", "q4"},
+					rewound: []rewoundView{},
+				},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results := parseTestContent(t, "first-prompt.jsonl", tt.content, len(tt.want))
+			for i, want := range tt.want {
+				sess := results[i].Session
+				assert.Equal(t, want.id, sess.ID, "result %d", i)
+				assert.Equal(t, want.parent, sess.ParentSessionID, "result %d", i)
+				assert.Equal(t, want.rel, sess.RelationshipType, "result %d", i)
+				assert.Equal(t, want.first, sess.FirstMessage, "result %d", i)
+				assert.Equal(t, want.prompts, userContents(results[i].Messages), "result %d", i)
+				assert.Equal(t, len(want.prompts), sess.UserMessageCount, "result %d", i)
+				require.NotNil(t, sess.RewoundInputs, "result %d", i)
+				assert.Equal(t, want.rewound, viewRewound(sess.RewoundInputs), "result %d", i)
+				require.NotNil(t, sess.ClaudeLinearParse, "result %d", i)
+				assert.False(t, *sess.ClaudeLinearParse, "result %d", i)
+				assert.True(t, sess.ForkedDAG, "result %d", i)
+				require.NotNil(t, sess.ForkPointUUID, "result %d", i)
+				assert.Equal(t, want.forkPoint, *sess.ForkPointUUID, "result %d", i)
+			}
+		})
+	}
+}
+
+// Roots that are not all parentless prompts send the parser down the
+// linear path, which shows every entry and so reports no rewound inputs.
 func TestClaudeRewoundInputsLinearFallback(t *testing.T) {
-	// Two roots send the parser down the linear path, which shows every
-	// entry and so reports no rewound inputs.
-	content := testjsonl.NewSessionBuilder().
-		AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "hello", "a", "").
-		AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "hi", "b", "a").
-		AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "again", "c", "").
-		String()
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{
+			// /compact writes a parentless boundary and a summary under
+			// it. The history before the boundary is not abandoned.
+			name: "compact boundary",
+			content: testjsonl.NewSessionBuilder().
+				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "hello", "a", "").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "hi", "b", "a").
+				AddRaw(`{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"logicalParentUuid":"b","timestamp":"2024-01-01T10:00:30Z","content":"Conversation compacted"}`).
+				AddRaw(`{"type":"user","uuid":"cs","parentUuid":"cb","isCompactSummary":true,"timestamp":"2024-01-01T10:00:31Z","message":{"role":"user","content":"This session is being continued from a previous conversation."}}`).
+				AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "again", "c", "cs").
+				String(),
+		},
+		{
+			// A prompt under a parentless non-message record has a
+			// parent of its own, so it is not a conversation start.
+			name: "prompt under a parentless record",
+			content: testjsonl.NewSessionBuilder().
+				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "hello", "a", "").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "hi", "b", "a").
+				AddRaw(`{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"logicalParentUuid":"b","timestamp":"2024-01-01T10:00:30Z","content":"Conversation compacted"}`).
+				AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "again", "c", "cb").
+				String(),
+		},
+		{
+			// Legacy transcripts embedded subagent conversations as
+			// sidechain trees with their own roots.
+			name: "sidechain root",
+			content: testjsonl.NewSessionBuilder().
+				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "hello", "a", "").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "hi", "b", "a").
+				AddRaw(`{"type":"user","uuid":"s1","isSidechain":true,"timestamp":"2024-01-01T10:00:02Z","message":{"role":"user","content":"subagent task"}}`).
+				String(),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results := parseTestContent(t, "linear-fallback.jsonl", tt.content, 1)
 
-	results := parseTestContent(t, "linear-fallback.jsonl", content, 1)
-
-	require.NotNil(t, results[0].Session.ClaudeLinearParse)
-	assert.True(t, *results[0].Session.ClaudeLinearParse)
-	assert.NotNil(t, results[0].Session.RewoundInputs)
-	assert.Empty(t, results[0].Session.RewoundInputs)
+			require.NotNil(t, results[0].Session.ClaudeLinearParse)
+			assert.True(t, *results[0].Session.ClaudeLinearParse)
+			assert.NotNil(t, results[0].Session.RewoundInputs)
+			assert.Empty(t, results[0].Session.RewoundInputs)
+			assert.Contains(t, userContents(results[0].Messages), "hello")
+		})
+	}
 }
