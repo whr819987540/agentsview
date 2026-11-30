@@ -471,6 +471,16 @@ fixtures retain this field; missing identities remain source-local.
   that leaves there is a fork of the parent the copy came from, like one
   that leaves earlier in the copy; before this, it stayed under the handoff,
   which stores none of the copy, and could not be placed. Reverified
+  2026-11-29 against local Claude Code 2.1.331 transcripts of a session that
+  ran `/compact`, then `/fork`, then a handoff. Both copies start at the
+  `compact_boundary` record, which has no `parentUuid` and sits mid-chain in
+  the compacting transcript. The compact summary after it
+  (`isCompactSummary: true`) keeps a `session_id` field naming the compacting
+  session while `sessionId` is rewritten; every local summary from 2.1.312
+  on carries it. Lineage now also considers the sibling that field names;
+  before this, only siblings whose first chain entry matched were
+  candidates, so the handoff was stored as a separate root holding the
+  copied turns and the `/fork` child linked to the handoff. Reverified
   2026-08-16 with Claude Code
   2.1.233 using a controlled `claude -p --session-id <uuid>` probe under an
   isolated `CLAUDE_CONFIG_DIR`. Before the deliberately bounded probe was

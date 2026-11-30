@@ -595,7 +595,13 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // a long abandoned branch that leaves at the end of the copied history hangs
 // off the parent the copy came from. Re-parse unchanged Claude sources so
 // existing sessions gain the corrected links and fork points.)
-const dataVersion = 130
+// (131: A Claude background handoff or /fork child of a session that ran
+// /compact links to that session. Its copy starts at the compact boundary,
+// so the compacting session never shared its first entry and was not
+// considered; the handoff was stored as a separate root holding the copied
+// turns, and a /fork child linked to the handoff instead. Re-parse unchanged
+// Claude sources so existing families gain the links.)
+const dataVersion = 131
 
 const tokenCoverageRepairStatsKey = "token_coverage_repair_v1"
 

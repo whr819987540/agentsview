@@ -39,6 +39,13 @@ import (
 // session out as an ancestor: a replayed /fork line names a sibling
 // forked off an ancestor, never the transcript's own parent.
 //
+// Candidates are siblings whose first chain entry is the fork's root. A
+// replay of a compacted chain starts at the compact_boundary record instead
+// of the conversation's first prompt, so the transcript that ran /compact,
+// where the boundary sits mid-chain, shares no root with it. The compact
+// summary after the boundary keeps a session_id field naming that transcript
+// when the replay rewrites sessionId, so that sibling is a candidate too.
+//
 // A replay is written in one burst, so its replayed lines are contiguous
 // uuid-bearing lines. The original writer interleaves its own uuid-less
 // records (API request logs, last-prompt, titles). A candidate whose
@@ -91,7 +98,14 @@ const (
 type claudeHeadSniff struct {
 	rootUUID string
 	rootIsBG bool
-	ok       bool
+	// compactSourceID names the session that ran the /compact whose
+	// compact_boundary record is the root, taken from the session_id field
+	// of the compact summary that follows it. A replay of a compacted chain
+	// starts at that boundary, so the transcript it copied, whose own head
+	// is the conversation's first prompt, shares no root with it. Empty
+	// when the root is not a boundary or no summary names a session.
+	compactSourceID string
+	ok              bool
 }
 
 type claudeSniffCacheEntry struct {
@@ -244,6 +258,10 @@ func claudeSniffHeadUncached(
 func claudeSniffHeadLines(
 	ctx context.Context, lr *lineReader,
 ) (claudeHeadSniff, int64, error) {
+	// sniff holds the root once it is found. A compact_boundary root keeps
+	// the scan going, within the same line bound, to the compact summary
+	// that names the session that compacted.
+	var sniff claudeHeadSniff
 	for range claudeLineageSniffMaxLines {
 		if err := ctx.Err(); err != nil {
 			return claudeHeadSniff{}, lr.bytesRead, err
@@ -255,31 +273,66 @@ func claudeSniffHeadLines(
 					return claudeHeadSniff{}, lr.bytesRead, err
 				}
 			}
-			return claudeHeadSniff{}, lr.bytesRead, nil
+			return sniff, lr.bytesRead, nil
 		}
 		if !gjson.ValidBytes(lineBytes) {
 			continue
+		}
+		if sniff.ok {
+			if claudeIsCompactBoundary(lineBytes) {
+				return sniff, lr.bytesRead, nil
+			}
+			if !gjson.GetBytes(lineBytes, "isCompactSummary").Bool() {
+				continue
+			}
+			if id := gjson.GetBytes(lineBytes, "session_id").Str; IsValidSessionID(id) {
+				sniff.compactSourceID = id
+			}
+			return sniff, lr.bytesRead, nil
 		}
 		uuid := gjson.GetBytes(lineBytes, "uuid").Str
 		if uuid == "" {
 			continue
 		}
 		// The first chain entry of a well-formed transcript (or of a
-		// replayed copy, which starts at the conversation root) has no
-		// parentUuid. Any other head shape is unexpected: fail open.
+		// replayed copy, which starts at the conversation root or at a
+		// compact boundary) has no parentUuid. Any other head shape is
+		// unexpected: fail open.
 		if gjson.GetBytes(lineBytes, "parentUuid").Str != "" {
 			return claudeHeadSniff{}, lr.bytesRead, nil
 		}
-		return claudeHeadSniff{
+		sniff = claudeHeadSniff{
 			rootUUID: uuid,
 			rootIsBG: gjson.GetBytes(lineBytes, "sessionKind").Str == SessionKindBackground,
 			ok:       true,
-		}, lr.bytesRead, nil
+		}
+		if !claudeIsCompactBoundary(lineBytes) {
+			return sniff, lr.bytesRead, nil
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return claudeHeadSniff{}, lr.bytesRead, err
 	}
-	return claudeHeadSniff{}, lr.bytesRead, nil
+	return sniff, lr.bytesRead, nil
+}
+
+// claudeIsCompactBoundary reports whether a line is the compact_boundary
+// record /compact writes ahead of its summary.
+func claudeIsCompactBoundary(lineBytes []byte) bool {
+	return gjson.GetBytes(lineBytes, "type").Str == "system" &&
+		gjson.GetBytes(lineBytes, "subtype").Str == "compact_boundary"
+}
+
+// claudeLineageCandidate reports whether a sibling transcript, named stem,
+// can hold the chain self replays: it starts from the same root, or it is the
+// session that ran the /compact whose boundary self starts from. That session
+// is a candidate whatever its own head holds, because the boundary sits in the
+// middle of its chain.
+func claudeLineageCandidate(self, sibling claudeHeadSniff, stem string) bool {
+	if self.compactSourceID != "" && stem == self.compactSourceID {
+		return true
+	}
+	return sibling.ok && sibling.rootUUID == self.rootUUID
 }
 
 // claudeLineageMarks summarizes the lineage evidence of one transcript
@@ -448,7 +501,8 @@ func claudeScanUUIDs(
 // claudeLineageCaptureSiblings returns the sibling transcripts the lineage
 // parser must be able to read for path: when path is a top-level project
 // transcript whose head is a bg-marked fork, every sibling .jsonl in the same
-// project directory whose first chain entry replays the fork's root uuid.
+// project directory whose first chain entry replays the fork's root uuid, and
+// the session whose /compact wrote that root.
 // Only bg-marked forks ever trim or link, so interactive originals, subagent
 // transcripts, and unrelated conversations contribute no entries. The set is
 // exactly the candidate filter claudeResolveSiblingLineage applies, so a
@@ -485,7 +539,7 @@ func claudeLineageCaptureSiblings(ctx context.Context, path string) ([]string, e
 		if err != nil {
 			return nil, err
 		}
-		if sniff.ok && sniff.rootUUID == self.rootUUID {
+		if claudeLineageCandidate(self, sniff, strings.TrimSuffix(name, ".jsonl")) {
 			siblings = append(siblings, siblingPath)
 		}
 	}
@@ -534,12 +588,13 @@ func claudeResolveSiblingLineage(
 		if err != nil {
 			return nil, err
 		}
-		if !sibling.ok || sibling.rootUUID != self.rootUUID {
+		stem := strings.TrimSuffix(name, ".jsonl")
+		if !claudeLineageCandidate(self, sibling, stem) {
 			continue
 		}
 		candidates = append(candidates, candidate{
 			path: filepath.Join(dir, name),
-			stem: strings.TrimSuffix(name, ".jsonl"),
+			stem: stem,
 			bg:   sibling.rootIsBG,
 		})
 	}
