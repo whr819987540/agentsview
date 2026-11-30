@@ -601,7 +601,6 @@
   "sidebar_fork_marker": "分岐",
   "system_boundary_fork_source": "分岐の通知",
   "session_tree_after_turn": "ターン {turn} の後",
-  "session_tree_after_turn_before_background": "バックグラウンドに移る前のターン {turn} の後",
   "session_tree_turns_not_carried": [
     {
       "declarations": [
@@ -618,7 +617,6 @@
     }
   ],
   "session_tree_no_turns": "ターンなし",
-  "session_tree_moved_to_background": "バックグラウンドに移動済み",
   "sidebar_session_count": [
     {
       "declarations": [

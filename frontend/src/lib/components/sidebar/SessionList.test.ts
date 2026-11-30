@@ -572,7 +572,7 @@ describe("SessionList visible hydration", () => {
     expect(document.body.textContent).not.toContain("Unstarred");
   });
 
-  it("keeps a background handoff family under starred-only when the transcript it left is starred", async () => {
+  it("lists the transcript a background handoff left when only it is starred", async () => {
     sessions.sessions = [
       makeSession({ id: "left", display_name: "Before the move", is_index_only: true }),
       makeSession({
@@ -592,8 +592,8 @@ describe("SessionList visible hydration", () => {
     component = mount(SessionList, { target: document.body });
     await tick();
 
-    expect(document.querySelector('[data-session-id="moved"]')).not.toBeNull();
-    expect(document.querySelector('[data-session-id="left"]')).toBeNull();
+    expect(document.querySelector('[data-session-id="left"]')).not.toBeNull();
+    expect(document.querySelector('[data-session-id="moved"]')).toBeNull();
   });
 
   describe("end marks under starred-only", () => {
@@ -804,7 +804,7 @@ describe("SessionList visible hydration", () => {
     expect(document.querySelector('[data-session-id="moved"] .fork-mark')).toBeNull();
   });
 
-  it("lists a session Claude Code moved to the background once, under the transcript it continued in", async () => {
+  it("heads a background handoff family with the transcript it left and lists every transcript under it", async () => {
     sessions.sessions = [
       makeSession({
         id: "left",
@@ -844,27 +844,23 @@ describe("SessionList visible hydration", () => {
 
     component = mount(SessionList, { target: document.body });
     await tick();
+    const rowIds = () =>
+      [...document.querySelectorAll<HTMLElement>(".session-item[data-session-id]")].map(
+        (el) => el.dataset.sessionId,
+      );
+    // One top-level row for the family, headed by the transcript the
+    // session started in.
+    expect(rowIds()).toEqual(["left"]);
+
     document
       .querySelector<HTMLButtonElement>(
-        `[data-session-id="moved"] button[aria-label="${m.sidebar_row_expand()}"]`,
+        `[data-session-id="left"] button[aria-label="${m.sidebar_row_expand()}"]`,
       )!
       .click();
     await tick();
 
-    expect(document.querySelector('[data-session-id="early-fork"]')).not.toBeNull();
-    expect(document.querySelector('[data-session-id="late-fork"]')).not.toBeNull();
-    expect(document.querySelector('[data-session-id="left"]')).toBeNull();
-
-    // Opening the earlier transcript lists it under the same row.
-    sessions.activeSessionId = "left";
-    await tick();
-    await tick();
-    expect(document.querySelector('[data-session-id="left"]')).not.toBeNull();
-    expect(
-      document.querySelector(
-        `[data-session-id="moved"] button[aria-label="${m.sidebar_row_collapse()}"]`,
-      ),
-    ).not.toBeNull();
+    expect(rowIds()[0]).toBe("left");
+    expect(new Set(rowIds())).toEqual(new Set(["left", "moved", "early-fork", "late-fork"]));
   });
 
   it("reveals a directly opened fork once the first hydration resolves", async () => {

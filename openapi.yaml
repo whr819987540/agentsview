@@ -7431,8 +7431,6 @@ components:
     SessionTreeNode:
       additionalProperties: false
       properties:
-        before_handoff:
-          type: boolean
         children:
           items:
             $ref: "#/components/schemas/SessionTreeNode"
@@ -7440,10 +7438,6 @@ components:
         depth:
           format: int64
           type: integer
-        handoff_sources:
-          items:
-            $ref: "#/components/schemas/DbSession"
-          type: array
         is_active:
           type: boolean
         is_branch_start:

@@ -2277,22 +2277,21 @@ func TestGetSessionBranchPoints_PlacesForkAndTreeAnnotatesIt(t *testing.T) {
 	assert.Equal(t, 1, tree.Root.Children[0].Leaves.TurnsAfter)
 }
 
-// handoffTreeNode decodes the session tree fields the handoff tests read.
-type handoffTreeNode struct {
-	Session        db.Session        `json:"session"`
-	Children       []handoffTreeNode `json:"children"`
-	IsActive       bool              `json:"is_active"`
-	HandoffSources []db.Session      `json:"handoff_sources"`
-	BeforeHandoff  bool              `json:"before_handoff"`
-	Leaves         *struct {
-		AfterTurn int `json:"after_turn"`
+// familyTreeNode decodes the session tree fields the family tests read.
+type familyTreeNode struct {
+	Session  db.Session       `json:"session"`
+	Children []familyTreeNode `json:"children"`
+	IsActive bool             `json:"is_active"`
+	Leaves   *struct {
+		AfterTurn int  `json:"after_turn"`
+		Handoff   bool `json:"handoff"`
 		Parent    struct {
 			ID string `json:"id"`
 		} `json:"parent"`
 	} `json:"leaves"`
 }
 
-func treeNodeIDs(nodes []handoffTreeNode) []string {
+func treeNodeIDs(nodes []familyTreeNode) []string {
 	ids := make([]string, 0, len(nodes))
 	for _, node := range nodes {
 		ids = append(ids, node.Session.ID)
@@ -2300,11 +2299,13 @@ func treeNodeIDs(nodes []handoffTreeNode) []string {
 	return ids
 }
 
-func TestGetSessionTree_ClaudeHandoffShowsTheSessionClaudeCodeLists(t *testing.T) {
+func TestGetSessionTree_ClaudeHandoffHangsUnderTheTranscriptItLeft(t *testing.T) {
 	te := setup(t)
 	// orig is the transcript Claude Code left when it moved the session to
 	// the background, and cont the one it continued in. A /fork made before
-	// the handoff hangs off orig, one made after it off cont.
+	// the handoff hangs off orig, one made after it off cont. Every
+	// transcript is its own node: orig is the root, and cont is a
+	// continuation under it like any other.
 	te.seedSession(t, "ho-orig", "my-app", 6, func(s *db.Session) {
 		s.StartedAt = new("2025-01-15T10:00:00Z")
 	})
@@ -2352,130 +2353,35 @@ func TestGetSessionTree_ClaudeHandoffShowsTheSessionClaudeCodeLists(t *testing.T
 			w := te.get(t, "/api/v1/sessions/"+active+"/tree")
 			assertStatus(t, w, http.StatusOK)
 			var resp struct {
-				Root handoffTreeNode `json:"root"`
+				Root familyTreeNode `json:"root"`
 			}
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 
 			root := resp.Root
-			assert.Equal(t, "ho-cont", root.Session.ID)
-			require.Len(t, root.HandoffSources, 1)
-			assert.Equal(t, "ho-orig", root.HandoffSources[0].ID)
-			assert.Equal(t, active != "ho-fork-fork", root.IsActive)
+			assert.Equal(t, "ho-orig", root.Session.ID)
+			assert.Equal(t, active == "ho-orig", root.IsActive)
 			require.Equal(t,
-				[]string{"ho-fork-orig", "ho-fork-cont"},
+				[]string{"ho-fork-orig", "ho-cont"},
 				treeNodeIDs(root.Children),
 			)
 
 			forkOrig := root.Children[0]
-			assert.True(t, forkOrig.BeforeHandoff)
 			require.NotNil(t, forkOrig.Leaves)
 			assert.Equal(t, "ho-orig", forkOrig.Leaves.Parent.ID)
 			assert.Equal(t, 2, forkOrig.Leaves.AfterTurn)
+			assert.False(t, forkOrig.Leaves.Handoff)
 			assert.Equal(t, []string{"ho-fork-fork"}, treeNodeIDs(forkOrig.Children))
 			assert.Equal(t, active == "ho-fork-fork", forkOrig.Children[0].IsActive)
 
-			forkCont := root.Children[1]
-			assert.False(t, forkCont.BeforeHandoff)
-			assert.Empty(t, forkCont.HandoffSources)
+			cont := root.Children[1]
+			assert.Equal(t, active == "ho-cont", cont.IsActive)
+			require.NotNil(t, cont.Leaves)
+			assert.Equal(t, "ho-orig", cont.Leaves.Parent.ID)
+			assert.Equal(t, 1, cont.Leaves.AfterTurn)
+			assert.True(t, cont.Leaves.Handoff)
+			assert.Equal(t, []string{"ho-fork-cont"}, treeNodeIDs(cont.Children))
 		})
 	}
-}
-
-func TestGetSessionTree_OtherContinuationsKeepTheirRoot(t *testing.T) {
-	te := setup(t)
-	te.seedSession(t, "plain-root", "my-app", 4, func(s *db.Session) {
-		s.StartedAt = new("2025-01-15T10:00:00Z")
-	})
-	// A Claude continuation that did not come from a background handoff,
-	// and a background handoff of another agent, stay children.
-	te.seedSession(t, "plain-cont", "my-app", 2, func(s *db.Session) {
-		s.ParentSessionID = new("plain-root")
-		s.RelationshipType = "continuation"
-		s.StartedAt = new("2025-01-15T11:00:00Z")
-	})
-	te.seedSession(t, "plain-other-agent", "my-app", 2, func(s *db.Session) {
-		s.ParentSessionID = new("plain-root")
-		s.RelationshipType = "continuation"
-		s.Agent = "codex"
-		s.SessionKind = "bg"
-		s.StartedAt = new("2025-01-15T12:00:00Z")
-	})
-
-	w := te.get(t, "/api/v1/sessions/plain-cont/tree")
-	assertStatus(t, w, http.StatusOK)
-	var resp struct {
-		Root handoffTreeNode `json:"root"`
-	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, "plain-root", resp.Root.Session.ID)
-	assert.Empty(t, resp.Root.HandoffSources)
-	assert.Equal(t,
-		[]string{"plain-cont", "plain-other-agent"},
-		treeNodeIDs(resp.Root.Children),
-	)
-}
-
-func TestGetSessionTree_LatestHandoffComparesStartTimes(t *testing.T) {
-	te := setup(t)
-	te.seedSession(t, "lt-orig", "my-app", 4, func(s *db.Session) {
-		s.StartedAt = new("2025-01-15T10:00:00Z")
-	})
-	// Two handoffs of the same transcript within one second. Stored times
-	// drop trailing zeros, so the later one sorts first as text.
-	for id, started := range map[string]string{
-		"lt-later":   "2025-01-15T11:00:20.5Z",
-		"lt-earlier": "2025-01-15T11:00:20Z",
-	} {
-		te.seedSession(t, id, "my-app", 2, func(s *db.Session) {
-			s.ParentSessionID = new("lt-orig")
-			s.RelationshipType = "continuation"
-			s.SessionKind = "bg"
-			s.StartedAt = new(started)
-		})
-	}
-
-	w := te.get(t, "/api/v1/sessions/lt-orig/tree")
-	assertStatus(t, w, http.StatusOK)
-	var resp struct {
-		Root handoffTreeNode `json:"root"`
-	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.Equal(t, "lt-later", resp.Root.Session.ID)
-	assert.Equal(t, []string{"lt-orig"}, sessionIDs(resp.Root.HandoffSources))
-	assert.Equal(t, []string{"lt-earlier"}, treeNodeIDs(resp.Root.Children))
-}
-
-func TestGetSessionTree_HandoffChainCountsTowardNodeLimit(t *testing.T) {
-	te := setup(t)
-	te.seedSession(t, "chain-000", "my-app", 2)
-	for i := 1; i <= 505; i++ {
-		id := fmt.Sprintf("chain-%03d", i)
-		parent := fmt.Sprintf("chain-%03d", i-1)
-		te.seedSession(t, id, "my-app", 2, func(s *db.Session) {
-			s.ParentSessionID = new(parent)
-			s.RelationshipType = "continuation"
-			s.SessionKind = "bg"
-			s.StartedAt = new(fmt.Sprintf("2025-01-15T10:%02d:%02dZ", i/60, i%60))
-		})
-	}
-
-	w := te.get(t, "/api/v1/sessions/chain-000/tree")
-	assertStatus(t, w, http.StatusOK)
-	var resp struct {
-		Root      handoffTreeNode `json:"root"`
-		Truncated bool            `json:"truncated"`
-	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
-	assert.True(t, resp.Truncated)
-	assert.Len(t, sessionIDs(resp.Root.HandoffSources), sessionTreeMaxNodesForTest()-1)
-}
-
-func sessionIDs(sessions []db.Session) []string {
-	ids := make([]string, 0, len(sessions))
-	for _, s := range sessions {
-		ids = append(ids, s.ID)
-	}
-	return ids
 }
 
 func TestGetSessionInputTree_MergesForkPrefix(t *testing.T) {

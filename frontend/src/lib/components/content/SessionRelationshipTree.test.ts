@@ -339,7 +339,7 @@ describe("SessionRelationshipTree", () => {
     expect(rootRow?.textContent).not.toContain("after turn");
   });
 
-  it("shows a session Claude Code moved to the background as one node", async () => {
+  it("shows a background handoff as a continuation under the transcript it left", async () => {
     const left = makeSession("left", { agent: "claude", relationship_type: "" });
     const moved = makeSession("moved", {
       agent: "claude",
@@ -350,8 +350,7 @@ describe("SessionRelationshipTree", () => {
       active_session_id: "left",
       truncated: false,
       root: {
-        session: moved,
-        handoff_sources: [left],
+        session: left,
         depth: 0,
         is_active: true,
         is_leaf: false,
@@ -369,7 +368,6 @@ describe("SessionRelationshipTree", () => {
               after_turn: 4,
               turns_after: 1,
             },
-            before_handoff: true,
             depth: 1,
             is_active: false,
             is_leaf: true,
@@ -377,22 +375,39 @@ describe("SessionRelationshipTree", () => {
             children: [],
           },
           {
-            session: makeSession("late-fork", {
-              agent: "claude",
-              relationship_type: "fork",
-            }),
+            session: moved,
             leaves: {
-              parent: moved,
-              relationship_type: "fork",
-              after_ordinal: 5,
-              after_turn: 3,
-              turns_after: 0,
+              parent: left,
+              relationship_type: "continuation",
+              after_ordinal: 1,
+              after_turn: 1,
+              turns_after: 4,
+              handoff: true,
             },
             depth: 1,
             is_active: false,
-            is_leaf: true,
+            is_leaf: false,
             is_branch_start: false,
-            children: [],
+            children: [
+              {
+                session: makeSession("late-fork", {
+                  agent: "claude",
+                  relationship_type: "fork",
+                }),
+                leaves: {
+                  parent: moved,
+                  relationship_type: "fork",
+                  after_ordinal: 5,
+                  after_turn: 3,
+                  turns_after: 0,
+                },
+                depth: 2,
+                is_active: false,
+                is_leaf: true,
+                is_branch_start: false,
+                children: [],
+              },
+            ],
           },
         ],
       },
@@ -404,40 +419,60 @@ describe("SessionRelationshipTree", () => {
     });
     await flush();
 
-    expect(document.querySelector('a[href="/sessions/left"]')).toBeNull();
-    const rootRow = document.querySelector<HTMLAnchorElement>('a[href="/sessions/moved"]');
+    const rootRow = document.querySelector<HTMLAnchorElement>('a[href="/sessions/left"]');
     expect(rootRow?.classList.contains("active")).toBe(true);
     expect(rootRow?.querySelector(".tree-rel")?.textContent?.trim()).toBe(
       m.session_tree_relationship_root(),
     );
-    expect(rootRow?.textContent).toContain("moved to the background");
+
+    const movedRow = document.querySelector<HTMLAnchorElement>('a[href="/sessions/moved"]');
+    expect(movedRow?.classList.contains("active")).toBe(false);
+    expect(movedRow?.querySelector(".tree-rel")?.textContent?.trim()).toBe(
+      m.session_tree_relationship_continuation(),
+    );
+    expect(movedRow?.textContent).toContain("after turn 1");
 
     const early = document.querySelector<HTMLAnchorElement>('a[href="/sessions/early-fork"]');
-    expect(early?.textContent).toContain(
-      "after turn 4, before the move to the background",
-    );
+    expect(early?.textContent).toContain("after turn 4");
     const late = document.querySelector<HTMLAnchorElement>('a[href="/sessions/late-fork"]');
     expect(late?.textContent).toContain("after turn 3");
-    expect(late?.textContent).not.toContain("before the move");
+    expect(
+      [...document.querySelectorAll<HTMLAnchorElement>("a.tree-node")].map((a) =>
+        a.getAttribute("href"),
+      ),
+    ).toEqual([
+      "/sessions/left",
+      "/sessions/early-fork",
+      "/sessions/moved",
+      "/sessions/late-fork",
+    ]);
   });
 
-  it("offers the input view for a session moved to the background without forks", async () => {
+  it("offers the input view for a background handoff without forks", async () => {
     const left = makeSession("left", { agent: "claude", relationship_type: "" });
     mocks.fetchSessionTree.mockResolvedValue({
       active_session_id: "moved",
       truncated: false,
       root: {
-        session: makeSession("moved", {
-          agent: "claude",
-          relationship_type: "continuation",
-          session_kind: "bg",
-        }),
-        handoff_sources: [left],
+        session: left,
         depth: 0,
-        is_active: true,
-        is_leaf: true,
+        is_active: false,
+        is_leaf: false,
         is_branch_start: false,
-        children: [],
+        children: [
+          {
+            session: makeSession("moved", {
+              agent: "claude",
+              relationship_type: "continuation",
+              session_kind: "bg",
+            }),
+            depth: 1,
+            is_active: true,
+            is_leaf: true,
+            is_branch_start: false,
+            children: [],
+          },
+        ],
       },
     } satisfies SessionTreeResponse);
 

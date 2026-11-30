@@ -524,7 +524,6 @@
   "sidebar_fork_marker": "分叉",
   "system_boundary_fork_source": "分叉通知",
   "session_tree_after_turn": "第 {turn} 輪後",
-  "session_tree_after_turn_before_background": "移到背景前第 {turn} 輪後",
   "session_tree_turns_not_carried": [
     {
       "declarations": [
@@ -541,7 +540,6 @@
     }
   ],
   "session_tree_no_turns": "無對話",
-  "session_tree_moved_to_background": "移到過背景",
   "sidebar_session_count": [
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
