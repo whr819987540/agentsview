@@ -74,6 +74,10 @@
      * holds its own star and end mark; other child rows, such as subagents,
      * hold neither. */
     branch?: boolean;
+    /** The session the group's row shows. A compact branch row keeps room
+     * for that row's agent and machine tags, unseen, so its star and end
+     * mark line up with the group row's. */
+    alignSession?: SessionGroupInput;
     /** Whether this item's continuation chain is expanded. */
     expanded?: boolean;
     /** Callback to toggle continuation chain expand/collapse. */
@@ -113,6 +117,7 @@
     hideProject = false,
     compact = false,
     branch = false,
+    alignSession,
     expanded = false,
     onToggleExpand,
     depth = 0,
@@ -163,10 +168,20 @@
     getAgentColor(session.agent),
   );
 
-  let showMachine = $derived(
-    !compact &&
-    !!session.machine &&
-    session.machine !== "local",
+  function hasMachineTag(s: SessionGroupInput): boolean {
+    return !!s.machine && s.machine !== "local";
+  }
+
+  let showMachine = $derived(!compact && hasMachineTag(session));
+
+  // A compact branch row holds a star and an end mark but no tags, so on its
+  // own those sit further right than the group row's, which end before its
+  // tags. It reserves room for the group row's tags instead.
+  let tagRoomSession = $derived(
+    compact && hasMarks && alignSession &&
+      (!hideAgent || hasMachineTag(alignSession))
+      ? alignSession
+      : undefined,
   );
 
   let hasUnread = $derived.by(() => {
@@ -705,26 +720,37 @@
       {/if}
     </button>
   {/if}
+  {#snippet sideTags(s: SessionGroupInput, color: string, machine: boolean)}
+    {#if !hideAgent}
+      <span
+        class="agent-tag"
+        style:color={color}
+        title={agentLabel(s.agent, s.agent_label)}
+      >{agentLabel(s.agent, s.agent_label)}</span>
+      {#if entrypointBadge(s.entrypoint)}
+        <span
+          class="entrypoint-tag"
+          title={entrypointBadge(s.entrypoint)}
+        >{entrypointBadge(s.entrypoint)}</span>
+      {/if}
+    {/if}
+    {#if machine}
+      <span class="machine-tag" title={s.machine}>
+        {truncate(sessions.machineLabel(s.machine), 18)}
+      </span>
+    {/if}
+  {/snippet}
   {#if !compact && (!hideAgent || showMachine)}
     <div class="side-meta">
-      {#if !hideAgent}
-        <span
-          class="agent-tag"
-          style:color={agentColor}
-          title={agentLabel(session.agent, session.agent_label)}
-        >{agentLabel(session.agent, session.agent_label)}</span>
-        {#if entrypointBadge(session.entrypoint)}
-          <span
-            class="entrypoint-tag"
-            title={entrypointBadge(session.entrypoint)}
-          >{entrypointBadge(session.entrypoint)}</span>
-        {/if}
-      {/if}
-      {#if showMachine}
-        <span class="machine-tag" title={session.machine}>
-          {truncate(sessions.machineLabel(session.machine), 18)}
-        </span>
-      {/if}
+      {@render sideTags(session, agentColor, showMachine)}
+    </div>
+  {:else if tagRoomSession}
+    <div class="side-meta tag-room" aria-hidden="true">
+      {@render sideTags(
+        tagRoomSession,
+        getAgentColor(tagRoomSession.agent),
+        hasMachineTag(tagRoomSession),
+      )}
     </div>
   {/if}
 </div>
@@ -950,6 +976,11 @@
     flex-shrink: 0;
     max-width: 40%;
     margin-left: 4px;
+  }
+
+  /* Room a branch row keeps for its group row's tags; see tagRoomSession. */
+  .side-meta.tag-room {
+    visibility: hidden;
   }
 
   /* Agent tag on the right side */

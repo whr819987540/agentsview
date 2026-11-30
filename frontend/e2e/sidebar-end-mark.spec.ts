@@ -114,6 +114,25 @@ test("the end button keeps its place and fills in, like the star", async ({ page
   );
 });
 
+test("a fork row's star and end mark line up with its group row's", async ({ page }) => {
+  await routeEndMarks(page);
+  const sp = new SessionsPage(page);
+  await sp.goto();
+
+  const root = page.locator('.session-item[data-session-id="test-session-medium-8"]');
+  const fork = page.locator('.session-item[data-session-id="test-session-fork-1"]');
+  await root.getByRole("button", { name: "Expand", exact: true }).click();
+  await expect(fork).toBeVisible();
+  // The group row shows its agent tag; the compact fork row shows none.
+  await expect(root.locator(".agent-tag")).toBeVisible();
+  await expect(fork.locator(".agent-tag")).toBeHidden();
+
+  const rootBoxes = await measure(root);
+  const forkBoxes = await measure(fork);
+  expect(forkBoxes.end).toEqual(rootBoxes.end);
+  expect(forkBoxes.star).toEqual(rootBoxes.star);
+});
+
 test("a fork row holds its own star and end mark; subagent rows hold neither", async ({ page }) => {
   const kinds = await routeEndMarks(page);
   await routeStars(page);
