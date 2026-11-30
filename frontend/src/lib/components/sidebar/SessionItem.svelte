@@ -39,7 +39,7 @@
   import { sync } from "../../stores/sync.svelte.js";
   import ProjectTypeahead from "../layout/ProjectTypeahead.svelte";
   import SessionFolderPicker from "./SessionFolderPicker.svelte";
-  import TreeGuides from "./TreeGuides.svelte";
+  import TreeGuides from "../shared/TreeGuides.svelte";
   import { endSidebarDrag, startSessionDrag } from "./session-drag.js";
 
   interface Props {

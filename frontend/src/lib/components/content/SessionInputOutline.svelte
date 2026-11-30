@@ -15,6 +15,7 @@
   } from "../../icons.js";
   import { ui } from "../../stores/ui.svelte.js";
   import { isInheritedOrdinal } from "../../utils/inherited-context.js";
+  import TreeGuides from "../shared/TreeGuides.svelte";
   import { TranscriptRead } from "./transcript-read.svelte.js";
   import {
     SESSION_INPUT_OUTLINE_HEIGHT_MIN,
@@ -134,15 +135,18 @@
   function scrollActiveItemIntoView(list: HTMLElement) {
     const item = list.querySelector<HTMLElement>(".outline-item.active");
     if (!item) return;
+    // An inherited input sits in a row that positions its tree lines, so
+    // that row, not the input, is measured from the list.
+    const row = item.closest<HTMLElement>(".outline-branch") ?? item;
     // Scroll the list directly: scrollIntoView would also scroll the vitals
     // panel and the page layout around it.
-    const top = item.offsetTop;
-    const bottom = top + item.offsetHeight;
+    const top = row.offsetTop;
+    const bottom = top + row.offsetHeight;
     const viewTop = list.scrollTop;
     const viewBottom = viewTop + list.clientHeight;
     if (top >= viewTop && bottom <= viewBottom) return;
     // Center the item so the inputs around it stay visible.
-    list.scrollTop = top - (list.clientHeight - item.offsetHeight) / 2;
+    list.scrollTop = top - (list.clientHeight - row.offsetHeight) / 2;
   }
 
   function handleResizeStart() {
@@ -218,31 +222,42 @@
   {:else}
     <div class="outline-list" bind:this={listElement}>
       {#if inheritedItems.length > 0}
-        <button
-          type="button"
-          class="outline-group"
-          aria-expanded={inheritedOpen}
-          onclick={() => (inheritedOpen = !inheritedOpen)}
-        >
-          <span class="outline-icon">
-            {#if inheritedOpen}
-              <ChevronDownIcon size="12" strokeWidth="2" aria-hidden="true" />
-            {:else}
-              <ChevronRightIcon size="12" strokeWidth="2" aria-hidden="true" />
-            {/if}
-          </span>
-          <span class="outline-preview">
-            {parentLabel
-              ? m.session_input_outline_inherited_from({ parent: parentLabel })
-              : m.session_input_outline_inherited()}
-          </span>
-          <span class="outline-count">{inheritedItems.length}</span>
-        </button>
-        {#if inheritedOpen}
-          {#each inheritedItems as item (item.ordinal)}
-            {@render outlineItem(item, true)}
-          {/each}
-        {/if}
+        <div class="outline-inherited">
+          <button
+            type="button"
+            class="outline-group"
+            aria-expanded={inheritedOpen}
+            onclick={() => (inheritedOpen = !inheritedOpen)}
+          >
+            <span class="outline-icon">
+              {#if inheritedOpen}
+                <ChevronDownIcon size="12" strokeWidth="2" aria-hidden="true" />
+              {:else}
+                <ChevronRightIcon size="12" strokeWidth="2" aria-hidden="true" />
+              {/if}
+            </span>
+            <span class="outline-preview">
+              {parentLabel
+                ? m.session_input_outline_inherited_from({ parent: parentLabel })
+                : m.session_input_outline_inherited()}
+            </span>
+            <span class="outline-count">{inheritedItems.length}</span>
+          </button>
+          {#if inheritedOpen}
+            {#each inheritedItems as item, i (item.ordinal)}
+              <div class="outline-branch">
+                <!-- The line runs down the middle of the group's chevron,
+                     and each elbow stops at the input's icon. -->
+                <TreeGuides
+                  guides={[i < inheritedItems.length - 1]}
+                  offset={-1}
+                  reach={0}
+                />
+                {@render outlineItem(item, true)}
+              </div>
+            {/each}
+          {/if}
+        </div>
       {/if}
       {#each ownItems as item (item.ordinal)}
         {@render outlineItem(item, false)}
@@ -364,6 +379,22 @@
   /* Inputs a fork inherited from its parent read as background. */
   .outline-item.inherited:not(.active) {
     color: var(--text-muted);
+  }
+
+  /* The group and its inputs touch, with no list gap between them, so each
+     input's tree line meets the one above it. */
+  .outline-inherited {
+    min-width: 0;
+    display: grid;
+  }
+
+  /* An inherited input sits one 16 px level in, like a sidebar child row.
+     Its padding keeps the list's 4 px spacing inside the row, where the
+     tree line still covers it. */
+  .outline-branch {
+    position: relative;
+    min-width: 0;
+    padding: 2px 0 2px 16px;
   }
 
   .outline-group {

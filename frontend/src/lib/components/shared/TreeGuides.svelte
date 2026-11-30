@@ -1,9 +1,11 @@
 <script lang="ts">
   /**
-   * Tree lines to the left of a sidebar row below a group's row: a line for
+   * Tree lines to the left of a row nested under a group's row, such as a
+   * sidebar row or an inherited input in the input outline: a line for
    * each ancestor level that runs past the row, and an elbow from the
    * parent's line into the row. Each row draws its own segments, so the
-   * lines stay whole in the virtualized list. The row must be positioned.
+   * lines stay whole in a virtualized list. The row must be positioned and
+   * must touch its neighbours, since each line spans its row's full height.
    */
   interface Props {
     /** One entry per level from 1 to the row's depth: below the row's own
@@ -19,9 +21,9 @@
 
   let { guides, offset = 0, reach }: Props = $props();
 
-  // Rows indent 16 px per level after 8 px of padding, and start with a
-  // 16 px toggle column, so a level's line runs down the middle of its
-  // parent's toggle column.
+  // Levels sit 16 px apart. Sidebar rows indent 16 px per level after 8 px
+  // of padding and start with a 16 px toggle column, so with no offset a
+  // level's line runs down the middle of its parent's toggle column.
   const railX = (level: number) => offset + 16 * level;
   let depth = $derived(guides.length);
 </script>

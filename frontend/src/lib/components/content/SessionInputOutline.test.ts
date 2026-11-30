@@ -601,6 +601,75 @@ describe("SessionInputOutline in a fork", () => {
     expect(headerCount()).toBe("4");
   });
 
+  it("indents the opened inherited inputs and ties each to the group with a tree line", async () => {
+    await mountFork();
+
+    group()!.click();
+    await tick();
+
+    const items = Array.from(document.querySelectorAll<HTMLElement>(".outline-item"));
+    const inheritedRows = items
+      .filter((el) => el.classList.contains("inherited"))
+      .map((el) => el.parentElement!);
+    expect(inheritedRows).toHaveLength(inherited.length);
+    // Each inherited input sits one level in, in a row that draws an elbow
+    // from the group's line; the line ends at the last one.
+    for (const [i, row] of inheritedRows.entries()) {
+      expect(row.classList.contains("outline-branch")).toBe(true);
+      expect(row.querySelectorAll(".tree-guide.elbow")).toHaveLength(1);
+      const rail = row.querySelector(".tree-guide.rail");
+      expect(rail?.classList.contains("end")).toBe(i === inheritedRows.length - 1);
+    }
+    // The fork's own inputs stay at the top level with no lines.
+    const list = document.querySelector(".outline-list");
+    for (const el of items.filter((el) => !el.classList.contains("inherited"))) {
+      expect(el.parentElement).toBe(list);
+    }
+    expect(document.querySelectorAll(".tree-guide")).toHaveLength(inherited.length * 2);
+  });
+
+  it("draws no tree lines while the group is collapsed", async () => {
+    await mountFork();
+
+    expect(document.querySelectorAll(".tree-guide")).toHaveLength(0);
+  });
+
+  it("scrolls a selected inherited input into view by its row's place in the list", async () => {
+    // Lay out the group at 0-24px and each inherited row 30px tall below
+    // it. A row positions its tree lines, so the input inside it measures
+    // its offset from the row, not from the list.
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains("outline-branch")) {
+        const rows = Array.from(
+          this.parentElement?.querySelectorAll(":scope > .outline-branch") ?? [],
+        );
+        return 24 + rows.indexOf(this) * 30;
+      }
+      return this.classList.contains("outline-item") ? 2 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.classList.contains("outline-branch")) return 30;
+      return this.classList.contains("outline-item") ? 26 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.classList.contains("outline-list") ? 60 : 0;
+    });
+    ui.selectedOrdinal = -62;
+
+    await mountFork();
+
+    // The third inherited row spans 84-114px; centering it in a 60px list
+    // puts the top of the view at 84 - (60 - 30) / 2.
+    const list = document.querySelector<HTMLElement>(".outline-list")!;
+    expect(list.scrollTop).toBe(69);
+  });
+
   it("opens the group when an inherited input is selected", async () => {
     ui.selectedOrdinal = -62;
     await mountFork();
