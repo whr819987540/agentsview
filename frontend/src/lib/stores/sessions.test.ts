@@ -597,7 +597,7 @@ describe("SessionsStore", () => {
       expect(sessions.nextCursor).toBe("next");
     });
 
-    it("heads a background handoff family with the transcript Claude Code lists from index rows alone", async () => {
+    it("heads a background handoff family with the transcript it left, from index rows alone", async () => {
       vi.mocked(api.getSidebarSessionIndex).mockResolvedValue({
         sessions: [
           makeSkinnyRow({ id: "left", started_at: "2024-01-01T00:00:00Z" }),
@@ -624,7 +624,7 @@ describe("SessionsStore", () => {
       detach();
 
       expect(sessions.sessions.find((s) => s.id === "moved")?.session_kind).toBe("bg");
-      expect(sessions.groupedSessions.map((g) => g.primarySessionId)).toEqual(["moved"]);
+      expect(sessions.groupedSessions.map((g) => g.primarySessionId)).toEqual(["left"]);
     });
 
     it("builds the sidebar rows once per change", () => {
@@ -3599,7 +3599,7 @@ describe("buildSessionGroups", () => {
     expect(groups[0]!.liveSessionId).toBe(live);
   });
 
-  it("heads a session Claude Code moved to the background with the transcript it continued in", () => {
+  it("heads a background handoff family with the transcript it left", () => {
     const sessions = [
       makeSession({
         id: "left",
@@ -3635,34 +3635,14 @@ describe("buildSessionGroups", () => {
     const groups = buildSessionGroups(sessions);
     expect(groups).toHaveLength(1);
     expect(groups[0]!.key).toBe("left");
-    expect(groups[0]!.primarySessionId).toBe("moved");
+    expect(groups[0]!.primarySessionId).toBe("left");
+    // The handoff carries the conversation on, so the row shows its state.
     expect(groups[0]!.liveSessionId).toBe("moved");
-  });
-
-  it("follows every handoff to the transcript Claude Code lists last", () => {
-    const sessions = [
-      makeSession({ id: "first", started_at: "2024-01-01T00:00:00Z" }),
-      makeSession({
-        id: "second",
-        parent_session_id: "first",
-        relationship_type: "continuation",
-        session_kind: "bg",
-        started_at: "2024-01-01T01:00:00Z",
-      }),
-      makeSession({
-        id: "third",
-        parent_session_id: "second",
-        relationship_type: "continuation",
-        session_kind: "bg",
-        started_at: "2024-01-01T02:00:00Z",
-      }),
-    ];
-
-    expect(buildSessionGroups(sessions)[0]!.primarySessionId).toBe("third");
   });
 
   it.each([
     { name: "a Claude continuation that is not a handoff", agent: "claude", kind: undefined },
+    { name: "a Claude background handoff", agent: "claude", kind: "bg" },
     { name: "another agent's background continuation", agent: "codex", kind: "bg" },
   ])("keeps the root on top of $name", ({ agent, kind }) => {
     const sessions = [

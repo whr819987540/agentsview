@@ -589,16 +589,14 @@ under. A fork with no prompt of its own, such as one Claude Code's `/fork`
 created that you never used, is listed too, as it is in Claude Code; the
 session tree dims it.
 
-A Claude Code session you moved to the background appears once, as in Claude
-Code's own session list. Claude Code keeps the session going in a new
-transcript, and AgentsView lists that transcript in the original's place:
-it heads the sidebar group and the session tree, and the forks you made
-before and after the move sit below it. The transcript from before the move
-stays out of the sidebar unless it is open. The session tree shows it as part
-of the session, which it marks **moved to the background**, and forks made
-before the move say which turn they left after, counted in that earlier
-transcript. Other continuations, from Claude Code or another agent, still
-list below the original session.
+When you move a Claude Code session to the background, Claude Code keeps it
+going in a new transcript. AgentsView shows both transcripts: the one the
+session started in heads the sidebar group and the session tree, and the new
+transcript lists below it as a continuation. Each fork lists under the
+transcript you forked it from, so a fork made before the move sits under the
+original and one made after it sits under the continuation. The sidebar still
+has one row per session, as Claude Code's session list does; expand it to see
+every transcript.
 
 The conversation shows where it branched:
 

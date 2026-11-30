@@ -608,7 +608,6 @@
   "sidebar_fork_marker": "Ayrılma",
   "system_boundary_fork_source": "Ayrılma bildirişi",
   "session_tree_after_turn": "{turn} nömrəli növbədən sonra",
-  "session_tree_after_turn_before_background": "arxa plana keçirilməzdən əvvəl {turn} nömrəli növbədən sonra",
   "session_tree_turns_not_carried": [
     {
       "declarations": [
@@ -626,7 +625,6 @@
     }
   ],
   "session_tree_no_turns": "növbə yoxdur",
-  "session_tree_moved_to_background": "arxa plana keçirilib",
   "sidebar_session_count": [
     {
       "declarations": [

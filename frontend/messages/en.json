@@ -532,7 +532,6 @@
   "sidebar_fork_marker": "Fork",
   "system_boundary_fork_source": "Fork notice",
   "session_tree_after_turn": "after turn {turn}",
-  "session_tree_after_turn_before_background": "after turn {turn}, before the move to the background",
   "session_tree_turns_not_carried": [
     {
       "declarations": [
@@ -550,7 +549,6 @@
     }
   ],
   "session_tree_no_turns": "no turns",
-  "session_tree_moved_to_background": "moved to the background",
   "sidebar_session_count": [
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],

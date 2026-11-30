@@ -608,7 +608,6 @@
   "sidebar_fork_marker": "Bifurcation",
   "system_boundary_fork_source": "Avis de bifurcation",
   "session_tree_after_turn": "après le tour {turn}",
-  "session_tree_after_turn_before_background": "après le tour {turn}, avant le passage en arrière-plan",
   "session_tree_turns_not_carried": [
     {
       "declarations": [
@@ -626,7 +625,6 @@
     }
   ],
   "session_tree_no_turns": "aucun tour",
-  "session_tree_moved_to_background": "passée en arrière-plan",
   "sidebar_session_count": [
     {
       "declarations": [
