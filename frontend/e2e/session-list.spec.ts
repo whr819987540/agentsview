@@ -100,7 +100,7 @@ test.describe("Session list", () => {
   });
 
   test("clicking a session marks it active", async () => {
-    await sp.sessionItems.first().click();
+    await sp.sessionItems.first().locator(".session-info-link").click();
     await expect(sp.sessionItems.first()).toHaveClass(/active/);
   });
 

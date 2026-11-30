@@ -35,7 +35,7 @@ async function selectSession(page: Page, project: string, count: number): Promis
   const item = getSessionItem(page, project, count);
   const sessionId = await item.getAttribute("data-session-id");
   expect(sessionId).toBeTruthy();
-  await item.click();
+  await item.locator(".session-info-link").click();
   await expect(item).toHaveClass(/active/);
   return sessionId!;
 }

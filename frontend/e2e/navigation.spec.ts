@@ -10,7 +10,7 @@ test.describe("Navigation", () => {
   });
 
   test("keyboard ] navigates to next session", async () => {
-    await sp.sessionItems.first().click();
+    await sp.sessionItems.first().locator(".session-info-link").click();
     await expect(sp.sessionItems.first()).toHaveClass(/active/);
 
     await sp.pressNextSessionShortcut();
@@ -18,7 +18,7 @@ test.describe("Navigation", () => {
   });
 
   test("keyboard [ navigates to previous session", async () => {
-    await sp.sessionItems.nth(1).click();
+    await sp.sessionItems.nth(1).locator(".session-info-link").click();
     await expect(sp.sessionItems.nth(1)).toHaveClass(/active/);
 
     await sp.pressPreviousSessionShortcut();
@@ -38,7 +38,7 @@ test.describe("Navigation", () => {
       return ids[ids.indexOf(rootId) + 1];
     };
 
-    await root.click();
+    await root.locator(".session-info-link").click();
     await expect(root).toHaveClass(/active/);
     await expect(fork).toHaveCount(0);
     const belowRoot = await rowAfterRoot();
@@ -50,7 +50,7 @@ test.describe("Navigation", () => {
 
     await root.getByRole("button", { name: "Expand", exact: true }).click();
     await expect.poll(rowAfterRoot).toBe("test-session-fork-1");
-    await root.click();
+    await root.locator(".session-info-link").click();
     await sp.pressNextSessionShortcut();
     await expect(fork).toHaveClass(/active/);
     await sp.pressNextSessionShortcut();
@@ -150,7 +150,7 @@ test.describe("Navigation", () => {
     });
 
     const selected = page.locator('.session-item[data-session-id="test-session-mixed-content-7"]');
-    await selected.click();
+    await selected.locator(".session-info-link").click();
     for (const width of [1280, 768, 400]) {
       await page.setViewportSize({ width, height: 800 });
       await expect(page.locator(".cost-badge")).toContainText("Total");
@@ -168,7 +168,7 @@ test.describe("Navigation", () => {
     const fallback = page
       .locator('.session-item:visible:not([data-session-id="test-session-mixed-content-7"])')
       .first();
-    await fallback.click();
+    await fallback.locator(".session-info-link").click();
     await expect(page.locator(".cost-badge")).toContainText("$1.00");
     await expect(page.locator(".cost-badge")).not.toContainText("Total");
   });
@@ -177,7 +177,7 @@ test.describe("Navigation", () => {
     const sessionId = "test-session-mixed-content-7";
     const session = page.locator(`.session-item[data-session-id="${sessionId}"]`);
     await expect(session).toHaveCount(1);
-    await session.click();
+    await session.locator(".session-info-link").click();
     await expect(session).toHaveClass(/active/);
     await expect(sp.scroller).toHaveAttribute("data-messages-session-id", sessionId);
     await expect(sp.messageRows).toHaveCount(6);

@@ -45,7 +45,7 @@ test.describe("Message loading", () => {
     await sp.goto();
 
     // First session is the largest (5500 messages)
-    await sp.sessionItems.first().click();
+    await sp.sessionItems.first().locator(".session-info-link").click();
 
     // First page should render within 3s
     await expect(sp.messageRows.first()).toBeVisible({
