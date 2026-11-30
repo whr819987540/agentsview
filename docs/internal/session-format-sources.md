@@ -490,6 +490,21 @@ fixtures retain this field; missing identities remain source-local.
   snapshot only when its `messageId` names a record the file wrote itself;
   before this, a handoff started at the parent's turn time, up to two days
   before its own first record. Files without a copy keep every snapshot.
+  Reverified 2026-11-30 against local Claude Code 2.1.332 transcripts of a
+  session that was rewound to its first prompt before any reply and later
+  handed off. The corrected prompt has no `parentUuid`, so the transcript
+  holds two roots and its first chain entry is the abandoned prompt, while
+  the handoff copies only the live branch from the second root and its
+  `continued-in` record still names the handoff. Copied assistant, tool
+  result, and some attachment records keep a `session_id` field naming the
+  session that wrote them while `sessionId` is rewritten; typed prompts and
+  `turn_duration` records carry none. After `/clear`, a background process
+  keeps stamping the session it started as on the new transcript's own
+  records, so the field names the session the writing process started as.
+  Lineage now also considers the sibling named by the first copied record
+  that carries `session_id`, and overlap scoring still rules out a sibling
+  with no shared records; before this, the handoff was stored as a separate
+  root holding the copied turns.
   Reverified 2026-08-16 with Claude Code
   2.1.233 using a controlled `claude -p --session-id <uuid>` probe under an
   isolated `CLAUDE_CONFIG_DIR`. Before the deliberately bounded probe was

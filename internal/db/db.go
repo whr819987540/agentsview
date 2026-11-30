@@ -606,7 +606,13 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // file-history-snapshot records it wrote for the copied history. Re-parse
 // unchanged Claude sources so existing sessions gain the corrected start
 // times.)
-const dataVersion = 132
+// (133: A Claude background handoff or /fork child of a session that was
+// rewound to its first prompt links to that session. The session's first
+// entry is the abandoned prompt while the copy starts at its replacement, so
+// the session was not considered; the handoff was stored as a separate root
+// holding the copied turns, and a /fork child could link to a sibling copy.
+// Re-parse unchanged Claude sources so existing families gain the links.)
+const dataVersion = 133
 
 const tokenCoverageRepairStatsKey = "token_coverage_repair_v1"
 
