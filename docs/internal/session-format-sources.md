@@ -481,7 +481,16 @@ fixtures retain this field; missing identities remain source-local.
   before this, only siblings whose first chain entry matched were
   candidates, so the handoff was stored as a separate root holding the
   copied turns and the `/fork` child linked to the handoff. Reverified
-  2026-08-16 with Claude Code
+  2026-11-29 against local handoff, `/fork`, and `/branch` transcripts:
+  besides the copied chain, such a file holds uuid-less
+  `file-history-snapshot` records with no top-level `timestamp`. Their
+  `messageId` names a copied parent turn, a parent turn left out of the copy,
+  or a turn the file wrote itself, and `snapshot.timestamp` is that turn's
+  time. Session bounds in a file with a copied head therefore count a
+  snapshot only when its `messageId` names a record the file wrote itself;
+  before this, a handoff started at the parent's turn time, up to two days
+  before its own first record. Files without a copy keep every snapshot.
+  Reverified 2026-08-16 with Claude Code
   2.1.233 using a controlled `claude -p --session-id <uuid>` probe under an
   isolated `CLAUDE_CONFIG_DIR`. Before the deliberately bounded probe was
   terminated during its API retry, Claude had created the exact UUID

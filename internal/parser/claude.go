@@ -159,6 +159,11 @@ func claudeParseFile(
 		forkedFromSID    string
 		globalStart      time.Time
 		globalEnd        time.Time
+		// replayedUUIDs holds the uuid of every record copied from the
+		// parent, and snapshotTimes the file-history-snapshot records,
+		// which bound the session once the copy is known.
+		replayedUUIDs = map[string]struct{}{}
+		snapshotTimes []claudeSnapshotTime
 	)
 	allHaveUUID = true
 	if !opts.uploadIdentity {
@@ -229,6 +234,9 @@ func claudeParseFile(
 			}
 		}
 		if replayed {
+			if recordUUID != "" {
+				replayedUUIDs[strings.Clone(recordUUID)] = struct{}{}
+			}
 			if entryType == "user" || entryType == "assistant" {
 				if recordUUID != "" {
 					hasAnyUUID = true
@@ -287,13 +295,17 @@ func claudeParseFile(
 		}
 
 		// Track global timestamps from all lines for session
-		// bounds, including non-message events.
+		// bounds, including non-message events. File-history snapshots
+		// wait until the copied records are known.
 		if ts := extractTimestampBytes(lineBytes); !ts.IsZero() {
-			if globalStart.IsZero() || ts.Before(globalStart) {
-				globalStart = ts
-			}
-			if ts.After(globalEnd) {
-				globalEnd = ts
+			if entryType == "file-history-snapshot" && recordUUID == "" {
+				snapshotTimes = append(snapshotTimes, claudeSnapshotTime{
+					messageID: strings.Clone(gjson.GetBytes(lineBytes, "messageId").Str),
+					ts:        ts,
+				})
+			} else {
+				globalStart = earlierTime(globalStart, ts)
+				globalEnd = laterTime(globalEnd, ts)
 			}
 		}
 
@@ -448,6 +460,9 @@ func claudeParseFile(
 	if err := lr.Err(); err != nil {
 		return nil, nil, fmt.Errorf("reading %s: %w", path, err)
 	}
+	globalStart, globalEnd = claudeSnapshotBounds(
+		snapshotTimes, parentOf, replayedUUIDs, globalStart, globalEnd,
+	)
 	if opts.uploadIdentity && uploadEvidence && uploadRoot &&
 		!uploadSidechain && uploadSessionID != "" {
 		sessionID = uploadSessionID
@@ -3345,6 +3360,41 @@ func extractTimestampBytes(line []byte) time.Time {
 		}
 	}
 	return ts
+}
+
+// claudeSnapshotTime is the time of a file-history-snapshot record and the
+// message it snapshots.
+type claudeSnapshotTime struct {
+	messageID string
+	ts        time.Time
+}
+
+// claudeSnapshotBounds widens a session's bounds with its file-history
+// snapshots. A file that opens with a copy of its parent's history, such as a
+// background handoff, a /fork child, or a /branch file, also writes snapshots
+// for the copied turns and for parent turns a rewind left out of the copy.
+// Their timestamps are the parent's, so in such a file a snapshot counts only
+// when it names a record the file wrote itself. Files without a copy keep
+// every snapshot.
+func claudeSnapshotBounds(
+	snapshots []claudeSnapshotTime,
+	recordParents map[string]string,
+	replayed map[string]struct{},
+	start, end time.Time,
+) (time.Time, time.Time) {
+	for _, s := range snapshots {
+		if len(replayed) > 0 {
+			if _, copied := replayed[s.messageID]; copied {
+				continue
+			}
+			if _, inFile := recordParents[s.messageID]; !inFile {
+				continue
+			}
+		}
+		start = earlierTime(start, s.ts)
+		end = laterTime(end, s.ts)
+	}
+	return start, end
 }
 
 // earlierTime returns the earlier of two times, ignoring zero values.
