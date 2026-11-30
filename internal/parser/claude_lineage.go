@@ -45,6 +45,14 @@ import (
 // where the boundary sits mid-chain, shares no root with it. The compact
 // summary after the boundary keeps a session_id field naming that transcript
 // when the replay rewrites sessionId, so that sibling is a candidate too.
+// A rewind to the conversation's first prompt leaves the abandoned prompt as
+// the original's first chain entry and starts a second root, and a replay
+// copies only the live branch from that second root, so the two share no
+// root either. Claude Code stamps assistant and tool result records with a
+// session_id field naming the session the writing process started as, and a
+// replay copies it unchanged, so the sibling the first copied session_id
+// names is a candidate as well. Candidacy only admits a sibling to the
+// overlap scoring below, which still requires shared records.
 //
 // A replay is written in one burst, so its replayed lines are contiguous
 // uuid-bearing lines. The original writer interleaves its own uuid-less
@@ -324,15 +332,78 @@ func claudeIsCompactBoundary(lineBytes []byte) bool {
 }
 
 // claudeLineageCandidate reports whether a sibling transcript, named stem,
-// can hold the chain self replays: it starts from the same root, or it is the
-// session that ran the /compact whose boundary self starts from. That session
-// is a candidate whatever its own head holds, because the boundary sits in the
-// middle of its chain.
-func claudeLineageCandidate(self, sibling claudeHeadSniff, stem string) bool {
+// can hold the chain self replays: it starts from the same root, it is the
+// session that ran the /compact whose boundary self starts from, or it is
+// copySource, the session that wrote self's copied records. The last two are
+// candidates whatever their own heads hold: the boundary sits in the middle
+// of the compacting chain, and a rewound original starts with the prompt it
+// abandoned.
+func claudeLineageCandidate(
+	self claudeHeadSniff, copySource string, sibling claudeHeadSniff, stem string,
+) bool {
 	if self.compactSourceID != "" && stem == self.compactSourceID {
 		return true
 	}
+	if copySource != "" && stem == copySource {
+		return true
+	}
 	return sibling.ok && sibling.rootUUID == self.rootUUID
+}
+
+// claudeCopySourceID returns the session that wrote the copied head of the
+// transcript at path: the session_id field of its first chain entry that
+// carries one, when that names another session. A replay rewrites sessionId
+// but keeps session_id, which Claude Code stamps on assistant, tool result,
+// and some attachment records, though not on typed prompts. It returns ""
+// when that entry names the transcript itself, when no entry within
+// claudeLineageSniffMaxLines lines carries one, or when the file cannot be
+// read.
+//
+// The field names the session the writing process started as, not always
+// the transcript it wrote: after /clear, a background process keeps stamping
+// its first session on the new transcript's own records. Such a source
+// shares no records with the transcript, so the resolver's overlap check
+// rules it out.
+//
+// The scan is not part of the memoized head sniff: only the bg-marked
+// transcript being resolved needs it, and large attachments can push its
+// first session_id past the head digest bound, which would leave every
+// sibling's sniff unmemoized.
+func claudeCopySourceID(ctx context.Context, path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		// Unavailable optional lineage metadata yields no lineage hint.
+		return "", nil
+	}
+	defer f.Close()
+	selfID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+	lr := newLineReaderContext(ctx, f, maxLineSize)
+	defer releaseLineReader(lr)
+	for range claudeLineageSniffMaxLines {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		lineBytes, ok := lr.nextBytes()
+		if !ok {
+			break
+		}
+		if !gjson.ValidBytes(lineBytes) ||
+			gjson.GetBytes(lineBytes, "uuid").Str == "" {
+			continue
+		}
+		id := gjson.GetBytes(lineBytes, "session_id").Str
+		if id == "" {
+			continue
+		}
+		if id == selfID || !IsValidSessionID(id) {
+			return "", nil
+		}
+		return strings.Clone(id), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return "", nil
 }
 
 // claudeLineageMarks summarizes the lineage evidence of one transcript
@@ -501,8 +572,9 @@ func claudeScanUUIDs(
 // claudeLineageCaptureSiblings returns the sibling transcripts the lineage
 // parser must be able to read for path: when path is a top-level project
 // transcript whose head is a bg-marked fork, every sibling .jsonl in the same
-// project directory whose first chain entry replays the fork's root uuid, and
-// the session whose /compact wrote that root.
+// project directory whose first chain entry replays the fork's root uuid, the
+// session whose /compact wrote that root, and the session that wrote the
+// fork's copied records.
 // Only bg-marked forks ever trim or link, so interactive originals, subagent
 // transcripts, and unrelated conversations contribute no entries. The set is
 // exactly the candidate filter claudeResolveSiblingLineage applies, so a
@@ -514,6 +586,10 @@ func claudeLineageCaptureSiblings(ctx context.Context, path string) ([]string, e
 	}
 	if !self.ok || !self.rootIsBG {
 		return nil, nil
+	}
+	copySource, err := claudeCopySourceID(ctx, path)
+	if err != nil {
+		return nil, err
 	}
 	dir := filepath.Dir(path)
 	dirEntries, err := os.ReadDir(dir)
@@ -539,7 +615,8 @@ func claudeLineageCaptureSiblings(ctx context.Context, path string) ([]string, e
 		if err != nil {
 			return nil, err
 		}
-		if claudeLineageCandidate(self, sniff, strings.TrimSuffix(name, ".jsonl")) {
+		stem := strings.TrimSuffix(name, ".jsonl")
+		if claudeLineageCandidate(self, copySource, sniff, stem) {
 			siblings = append(siblings, siblingPath)
 		}
 	}
@@ -561,6 +638,10 @@ func claudeResolveSiblingLineage(
 	}
 	if !self.ok || !self.rootIsBG {
 		return nil, nil
+	}
+	copySource, err := claudeCopySourceID(ctx, path)
+	if err != nil {
+		return nil, err
 	}
 	dir := filepath.Dir(path)
 	dirEntries, err := os.ReadDir(dir)
@@ -589,7 +670,7 @@ func claudeResolveSiblingLineage(
 			return nil, err
 		}
 		stem := strings.TrimSuffix(name, ".jsonl")
-		if !claudeLineageCandidate(self, sibling, stem) {
+		if !claudeLineageCandidate(self, copySource, sibling, stem) {
 			continue
 		}
 		candidates = append(candidates, candidate{
