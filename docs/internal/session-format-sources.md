@@ -230,7 +230,17 @@ fixtures retain this field; missing identities remain source-local.
   transcript, and its prompts are stored as the session's rewound inputs,
   each with the source UUID of the prompt it followed.
   `internal/parser/claude_rewound_test.go` covers these shapes. Data version
-  127 reparses existing sessions once.
+  127 reparses existing sessions once. Reverified 2026-11-30 against a local
+  Claude Code 2.1.332 transcript rewound to its first prompt before any
+  reply: nothing precedes that prompt, so the replacement is written with no
+  `parentUuid`, and the file holds a second root after the abandoned
+  prompt and its attachments. Native parsing now treats roots that are all
+  parentless prompts as siblings at the conversation's start, so the root
+  with the latest write leads the session and the others are abandoned
+  branches like any other. Roots of any other shape, such as the parentless
+  `compact_boundary` record or a legacy sidechain tree, still send the file
+  to linear parsing. Before this, the abandoned prompt became the session's
+  first message. Data version 134 reparses existing sessions once.
 
 - **Evidence:** `no-public-source`.
 

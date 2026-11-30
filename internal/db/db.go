@@ -612,7 +612,14 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // the session was not considered; the handoff was stored as a separate root
 // holding the copied turns, and a /fork child could link to a sibling copy.
 // Re-parse unchanged Claude sources so existing families gain the links.)
-const dataVersion = 133
+// (134: A Claude session rewound to its first prompt follows the
+// replacement prompt. The replacement has no parentUuid, so the file held
+// two roots and was parsed linearly: the abandoned prompt became the first
+// message and counted as a user message, and the rewind was not recorded.
+// The abandoned prompts are now rewound inputs, or a fork session when they
+// hold more than three prompts. Re-parse unchanged Claude sources so
+// existing sessions gain the corrected first message and counts.)
+const dataVersion = 134
 
 const tokenCoverageRepairStatsKey = "token_coverage_repair_v1"
 
