@@ -32,10 +32,10 @@ func curationSourceArchive(t *testing.T) *DB {
 	require.NoError(t, err)
 	_, err = d.StarSession(ctx, "s3")
 	require.NoError(t, err)
-	_, ok, err := d.MarkSessionEnded(ctx, "s2", EndMarkRow)
+	_, ok, err := d.MarkSessionEnded(ctx, "s2", EndMarkRow, EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
-	_, ok, err = d.MarkSessionEnded(ctx, "old", EndMarkRow)
+	_, ok, err = d.MarkSessionEnded(ctx, "old", EndMarkRow, EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
 	// New activity after the mark means the mark no longer counts.
@@ -79,7 +79,9 @@ func TestExportCuration(t *testing.T) {
 		{ID: "s1", Agent: "claude", Project: "alpha", Starred: true, Folder: "Docs"},
 		{
 			ID: "s2", Agent: "claude", Project: "alpha", Folder: "Docs",
-			EndMark: &CurationEndMark{Kind: EndMarkRow, ActivityAt: "2026-03-01T11:00:00Z"},
+			EndMark: &CurationEndMark{
+				Kind: EndMarkRow, State: EndMarkDone, ActivityAt: "2026-03-01T11:00:00Z",
+			},
 		},
 		{ID: "s3", Agent: "claude", Project: "beta", Starred: true, Folder: "Ops"},
 	}, doc.Sessions, "hidden memberships and outdated marks stay behind")
@@ -128,7 +130,7 @@ func TestImportCurationRestoresExportOnAnotherArchive(t *testing.T) {
 	marks, err := target.ListSessionEndMarks(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []SessionEndMark{
-		{SessionID: "origin-a~s2", ActivityAt: "2026-03-01T11:00:00Z", Kind: EndMarkRow},
+		{SessionID: "origin-a~s2", ActivityAt: "2026-03-01T11:00:00Z", Kind: EndMarkRow, State: EndMarkDone},
 	}, marks)
 	assert.Equal(t, map[string][]string{
 		"alpha/Docs":      {"origin-a~s2", "s1"},
@@ -175,8 +177,45 @@ func TestImportCurationKeepsTheExportedActivityOfEndMarks(t *testing.T) {
 	marks, err := target.ListSessionEndMarks(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []SessionEndMark{
-		{SessionID: "s2", ActivityAt: "2026-03-01T10:00:00Z", Kind: EndMarkBranch},
+		{SessionID: "s2", ActivityAt: "2026-03-01T10:00:00Z", Kind: EndMarkBranch, State: EndMarkDone},
 	}, marks, "a mark older than this archive's activity no longer counts")
+}
+
+// A later mark travels with its state and stays on the importing archive
+// even though that archive saw activity after it, where a done mark would
+// stop counting.
+func TestCurationTransferCarriesLaterMarks(t *testing.T) {
+	ctx := t.Context()
+	source := testDB(t)
+	insertSession(t, source, "s1", "alpha", func(s *Session) {
+		s.EndedAt = new("2026-03-01T10:00:00Z")
+	})
+	_, ok, err := source.MarkSessionEnded(ctx, "s1", EndMarkRow, EndMarkLater)
+	require.NoError(t, err)
+	require.True(t, ok)
+	doc, err := source.ExportCuration(ctx)
+	require.NoError(t, err)
+	require.Len(t, doc.Sessions, 1)
+	assert.Equal(t, &CurationEndMark{
+		Kind: EndMarkRow, State: EndMarkLater, ActivityAt: "2026-03-01T10:00:00Z",
+	}, doc.Sessions[0].EndMark)
+
+	target := testDB(t)
+	insertSession(t, target, "s1", "alpha", func(s *Session) {
+		s.EndedAt = new("2026-03-05T08:00:00Z")
+	})
+	result, err := target.ImportCuration(ctx, doc, CurationImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, CurationImportCounts{Added: 1}, result.EndMarks)
+	marks, err := target.ListSessionEndMarks(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, []SessionEndMark{
+		{SessionID: "s1", ActivityAt: "2026-03-01T10:00:00Z", Kind: EndMarkRow, State: EndMarkLater},
+	}, marks)
+
+	again, err := target.ImportCuration(ctx, doc, CurationImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, CurationImportCounts{Unchanged: 1}, again.EndMarks)
 }
 
 func TestImportCurationKeepsCurationAlreadyHere(t *testing.T) {
@@ -192,7 +231,7 @@ func TestImportCurationKeepsCurationAlreadyHere(t *testing.T) {
 
 	_, err := target.StarSession(ctx, "k1")
 	require.NoError(t, err)
-	_, ok, err := target.MarkSessionEnded(ctx, "k2", EndMarkBranch)
+	_, ok, err := target.MarkSessionEnded(ctx, "k2", EndMarkBranch, EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
 	mine, err := target.CreateSessionFolder(ctx, "alpha", "Mine", nil)
@@ -227,7 +266,7 @@ func TestImportCurationKeepsCurationAlreadyHere(t *testing.T) {
 	marks, err := target.ListSessionEndMarks(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []SessionEndMark{
-		{SessionID: "k2", ActivityAt: "2026-03-01T10:00:00Z", Kind: EndMarkBranch},
+		{SessionID: "k2", ActivityAt: "2026-03-01T10:00:00Z", Kind: EndMarkBranch, State: EndMarkDone},
 	}, marks)
 	assert.Equal(t, map[string][]string{
 		"alpha/Docs": {"k4", "k5"},
@@ -480,6 +519,11 @@ func TestValidateCurationExport(t *testing.T) {
 		{name: "unknown end mark kind", edit: func(d *CurationExport) {
 			d.Sessions = []CurationExportSession{{ID: "s1", EndMark: &CurationEndMark{Kind: "all", ActivityAt: "2026-03-01T10:00:00Z"}}}
 		}, wantErr: `end mark kind "all"`},
+		{name: "unknown end mark state", edit: func(d *CurationExport) {
+			d.Sessions = []CurationExportSession{{ID: "s1", EndMark: &CurationEndMark{
+				Kind: EndMarkRow, State: "soon", ActivityAt: "2026-03-01T10:00:00Z",
+			}}}
+		}, wantErr: `end mark state "soon"`},
 		{name: "end mark without activity", edit: func(d *CurationExport) {
 			d.Sessions = []CurationExportSession{{ID: "s1", EndMark: &CurationEndMark{Kind: EndMarkRow}}}
 		}, wantErr: "without activity_at"},

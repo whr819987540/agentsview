@@ -1194,16 +1194,21 @@ func (d *DB) CopySessionMetadataFrom(
 	}
 
 	// Copy end marks of sessions the fresh DB still holds (table may not
-	// exist in older DBs). Marks from before branch marks all cover a row.
+	// exist in older DBs). Marks from before branch marks all cover a row,
+	// and marks from before later marks all mean done.
 	if oldDBHasTable(ctx, tx, "session_end_marks") {
 		kind := "'row'"
 		if oldDBHasColumn(ctx, tx, "session_end_marks", "kind") {
 			kind = "kind"
 		}
+		state := "'done'"
+		if oldDBHasColumn(ctx, tx, "session_end_marks", "state") {
+			state = "state"
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT OR IGNORE INTO main.session_end_marks
-				(session_id, activity_at, created_at, kind)
-			SELECT session_id, activity_at, created_at, `+kind+`
+				(session_id, activity_at, created_at, kind, state)
+			SELECT session_id, activity_at, created_at, `+kind+`, `+state+`
 			FROM old_db.session_end_marks
 			WHERE session_id IN (SELECT id FROM main.sessions)`); err != nil {
 			return fmt.Errorf("copying session end marks: %w", err)

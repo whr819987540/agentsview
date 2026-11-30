@@ -22,17 +22,17 @@ func TestSessionEndMarkLifecycle(t *testing.T) {
 	assert.Empty(t, marks)
 	assert.NotNil(t, marks, "an empty list encodes as [] for the API")
 
-	mark, ok, err := d.MarkSessionEnded(ctx, "ended", EndMarkRow)
+	mark, ok, err := d.MarkSessionEnded(ctx, "ended", EndMarkRow, EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
-	assert.Equal(t, SessionEndMark{SessionID: "ended", ActivityAt: "2026-10-01T10:00:00Z", Kind: EndMarkRow}, mark,
+	assert.Equal(t, SessionEndMark{SessionID: "ended", ActivityAt: "2026-10-01T10:00:00Z", Kind: EndMarkRow, State: EndMarkDone}, mark,
 		"the mark returns what it stored")
-	_, ok, err = d.MarkSessionEnded(ctx, "missing", EndMarkRow)
+	_, ok, err = d.MarkSessionEnded(ctx, "missing", EndMarkRow, EndMarkDone)
 	require.NoError(t, err)
 	assert.False(t, ok, "a mark needs an existing session")
 
 	// A session with neither start nor end falls back to its creation time.
-	_, ok, err = d.MarkSessionEnded(ctx, "unstarted", EndMarkRow)
+	_, ok, err = d.MarkSessionEnded(ctx, "unstarted", EndMarkRow, EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, map[string]string{
@@ -45,13 +45,13 @@ func TestSessionEndMarkLifecycle(t *testing.T) {
 		s.StartedAt = new("2026-10-01T09:00:00Z")
 		s.EndedAt = new("2026-10-03T12:00:00Z")
 	})
-	_, ok, err = d.MarkSessionEnded(ctx, "ended", EndMarkRow)
+	_, ok, err = d.MarkSessionEnded(ctx, "ended", EndMarkRow, EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, "2026-10-03T12:00:00Z", endMarkActivity(t, d)["ended"])
 
-	require.NoError(t, d.UnmarkSessionEnded(ctx, "ended", EndMarkRow))
-	require.NoError(t, d.UnmarkSessionEnded(ctx, "ended", EndMarkRow), "unmarking twice succeeds")
+	require.NoError(t, d.UnmarkSessionEnded(ctx, "ended", EndMarkRow, EndMarkDone))
+	require.NoError(t, d.UnmarkSessionEnded(ctx, "ended", EndMarkRow, EndMarkDone), "unmarking twice succeeds")
 	assert.NotContains(t, endMarkActivity(t, d), "ended")
 
 	require.NoError(t, d.DeleteSession(ctx, "unstarted"))
@@ -128,7 +128,7 @@ func TestMarkSessionEndedTakesTheWholeRowsLatestActivity(t *testing.T) {
 				require.NoError(t, d.SoftDeleteSession(ctx, "trashed"))
 			}
 
-			mark, ok, err := d.MarkSessionEnded(ctx, tt.target, EndMarkRow)
+			mark, ok, err := d.MarkSessionEnded(ctx, tt.target, EndMarkRow, EndMarkDone)
 			require.NoError(t, err)
 			require.True(t, ok)
 			assert.Equal(t, tt.want, mark.ActivityAt)
@@ -196,10 +196,10 @@ func TestMarkSessionEndedTakesTheCoveredSessionsLatestActivity(t *testing.T) {
 			d := testDB(t)
 			seedBranchRow(t, d)
 
-			mark, ok, err := d.MarkSessionEnded(t.Context(), tt.target, tt.kind)
+			mark, ok, err := d.MarkSessionEnded(t.Context(), tt.target, tt.kind, EndMarkDone)
 			require.NoError(t, err)
 			require.True(t, ok)
-			want := SessionEndMark{SessionID: tt.target, ActivityAt: tt.want, Kind: tt.kind}
+			want := SessionEndMark{SessionID: tt.target, ActivityAt: tt.want, Kind: tt.kind, State: EndMarkDone}
 			assert.Equal(t, want, mark)
 			marks, err := d.ListSessionEndMarks(t.Context())
 			require.NoError(t, err)
@@ -212,7 +212,7 @@ func TestListSessionEndMarksDropsOutdatedBranchMarks(t *testing.T) {
 	d := testDB(t)
 	ctx := t.Context()
 	seedBranchRow(t, d)
-	_, ok, err := d.MarkSessionEnded(ctx, "fork", EndMarkBranch)
+	_, ok, err := d.MarkSessionEnded(ctx, "fork", EndMarkBranch, EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
 
@@ -240,33 +240,33 @@ func TestSessionEndMarkKindsOnOneSession(t *testing.T) {
 	ctx := t.Context()
 	seedBranchRow(t, d)
 
-	_, ok, err := d.MarkSessionEnded(ctx, "fork", EndMarkRow)
+	_, ok, err := d.MarkSessionEnded(ctx, "fork", EndMarkRow, EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
-	_, ok, err = d.MarkSessionEnded(ctx, "fork", EndMarkBranch)
+	_, ok, err = d.MarkSessionEnded(ctx, "fork", EndMarkBranch, EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
 	marks, err := d.ListSessionEndMarks(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, []SessionEndMark{
-		{SessionID: "fork", ActivityAt: "2026-10-01T10:40:00Z", Kind: EndMarkBranch},
+		{SessionID: "fork", ActivityAt: "2026-10-01T10:40:00Z", Kind: EndMarkBranch, State: EndMarkDone},
 	}, marks, "a session holds one mark; the newer kind replaces the older")
 
-	require.NoError(t, d.UnmarkSessionEnded(ctx, "fork", EndMarkRow))
+	require.NoError(t, d.UnmarkSessionEnded(ctx, "fork", EndMarkRow, EndMarkDone))
 	assert.Equal(t, []string{"fork"}, storedEndMarkIDs(t, d),
 		"removing a row mark keeps the branch mark")
-	require.NoError(t, d.UnmarkSessionEnded(ctx, "fork", EndMarkBranch))
+	require.NoError(t, d.UnmarkSessionEnded(ctx, "fork", EndMarkBranch, EndMarkDone))
 	assert.Empty(t, storedEndMarkIDs(t, d))
 
-	_, _, err = d.MarkSessionEnded(ctx, "fork", "thread")
+	_, _, err = d.MarkSessionEnded(ctx, "fork", "thread", EndMarkDone)
 	require.ErrorContains(t, err, `unknown end mark kind "thread"`)
-	require.ErrorContains(t, d.UnmarkSessionEnded(ctx, "fork", ""), "unknown end mark kind")
+	require.ErrorContains(t, d.UnmarkSessionEnded(ctx, "fork", "", EndMarkDone), "unknown end mark kind")
 }
 
 func TestSessionEndMarkKindMigrationKeepsLegacyMarksAsRowMarks(t *testing.T) {
 	path := createClosedTestDB(t, tempDBPath(t, "sessions.db"), func(d *DB) {
 		seedBranchRow(t, d)
-		_, ok, err := d.MarkSessionEnded(t.Context(), "fork", EndMarkRow)
+		_, ok, err := d.MarkSessionEnded(t.Context(), "fork", EndMarkRow, EndMarkDone)
 		require.NoError(t, err)
 		require.True(t, ok)
 	})
@@ -279,7 +279,7 @@ func TestSessionEndMarkKindMigrationKeepsLegacyMarksAsRowMarks(t *testing.T) {
 	marks, err := d.ListSessionEndMarks(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, []SessionEndMark{
-		{SessionID: "fork", ActivityAt: "2026-10-01T11:00:00Z", Kind: EndMarkRow},
+		{SessionID: "fork", ActivityAt: "2026-10-01T11:00:00Z", Kind: EndMarkRow, State: EndMarkDone},
 	}, marks)
 }
 
@@ -290,7 +290,7 @@ func TestMarkSessionEndedSkipsEmptyTimestamps(t *testing.T) {
 		s.EndedAt = new("")
 	})
 
-	mark, ok, err := d.MarkSessionEnded(t.Context(), "legacy", EndMarkRow)
+	mark, ok, err := d.MarkSessionEnded(t.Context(), "legacy", EndMarkRow, EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, "2026-10-01T09:00:00Z", mark.ActivityAt,
@@ -308,7 +308,7 @@ func TestMarkSessionEndedSurvivesAParentCycle(t *testing.T) {
 		s.EndedAt = new("2026-10-01T11:00:00Z")
 	})
 
-	mark, ok, err := d.MarkSessionEnded(t.Context(), "a", EndMarkRow)
+	mark, ok, err := d.MarkSessionEnded(t.Context(), "a", EndMarkRow, EndMarkDone)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, "2026-10-01T11:00:00Z", mark.ActivityAt)
@@ -319,7 +319,7 @@ func TestListSessionEndMarksDropsOutdatedMarks(t *testing.T) {
 	ctx := t.Context()
 	seedEndMarkRow(t, d)
 	for _, id := range []string{"root", "unrelated"} {
-		_, ok, err := d.MarkSessionEnded(ctx, id, EndMarkRow)
+		_, ok, err := d.MarkSessionEnded(ctx, id, EndMarkRow, EndMarkDone)
 		require.NoError(t, err)
 		require.True(t, ok)
 	}
@@ -353,7 +353,7 @@ func TestListSessionEndMarksForScope(t *testing.T) {
 		insertSession(t, d, s.id, s.project, func(sess *Session) {
 			sess.EndedAt = new("2026-10-01T10:00:00Z")
 		})
-		_, ok, err := d.MarkSessionEnded(ctx, s.id, EndMarkRow)
+		_, ok, err := d.MarkSessionEnded(ctx, s.id, EndMarkRow, EndMarkDone)
 		require.NoError(t, err)
 		require.True(t, ok)
 	}
@@ -398,9 +398,13 @@ func TestCopySessionMetadataFromPreservesSessionEndMarks(t *testing.T) {
 		name       string
 		legacy     bool
 		branchKind string
+		keptState  string
 	}{
-		{name: "kinds are kept", branchKind: EndMarkBranch},
-		{name: "marks from before kinds cover a row", legacy: true, branchKind: EndMarkRow},
+		{name: "kinds and states are kept", branchKind: EndMarkBranch, keptState: EndMarkLater},
+		{
+			name: "marks from before kinds and states cover a row and mean done", legacy: true,
+			branchKind: EndMarkRow, keptState: EndMarkDone,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -414,16 +418,19 @@ func TestCopySessionMetadataFromPreservesSessionEndMarks(t *testing.T) {
 					s.EndedAt = new("2026-10-01T10:00:00Z")
 				})
 			}
-			for id, kind := range map[string]string{
-				"kept": EndMarkRow, "branch": EndMarkBranch, "gone": EndMarkRow,
+			for id, mark := range map[string][2]string{
+				"kept":   {EndMarkRow, EndMarkLater},
+				"branch": {EndMarkBranch, EndMarkDone},
+				"gone":   {EndMarkRow, EndMarkDone},
 			} {
-				_, ok, err := src.MarkSessionEnded(ctx, id, kind)
+				_, ok, err := src.MarkSessionEnded(ctx, id, mark[0], mark[1])
 				require.NoError(t, err)
 				require.True(t, ok)
 			}
 			require.NoError(t, src.Close())
 			if tt.legacy {
 				execRawSQLite(t, srcPath, "ALTER TABLE session_end_marks DROP COLUMN kind")
+				execRawSQLite(t, srcPath, "ALTER TABLE session_end_marks DROP COLUMN state")
 			}
 
 			// The rebuilt archive re-synced only "kept" and "branch".
@@ -441,8 +448,8 @@ func TestCopySessionMetadataFromPreservesSessionEndMarks(t *testing.T) {
 			marks, err := dst.ListSessionEndMarks(ctx)
 			require.NoError(t, err)
 			assert.Equal(t, []SessionEndMark{
-				{SessionID: "branch", ActivityAt: "2026-10-01T10:00:00Z", Kind: tt.branchKind},
-				{SessionID: "kept", ActivityAt: "2026-10-01T10:00:00Z", Kind: EndMarkRow},
+				{SessionID: "branch", ActivityAt: "2026-10-01T10:00:00Z", Kind: tt.branchKind, State: EndMarkDone},
+				{SessionID: "kept", ActivityAt: "2026-10-01T10:00:00Z", Kind: EndMarkRow, State: tt.keptState},
 			}, marks)
 		})
 	}
@@ -454,7 +461,7 @@ func TestOpenReadOnlyListsSessionEndMarksAndRejectsEdits(t *testing.T) {
 			insertSession(t, d, id, "alpha", func(s *Session) {
 				s.EndedAt = new("2026-10-01T10:00:00Z")
 			})
-			_, ok, err := d.MarkSessionEnded(t.Context(), id, EndMarkRow)
+			_, ok, err := d.MarkSessionEnded(t.Context(), id, EndMarkRow, EndMarkDone)
 			require.NoError(t, err)
 			require.True(t, ok)
 		}
@@ -472,11 +479,11 @@ func TestOpenReadOnlyListsSessionEndMarksAndRejectsEdits(t *testing.T) {
 
 	ctx := t.Context()
 	requireReadOnlyOp(t, "MarkSessionEnded", func() error {
-		_, _, err := readonly.MarkSessionEnded(ctx, "a1", EndMarkRow)
+		_, _, err := readonly.MarkSessionEnded(ctx, "a1", EndMarkRow, EndMarkDone)
 		return err
 	})
 	requireReadOnlyOp(t, "UnmarkSessionEnded", func() error {
-		return readonly.UnmarkSessionEnded(ctx, "a1", EndMarkRow)
+		return readonly.UnmarkSessionEnded(ctx, "a1", EndMarkRow, EndMarkDone)
 	})
 }
 

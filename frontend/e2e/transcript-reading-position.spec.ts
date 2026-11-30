@@ -365,7 +365,10 @@ test.describe("session switches", () => {
     await follow.click();
     await expect.poll(() => distanceFromEnd(scroller)).toBeLessThanOrEqual(8);
 
-    await page.locator(`.session-item[data-session-id="${OTHER_SESSION}"]`).click();
+    await page
+      .locator(`.session-item[data-session-id="${OTHER_SESSION}"]`)
+      .locator(".session-info-link")
+      .click();
     await expect(
       page.locator(
         `.message-list-scroll[data-messages-session-id="${OTHER_SESSION}"][data-loaded="true"]`,

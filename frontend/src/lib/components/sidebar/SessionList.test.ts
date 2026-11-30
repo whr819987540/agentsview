@@ -647,7 +647,7 @@ describe("SessionList visible hydration", () => {
     it("shows a mark on a hidden root and removes it", async () => {
       starred.ids = new Set(["cont"]);
       sessionEndMarks.marks = new Map([
-        ["root", { at: "2024-01-01T03:00:00Z", kind: "row" as const }],
+        ["root", { at: "2024-01-01T03:00:00Z", kind: "row" as const, state: "done" as const }],
       ]);
       const unmark = vi.spyOn(sessionEndMarks, "unmark").mockResolvedValue();
 
@@ -680,7 +680,7 @@ describe("SessionList visible hydration", () => {
       vi.spyOn(sessions, "hydrateVisibleSessions").mockResolvedValue(undefined);
       vi.spyOn(sessionEndMarks, "mark").mockImplementation(async (row) => {
         sessionEndMarks.marks = new Map([
-          [row[0]!.id, { at: lastActivity(row), kind: "row" as const }],
+          [row[0]!.id, { at: lastActivity(row), kind: "row" as const, state: "done" as const }],
         ]);
       });
     });

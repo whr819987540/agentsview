@@ -73,7 +73,10 @@ test.describe("Escape in a popover on the session page", () => {
 test("Escape closes the resume menu of a session opened from the list", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 800 });
   await page.goto("/sessions");
-  await page.locator(`.session-item[data-session-id="${SESSION}"]`).click();
+  await page
+    .locator(`.session-item[data-session-id="${SESSION}"]`)
+    .locator(".session-info-link")
+    .click();
   await expect(page.locator(".message-list-scroll")).toHaveAttribute("data-loaded", "true");
 
   await page.locator(".session-breadcrumb .resume-btn").click();

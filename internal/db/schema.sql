@@ -771,16 +771,19 @@ CREATE TABLE IF NOT EXISTS session_folder_members (
 CREATE INDEX IF NOT EXISTS idx_session_folder_members_folder
     ON session_folder_members(folder_id);
 
--- Session end marks: the user marked a session as ended. kind says what the
--- mark covers: 'row' for the session's whole sidebar row, 'branch' for the
--- session and its descendants. activity_at is the latest activity of the
--- covered sessions when marking; the sidebar treats the mark as cleared once
--- they have newer activity.
+-- Session end marks: the user marked a session as ended (state 'done') or
+-- as one to come back to (state 'later'); a session holds one mark, so the
+-- two states replace each other. kind says what the mark covers: 'row' for
+-- the session's whole sidebar row, 'branch' for the session and its
+-- descendants. activity_at is the latest activity of the covered sessions
+-- when marking; the sidebar treats a done mark as cleared once they have
+-- newer activity, and keeps a later mark.
 CREATE TABLE IF NOT EXISTS session_end_marks (
     session_id  TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     activity_at TEXT NOT NULL,
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-    kind        TEXT NOT NULL DEFAULT 'row'
+    kind        TEXT NOT NULL DEFAULT 'row',
+    state       TEXT NOT NULL DEFAULT 'done'
 );
 
 -- Excluded sessions: tracks session IDs that were permanently

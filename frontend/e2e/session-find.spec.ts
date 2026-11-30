@@ -504,7 +504,7 @@ test.describe("In-session find", () => {
       .first();
     const nextId = await nextSession.getAttribute("data-session-id");
     expect(nextId).toBeTruthy();
-    await nextSession.click();
+    await nextSession.locator(".session-info-link").click();
     const transcript = page.locator(".message-list-scroll");
     await expect(transcript).toHaveAttribute("data-messages-session-id", nextId!);
     fixture.releaseHistory();

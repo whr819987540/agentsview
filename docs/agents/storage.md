@@ -343,19 +343,33 @@ included:
 | `row`    | The marked session's topmost ancestor and every descendant: the whole sidebar row.     | A root row in the sidebar  |
 | `branch` | The marked session and its descendants, not its ancestors or siblings, such as a fork. | A fork or continuation row |
 
-A session holds at most one mark, so marking it with one kind replaces a mark
-of the other. Unmarking removes only a mark of the requested kind. The client
+A mark also has a `state` that says what it means:
+
+| State   | Means                                    | Ends when                                                     |
+| ------- | ---------------------------------------- | ------------------------------------------------------------- |
+| `done`  | The covered sessions ended.              | They have activity after the mark, or the user removes it.    |
+| `later` | Come back to the covered sessions later. | The user removes it or marks it done; new activity leaves it. |
+
+A session holds at most one mark, so marking it with one kind or state replaces
+a mark of the other. Unmarking removes only a mark of the requested kind and
+state, so a late request to remove a done mark cannot remove the later mark
+that replaced it. When the client marks a row, it also removes row marks of the
+other state on the row's other sessions, so a row shows one state. The client
 puts a row mark on the group's root, so it does not replace a fork's branch
 mark. Marks from before kinds, and tables a role could not migrate, count as
-`row`. Each backend keeps the same behavior:
+`row`; marks from before states count as `done`. Each backend keeps the same
+behavior:
 
 | Backend           | Marks                                                                                                         |
 | ----------------- | ------------------------------------------------------------------------------------------------------------- |
-| SQLite archive    | Writable. A mark stores its sessions' latest activity; listing deletes marks they have outlived.              |
+| SQLite archive    | Writable. A mark stores its sessions' latest activity; listing deletes done marks they have outlived.         |
 | PostgreSQL        | Writable through `pg serve`, like stars, with the same row walk and cleanup. `pg push` does not copy them.    |
 | DuckDB mirror     | Read-only copy of the marks in effect, written by the curation refresh of `duckdb push`.                      |
 | ClickHouse        | Read-only copy of the marks in effect, written by the curation refresh of `clickhouse push`.                  |
 | Hosted PostgreSQL | None: `HostedStore` does not implement `db.SessionEndMarkStore`, so the API lists no marks and refuses edits. |
+
+A PostgreSQL schema that the serving role could not migrate to `kind` or
+`state` lists its marks with those defaults and stays read-only.
 
 Hosted PostgreSQL is an active exception, chosen by the maintainer to keep the
 first version small. Its stars and pins are written through the raw curation

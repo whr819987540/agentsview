@@ -16145,6 +16145,24 @@ func (d DBCurationEndMarkKind) Validate() error {
 	}
 }
 
+// DBCurationEndMarkState What the mark means: done, the default, or later
+type DBCurationEndMarkState string
+
+const (
+	Done  DBCurationEndMarkState = "done"
+	Later DBCurationEndMarkState = "later"
+)
+
+// Validate checks if the DBCurationEndMarkState value is valid
+func (d DBCurationEndMarkState) Validate() error {
+	switch d {
+	case Done, Later:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid DBCurationEndMarkState value, got: %v", d))
+	}
+}
+
 type ServiceMemoryCapabilityStatusStatus string
 
 const (
@@ -20540,6 +20558,9 @@ type DBCurationEndMark struct {
 
 	// Kind Which sessions the mark covers
 	Kind DBCurationEndMarkKind `json:"kind" validate:"required"`
+
+	// State What the mark means: done, the default, or later
+	State *DBCurationEndMarkState `json:"state,omitempty"`
 }
 
 func (d DBCurationEndMark) Validate() error {
@@ -20550,6 +20571,13 @@ func (d DBCurationEndMark) Validate() error {
 	if v, ok := any(d.Kind).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Kind", err)
+		}
+	}
+	if d.State != nil {
+		if v, ok := any(d.State).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("State", err)
+			}
 		}
 	}
 	if len(errors) == 0 {

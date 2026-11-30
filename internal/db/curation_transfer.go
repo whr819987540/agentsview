@@ -53,11 +53,22 @@ type CurationExportSession struct {
 }
 
 // CurationEndMark is an exported end mark. ActivityAt keeps the exporting
-// archive's value, so the mark stops counting once the importing archive
-// holds newer activity for the sessions it covers.
+// archive's value, so a done mark stops counting once the importing archive
+// holds newer activity for the sessions it covers. A later mark keeps
+// counting. A file without State, written before later marks, holds done
+// marks.
 type CurationEndMark struct {
 	Kind       string `json:"kind" enum:"row,branch" doc:"Which sessions the mark covers"`
+	State      string `json:"state,omitempty" enum:"done,later" doc:"What the mark means: done, the default, or later"`
 	ActivityAt string `json:"activity_at" doc:"Latest activity of the covered sessions when the mark was set"`
+}
+
+// state returns the mark's state, done when the file names none.
+func (m CurationEndMark) state() string {
+	if m.State == "" {
+		return EndMarkDone
+	}
+	return m.State
 }
 
 // CurationExportFolder names one folder and the folder that holds it.
@@ -155,7 +166,9 @@ func (db *DB) ExportCuration(ctx context.Context) (CurationExport, error) {
 			return CurationExport{}, fmt.Errorf("scanning curated session: %w", err)
 		}
 		if mark, ok := markBySession[entry.ID]; ok {
-			entry.EndMark = &CurationEndMark{Kind: mark.Kind, ActivityAt: mark.ActivityAt}
+			entry.EndMark = &CurationEndMark{
+				Kind: mark.Kind, State: mark.State, ActivityAt: mark.ActivityAt,
+			}
 		}
 		if !entry.Starred && entry.EndMark == nil && entry.Folder == "" {
 			// Only an outdated end mark or a hidden folder membership.
@@ -207,6 +220,10 @@ func ValidateCurationExport(doc *CurationExport) error {
 			if !ValidEndMarkKind(entry.EndMark.Kind) {
 				return fmt.Errorf("%w: session %s has end mark kind %q",
 					ErrCurationImportInvalid, entry.ID, entry.EndMark.Kind)
+			}
+			if !ValidEndMarkState(entry.EndMark.state()) {
+				return fmt.Errorf("%w: session %s has end mark state %q",
+					ErrCurationImportInvalid, entry.ID, entry.EndMark.State)
 			}
 			if strings.TrimSpace(entry.EndMark.ActivityAt) == "" {
 				return fmt.Errorf("%w: session %s has an end mark without activity_at",
@@ -512,14 +529,14 @@ func (imp *curationImporter) star(sessionID, starredAt string) error {
 }
 
 func (imp *curationImporter) endMark(sessionID string, mark CurationEndMark) error {
-	var kind, activityAt string
+	var kind, state, activityAt string
 	err := imp.tx.QueryRowContext(imp.ctx,
-		`SELECT kind, activity_at FROM session_end_marks WHERE session_id = ?`,
+		`SELECT kind, state, activity_at FROM session_end_marks WHERE session_id = ?`,
 		sessionID,
-	).Scan(&kind, &activityAt)
+	).Scan(&kind, &state, &activityAt)
 	switch {
 	case err == nil:
-		if kind == mark.Kind && activityAt == mark.ActivityAt {
+		if kind == mark.Kind && state == mark.state() && activityAt == mark.ActivityAt {
 			imp.result.EndMarks.Unchanged++
 		} else {
 			imp.result.EndMarks.Kept++
@@ -529,9 +546,9 @@ func (imp *curationImporter) endMark(sessionID string, mark CurationEndMark) err
 		return fmt.Errorf("reading end mark of session %s: %w", sessionID, err)
 	}
 	if _, err := imp.tx.ExecContext(imp.ctx, `
-		INSERT INTO session_end_marks (session_id, activity_at, kind)
-		VALUES (?, ?, ?)`,
-		sessionID, mark.ActivityAt, mark.Kind,
+		INSERT INTO session_end_marks (session_id, activity_at, kind, state)
+		VALUES (?, ?, ?, ?)`,
+		sessionID, mark.ActivityAt, mark.Kind, mark.state(),
 	); err != nil {
 		return fmt.Errorf("marking session %s ended: %w", sessionID, err)
 	}

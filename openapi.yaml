@@ -1213,6 +1213,12 @@ components:
             - row
             - branch
           type: string
+        state:
+          description: "What the mark means: done, the default, or later"
+          enum:
+            - done
+            - later
+          type: string
       required:
         - kind
         - activity_at
@@ -2814,10 +2820,17 @@ components:
           type: string
         session_id:
           type: string
+        state:
+          description: "done: the covered sessions ended, until they have newer activity; later: come back to them, kept until removed"
+          enum:
+            - done
+            - later
+          type: string
       required:
         - session_id
         - activity_at
         - kind
+        - state
       type: object
     DbSessionFolder:
       additionalProperties: false
@@ -20096,6 +20109,17 @@ paths:
               - row
               - branch
             type: string
+        - description: "What the mark means: done for ended, until the covered sessions have newer activity; later for come back to it, kept until removed. Setting one state replaces the other; removing a mark removes it only in this state"
+          explode: false
+          in: query
+          name: state
+          schema:
+            default: done
+            description: "What the mark means: done for ended, until the covered sessions have newer activity; later for come back to it, kept until removed. Setting one state replaces the other; removing a mark removes it only in this state"
+            enum:
+              - done
+              - later
+            type: string
       responses:
         "204":
           description: No Content
@@ -20188,6 +20212,17 @@ paths:
             enum:
               - row
               - branch
+            type: string
+        - description: "What the mark means: done for ended, until the covered sessions have newer activity; later for come back to it, kept until removed. Setting one state replaces the other; removing a mark removes it only in this state"
+          explode: false
+          in: query
+          name: state
+          schema:
+            default: done
+            description: "What the mark means: done for ended, until the covered sessions have newer activity; later for come back to it, kept until removed. Setting one state replaces the other; removing a mark removes it only in this state"
+            enum:
+              - done
+              - later
             type: string
       responses:
         "200":

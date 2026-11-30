@@ -23,14 +23,32 @@ func ValidEndMarkKind(kind string) bool {
 	return kind == EndMarkRow || kind == EndMarkBranch
 }
 
-// SessionEndMark records that the user marked a session as ended. The mark
-// covers the sessions its kind names and holds their latest activity when
-// it was set, so the mark stops counting once they have newer activity. A
-// session holds at most one mark.
+// End mark states say what a mark means. A session holds at most one mark,
+// so setting one state replaces the other.
+const (
+	// EndMarkDone marks the covered sessions as ended. It stops counting
+	// once they have activity after it.
+	EndMarkDone = "done"
+	// EndMarkLater marks the covered sessions as work to come back to. It
+	// stays until it is removed or replaced, whatever activity follows.
+	EndMarkLater = "later"
+)
+
+// ValidEndMarkState reports whether state names an end mark state.
+func ValidEndMarkState(state string) bool {
+	return state == EndMarkDone || state == EndMarkLater
+}
+
+// SessionEndMark records that the user marked a session as ended (state
+// done) or as one to come back to (state later). The mark covers the
+// sessions its kind names and holds their latest activity when it was set,
+// so a done mark stops counting once they have newer activity. A session
+// holds at most one mark.
 type SessionEndMark struct {
 	SessionID  string `json:"session_id"`
 	ActivityAt string `json:"activity_at"`
 	Kind       string `json:"kind" enum:"row,branch"`
+	State      string `json:"state" enum:"done,later" doc:"done: the covered sessions ended, until they have newer activity; later: come back to them, kept until removed"`
 }
 
 // endMarkLatestCTE computes, for each session that marked(mark_id, kind)
@@ -80,10 +98,10 @@ const endMarkLatestCTE = `
 func (db *DB) SessionEndMarksEditable(context.Context) bool { return !db.readOnly }
 
 // ListSessionEndMarks returns the end marks still in effect, ordered by
-// session ID. A mark stops being in effect once the sessions it covers have
-// activity after it, or when it holds no readable time; a writable archive
-// deletes those marks, so trashing or deleting the newer session does not
-// bring the mark back.
+// session ID. A done mark stops being in effect once the sessions it covers
+// have activity after it, or when it holds no readable time; a writable
+// archive deletes those marks, so trashing or deleting the newer session
+// does not bring the mark back. A later mark stays in effect.
 func (db *DB) ListSessionEndMarks(ctx context.Context) ([]SessionEndMark, error) {
 	return db.ListSessionEndMarksForScope(ctx, nil, nil)
 }
@@ -100,9 +118,9 @@ func (db *DB) ListSessionEndMarksForScope(
 			SELECT m.session_id, m.kind FROM session_end_marks m
 			JOIN sessions s ON s.id = m.session_id`+where+`
 		),`+endMarkLatestCTE+`
-		SELECT m.session_id, m.activity_at, m.kind,
-			julianday(m.activity_at) IS NULL
-				OR COALESCE(julianday(l.at) > julianday(m.activity_at), 0)
+		SELECT m.session_id, m.activity_at, m.kind, m.state,
+			m.state = 'done' AND (julianday(m.activity_at) IS NULL
+				OR COALESCE(julianday(l.at) > julianday(m.activity_at), 0))
 		FROM marked k
 		JOIN session_end_marks m ON m.session_id = k.mark_id
 		LEFT JOIN latest l ON l.mark_id = m.session_id
@@ -116,7 +134,9 @@ func (db *DB) ListSessionEndMarksForScope(
 	for rows.Next() {
 		var mark SessionEndMark
 		var stale bool
-		if err := rows.Scan(&mark.SessionID, &mark.ActivityAt, &mark.Kind, &stale); err != nil {
+		if err := rows.Scan(
+			&mark.SessionID, &mark.ActivityAt, &mark.Kind, &mark.State, &stale,
+		); err != nil {
 			return nil, fmt.Errorf("scanning session end mark: %w", err)
 		}
 		if stale {
@@ -136,8 +156,8 @@ func (db *DB) ListSessionEndMarksForScope(
 	return marks, nil
 }
 
-// deleteOutdatedSessionEndMarks deletes marks that were outdated when
-// listed, unless they were set again since.
+// deleteOutdatedSessionEndMarks deletes done marks that were outdated when
+// listed, unless they were set again since, including as later marks.
 func (db *DB) deleteOutdatedSessionEndMarks(
 	ctx context.Context, marks []SessionEndMark,
 ) error {
@@ -151,7 +171,7 @@ func (db *DB) deleteOutdatedSessionEndMarks(
 	for _, mark := range marks {
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM session_end_marks
-			WHERE session_id = ? AND activity_at = ?`,
+			WHERE session_id = ? AND activity_at = ? AND state = 'done'`,
 			mark.SessionID, mark.ActivityAt,
 		); err != nil {
 			return fmt.Errorf("deleting outdated session end mark %s: %w",
@@ -161,16 +181,16 @@ func (db *DB) deleteOutdatedSessionEndMarks(
 	return tx.Commit()
 }
 
-// MarkSessionEnded marks the sessions a mark of the given kind covers as
-// ended as of their latest activity, replacing an earlier mark of either
-// kind on the session. The server reads that activity from every covered
-// session, so a client that loaded only some of them still marks all of
-// them. It returns false when the session does not exist.
+// MarkSessionEnded puts a mark of the given kind and state on a session,
+// stamped with the covered sessions' latest activity, and replaces an earlier
+// mark of either kind or state there. The server reads that activity from
+// every covered session, so a client that loaded only some of them still
+// marks all of them. It returns false when the session does not exist.
 func (db *DB) MarkSessionEnded(
-	ctx context.Context, sessionID, kind string,
+	ctx context.Context, sessionID, kind, state string,
 ) (SessionEndMark, bool, error) {
-	if !ValidEndMarkKind(kind) {
-		return SessionEndMark{}, false, fmt.Errorf("unknown end mark kind %q", kind)
+	if err := validateEndMark(kind, state); err != nil {
+		return SessionEndMark{}, false, err
 	}
 	if err := db.requireWritable(); err != nil {
 		return SessionEndMark{}, false, err
@@ -178,19 +198,20 @@ func (db *DB) MarkSessionEnded(
 
 	db.mu.Lock()
 	defer db.mu.Unlock()
-	mark := SessionEndMark{SessionID: sessionID, Kind: kind}
+	mark := SessionEndMark{SessionID: sessionID, Kind: kind, State: state}
 	err := db.getWriter().QueryRow(ctx, `
 		WITH RECURSIVE marked(mark_id, kind) AS (SELECT ?, ?),`+endMarkLatestCTE+`
-		INSERT INTO session_end_marks (session_id, activity_at, kind)
-		SELECT l.mark_id, l.at, m.kind
+		INSERT INTO session_end_marks (session_id, activity_at, kind, state)
+		SELECT l.mark_id, l.at, m.kind, ?
 		FROM latest l JOIN marked m ON m.mark_id = l.mark_id
 		WHERE l.at IS NOT NULL
 		ON CONFLICT(session_id) DO UPDATE SET
 			activity_at = excluded.activity_at,
 			kind = excluded.kind,
+			state = excluded.state,
 			created_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
 		RETURNING activity_at`,
-		sessionID, kind,
+		sessionID, kind, state,
 	).Scan(&mark.ActivityAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SessionEndMark{}, false, nil
@@ -203,11 +224,12 @@ func (db *DB) MarkSessionEnded(
 }
 
 // UnmarkSessionEnded removes a session's end mark when it has the given
-// kind, and keeps a mark of the other kind. Removing a mark that does not
-// exist succeeds.
-func (db *DB) UnmarkSessionEnded(ctx context.Context, sessionID, kind string) error {
-	if !ValidEndMarkKind(kind) {
-		return fmt.Errorf("unknown end mark kind %q", kind)
+// kind and state, and keeps any other mark, so a late request to remove a
+// done mark cannot remove the later mark that replaced it. Removing a mark
+// that does not exist succeeds.
+func (db *DB) UnmarkSessionEnded(ctx context.Context, sessionID, kind, state string) error {
+	if err := validateEndMark(kind, state); err != nil {
+		return err
 	}
 	if err := db.requireWritable(); err != nil {
 		return err
@@ -216,10 +238,22 @@ func (db *DB) UnmarkSessionEnded(ctx context.Context, sessionID, kind string) er
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	if _, err := db.getWriter().Exec(ctx,
-		`DELETE FROM session_end_marks WHERE session_id = ? AND kind = ?`,
-		sessionID, kind,
+		`DELETE FROM session_end_marks
+		 WHERE session_id = ? AND kind = ? AND state = ?`,
+		sessionID, kind, state,
 	); err != nil {
 		return fmt.Errorf("unmarking session %s ended: %w", sessionID, err)
+	}
+	return nil
+}
+
+// validateEndMark checks an end mark's kind and state.
+func validateEndMark(kind, state string) error {
+	if !ValidEndMarkKind(kind) {
+		return fmt.Errorf("unknown end mark kind %q", kind)
+	}
+	if !ValidEndMarkState(state) {
+		return fmt.Errorf("unknown end mark state %q", state)
 	}
 	return nil
 }

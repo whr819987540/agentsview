@@ -186,7 +186,7 @@ describe("SessionItem end mark", () => {
   it("fills the end button while the mark holds and leaves the title alone", () => {
     sessionEndMarks.editable = true;
     sessionEndMarks.marks = new Map([
-      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const }],
+      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const, state: "done" as const }],
     ]);
     mountRow();
 
@@ -200,7 +200,7 @@ describe("SessionItem end mark", () => {
 
   it("shows the mark in the end button's place when marks cannot change", () => {
     sessionEndMarks.marks = new Map([
-      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const }],
+      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const, state: "done" as const }],
     ]);
     mountRow();
 
@@ -212,7 +212,7 @@ describe("SessionItem end mark", () => {
 
   it("shows the live status again once the row has newer activity", () => {
     sessionEndMarks.marks = new Map([
-      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const }],
+      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const, state: "done" as const }],
     ]);
     mountRow({ groupSessions: [root, continuation], statusSession: continuation });
 
@@ -229,23 +229,23 @@ describe("SessionItem end mark", () => {
     openContextMenu();
     menuItem("Mark as ended")!.click();
     flushSync();
-    expect(mark).toHaveBeenCalledWith([root, continuation], "row");
+    expect(mark).toHaveBeenCalledWith([root, continuation], "row", "done");
     expect(document.querySelector(".context-menu")).toBeNull();
 
     sessionEndMarks.marks = new Map([
-      ["root", { at: "2024-01-01T03:00:00Z", kind: "row" as const }],
+      ["root", { at: "2024-01-01T03:00:00Z", kind: "row" as const, state: "done" as const }],
     ]);
     flushSync();
     openContextMenu();
     expect(menuItem("Mark as ended")).toBeUndefined();
     menuItem("Unmark as ended")!.click();
-    expect(unmark).toHaveBeenCalledWith([root, continuation], "row");
+    expect(unmark).toHaveBeenCalledWith([root, continuation], "row", "done");
   });
 
   it("leaves marking to the parent row on child rows", () => {
     sessionEndMarks.editable = true;
     sessionEndMarks.marks = new Map([
-      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const }],
+      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const, state: "done" as const }],
     ]);
     mountRow({ compact: true, depth: 1 });
 
@@ -277,16 +277,16 @@ describe("SessionItem end mark", () => {
     expect(rowButton("Unmark as ended")).toBeNull();
     expect(slot.classList.contains("ended")).toBe(false);
     rowButton("Mark as ended")!.click();
-    expect(mark).toHaveBeenCalledWith([root, continuation], "row");
+    expect(mark).toHaveBeenCalledWith([root, continuation], "row", "done");
 
     sessionEndMarks.marks = new Map([
-      ["root", { at: "2024-01-01T03:00:00Z", kind: "row" as const }],
+      ["root", { at: "2024-01-01T03:00:00Z", kind: "row" as const, state: "done" as const }],
     ]);
     flushSync();
     expect(rowButton("Mark as ended")).toBeNull();
     expect(slot.classList.contains("ended")).toBe(true);
     rowButton("Unmark as ended")!.click();
-    expect(unmark).toHaveBeenCalledWith([root, continuation], "row");
+    expect(unmark).toHaveBeenCalledWith([root, continuation], "row", "done");
     expect(select).not.toHaveBeenCalled();
   });
 
@@ -313,7 +313,76 @@ describe("SessionItem end mark", () => {
     });
 
     rowButton("Mark as ended")!.click();
-    expect(mark).toHaveBeenCalledWith([root, continuation], "row");
+    expect(mark).toHaveBeenCalledWith([root, continuation], "row", "done");
+  });
+
+  it("puts the later button before the end and star buttons", () => {
+    sessionEndMarks.editable = true;
+    mountRow();
+
+    const order = [
+      ...document.querySelectorAll<HTMLElement>(".later-slot, .end-slot, .star-btn"),
+    ].map((el) => el.className.split(" ")[0]);
+    expect(order).toEqual(["later-slot", "end-slot", "star-btn"]);
+  });
+
+  it("marks and unmarks the row later from its hover button", () => {
+    sessionEndMarks.editable = true;
+    const mark = vi.spyOn(sessionEndMarks, "mark").mockResolvedValue();
+    const unmark = vi.spyOn(sessionEndMarks, "unmark").mockResolvedValue();
+    const hold = vi.spyOn(sessionEndMarks, "holdSortPlace");
+    const select = vi.spyOn(sessions, "selectSession").mockImplementation(() => {});
+    mountRow({ groupSessions: [continuation, root], statusSession: continuation });
+
+    rowButton("Mark to do later")!.click();
+    expect(mark).toHaveBeenCalledWith([root, continuation], "row", "later");
+    expect(hold).toHaveBeenCalledWith([root, continuation]);
+
+    sessionEndMarks.marks = new Map([
+      ["root", { at: "2024-01-01T03:00:00Z", kind: "row" as const, state: "later" as const }],
+    ]);
+    flushSync();
+    expect(document.querySelector(".later-slot")?.classList.contains("later")).toBe(true);
+    rowButton("Unmark to do later")!.click();
+    expect(unmark).toHaveBeenCalledWith([root, continuation], "row", "later");
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("lights only the later button and keeps the live status for a later mark", () => {
+    sessionEndMarks.editable = true;
+    sessionEndMarks.marks = new Map([
+      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const, state: "later" as const }],
+    ]);
+    mountRow();
+
+    expect(document.querySelector(".later-slot")?.classList.contains("later")).toBe(true);
+    expect(document.querySelector(".end-slot")?.classList.contains("ended")).toBe(false);
+    expect(rowButton("Mark as ended")).not.toBeNull();
+    // Unlike a done mark, a later mark leaves the unclean row's dot alone.
+    expect(document.querySelector(".status-slot .kit-status-dot--quiet")).toBeNull();
+  });
+
+  it("keeps a later mark lit after newer activity in the row", () => {
+    sessionEndMarks.marks = new Map([
+      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const, state: "later" as const }],
+    ]);
+    mountRow({ groupSessions: [root, continuation], statusSession: continuation });
+
+    const mark = document.querySelector<HTMLElement>(".later-slot.later [role='img']");
+    expect(mark?.getAttribute("aria-label")).toBe("Marked to come back to later");
+    expect(document.querySelector(".later-slot button")).toBeNull();
+  });
+
+  it("marks the row later from its context menu", () => {
+    sessionEndMarks.editable = true;
+    const mark = vi.spyOn(sessionEndMarks, "mark").mockResolvedValue();
+    mountRow();
+
+    openContextMenu();
+    menuItem("Mark to do later")!.click();
+    flushSync();
+    expect(mark).toHaveBeenCalledWith([root], "row", "later");
+    expect(document.querySelector(".context-menu")).toBeNull();
   });
 });
 
@@ -385,23 +454,32 @@ describe("SessionItem branch row marks", () => {
     mountChild({ branch: true });
 
     rowButton("Mark as ended")!.click();
-    expect(mark).toHaveBeenCalledWith([fork, forkSub], "branch");
+    expect(mark).toHaveBeenCalledWith([fork, forkSub], "branch", "done");
     expect(hold).not.toHaveBeenCalled();
 
     sessionEndMarks.marks = new Map([
-      ["fork", { at: "2024-01-01T01:40:00Z", kind: "branch" as const }],
+      ["fork", { at: "2024-01-01T01:40:00Z", kind: "branch" as const, state: "done" as const }],
     ]);
     flushSync();
     expect(document.querySelector(".end-slot")?.classList.contains("ended")).toBe(true);
     expect(document.querySelector(".status-slot .kit-status-dot--quiet")).not.toBeNull();
     rowButton("Unmark as ended")!.click();
-    expect(unmark).toHaveBeenCalledWith([fork, forkSub], "branch");
+    expect(unmark).toHaveBeenCalledWith([fork, forkSub], "branch", "done");
+  });
+
+  it("marks a fork's own branch later from its row", () => {
+    sessionEndMarks.editable = true;
+    const mark = vi.spyOn(sessionEndMarks, "mark").mockResolvedValue();
+    mountChild({ branch: true });
+
+    rowButton("Mark to do later")!.click();
+    expect(mark).toHaveBeenCalledWith([fork, forkSub], "branch", "later");
   });
 
   it("reads only the fork's branch mark, not its row's", () => {
     sessionEndMarks.editable = true;
     sessionEndMarks.marks = new Map([
-      ["root", { at: "2024-01-01T03:00:00Z", kind: "row" as const }],
+      ["root", { at: "2024-01-01T03:00:00Z", kind: "row" as const, state: "done" as const }],
     ]);
     mountChild({ branch: true });
 
@@ -427,13 +505,14 @@ describe("SessionItem branch row marks", () => {
   it("gives subagent rows neither a star nor an end mark", () => {
     sessionEndMarks.editable = true;
     sessionEndMarks.marks = new Map([
-      ["forksub", { at: "2024-01-01T01:40:00Z", kind: "branch" as const }],
+      ["forksub", { at: "2024-01-01T01:40:00Z", kind: "branch" as const, state: "done" as const }],
     ]);
     starred.ids = new Set(["forksub"]);
     mountChild({ session: forkSub, depth: 2 });
 
     expect(document.querySelector(".star-btn")).toBeNull();
     expect(document.querySelector(".end-slot")).toBeNull();
+    expect(document.querySelector(".later-slot")).toBeNull();
     expect(document.querySelector(".status-slot .kit-status-dot--quiet")).toBeNull();
   });
 });

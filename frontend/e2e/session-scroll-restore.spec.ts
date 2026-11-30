@@ -53,7 +53,10 @@ async function fulfillReadSessionPage(route: Route) {
 }
 
 async function openSession(page: Page, sessionId: string) {
-  await page.locator(`.session-item[data-session-id="${sessionId}"]`).click();
+  await page
+    .locator(`.session-item[data-session-id="${sessionId}"]`)
+    .locator(".session-info-link")
+    .click();
   await expect(
     page
       .locator(

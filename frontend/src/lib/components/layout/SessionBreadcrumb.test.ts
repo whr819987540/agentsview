@@ -2693,6 +2693,46 @@ describe("SessionBreadcrumb", () => {
     }
   });
 
+  it("marks the shown row later from the actions menu", async () => {
+    const root = makeSession("claude", { id: "root" });
+    const fork = makeSession("claude", {
+      id: "fork",
+      parent_session_id: "root",
+      relationship_type: "fork",
+      ended_at: "2026-02-20T12:40:00Z",
+    });
+    const before = sessions.sessions;
+    sessions.sessions = [root, fork];
+    sessionEndMarks.editable = true;
+    const toggleLater = vi.spyOn(sessionEndMarks, "toggleLater").mockResolvedValue();
+    const component = mount(SessionBreadcrumb, {
+      target: document.body,
+      props: { session: fork, onBack: () => {} },
+    });
+
+    try {
+      await tick();
+      document.querySelector<HTMLButtonElement>(".actions-btn")!.click();
+      await tick();
+      const labels = [...document.querySelectorAll<HTMLButtonElement>(".actions-menu-item")].map(
+        (button) => button.textContent?.trim(),
+      );
+      expect(labels).toContain("Mark to do later");
+      expect(labels.indexOf("Mark to do later")).toBe(labels.indexOf("Mark as ended") - 1);
+      [...document.querySelectorAll<HTMLButtonElement>(".actions-menu-item")]
+        .find((button) => button.textContent?.trim() === "Mark to do later")!
+        .click();
+      await tick();
+      const [rowSessions, kind] = toggleLater.mock.lastCall!;
+      expect([rowSessions.map((s) => s.id), kind]).toEqual([["fork"], "branch"]);
+    } finally {
+      await unmount(component);
+      sessions.sessions = before;
+      sessionEndMarks.editable = false;
+      toggleLater.mockRestore();
+    }
+  });
+
   it("issues bulk collapse and expand commands from breadcrumb controls", async () => {
     ui.visibleBlocks = new Set<BlockType>(["user", "tool"]);
     const component = mount(SessionBreadcrumb, {
