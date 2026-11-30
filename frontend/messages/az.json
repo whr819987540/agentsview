@@ -1997,6 +1997,8 @@
   "session_input_outline_error": "Failed to load inputs",
   "session_input_outline_jump_to": "Jump to input: {preview}",
   "session_input_outline_resize": "İstifadəçi girişlərinin ölçüsünü dəyişdir",
+  "session_input_outline_inherited": "Budaqlanmadan əvvəl",
+  "session_input_outline_inherited_from": "Budaqlanmadan əvvəl ({parent} sessiyasından)",
   "session_vitals_resize": "Sessiya təhlili panelinin ölçüsünü dəyişdir",
   "session_vitals_session": "Sessiya",
   "session_vitals_repository": "Repozitoriya",

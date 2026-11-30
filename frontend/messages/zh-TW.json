@@ -1737,6 +1737,8 @@
   "session_input_outline_error": "輸入載入失敗",
   "session_input_outline_jump_to": "跳轉到輸入：{preview}",
   "session_input_outline_resize": "調整使用者輸入高度",
+  "session_input_outline_inherited": "分支前",
+  "session_input_outline_inherited_from": "分支前（來自 {parent}）",
   "session_vitals_session": "會話",
   "session_vitals_running": "運行中",
   "session_vitals_running_duration": "運行中 {duration}+",

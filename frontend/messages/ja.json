@@ -1985,6 +1985,8 @@
   "session_input_outline_error": "Failed to load inputs",
   "session_input_outline_jump_to": "Jump to input: {preview}",
   "session_input_outline_resize": "ユーザー入力のサイズを変更する",
+  "session_input_outline_inherited": "フォーク前",
+  "session_input_outline_inherited_from": "フォーク前（{parent} から）",
   "session_vitals_resize": "セッション分析パネルのサイズを変更する",
   "session_vitals_session": "セッション",
   "session_vitals_repository": "リポジトリ",
