@@ -311,7 +311,12 @@
     </button>
   </header>
 
-  <SessionInputOutline {sessionId} />
+  <SessionInputOutline
+    {sessionId}
+    parentSessionId={session?.relationship_type === "fork"
+      ? session.parent_session_id
+      : null}
+  />
 
   {#if timing || session}
     <section class="v-section">

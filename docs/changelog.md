@@ -397,6 +397,13 @@ The latest published release is
 
 **Bug fixes**
 
+- A fork's **User inputs** list in the analysis panel no longer mixes the
+  prompts it inherited from its parent with its own. The inherited prompts now
+  sit in a collapsed **Before the fork** group at the top, which names the
+  parent session and opens when you click it or select one of them, and the
+  count shows only the fork's own prompts. Before, a fork of a long session
+  listed every parent prompt back to the parent's first one, with nothing to
+  tell them apart.
 - A subagent that a fork or continuation started now lists under that session
   in the sidebar, in its own **Subagents** group, as the session tree shows
   it. The sidebar used to put every subagent of a group under the group's

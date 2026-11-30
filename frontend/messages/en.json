@@ -1812,6 +1812,8 @@
   "session_input_outline_error": "Failed to load inputs",
   "session_input_outline_jump_to": "Jump to input: {preview}",
   "session_input_outline_resize": "Resize user inputs",
+  "session_input_outline_inherited": "Before the fork",
+  "session_input_outline_inherited_from": "Before the fork (from {parent})",
   "session_vitals_resize": "Resize session analysis panel",
   "session_vitals_session": "Session",
   "session_vitals_repository": "Repository",

@@ -490,3 +490,152 @@ describe("SessionInputOutline", () => {
     });
   });
 });
+
+describe("SessionInputOutline in a fork", () => {
+  let component: ReturnType<typeof mount> | undefined;
+
+  // A fork's outline as the server builds it with fork context: the
+  // parent's inputs before the fork carry ordinals below -1, the fork's
+  // own inputs keep theirs.
+  const inherited = [
+    { ordinal: -345, preview: "/model", is_shell: false },
+    { ordinal: -344, preview: "parent first prompt", is_shell: false },
+    { ordinal: -62, preview: "/compact", is_shell: false },
+  ];
+  const own = [
+    { ordinal: 1, preview: "fork first prompt", is_shell: false },
+    { ordinal: 3, preview: "fork second prompt", is_shell: false },
+    { ordinal: 47, preview: "git status", is_shell: true },
+    { ordinal: 51, preview: "fork last prompt", is_shell: false },
+  ];
+
+  beforeEach(() => {
+    mocks.fetchSessionInputOutline.mockReset();
+    mocks.fetchSessionInputOutline.mockResolvedValue({
+      items: [...inherited, ...own],
+      count: inherited.length + own.length,
+    });
+    ui.selectedOrdinal = null;
+    ui.pendingScrollOrdinal = null;
+    ui.followLatest = true;
+  });
+
+  afterEach(() => {
+    if (component) {
+      unmount(component);
+      component = undefined;
+    }
+    messages.clear();
+    vi.restoreAllMocks();
+    document.body.innerHTML = "";
+  });
+
+  async function mountFork(parentSessionId: string | null = "d1d1d1d1-0000-4000-8000-000000000021") {
+    component = mount(SessionInputOutline, {
+      target: document.body,
+      props: { sessionId: "fork-1", parentSessionId },
+    });
+    await flush();
+    await tick();
+  }
+
+  function group() {
+    return document.querySelector<HTMLButtonElement>(".outline-group");
+  }
+
+  function itemPreviews() {
+    return Array.from(
+      document.querySelectorAll<HTMLElement>(".outline-item .outline-preview"),
+    ).map((el) => el.textContent?.trim());
+  }
+
+  function headerCount() {
+    return document
+      .querySelector(".outline-header .outline-count")
+      ?.textContent?.trim();
+  }
+
+  it("keeps the inherited inputs in a collapsed group and counts only its own", async () => {
+    await mountFork();
+
+    expect(group()).not.toBeNull();
+    expect(group()!.getAttribute("aria-expanded")).toBe("false");
+    expect(group()!.textContent).toContain(
+      m.session_input_outline_inherited_from({ parent: "d1d1d1d1" }),
+    );
+    expect(group()!.querySelector(".outline-count")?.textContent?.trim()).toBe("3");
+    expect(itemPreviews()).toEqual(own.map((item) => item.preview));
+    expect(headerCount()).toBe("4");
+  });
+
+  it("names no parent when the fork's parent is unknown", async () => {
+    await mountFork(null);
+
+    expect(group()!.textContent?.trim()).toContain(
+      m.session_input_outline_inherited(),
+    );
+    expect(group()!.textContent).not.toContain("(");
+  });
+
+  it("shows the inherited inputs above its own when opened, and jumps to them", async () => {
+    await mountFork();
+
+    group()!.click();
+    await tick();
+
+    expect(group()!.getAttribute("aria-expanded")).toBe("true");
+    expect(itemPreviews()).toEqual([
+      ...inherited.map((item) => item.preview),
+      ...own.map((item) => item.preview),
+    ]);
+    const parentPrompt = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(".outline-item"),
+    ).find((el) => el.textContent?.includes("parent first prompt"));
+    expect(parentPrompt?.classList.contains("inherited")).toBe(true);
+
+    parentPrompt!.click();
+    await tick();
+
+    expect(ui.selectedOrdinal).toBe(-344);
+    expect(ui.pendingScrollOrdinal).toBe(-344);
+    expect(headerCount()).toBe("4");
+  });
+
+  it("opens the group when an inherited input is selected", async () => {
+    ui.selectedOrdinal = -62;
+    await mountFork();
+
+    expect(group()!.getAttribute("aria-expanded")).toBe("true");
+    const active = document.querySelector(".outline-item.active");
+    expect(active?.textContent).toContain("/compact");
+  });
+
+  it("stays collapsed after the reader closes it until another inherited input is selected", async () => {
+    ui.selectedOrdinal = -62;
+    await mountFork();
+
+    group()!.click();
+    await flush();
+    expect(group()!.getAttribute("aria-expanded")).toBe("false");
+
+    ui.selectedOrdinal = 3;
+    await flush();
+    expect(group()!.getAttribute("aria-expanded")).toBe("false");
+
+    ui.selectedOrdinal = -345;
+    await flush();
+    expect(group()!.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("lists a session without inherited inputs as before", async () => {
+    mocks.fetchSessionInputOutline.mockResolvedValue({
+      items: own,
+      count: own.length,
+    });
+    await mountFork(null);
+
+    expect(group()).toBeNull();
+    expect(itemPreviews()).toEqual(own.map((item) => item.preview));
+    expect(headerCount()).toBe("4");
+  });
+});

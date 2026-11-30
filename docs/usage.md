@@ -606,7 +606,10 @@ The conversation shows where it branched:
 - A fork opens with the messages it inherited from its parent folded behind
     its fork boundary, which says which parent turn it forked after. Click
     **Show N inherited messages** to read them. Jumping or searching to one
-    of them shows them too.
+    of them shows them too. The **User inputs** list in the analysis panel
+    folds the inherited prompts into a **Before the fork** group at its top,
+    which opens when you click it or select one of them, and counts only the
+    fork's own prompts.
 - A continuation opens with a card that says which parent turn it continues
     from and links there. When it picks up from an earlier turn, the card
     says how many of the parent's later turns it does not carry. For a

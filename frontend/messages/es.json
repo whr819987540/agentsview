@@ -1997,6 +1997,8 @@
   "session_input_outline_error": "Failed to load inputs",
   "session_input_outline_jump_to": "Jump to input: {preview}",
   "session_input_outline_resize": "Redimensionar las entradas del usuario",
+  "session_input_outline_inherited": "Antes de la bifurcación",
+  "session_input_outline_inherited_from": "Antes de la bifurcación (de {parent})",
   "session_vitals_resize": "Redimensionar el panel de análisis de la sesión",
   "session_vitals_session": "Sesión",
   "session_vitals_repository": "Repositorio",

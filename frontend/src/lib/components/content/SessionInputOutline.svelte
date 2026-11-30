@@ -3,12 +3,18 @@
     SplitResizeHandle,
     type SplitResizeEvent,
   } from "@kenn-io/kit-ui";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { fetchSessionInputOutline } from "../../api/inputOutline.js";
   import type { ServiceInputOutlineItem as InputOutlineItem } from "../../api/generated/index.js";
   import { m } from "../../i18n/index.js";
-  import { MessageSquareTextIcon, SquareTerminalIcon } from "../../icons.js";
+  import {
+    ChevronDownIcon,
+    ChevronRightIcon,
+    MessageSquareTextIcon,
+    SquareTerminalIcon,
+  } from "../../icons.js";
   import { ui } from "../../stores/ui.svelte.js";
+  import { isInheritedOrdinal } from "../../utils/inherited-context.js";
   import { TranscriptRead } from "./transcript-read.svelte.js";
   import {
     SESSION_INPUT_OUTLINE_HEIGHT_MIN,
@@ -18,9 +24,12 @@
 
   interface Props {
     sessionId: string;
+    /** The session a fork was copied from, named above its inherited
+     *  inputs. */
+    parentSessionId?: string | null;
   }
 
-  let { sessionId }: Props = $props();
+  let { sessionId, parentSessionId = null }: Props = $props();
 
   const outline = new TranscriptRead(
     () => sessionId,
@@ -29,6 +38,37 @@
   );
   const items = $derived<InputOutlineItem[]>(outline.data?.items ?? []);
   const hasItems = $derived(items.length > 0);
+  // A fork's outline starts with the parent inputs it inherited, which the
+  // transcript shows above its fork boundary. They sit in their own group,
+  // collapsed until the reader opens it or selects one of them, and do not
+  // count as the session's inputs.
+  const inheritedItems = $derived(
+    items.filter((item) => isInheritedOrdinal(item.ordinal)),
+  );
+  const ownItems = $derived(
+    items.filter((item) => !isInheritedOrdinal(item.ordinal)),
+  );
+  const parentLabel = $derived(parentSessionId?.slice(0, 8) ?? "");
+  let inheritedOpen = $state(false);
+
+  // Each session's inherited inputs start collapsed.
+  $effect(() => {
+    void sessionId;
+    inheritedOpen = false;
+  });
+
+  // Selecting an inherited input, from the transcript or this list, opens
+  // the group so the selection can scroll into view. Collapsing it again
+  // holds until another inherited input is selected.
+  $effect(() => {
+    const selected = ui.selectedOrdinal;
+    if (selected === null || !isInheritedOrdinal(selected)) return;
+    if (inheritedItems.some((item) => item.ordinal === selected)) {
+      untrack(() => {
+        inheritedOpen = true;
+      });
+    }
+  });
 
   // Sizes below are CSS pixels (clientHeight/offsetHeight), not
   // getBoundingClientRect, which includes interface zoom.
@@ -132,6 +172,31 @@
   }
 </script>
 
+{#snippet outlineItem(item: InputOutlineItem, inherited: boolean)}
+  <button
+    type="button"
+    class="outline-item"
+    class:inherited
+    class:active={ui.selectedOrdinal === item.ordinal}
+    title={m.session_input_outline_jump_to({
+      preview: item.preview,
+    })}
+    onclick={() => jumpTo(item)}
+  >
+    <span class="outline-icon" class:shell={item.is_shell}>
+      {#if item.is_shell}
+        <SquareTerminalIcon size="12" strokeWidth="2" aria-hidden="true" />
+      {:else}
+        <MessageSquareTextIcon size="12" strokeWidth="2" aria-hidden="true" />
+      {/if}
+    </span>
+    <span class="outline-preview" class:shell={item.is_shell}>
+      {item.preview}
+    </span>
+    <span class="outline-ordinal">#{item.ordinal}</span>
+  </button>
+{/snippet}
+
 <section
   class="outline-section"
   bind:this={sectionElement}
@@ -139,8 +204,8 @@
 >
   <header class="outline-header">
     <span>{m.session_input_outline_title()}</span>
-    {#if items.length > 0}
-      <span class="outline-count">{items.length}</span>
+    {#if ownItems.length > 0}
+      <span class="outline-count">{ownItems.length}</span>
     {/if}
   </header>
 
@@ -152,29 +217,39 @@
     <div class="outline-state">{m.session_input_outline_empty()}</div>
   {:else}
     <div class="outline-list" bind:this={listElement}>
-      {#each items as item (item.ordinal)}
+      {#if inheritedItems.length > 0}
         <button
           type="button"
-          class="outline-item"
-          class:active={ui.selectedOrdinal === item.ordinal}
-          title={m.session_input_outline_jump_to({
-            preview: item.preview,
-          })}
-          onclick={() => jumpTo(item)}
+          class="outline-group"
+          aria-expanded={inheritedOpen}
+          onclick={() => (inheritedOpen = !inheritedOpen)}
         >
-          <span class="outline-icon" class:shell={item.is_shell}>
-            {#if item.is_shell}
-              <SquareTerminalIcon size="12" strokeWidth="2" aria-hidden="true" />
+          <span class="outline-icon">
+            {#if inheritedOpen}
+              <ChevronDownIcon size="12" strokeWidth="2" aria-hidden="true" />
             {:else}
-              <MessageSquareTextIcon size="12" strokeWidth="2" aria-hidden="true" />
+              <ChevronRightIcon size="12" strokeWidth="2" aria-hidden="true" />
             {/if}
           </span>
-          <span class="outline-preview" class:shell={item.is_shell}>
-            {item.preview}
+          <span class="outline-preview">
+            {parentLabel
+              ? m.session_input_outline_inherited_from({ parent: parentLabel })
+              : m.session_input_outline_inherited()}
           </span>
-          <span class="outline-ordinal">#{item.ordinal}</span>
+          <span class="outline-count">{inheritedItems.length}</span>
         </button>
+        {#if inheritedOpen}
+          {#each inheritedItems as item (item.ordinal)}
+            {@render outlineItem(item, true)}
+          {/each}
+        {/if}
+      {/if}
+      {#each ownItems as item (item.ordinal)}
+        {@render outlineItem(item, false)}
       {/each}
+      {#if ownItems.length === 0}
+        <div class="outline-state">{m.session_input_outline_empty()}</div>
+      {/if}
     </div>
   {/if}
 </section>
@@ -282,6 +357,38 @@
   }
 
   .outline-item:focus-visible {
+    outline: 2px solid var(--accent-blue);
+    outline-offset: 2px;
+  }
+
+  /* Inputs a fork inherited from its parent read as background. */
+  .outline-item.inherited:not(.active) {
+    color: var(--text-muted);
+  }
+
+  .outline-group {
+    width: 100%;
+    min-height: 24px;
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .outline-group:hover {
+    background: var(--bg-surface-hover);
+    color: var(--text-secondary);
+  }
+
+  .outline-group:focus-visible {
     outline: 2px solid var(--accent-blue);
     outline-offset: 2px;
   }
