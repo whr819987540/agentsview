@@ -173,8 +173,9 @@ func TestAntigravityCLIForkLinksParentAndKeepsOnlyOwnTurns(t *testing.T) {
 		agyForkParentID + ":2", agyForkParentID + ":3",
 	}, agyForkSourceUUIDs(parentMsgs))
 
-	child, childMsgs, childUsage, status, err :=
-		parseAntigravityCLITestSessionWithStatus(t, childPath, "", "m")
+	child, childMsgs, childUsage, status, err := parseAntigravityCLITestSessionWithStatus(
+		t, childPath, "", "m",
+	)
 	require.NoError(t, err)
 	assert.False(t, status.NeedsRetry)
 	assert.Equal(t, "antigravity-cli:"+agyForkParentID, child.ParentSessionID)
