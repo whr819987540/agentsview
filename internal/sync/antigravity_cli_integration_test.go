@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -830,6 +831,97 @@ func TestSyncPathsAntigravityCLIHistoryRetagClearsRemovedProject(t *testing.T) {
 	)
 	assertSessionMessageCount(t, env.db, removedSessionID, 1)
 	assertSessionMessageCount(t, env.db, retaggedSessionID, 1)
+}
+
+// TestSyncEngineAntigravityCLI_ForkLinksParentAtForkPoint syncs a /fork
+// child whose database copies its parent's first two turns, as the CLI
+// writes it. The child is stored as a fork holding only its own turn, and
+// its fork point places it after the parent's second turn.
+func TestSyncEngineAntigravityCLI_ForkLinksParentAtForkPoint(t *testing.T) {
+	env := setupSingleAgentTestEnv(t, parser.AgentAntigravityCLI)
+	const (
+		parentID = "a1a1a1a1-0000-4000-8000-000000000001"
+		childID  = "c2c2c2c2-0000-4000-8000-000000000002"
+	)
+	parentSessionID := "antigravity-cli:" + parentID
+	childSessionID := "antigravity-cli:" + childID
+	convDir := filepath.Join(env.antigravityCLIDir, "conversations")
+	require.NoError(t, os.MkdirAll(convDir, 0o755))
+
+	// The heuristic decode keeps strings of at least 20 runes.
+	type step struct {
+		stepType int
+		text     string
+	}
+	parentSteps := []step{
+		{14, "parent first prompt about the build"},
+		{15, "parent first answer about the build"},
+		{14, "parent second prompt about the tests"},
+		{15, "parent second answer about the tests"},
+	}
+	writeConversation := func(id string, steps []step, refs [][]byte) {
+		t.Helper()
+		path := filepath.Join(convDir, id+".db")
+		copyAntigravityCLITestSchemaTemplate(t, path)
+		conn := openAntigravityCLITestDB(t, path)
+		defer conn.Close()
+		_, err := conn.ExecContext(t.Context(), `CREATE TABLE parent_references (
+			idx integer, data blob, PRIMARY KEY (idx))`)
+		require.NoError(t, err)
+		for i, ref := range refs {
+			_, err := conn.ExecContext(t.Context(),
+				`INSERT INTO parent_references (idx, data) VALUES (?, ?)`,
+				i, ref)
+			require.NoError(t, err)
+		}
+		for i, s := range steps {
+			insertAntigravityCLIStep(t, conn, i, s.stepType, s.text)
+		}
+	}
+	writeConversation(parentID, parentSteps, nil)
+	childSteps := append(slices.Clone(parentSteps),
+		step{14, "child prompt that branches away"},
+		step{15, "child answer on the new branch"})
+	writeConversation(childID, childSteps,
+		[][]byte{antigravityCLIForkReference(parentID, 3)})
+
+	runSyncAndAssert(t, env.engine, sync.SyncStats{
+		TotalSessions: 2,
+		Synced:        2,
+		Anomalies:     agyCLIUnknownSchemaAnomaly(2),
+	})
+
+	assertSessionState(t, env.db, childSessionID, func(sess *db.Session) {
+		require.NotNil(t, sess.ParentSessionID)
+		assert.Equal(t, parentSessionID, *sess.ParentSessionID)
+		assert.Equal(t, "fork", sess.RelationshipType)
+		assert.Equal(t, 2, sess.MessageCount)
+		assert.Equal(t, 1, sess.UserMessageCount)
+	})
+	msgs := fetchMessages(t, env.db, childSessionID)
+	require.Len(t, msgs, 2, "the copied turns stay with the parent")
+	assert.Equal(t, "child prompt that branches away", msgs[0].Content)
+	assert.Equal(t, "child answer on the new branch", msgs[1].Content)
+
+	forkPoint, err := env.db.GetSessionForkPoint(t.Context(), childSessionID)
+	require.NoError(t, err)
+	assert.Equal(t, parentID+":3", forkPoint)
+	placement, ok, err := env.db.LocateBranch(
+		t.Context(), parentSessionID, forkPoint, "",
+	)
+	require.NoError(t, err)
+	require.True(t, ok, "the fork point names a stored parent message")
+	assert.Equal(t, 3, placement.AfterOrdinal)
+	assert.Equal(t, 2, placement.AfterTurn)
+	assert.Equal(t, 0, placement.TurnsAfter)
+}
+
+// antigravityCLIForkReference encodes the CortexTrajectoryReference the CLI
+// writes for /fork: step_index (2), reference_type FORK (5 = 2), and
+// conversation_id (6). step must be below 128 to fit one varint byte.
+func antigravityCLIForkReference(parentID string, step int) []byte {
+	ref := []byte{0x10, byte(step), 0x28, 0x02, 0x32, byte(len(parentID))}
+	return append(ref, parentID...)
 }
 
 func TestSyncEngineAntigravityCLI_MissingPbOrphanSidecar(t *testing.T) {

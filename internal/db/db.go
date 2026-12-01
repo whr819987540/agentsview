@@ -619,7 +619,14 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // The abandoned prompts are now rewound inputs, or a fork session when they
 // hold more than three prompts. Re-parse unchanged Claude sources so
 // existing sessions gain the corrected first message and counts.)
-const dataVersion = 134
+// (135: An Antigravity CLI conversation made by /fork or /branch links to
+// the conversation it was copied from as a fork, recorded in its
+// parent_references table. It keeps only its own turns and usage instead of
+// repeating the copied ones, and sessions.fork_point_uuid names the parent's
+// last copied message. Messages record their step as source_uuid so the
+// fork point resolves. Re-parse unchanged Antigravity CLI sources so
+// existing forks gain the links and drop the copied turns.)
+const dataVersion = 135
 
 const tokenCoverageRepairStatsKey = "token_coverage_repair_v1"
 

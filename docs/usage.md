@@ -589,6 +589,12 @@ under. A fork with no prompt of its own, such as one Claude Code's `/fork`
 created that you never used, is listed too, as it is in Claude Code; the
 session tree dims it.
 
+Antigravity CLI conversations you make with `/fork` or `/branch` list as forks
+of the conversation they came from, the same way. The Antigravity CLI copies
+the parent's turns into the new conversation; AgentsView keeps only the fork's
+own turns and its own token usage, and shows the copied turns as the inherited
+messages described below.
+
 When you move a Claude Code session to the background, Claude Code keeps it
 going in a new transcript. AgentsView shows both transcripts: the one the
 session started in heads the sidebar group and the session tree, and the new
