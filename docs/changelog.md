@@ -397,6 +397,16 @@ The latest published release is
 
 **Bug fixes**
 
+- Antigravity CLI conversations you made with `/fork` or `/branch` now list as
+  forks of the conversation they came from, as Claude Code forks do: the
+  sidebar groups them under it with a fork icon, and the parent shows a marker
+  after the message where each one branched. AgentsView used to show each fork
+  as an unrelated session that repeated the parent's earlier turns, and
+  counted the token usage of those copied turns a second time. A fork now
+  holds only its own turns and usage, and opens with the parent's turns folded
+  behind its fork boundary. Existing forks are fixed when AgentsView re-reads
+  your sessions after the upgrade. Forks whose Antigravity CLI files were
+  deleted stay as they were.
 - A fork's **User inputs** list in the analysis panel no longer mixes the
   prompts it inherited from its parent with its own. The inherited prompts now
   sit in a collapsed **Before the fork** group at the top, which names the

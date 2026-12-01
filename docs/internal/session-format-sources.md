@@ -3376,7 +3376,34 @@ schemas keep their existing ordering behavior.
   `ChatModelMetadata.model_display_name` (field 21) remains the complete label
   when present. Agentsview avoids double counting and catalog-prices usage. No
   provider USD cost is consumed.
+- **Forks:** `/fork` and `/branch` write a new conversation database whose
+  steps `0..N`, with their `gen_metadata` and `executor_metadata` rows, are
+  byte copies of the parent's. Its `parent_references` table holds one
+  `exa.cortex_pb.CortexTrajectoryReference` per row: `trajectory_id` (field
+  1), `step_index` (2), `trajectory_type` (3), `step_type` (4),
+  `reference_type` (5), and `conversation_id` (6). Field names and the
+  `CortexTrajectoryReferenceType` values (`PRUNE` = 1, `FORK` = 2,
+  `BATTLE_MODE` = 3, `THOUGHT_REWRITE` = 4, `BATTLE_MODE_REFERENCE_BACKUP` = 5,
+  `SUBAGENT_FORK` = 6) come from the descriptors embedded in the CLI 1.5.21
+  Windows binary, reverified 2026-12-01. Observed `/fork` and `/branch`
+  conversations each carry a `FORK` reference naming the parent and step `N`,
+  and their steps through `N` match the parent byte for byte. A rewind inside a
+  conversation appends a `FORK` reference whose `conversation_id` is the
+  conversation itself and whose step is where it resumed. The abandoned steps
+  and their `gen_metadata` rows are overwritten: in observed rewound
+  conversations no two generations claim the same step. The message is
+  proto3, so a reference at step 0 omits `step_index`. Agentsview links the
+  latest `FORK` reference to another conversation as a fork, lowers the
+  inherited range to an earlier self-reference, drops the inherited messages
+  and generations, and records the parent's last copied message as the fork
+  point, skipping tool-result carriers that sync removes. Messages carry
+  `<conversation id>:<step index>` as their source UUID (with the `implicit-`
+  tag for implicit conversations) so the point resolves in the parent.
+  `SUBAGENT_FORK` and the other reference types have no observed sample and
+  are ignored. No observed fork has a parent with references of its own, so
+  whether `/fork` copies them is unverified.
 - **Agentsview:** `internal/parser/antigravity_cli.go`,
+  `internal/parser/antigravity_cli_fork.go`,
   `internal/parser/antigravity_crypto.go`, and
   `internal/parser/antigravity_cli_provider.go`. The CLI `history.jsonl`
   `workspace` value and the current CLI's `cache/last_conversations.json`

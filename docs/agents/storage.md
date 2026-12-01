@@ -406,15 +406,17 @@ rewound can take over at an earlier turn than its parent's last one, so
 timestamps alone cannot place it. The Claude parser takes the last copied
 parent message on the branch the session keeps, not the one its first own
 record follows, because a rewind into the copied history leaves the first own
-records on an abandoned branch. Fork context and the input tree cut the
-parent's messages at this
-message, and fall back to the session's first timestamp when the column is
-empty or names no parent message. Read it through `DB.GetSessionForkPoint`;
-session reads do not load it.
+records on an abandoned branch. The Antigravity CLI parser takes the last
+copied step the fork's `parent_references` row covers, lowered by a later
+rewind into the copy; its messages carry `<conversation id>:<step index>` as
+their source UUID. Fork context and the input tree cut the parent's messages
+at this message, and fall back to the session's first timestamp when the
+column is empty or names no parent message. Read it through
+`DB.GetSessionForkPoint`; session reads do not load it.
 
-- A full Claude parse always writes the column, with `''` when the session
-  inherits nothing. Incremental and non-parse writers pass NULL, and the upsert
-  keeps the stored value.
+- A full Claude or Antigravity CLI parse always writes the column, with `''`
+  when the session inherits nothing. Incremental and non-parse writers pass
+  NULL, and the upsert keeps the stored value.
 - Writes sanitize it like other parser text. Usage-only archives keep it,
   because it holds no prompt text.
 - A full resync copies it with orphaned and trashed sessions.

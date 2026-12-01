@@ -283,8 +283,15 @@ func (p *antigravityProvider) parseSession(ctx context.Context,
 }
 
 type antigravityStepLoadResult struct {
-	messages    []ParsedMessage
-	usageEvents []ParsedUsageEvent
+	messages []ParsedMessage
+	// messageSteps holds, for each entry of messages, the steps-table idx
+	// of the step that produced it.
+	messageSteps []int
+	usageEvents  []ParsedUsageEvent
+	// usageEventSteps holds, for each entry of usageEvents, the highest
+	// step index its generation covered, or -1 when the generation names
+	// no usable step.
+	usageEventSteps []int
 	// executors is retained for preferred trajectory sidecars so their
 	// generatorMetadata uses the same range-qualified model attribution as
 	// SQLite gen_metadata.
@@ -300,6 +307,12 @@ type antigravityStepLoadResult struct {
 	// from its own handle via antigravitySourceVersion, so both classify
 	// identically.
 	sourceVersion string
+	// fork is the CLI conversation this one was forked from, read by the
+	// CLI loader from parent_references. The IDE path leaves it unset.
+	fork antigravityCLIFork
+	// forkErr is set when the CLI loader could not read parent_references,
+	// so fork may be missing.
+	forkErr error
 }
 
 type antigravityStepKind int
@@ -422,7 +435,7 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 		}
 		stepPositions[idx] = len(steps)
 		steps = append(steps, antigravityLoadedStep{
-			kind: kind, msg: msg, decoded: decoded,
+			idx: idx, kind: kind, msg: msg, decoded: decoded,
 		})
 		result.rawStepCount++
 	}
@@ -435,29 +448,35 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 			generation, steps, stepPositions,
 		)
 		executorModel := ""
+		generationStep := -1
 		if stepIndex, known := generation.maxStepIndex(); known {
 			executorModel = executorModelForStep(executors, stepIndex)
+			generationStep = stepIndex
 		}
 		if !found {
 			result.appendGenMetadataUsage(
 				generation.data, ParsedMessage{}, false, executorModel,
+				generationStep,
 			)
 			continue
 		}
 		step := &steps[position]
 		step.msg = result.appendGenMetadataUsage(
 			generation.data, step.msg, step.decoded, executorModel,
+			generationStep,
 		)
 	}
 	for _, step := range steps {
 		if step.decoded {
 			result.messages = append(result.messages, step.msg)
+			result.messageSteps = append(result.messageSteps, step.idx)
 		}
 	}
 	return result, nil
 }
 
 type antigravityLoadedStep struct {
+	idx     int
 	kind    antigravityStepKind
 	msg     ParsedMessage
 	decoded bool
@@ -666,12 +685,16 @@ func executorModelForStep(
 // counts and the model name to the returned copy. Usage extraction is
 // deliberately independent of message decoding: a step the heuristic
 // cannot render can still be rescued by the CLI trajectory sidecar
-// transcript, and its usage must not be dropped.
+// transcript, and its usage must not be dropped. stepIndex is the highest
+// step the generation covered, or -1 when unknown; it is recorded beside
+// the event so a forked CLI conversation can drop the generations it
+// copied from its parent.
 func (r *antigravityStepLoadResult) appendGenMetadataUsage(
 	data []byte,
 	msg ParsedMessage,
 	decoded bool,
 	executorModel string,
+	stepIndex int,
 ) ParsedMessage {
 	genModel := resolveAntigravityGenerationModel(data, executorModel)
 	block, okUsage := extractTokenUsage(data)
@@ -705,6 +728,7 @@ func (r *antigravityStepLoadResult) appendGenMetadataUsage(
 			ReasoningTokens:      0, // not available in gen_metadata
 			OccurredAt:           occurredAt,
 		})
+		r.usageEventSteps = append(r.usageEventSteps, stepIndex)
 	}
 	if decoded && genModel != "" {
 		msg.Model = genModel

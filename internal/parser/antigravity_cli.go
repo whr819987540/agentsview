@@ -113,17 +113,31 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 	// lagging sidecar can still contribute an authoritative parent pointer.
 	var parentCascadeID string
 	// hasGenMetadata records whether the .db source carried gen_metadata
-	// rows. Combined with the FINAL usageEvents (after the sidecar gap-fill
-	// below) it flags a gen_metadata table that decoded into zero usage.
+	// rows. Combined with decodedUsage (after the sidecar gap-fill below)
+	// it flags a gen_metadata table that decoded into zero usage.
 	var hasGenMetadata bool
+	// decodedUsage records whether any usage decoded before a fork's
+	// inherited generations were dropped, so a fork with no generation of
+	// its own is not mistaken for an undecodable gen_metadata table.
+	var decodedUsage bool
+	// fork names the conversation this one was copied from by /fork or
+	// /branch, and forkPoint the parent message the copy ends at.
+	var fork antigravityCLIFork
+	var forkPoint string
 	transcriptFidelity := TranscriptFidelitySummary
 	// sourceVersion is the schema-fingerprint label of the .db source; it
 	// stays empty for legacy .pb and sidecar-only sessions where no schema
 	// is available, so SourceVersion is never fabricated.
 	var sourceVersion string
 	if ext == ".db" {
-		dbResult, dbErr := loadAntigravityCLIDBSteps(ctx, path)
+		dbResult, dbErr := loadAntigravityCLIDBSteps(ctx, path, id)
 		sourceVersion = dbResult.sourceVersion
+		fork = dbResult.fork
+		// Without the lineage, a fork would be stored as a root holding
+		// its parent's turns; keep the row stale until it can be read.
+		if dbResult.forkErr != nil {
+			status.NeedsRetry = true
+		}
 		hasGenMetadata = dbResult.hasGenMetadata
 		// gen_metadata token usage describes the session's actual
 		// consumption no matter which transcript source wins below.
@@ -132,6 +146,7 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		// (unreadable DB or missing gen_metadata table) so the same
 		// generation is never counted twice.
 		usageEvents = dbResult.usageEvents
+		usageEventSteps := dbResult.usageEventSteps
 		dbOK := dbErr == nil &&
 			hasDisplayableAntigravityCLITrajectoryMessage(dbResult.messages)
 
@@ -155,14 +170,27 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			hasDisplayableAntigravityCLITrajectoryMessage(tRes.messages)
 		sidecarCovers := dbErr != nil || dbResult.rawStepCount == 0 ||
 			tRes.rawSteps >= dbResult.rawStepCount
+		// Source selection looks at the full decode, copied history
+		// included; the copy is dropped from the chosen transcript only
+		// afterwards, so a fork with no turn of its own still counts as
+		// decoded instead of being retried forever.
 		switch {
 		case sidecarOK && sidecarCovers:
-			messages = tRes.messages
+			messages, forkPoint = applyAntigravityCLIStepLineage(
+				storageID, fork, tRes.messages, tRes.messageSteps,
+			)
 			hasTrajectory = true
 			transcriptFidelity = TranscriptFidelityFull
 		case dbOK:
+			// History rows are keyed by conversation, so a fork's rows
+			// cover only its own prompts; drop the copy before pairing
+			// them with the decoded user steps.
+			var own []ParsedMessage
+			own, forkPoint = applyAntigravityCLIStepLineage(
+				storageID, fork, dbResult.messages, dbResult.messageSteps,
+			)
 			messages = mergeAntigravityDBHistoryMessages(
-				dbResult.messages,
+				own,
 				collectAntigravityHistoryMessages(
 					filepath.Join(root, "history.jsonl"), id,
 				),
@@ -172,7 +200,9 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			// Partial sidecar and an undecodable DB: store the best
 			// available transcript but leave the row stale so the next
 			// pass re-parses once agy-reader catches up.
-			messages = tRes.messages
+			messages, forkPoint = applyAntigravityCLIStepLineage(
+				storageID, fork, tRes.messages, tRes.messageSteps,
+			)
 			hasTrajectory = true
 			status.NeedsRetry = true
 		case dbErr != nil || dbResult.rawStepCount > 0:
@@ -186,7 +216,13 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		// still applies there.
 		if len(usageEvents) == 0 && tErr == nil && sidecarCovers {
 			usageEvents = tRes.usageEvents
+			usageEventSteps = tRes.usageEventSteps
 		}
+		decodedUsage = len(usageEvents) > 0
+		// The parent already reports the generations a fork copied.
+		usageEvents = dropInheritedAntigravityUsage(
+			fork, usageEvents, usageEventSteps,
+		)
 	} else {
 		// Legacy .pb: the file itself is AES-encrypted, so the sidecar is
 		// the only high-fidelity decode and every fallback (history rows,
@@ -210,7 +246,12 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			// started_at).
 			usageEvents = tRes.usageEvents
 			if hasDisplayableAntigravityCLITrajectoryMessage(tRes.messages) {
-				messages = tRes.messages
+				// A legacy .pb has no parent_references table, so it
+				// is never a fork; this only stamps source identities.
+				messages, _ = applyAntigravityCLIStepLineage(
+					storageID, antigravityCLIFork{},
+					tRes.messages, tRes.messageSteps,
+				)
 				hasTrajectory = true
 				transcriptFidelity = TranscriptFidelityFull
 			}
@@ -340,16 +381,29 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			Mtime: mtime,
 		},
 	}
-	if parentCascadeID != "" && !strings.EqualFold(parentCascadeID, id) {
+	switch {
+	case fork.ok():
+		// The conversation's own FORK reference carries the reference
+		// type and the copied step range, so it outranks the sidecar's
+		// subagent pointer.
+		sess.ParentSessionID = antigravityCLIIDPrefix + fork.parentID
+		sess.RelationshipType = RelFork
+	case parentCascadeID != "" && !strings.EqualFold(parentCascadeID, id):
 		sess.ParentSessionID = antigravityCLIIDPrefix + parentCascadeID
 		sess.RelationshipType = RelSubagent
 	}
+	// A full parse always reports the fork point, empty when the session
+	// inherits nothing, so a stored point is cleared when the reference
+	// goes away.
+	sess.ForkPointUUID = &forkPoint
 	accumulateMessageTokenUsage(sess, messages)
 	applyUsageEventTokenTotals(sess, usageEvents)
-	// Flag gen_metadata that decoded into zero usage. Computed from the FINAL
-	// usageEvents, so a session whose gen_metadata failed to decode but whose
-	// trajectory sidecar supplied usage via the gap-fill above is not flagged.
-	sess.GenMetadataWithoutUsage = hasGenMetadata && len(usageEvents) == 0
+	// Flag gen_metadata that decoded into zero usage. Computed after the
+	// sidecar gap-fill, so a session whose gen_metadata failed to decode but
+	// whose trajectory sidecar supplied usage is not flagged, and before a
+	// fork's copied generations are dropped, so a fork with no generation of
+	// its own is not flagged either.
+	sess.GenMetadataWithoutUsage = hasGenMetadata && !decodedUsage
 	for i := range usageEvents {
 		usageEvents[i].SessionID = sess.ID
 	}
@@ -381,13 +435,12 @@ func normalizeAntigravityCLIWorkspace(workspace string) string {
 }
 
 func loadAntigravityCLIDBSteps(ctx context.Context,
-	path string,
+	path, id string,
 ) (antigravityStepLoadResult, error) {
 	db, err := openSQLiteReadOnly(path, sqliteReadOptions{})
 	if err != nil {
-		return antigravityStepLoadResult{}, fmt.Errorf(
-			"open antigravity cli db %s: %w", path, err,
-		)
+		err = fmt.Errorf("open antigravity cli db %s: %w", path, err)
+		return antigravityStepLoadResult{forkErr: err}, err
 	}
 	defer db.Close()
 	// Schema-fingerprint label for the producing agy build, derived from the
@@ -397,8 +450,13 @@ func loadAntigravityCLIDBSteps(ctx context.Context,
 	// back to the trajectory sidecar (antigravitySourceVersion returns "" when
 	// the schema itself is unreadable, so an undecodable .db is never labeled).
 	sourceVersion := antigravitySourceVersion(ctx, db)
+	// Fork lineage is read independently of step decoding, so a sidecar
+	// that wins transcript selection still drops the copied history.
+	fork, forkErr := loadAntigravityCLIFork(ctx, db, id)
 	result, err := loadAntigravityStepsWithRawCount(ctx, db)
 	result.sourceVersion = sourceVersion
+	result.fork = fork
+	result.forkErr = forkErr
 	if err != nil {
 		return result, err
 	}
@@ -408,12 +466,14 @@ func loadAntigravityCLIDBSteps(ctx context.Context,
 func mergeAntigravityDBHistoryMessages(
 	dbMessages []ParsedMessage, history []ParsedMessage,
 ) []ParsedMessage {
-	if len(dbMessages) == 0 || len(history) == 0 {
-		return dbMessages
-	}
 	history = nonEmptyAntigravityHistoryMessages(history)
 	if len(history) == 0 {
 		return dbMessages
+	}
+	if len(dbMessages) == 0 {
+		// A fork whose own steps did not decode still has its own
+		// prompts in history.
+		return history
 	}
 	userCount := 0
 	for _, msg := range dbMessages {
@@ -1423,9 +1483,16 @@ func agyToolDetail(name, inputJSON string) string {
 // same session), and the usage events extracted from
 // generatorMetadata.
 type agyTrajectoryParseResult struct {
-	messages        []ParsedMessage
-	rawSteps        int
-	usageEvents     []ParsedUsageEvent
+	messages []ParsedMessage
+	// messageSteps holds, for each entry of messages, the index of the
+	// step that produced it; a synthetic tool-result message takes the
+	// last result step it carries.
+	messageSteps []int
+	rawSteps     int
+	usageEvents  []ParsedUsageEvent
+	// usageEventSteps holds, for each entry of usageEvents, the highest
+	// step index its generation covered, or -1 when unknown.
+	usageEventSteps []int
 	parentCascadeID string
 }
 
@@ -1503,8 +1570,10 @@ func parseAntigravityCLITrajectory(
 	// usage can be attributed to the right message.
 	plannerMsgIdx := make(map[int]int)
 
+	var msgSteps []int
 	var pendingResults []ParsedToolResult
 	var pendingResultsTime time.Time
+	pendingResultsStep := -1
 
 	flushPendingResults := func() {
 		if len(pendingResults) == 0 {
@@ -1522,7 +1591,9 @@ func parseAntigravityCLITrajectory(
 			Timestamp:   pendingResultsTime,
 			ToolResults: pendingResults,
 		})
+		msgSteps = append(msgSteps, pendingResultsStep)
 		pendingResults = nil
+		pendingResultsStep = -1
 	}
 
 	for stepIdx, step := range traj.Steps {
@@ -1540,6 +1611,7 @@ func parseAntigravityCLITrajectory(
 				ContentLength: len(step.UserInput.UserResponse),
 				Timestamp:     stepTime,
 			})
+			msgSteps = append(msgSteps, stepIdx)
 
 		case "CORTEX_STEP_TYPE_PLANNER_RESPONSE":
 			flushPendingResults()
@@ -1585,6 +1657,7 @@ func parseAntigravityCLITrajectory(
 				msg.HasThinking = true
 			}
 			msgs = append(msgs, msg)
+			msgSteps = append(msgSteps, stepIdx)
 			plannerMsgIdx[stepIdx] = len(msgs) - 1
 
 		case "CORTEX_STEP_TYPE_RUN_COMMAND",
@@ -1657,6 +1730,7 @@ func parseAntigravityCLITrajectory(
 			if pendingResultsTime.IsZero() || stepTime.After(pendingResultsTime) {
 				pendingResultsTime = stepTime
 			}
+			pendingResultsStep = stepIdx
 
 		case "CORTEX_STEP_TYPE_SYSTEM_MESSAGE":
 			flushPendingResults()
@@ -1670,6 +1744,7 @@ func parseAntigravityCLITrajectory(
 				ContentLength: len(step.SystemMessage.Message),
 				Timestamp:     stepTime,
 			})
+			msgSteps = append(msgSteps, stepIdx)
 
 		case "CORTEX_STEP_TYPE_CHECKPOINT":
 			flushPendingResults()
@@ -1693,17 +1768,21 @@ func parseAntigravityCLITrajectory(
 					ContentLength: len(content),
 					Timestamp:     stepTime,
 				})
+				msgSteps = append(msgSteps, stepIdx)
 			}
 		}
 	}
 
 	flushPendingResults()
+	usageEvents, usageEventSteps := extractAgyGeneratorUsage(
+		traj, plannerMsgIdx, msgs, executors,
+	)
 	return agyTrajectoryParseResult{
-		messages: msgs,
-		rawSteps: len(traj.Steps),
-		usageEvents: extractAgyGeneratorUsage(
-			traj, plannerMsgIdx, msgs, executors,
-		),
+		messages:        msgs,
+		messageSteps:    msgSteps,
+		rawSteps:        len(traj.Steps),
+		usageEvents:     usageEvents,
+		usageEventSteps: usageEventSteps,
 		parentCascadeID: parseAgyReaderParentCascadeID(traj.AgyReader),
 	}, nil
 }
@@ -1726,14 +1805,17 @@ func parseAntigravityCLITrajectory(
 // ParseAntigravityCLISessionWithStatus, so any ordinal computed here
 // would be wrong. A generation's maximum step index selects the covering
 // executor range, matching SQLite gen_metadata attribution. Cost fields stay
-// zero/empty - MODEL_PLACEHOLDER_* models are unpriced.
+// zero/empty - MODEL_PLACEHOLDER_* models are unpriced. The second result
+// holds each event's maximum step index, or -1 when the generation names
+// none.
 func extractAgyGeneratorUsage(
 	traj agyTrajectory,
 	plannerMsgIdx map[int]int,
 	msgs []ParsedMessage,
 	executors []antigravityExecutorMetadata,
-) []ParsedUsageEvent {
+) ([]ParsedUsageEvent, []int) {
 	var events []ParsedUsageEvent
+	var eventSteps []int
 	for _, gen := range traj.GeneratorMetadata {
 		if gen.ChatModel == nil || gen.ChatModel.Usage == nil {
 			continue
@@ -1757,8 +1839,10 @@ func extractAgyGeneratorUsage(
 			model = usage.Model
 		}
 		executorModel := ""
+		generationStep := -1
 		if stepIndex, ok := maxAntigravityStepIndex(gen.StepIndices); ok {
 			executorModel = executorModelForStep(executors, stepIndex)
+			generationStep = stepIndex
 		}
 		model = resolveAntigravityModelName(model, executorModel, false)
 
@@ -1819,6 +1903,7 @@ func extractAgyGeneratorUsage(
 			CacheReadInputTokens: cacheRead,
 			OccurredAt:           occurredAt,
 		})
+		eventSteps = append(eventSteps, generationStep)
 	}
-	return events
+	return events, eventSteps
 }
