@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { EmptyState } from "@kenn-io/kit-ui";
+  import { EmptyState, showFlash } from "@kenn-io/kit-ui";
+  import LoadError from "../shared/LoadError.svelte";
+  import { failureMessage } from "../../utils/failure.js";
   import { m } from "../../i18n/index.js";
   import { TrashIcon } from "../../icons.js";
   import { onDestroy, onMount } from "svelte";
@@ -14,6 +16,7 @@
   import { LatestRead } from "../../utils/latest-read.js";
   let trashedSessions: Session[] = $state([]);
   let loading = $state(true);
+  let loadError: string | null = $state(null);
   let emptying = $state(false);
   const trashRead = new LatestRead();
 
@@ -24,13 +27,14 @@
   async function loadTrash() {
     const signal = trashRead.begin();
     loading = true;
+    loadError = null;
     try {
       const res = await SessionsService.getApiV1Trash({ signal });
       if (!trashRead.isCurrent(signal)) return;
       trashedSessions = res.sessions ?? [];
     } catch (e) {
       if (isAbortError(e) || !trashRead.isCurrent(signal)) return;
-      // Silently ignore — page will show empty state.
+      loadError = failureMessage(e);
     } finally {
       if (trashRead.finish(signal)) loading = false;
     }
@@ -45,8 +49,8 @@
       sessions.clearRecentlyDeleted(id);
       sessions.invalidateFilterCaches();
       sessions.load();
-    } catch {
-      // silently fail
+    } catch (e) {
+      showFlash(failureMessage(e), { tone: "danger" });
     }
   }
 
@@ -56,8 +60,8 @@
       trashedSessions = trashedSessions.filter((s) => s.id !== id);
       sessions.clearRecentlyDeleted(id);
       sessions.invalidateFilterCaches();
-    } catch {
-      // silently fail
+    } catch (e) {
+      showFlash(failureMessage(e), { tone: "danger" });
     }
   }
 
@@ -68,8 +72,8 @@
       trashedSessions = [];
       sessions.clearRecentlyDeleted();
       sessions.invalidateFilterCaches();
-    } catch {
-      // Silently ignore — button resets to allow retry.
+    } catch (e) {
+      showFlash(failureMessage(e), { tone: "danger" });
     } finally {
       emptying = false;
     }
@@ -82,7 +86,9 @@
 </script>
 
 <div class="trash-page">
-  {#if loading}
+  {#if loadError && trashedSessions.length === 0}
+    <LoadError message={loadError} onRetry={loadTrash} />
+  {:else if loading && trashedSessions.length === 0}
     <div class="loading-state">{m.trash_loading()}</div>
   {:else if trashedSessions.length === 0}
     <EmptyState title={m.trash_empty()} description={m.trash_empty_desc()}>
@@ -104,6 +110,9 @@
       </button>
     </div>
 
+    {#if loadError}
+      <LoadError message={loadError} onRetry={loadTrash} />
+    {/if}
     <div class="trash-list">
       {#each trashedSessions as session (session.id)}
         <div class="trash-card">

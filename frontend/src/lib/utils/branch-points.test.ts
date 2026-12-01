@@ -18,6 +18,10 @@ function toolRow(...ordinals: number[]): DisplayItem {
   return { kind: "tool-group", messages: [], ordinals, timestamp: "" };
 }
 
+function emptyRow(...ordinals: number[]): DisplayItem {
+  return { kind: "empty-group", messages: [], ordinals, timestamp: "" };
+}
+
 function point(kind: BranchPoint["kind"], after: number): BranchPoint {
   return { kind, after_ordinal: after, after_turn: 0, turns_after: 0 };
 }
@@ -47,6 +51,15 @@ describe("attachBranchPoints", () => {
       { index: 1, before: [], after: ["rewind@2"] },
       { index: 2, before: [], after: ["continuation@5"] },
       { index: 3, before: [], after: ["fork@9"] },
+    ]);
+  });
+
+  it("attaches a point inside a run of empty messages after the run's row", () => {
+    // Rows: 0, empty messages 1-3, 4.
+    const items = [messageRow(0), emptyRow(1, 2, 3), messageRow(4)];
+    expect(layout(attachBranchPoints(items, [point("fork", 2), point("rewind", 4)]))).toEqual([
+      { index: 1, before: [], after: ["fork@2"] },
+      { index: 2, before: [], after: ["rewind@4"] },
     ]);
   });
 

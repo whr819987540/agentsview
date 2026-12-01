@@ -32,9 +32,7 @@ describe("ThinkingBlock bulk collapse", () => {
     });
     await tick();
 
-    expect(document.querySelector(".thinking-content")?.textContent).toBe(
-      "Internal reasoning",
-    );
+    expect(document.querySelector(".thinking-content")?.textContent).toBe("Internal reasoning");
 
     ui.collapseVisibleBlocks();
     await tick();

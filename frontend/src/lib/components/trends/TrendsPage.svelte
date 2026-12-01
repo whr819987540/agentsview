@@ -13,7 +13,7 @@
   } from "../../stores/yokedDates.svelte.js";
   import { rollingRange } from "../../utils/dates.js";
   import { chartSeriesColorMap } from "../../utils/chartPalette.js";
-  import type { TrendsGranularity } from "../../api/types.js";
+  import type { TrendsGranularity } from "../../stores/trends.svelte.js";
   import { ChartColumnIcon, ChevronDownIcon } from "../../icons.js";
   import { Spinner, Toggle } from "@kenn-io/kit-ui";
   import RangePicker from "../shared/RangePicker.svelte";
@@ -71,7 +71,7 @@
   const termColorMap = $derived(chartSeriesColorMap(
     (trends.response?.series ?? []).map((item) => item.term),
     settings.chartPalette,
-    (_term, index) => TREND_PALETTE[index % TREND_PALETTE.length]!,
+    TREND_PALETTE,
   ));
 
   function colorFor(term: string, index: number): string {

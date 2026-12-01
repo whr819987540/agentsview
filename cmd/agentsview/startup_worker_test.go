@@ -152,7 +152,7 @@ func TestStartupWorkerPathDefersMaintenanceUntilReconciled(t *testing.T) {
 	select {
 	case <-maintenanceRan:
 		require.FailNow(t, "startup maintenance must wait for the deferred gap reconciliation")
-	case <-time.After(150 * time.Millisecond): //nolint:kennlint // absence check; the deferred gap reconciliation keeps maintenance waiting
+	case <-time.After(150 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check; the deferred gap reconciliation keeps maintenance waiting
 	}
 
 	gapErr := engine.ReconcileWatchRoots(t.Context(), reconcileRootPaths(cfg), true)
@@ -404,6 +404,20 @@ func TestStartupWorkerOutcomeDiscriminatesSpawnFromRanFailed(t *testing.T) {
 	}
 }
 
+func TestFormatStartupWorkerIncompleteMessage(t *testing.T) {
+	syncErr := errors.New("startup worker: sync worker emitted 0 terminal results, want exactly 1")
+
+	inPlace := formatStartupWorkerIncompleteMessage(syncErr, false)
+	assert.Contains(t, inPlace, "already committed batches stay saved")
+	assert.Contains(t, inPlace, "skipped on the next sync or restart")
+	assert.Contains(t, inPlace, "not re-syncing in process")
+
+	rebuild := formatStartupWorkerIncompleteMessage(syncErr, true)
+	assert.Contains(t, rebuild, "temporary database")
+	assert.Contains(t, rebuild, "restart from scratch")
+	assert.Contains(t, rebuild, "not re-syncing in process")
+}
+
 // TestStartupWorkerRanFailedSurfacedWithoutResync exercises the Finding 1 daemon
 // path end to end: the worker ran and returned a valid terminal result with a
 // non-spawn error. The daemon must NOT fall back to the in-process initial sync
@@ -447,7 +461,7 @@ func TestStartupWorkerRanFailedSurfacedWithoutResync(t *testing.T) {
 func TestStartupWorkerLostResultRetriesParentLinks(t *testing.T) {
 	cfg := testConfigWithClaudeFixture(t)
 	var initial bytes.Buffer
-	require.NoError(t, runSyncWorker(cfg, syncWorkerRequest{Mode: "startup"}, &initial))
+	require.NoError(t, runSyncWorkerContext(t.Context(), cfg, syncWorkerRequest{Mode: "startup"}, &initial))
 	seeded := dbtest.OpenTestDBAt(t, cfg.DBPath)
 	for _, id := range []string{"startup-parent", "startup-child"} {
 		require.NoError(t, seeded.UpsertSession(t.Context(), db.Session{
@@ -573,6 +587,7 @@ func TestSyncWorkerRealSpawnEmitsTerminalResult(t *testing.T) {
 		"AGENTSVIEW_DATA_DIR=" + cfg.DataDir,
 		"CLAUDE_PROJECTS_DIR=" + claudeDir,
 	}
+	cmd.Env = append(cmd.Env, testRuntimeRootEnv()...)
 	// The Go runtime and SQLite need core system variables on Windows;
 	// passing them through keeps the env minimal without breaking the child.
 	for _, key := range []string{"SYSTEMROOT", "TEMP", "TMP"} {

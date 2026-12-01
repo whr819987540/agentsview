@@ -87,19 +87,32 @@ func uuidV7Millis(id string) int64 {
 // the replay/genuine boundary cannot be identified safely; callers then
 // fall back to showing the parent's full stored history.
 func CodexForkReplayMessages(
-	path string,
+	ctx context.Context, path string,
 ) ([]ParsedMessage, bool, error) {
-	ctx := context.Background()
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	sink := NewCodexCollectingSink(0)
 	// A nil parent-turn resolver keeps the builder's own fork gate
 	// disarmed: this scan feeds it only replayed records and wants
 	// them collected, not suppressed.
-	b := newCodexSessionBuilder(ctx, false, nil, sink)
+	b := newCodexSessionBuilder(AgentCodex, false, nil, sink)
+
+	snapshot, err := openCodexRollout(ctx, path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer snapshot.Close()
 
 	// The replayed prefix carries the parent's rollbacks with it, so
 	// the same pre-scan the full parse uses decides which replayed
 	// records the user had already rewound past.
-	rolledBackLines, _, err := codexRolledBackLines(path)
+	prescan, err := snapshot.rescan(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	rolledBackLines, _, err := codexRolledBackLines(ctx, prescan)
+	prescan.Close()
 	if err != nil {
 		return nil, false, err
 	}
@@ -112,7 +125,7 @@ func CodexForkReplayMessages(
 		ordinal     int
 	)
 
-	_, err = readJSONLFrom(path, 0, func(line string) {
+	visit := func(line string) {
 		current := ordinal
 		ordinal++
 		if done || !usable {
@@ -161,8 +174,19 @@ func CodexForkReplayMessages(
 		case codexTypeResponseItem:
 			b.handleResponseItem(ctx, payload, ts)
 		}
-	})
-	if err != nil {
+	}
+	lr := newLineReaderContext(ctx, snapshot.Reader, maxLineSize)
+	defer releaseLineReader(lr)
+	for {
+		line, ok := lr.next()
+		if !ok {
+			break
+		}
+		if gjson.Valid(line) {
+			visit(line)
+		}
+	}
+	if err := lr.Err(); err != nil {
 		return nil, false, err
 	}
 	if !sawForkMeta || !usable {

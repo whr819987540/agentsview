@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { RefreshControl as KitRefreshControl } from "@kenn-io/kit-ui";
-  import { onDestroy, untrack, type ComponentProps } from "svelte";
+  import { RefreshControl as KitRefreshControl, type RefreshReason } from "@kenn-io/kit-ui";
+  import { onMount, untrack, type ComponentProps } from "svelte";
   import { formatDateTime, getLocale, m } from "../../i18n/index.js";
-  import { deferWhileHidden } from "../../utils/page-visibility.js";
   import type { LiveQuery } from "../../utils/liveQuery.svelte.js";
   import {
     formatQueryDuration,
@@ -57,10 +56,23 @@
     ...rest
   }: Props = $props();
 
-  // kit-ui's timer refreshes on every interval. A hidden tab shows nothing,
-  // so its timed refreshes collapse into one when the tab is shown again.
-  const refresh = deferWhileHidden(() => onRefresh());
-  onDestroy(() => refresh.dispose());
+  let overdue = false;
+  function refreshWhenVisible(reason: RefreshReason) {
+    if (document.hidden) {
+      overdue = true;
+      return;
+    }
+    overdue = false;
+    onRefresh(reason);
+  }
+
+  onMount(() => {
+    const onVisibilityChange = () => {
+      if (!document.hidden && overdue) refreshWhenVisible("auto");
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  });
 
   // Locale is fixed for the life of a page load (a language change reloads),
   // so the samples are computed once per mount.
@@ -147,7 +159,7 @@
 
 <KitRefreshControl
   {...rest}
-  onRefresh={refresh.run}
+  onRefresh={refreshWhenVisible}
   lastUpdatedAt={status === undefined ? lastUpdatedAt : null}
   formatAge={status === undefined
     ? (at, now) => formatRefreshStatus(at, durationMs, now)

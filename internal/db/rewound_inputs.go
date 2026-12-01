@@ -3,7 +3,8 @@ package db
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 )
@@ -29,9 +30,10 @@ func rewoundInputsColumn(inputs []RewoundInput) any {
 	if inputs == nil {
 		return nil
 	}
-	encoded, err := json.Marshal(inputs)
+	// Invalid UTF-8 becomes U+FFFD, as encoding/json v1 did, so the
+	// struct, which holds only strings, always encodes.
+	encoded, err := json.Marshal(inputs, jsontext.AllowInvalidUTF8(true))
 	if err != nil {
-		// The struct holds only strings, which always encode.
 		return nil
 	}
 	return string(encoded)

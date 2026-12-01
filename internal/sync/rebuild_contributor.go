@@ -19,8 +19,13 @@ var ErrUnifiedRebuildAborted = errors.New(
 // RebuildContributor adds another configured sync source to an atomic full
 // rebuild. Contributors run sequentially against the same temporary database.
 type RebuildContributor struct {
-	Name   string
-	Config EngineConfig
+	Name       string
+	Config     EngineConfig
+	Run        func(context.Context, *Engine, *db.DB, ProgressFunc) (SyncStats, error)
+	IDPrefixes []string
+	// ArchiveSources scopes discovery safety to selected accepted sources.
+	// A non-nil empty slice represents an archive with no supported sources.
+	ArchiveSources []db.ArchiveSourceProvenance
 
 	// ForceParse bypasses freshness gates for every contributor source. Remote
 	// explicit-full imports use this to preserve their parsing contract while
@@ -82,7 +87,7 @@ func (e *RebuildContributorError) Unwrap() error { return e.Err }
 type rebuildOperations struct {
 	rebuildFTS                        func(context.Context, *db.DB) error
 	rebuildUsageIndexes               func(context.Context, *db.DB) error
-	reopen                            func(*db.DB) error
+	reopen                            func(func() error) error
 	listActiveWorktreeMappingMachines func(context.Context, *db.DB) ([]string, error)
 	applyWorktreeMappings             func(context.Context, *db.DB, string) (db.ApplyWorktreeProjectMappingsResult, error)
 }
@@ -92,7 +97,7 @@ var productionRebuildOperations = rebuildOperations{
 	rebuildUsageIndexes: func(ctx context.Context, database *db.DB) error {
 		return database.RebuildBulkImportIndexes(ctx)
 	},
-	reopen: func(database *db.DB) error { return database.Reopen() },
+	reopen: func(reopen func() error) error { return reopen() },
 	listActiveWorktreeMappingMachines: func(
 		ctx context.Context, database *db.DB,
 	) ([]string, error) {
@@ -140,6 +145,7 @@ func mergeSyncStats(dst *SyncStats, src SyncStats) {
 	dst.TotalSessions += src.TotalSessions
 	dst.Synced += src.Synced
 	dst.CwdUpdated += src.CwdUpdated
+	dst.TitlesUpdated += src.TitlesUpdated
 	dst.LinksUpdated += src.LinksUpdated
 	dst.Skipped += src.Skipped
 	dst.Failed += src.Failed
@@ -147,6 +153,7 @@ func mergeSyncStats(dst *SyncStats, src SyncStats) {
 	dst.Tombstoned += src.Tombstoned
 	dst.Warnings = append(dst.Warnings, src.Warnings...)
 	dst.Aborted = dst.Aborted || src.Aborted
+	dst.mergeCauses(src)
 	dst.RebuildPhases = append(dst.RebuildPhases, src.RebuildPhases...)
 	dst.Anomalies.merge(src.Anomalies)
 	dst.filesOK += src.filesOK
@@ -172,3 +179,6 @@ func mergeSyncStats(dst *SyncStats, src SyncStats) {
 	}
 	dst.Deferred += src.Deferred
 }
+
+// Merge combines source-level counters, including discovery safety accounting.
+func (s *SyncStats) Merge(other SyncStats) { mergeSyncStats(s, other) }

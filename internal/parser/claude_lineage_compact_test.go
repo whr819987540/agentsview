@@ -164,7 +164,7 @@ func TestClaudeReplayOfCompactedSessionLinksToCompactingSession(t *testing.T) {
 				pointers: tt.pointers, summarySource: cpOrigID,
 			})
 			results, excluded, err := claudeParseFile(
-				paths[tt.id], "my_app", "local",
+				t.Context(), paths[tt.id], "my_app", "local",
 				claudeParseOptions{siblingLineage: true},
 			)
 			require.NoError(t, err)
@@ -185,7 +185,7 @@ func TestClaudeReplayOfCompactedSessionWithoutSourceFailsOpen(t *testing.T) {
 	t.Parallel()
 	paths := cpFamily(t, cpFamilyOpts{pointers: true})
 	results, _, err := claudeParseFile(
-		paths[cpContID], "my_app", "local",
+		t.Context(), paths[cpContID], "my_app", "local",
 		claudeParseOptions{siblingLineage: true},
 	)
 	require.NoError(t, err)

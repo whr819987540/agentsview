@@ -77,7 +77,7 @@ func TestE2EServerRestoresPricingSnapshotBeforeServerBuild(t *testing.T) {
 		"fixture -out",
 		"go run ./internal/pricing/cmd/litellm-snapshot -restore",
 		"npm run build",
-		"go build -tags fts5,kit_posthog_disabled",
+		"go build -tags fts5",
 		"built-binary serve --port 8090 --no-browser",
 	)
 }
@@ -102,7 +102,7 @@ func TestE2EServerRestoresPricingSnapshotBeforeFixtureBuild(t *testing.T) {
 
 	assertEventOrder(t, stubs.events(t),
 		"go run ./internal/pricing/cmd/litellm-snapshot -restore",
-		"go build -tags fts5,kit_posthog_disabled",
+		"go build -tags fts5",
 		"built-binary -out",
 		"server serve --port 8090 --no-browser",
 	)
@@ -244,48 +244,70 @@ func TestPrepareSidecarVersionIgnoresRollingReleaseTags(t *testing.T) {
 	assert.JSONEq(t, `{"version": "1.0.0-dev.1"}`, string(conf))
 }
 
+// docs/screenshots/run.sh only wraps job.py now; capture-commit.sh names the
+// version it hands to prepare.py.
 func TestScreenshotsVersionIgnoresRollingReleaseTags(t *testing.T) {
 	requireUnixShell(t)
 
-	src := t.TempDir()
-	want := initRollingTaggedRepo(t, src)
-
 	root := t.TempDir()
-	installRepoFile(t, root, "docs/screenshots/run.sh", 0o755)
-	screenshotsDir := filepath.Join(root, "docs", "screenshots")
-	require.NoError(t, os.WriteFile(
-		filepath.Join(screenshotsDir, "Dockerfile"),
-		[]byte("FROM scratch\n"),
-		0o644,
-	))
-	writeExecutable(t, filepath.Join(screenshotsDir, "extract-db.sh"),
-		"#!/bin/sh\nexit 0\n")
-	sourceDB := filepath.Join(root, "sessions.db")
-	require.NoError(t, os.WriteFile(sourceDB, nil, 0o644))
+	// capture-commit.sh runs git describe without --dirty.
+	want := strings.TrimSuffix(initRollingTaggedRepo(t, root), "-dirty")
+	installRepoFile(t, root, "docs/screenshots/capture-commit.sh", 0o755)
+
+	// The script fetches the static assets branch from origin; a local
+	// remote keeps the test offline.
+	assets := t.TempDir()
+	gitEnv := append(isolatedGitEnv(t, os.Environ()),
+		"GIT_AUTHOR_NAME=Test User",
+		"GIT_AUTHOR_EMAIL=test@example.invalid",
+		"GIT_COMMITTER_NAME=Test User",
+		"GIT_COMMITTER_EMAIL=test@example.invalid",
+	)
+	runGit(t, assets, gitEnv, "init", "-q")
+	runGit(t, assets, gitEnv, "commit", "-q", "--allow-empty", "-m", "assets")
+	runGit(t, assets, gitEnv, "branch", "docs-assets")
+	runGit(t, root, gitEnv, "remote", "add", "origin", "file://"+assets)
 
 	stubs := newBuildStubs(t, root)
 	writeExecutable(t, filepath.Join(stubs.binDir, "docker"), `#!/bin/sh
 printf 'docker %s\n' "$*" >> "$CALL_LOG"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--iidfile" ]; then
+    shift
+    printf 'sha256:stub\n' > "$1"
+  fi
+  shift
+done
 exit 0
 `)
-	for _, name := range []string{"rsync", "sqlite3"} {
-		writeExecutable(t, filepath.Join(stubs.binDir, name), "#!/bin/sh\nexit 0\n")
-	}
+	writeExecutable(t, filepath.Join(stubs.binDir, "python3"), `#!/bin/sh
+printf 'python3 %s\n' "$*" >> "$CALL_LOG"
+case "$1" in
+  */job.py)
+    mkdir -p "$CAPTURE_OUTPUT/run-1/capture/assets" "$CAPTURE_OUTPUT/run-1/preview/site"
+    ;;
+esac
+printf 'stub\n'
+exit 0
+`)
+	corpus := filepath.Join(t.TempDir(), "manifest.json")
+	require.NoError(t, os.WriteFile(corpus, []byte("{}\n"), 0o644))
 
 	out, err := runInWorkspace(
 		t,
 		root,
 		isolatedGitEnv(t, stubs.env(
-			"AGENTSVIEW_SRC="+src,
-			"SOURCE_DB="+sourceDB,
+			"DOCS_SCREENSHOTS_OUTPUT="+t.TempDir(),
+			"DOCS_SCREENSHOTS_CORPUS="+corpus,
+			"DOCS_SCREENSHOTS_DATE=2026-01-01T00:00:00Z",
 		)),
 		"bash",
-		"docs/screenshots/run.sh",
+		"docs/screenshots/capture-commit.sh",
 	)
 	require.NoError(t, err, "%s", out)
 
 	assert.Equal(t, want, tokenAfter(
-		strings.Join(stubs.events(t), "\n"), "--build-arg AV_VERSION="))
+		strings.Join(stubs.events(t), "\n"), "--version "))
 }
 
 func TestDesktopDevPowerShellVersionIgnoresRollingReleaseTags(t *testing.T) {
@@ -673,7 +695,7 @@ set -eu
 printf 'fixture %s\n' "$*" >> "$CALL_LOG"
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    -out|-duckdb-out)
+    -out)
       shift
       mkdir -p "$(dirname "$1")"
       printf 'fixture\n' > "$1"

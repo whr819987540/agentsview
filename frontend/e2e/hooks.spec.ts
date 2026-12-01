@@ -1,0 +1,59 @@
+import { expect, test, type Page } from "@playwright/test";
+import { closeBlockFilter, openBlockFilter } from "./helpers/block-filter";
+import { HOOK_SESSION_ID, installHooksFixture } from "./hooks.fixture";
+
+async function openHookTranscript(page: Page) {
+  await installHooksFixture(page);
+  await page.goto(`/sessions/${HOOK_SESSION_ID}`);
+  await expect(page.locator('.message-list-scroll[data-loaded="true"]')).toBeVisible();
+  await expect(page.getByText("Final reply", { exact: true })).toBeVisible();
+}
+
+function hookCard(page: Page) {
+  return page
+    .locator(".system-boundary")
+    .filter({ has: page.locator(".label", { hasText: "Hook output" }) });
+}
+
+async function expectFollowingReplyBelowHook(page: Page) {
+  await expect
+    .poll(async () => {
+      const card = await hookCard(page).boundingBox();
+      const reply = await page.getByText("Final reply", { exact: true }).boundingBox();
+      return !!card && !!reply && reply.y >= card.y + card.height;
+    })
+    .toBe(true);
+}
+
+test("Hooks filter choice filters hook rows", async ({ page }) => {
+  await openHookTranscript(page);
+  // The fork filters block types from its header dropdown, not a View menu.
+  let dropdown = await openBlockFilter(page);
+  await dropdown
+    .locator(".block-filter-item")
+    .filter({ has: page.locator(".block-filter-label", { hasText: "Hooks" }) })
+    .click();
+  await closeBlockFilter(page);
+  await expect(hookCard(page)).toHaveCount(0);
+  dropdown = await openBlockFilter(page);
+  await dropdown.getByRole("button", { name: "Show all", exact: true }).click();
+  await closeBlockFilter(page);
+  await expect(hookCard(page)).toBeVisible();
+});
+
+test("hook card remains contained at each width", async ({ page }) => {
+  await openHookTranscript(page);
+  const card = hookCard(page);
+  await expect(card).toBeVisible();
+  await card.locator("summary").focus();
+  await page.keyboard.press("Enter");
+  for (const width of [1440, 1280, 768, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const bounds = await card.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
+    await expect(card.locator("pre")).toBeVisible();
+    await expectFollowingReplyBelowHook(page);
+  }
+});

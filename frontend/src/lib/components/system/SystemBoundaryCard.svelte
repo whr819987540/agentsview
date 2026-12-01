@@ -1,5 +1,6 @@
 <script lang="ts">
   import { m } from "../../i18n/index.js";
+  import { ui } from "../../stores/ui.svelte.js";
   import { formatTimestamp } from "../../utils/format.js";
 
   interface Props {
@@ -16,6 +17,10 @@
     task_notification: m.system_boundary_task_notification(),
     stop_hook: m.system_boundary_stop_hook(),
     peer_message: m.system_boundary_peer_message(),
+    stop_hook_summary: m.system_boundary_stop_hook_summary(),
+    hook_cancelled: m.system_boundary_hook_cancelled(),
+    hook_success: m.system_boundary_hook_success(),
+    hook_additional_context: m.system_boundary_hook_success(),
   });
 
   // Claude Code opens a /fork child with a task notification that says
@@ -45,10 +50,11 @@
   <span class="label">{label}</span>
   {#if timestamp}
     <span class="timestamp">
-      &middot; {formatTimestamp(timestamp)}
+      &middot; {formatTimestamp(timestamp, ui.alwaysShowYear)}
     </span>
   {/if}
   {#if preview}
+    <!-- kit-ui-check-ignore: the fork's transcript keeps this native disclosure so system boundary cards look as they did. -->
     <details class="details">
       <summary>{m.system_boundary_show_content()}</summary>
       <pre>{content}</pre>

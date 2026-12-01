@@ -9,13 +9,17 @@
 type Listener = () => void;
 
 /**
- * How long after the tab becomes visible the catch-up starts. The visibility
- * health check (health.ts) and the desktop app probe the daemon the moment a
- * tab is shown and reload the page when the probe takes more than 3 s, so
- * their requests go first rather than queueing behind the catch-up burst for
- * the browser's few connections to the daemon.
+ * How long after the tab becomes visible the catch-up starts. The catch-up
+ * runs in a task of its own, after every visibilitychange handler, including
+ * the ones that reopen the live stream and probe the daemon (health.ts).
+ *
+ * It used to wait 250 ms so the health check's /version probe went ahead of
+ * the catch-up burst: a probe slower than 3 s reloaded the page. A timed-out
+ * probe now leaves the page alone, and all tabs share one live stream
+ * (api/liveHub.ts) instead of each session tab holding a watch stream of its
+ * own, so nothing needs that head start.
  */
-export const VISIBLE_CATCH_UP_DELAY_MS = 250;
+export const VISIBLE_CATCH_UP_DELAY_MS = 0;
 
 const visibleListeners = new Set<Listener>();
 const hiddenListeners = new Set<Listener>();
@@ -24,7 +28,10 @@ let catchUpTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** True while the browser reports this tab as hidden. */
 export function isPageHidden(): boolean {
-  return typeof document !== "undefined" && document.visibilityState === "hidden";
+  if (typeof document === "undefined") return false;
+  // Browsers keep the two in step. The rest of the app reads document.hidden,
+  // and test environments may stub either one.
+  return document.hidden || document.visibilityState === "hidden";
 }
 
 function install() {
@@ -50,8 +57,9 @@ function install() {
 }
 
 /**
- * Calls fn every time the tab becomes visible, VISIBLE_CATCH_UP_DELAY_MS
- * later, unless the tab was hidden again meanwhile. Returns an unsubscribe.
+ * Calls fn every time the tab becomes visible, in a task after the
+ * visibilitychange handlers, unless the tab was hidden again meanwhile.
+ * Returns an unsubscribe.
  */
 export function onPageVisible(fn: Listener): () => void {
   install();
@@ -64,34 +72,4 @@ export function onPageHidden(fn: Listener): () => void {
   install();
   hiddenListeners.add(fn);
   return () => hiddenListeners.delete(fn);
-}
-
-/**
- * Wraps fn so that calls made while the tab is hidden collapse into one call
- * when it becomes visible again. Calls made while visible run immediately.
- * `dispose` drops a pending call and stops listening.
- */
-export function deferWhileHidden<Args extends unknown[]>(
-  fn: (...args: Args) => void,
-): { run: (...args: Args) => void; dispose: () => void } {
-  let pending: Args | null = null;
-  const unsubscribe = onPageVisible(() => {
-    if (pending === null) return;
-    const args = pending;
-    pending = null;
-    fn(...args);
-  });
-  return {
-    run: (...args: Args) => {
-      if (isPageHidden()) {
-        pending = args;
-        return;
-      }
-      fn(...args);
-    },
-    dispose: () => {
-      pending = null;
-      unsubscribe();
-    },
-  };
 }

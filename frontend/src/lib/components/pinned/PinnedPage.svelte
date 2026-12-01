@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import { CopyButton, EmptyState } from "@kenn-io/kit-ui";
+  import LoadError from "../shared/LoadError.svelte";
   import { m } from "../../i18n/index.js";
   import {
     ExternalLinkIcon,
@@ -8,6 +9,7 @@
     XIcon,
   } from "../../icons.js";
   import { pins } from "../../stores/pins.svelte.js";
+  import { generatedErrorMessage } from "../../api/runtime.js";
   import { sessions } from "../../stores/sessions.svelte.js";
   import { router } from "../../stores/router.svelte.js";
   import { ui } from "../../stores/ui.svelte.js";
@@ -20,10 +22,27 @@
     pins.loadAll(sessions.filters.project || undefined);
   });
 
+  function retryLoad() {
+    void pins.loadAll(sessions.filters.project || undefined);
+  }
+
   onDestroy(() => pins.cancelAllPinsRead());
 
   /** Set of expanded pin IDs. */
   let expanded: Set<number> = $state(new Set());
+  let pinError = $state("");
+  let failedPinId: number | null = $state(null);
+
+  async function unpin(pin: import("../../api/generated/index.js").DbPinnedMessage) {
+    pinError = "";
+    try {
+      if (pin.message_key) await pins.removeReference(pin);
+      else await pins.unpin(pin.session_id, pin.message_id);
+    } catch (error) {
+      failedPinId = pin.id;
+      pinError = generatedErrorMessage(error);
+    }
+  }
 
   function toggleExpand(pinId: number) {
     const next = new Set(expanded);
@@ -53,7 +72,8 @@
           ),
       };
     }
-    const s = sessions.sessions.find((s) => s.id === pin.session_id);
+    const row = sessions.byId.get(pin.session_id);
+    const s = row ? sessions.view(row) : undefined;
     return s
       ? {
           project: s.project,
@@ -101,7 +121,9 @@
     {/if}
   </div>
 
-  {#if pins.loading}
+  {#if pins.error && pins.pins.length === 0}
+    <LoadError message={pins.error} onRetry={retryLoad} />
+  {:else if pins.loading && pins.pins.length === 0}
     <div class="loading-state">{m.pinned_loading()}</div>
   {:else if pins.pins.length === 0 && sessions.filters.project}
     <EmptyState
@@ -115,6 +137,9 @@
       {/snippet}
     </EmptyState>
   {:else}
+    {#if pins.error}
+      <LoadError message={pins.error} onRetry={retryLoad} />
+    {/if}
     <div class="pin-list">
       {#each pins.pins as pin (`${pin.session_id}:${pin.message_key ?? pin.id}`)}
         {@const info = getSessionInfo(pin)}
@@ -122,6 +147,7 @@
         {@const preview = previewContent(pin.content)}
         {@const hasMore = (pin.content?.length ?? 0) > 300}
         <div class="pin-card" class:expanded={isExpanded}>
+          {#if pinError && failedPinId === pin.id}<p role="alert">{pinError}</p>{/if}
           <div class="pin-card-header">
             <span
               class="role-badge"
@@ -187,7 +213,7 @@
               <button
                 class="unpin-btn"
                 title={m.pinned_unpin()}
-                onclick={() => pin.message_key ? pins.removeReference(pin) : pins.unpin(pin.session_id, pin.message_id)}
+                onclick={() => unpin(pin)}
               >
                 <XIcon size="12" strokeWidth="2.4" aria-hidden="true" />
               </button>

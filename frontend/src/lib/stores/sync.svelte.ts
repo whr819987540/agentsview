@@ -1,9 +1,13 @@
-import type { EventSource } from "eventsource";
+import { supportsLiveSessionUpdates } from "../api/remoteVersion.js";
+import type { LiveSource } from "../api/client.js";
 import { triggerResync, triggerSync, watchSession, type SyncHandle } from "../api/client.js";
 import { MetadataService, SyncService } from "../api/generated/index";
-import { ApiError, isRemoteConnection } from "../api/runtime.js";
+import { ApiError, isAbortError, isRemoteConnection } from "../api/runtime.js";
+import { failureMessage } from "../utils/failure.js";
+import { m } from "../i18n/index.js";
+import { reportSyncFailed } from "../utils/telemetry.js";
+import { fileReferences } from "./file-references.svelte.js";
 import { events } from "./events.svelte.js";
-import { isPageHidden, onPageHidden, onPageVisible } from "../utils/page-visibility.js";
 import type {
   SyncProgress,
   SyncSyncStats as SyncStats,
@@ -14,26 +18,32 @@ import type { DbSessionTiming as SessionTiming } from "../api/generated/index.js
 
 type SyncCompleteListener = () => void;
 
-interface WatchedSession {
-  id: string;
-  onUpdate: () => void;
-  onTiming?: (t: SessionTiming) => void;
+/**
+ * Sync, or rebuild the archive when the server says a plain sync cannot bring
+ * it current. A daemon with a stale archive answers /sync with 409 until the
+ * required full rebuild runs.
+ */
+function syncOrRebuild(onProgress?: (p: SyncProgress) => void): SyncHandle {
+  let current = triggerSync(onProgress);
+  const done = current.done.catch((err: unknown) => {
+    if (!(err instanceof ApiError && err.status === 409)) throw err;
+    current = triggerResync(onProgress);
+    return current.done;
+  });
+  return { abort: () => current.abort(), done };
 }
 
 const POLL_INTERVAL_MS = 10_000;
 
-/**
- * How long a hidden tab keeps its session watch open. A quick tab switch
- * keeps the stream. A tab left in the background closes it, which frees one
- * of the browser's few connections to the daemon and stops the daemon's
- * watcher for this tab; showing the tab reopens it, and reopening refreshes
- * the session.
- */
-export const HIDDEN_WATCH_GRACE_MS = 30_000;
+// LiveSource.readyState once the shared stream gave up (EventSource.CLOSED).
+const LIVE_SOURCE_CLOSED = 2;
 
-// EventSource.CLOSED per the HTML spec, without touching the global,
-// which not every test environment defines.
-const EVENT_SOURCE_CLOSED = 2;
+interface WatchedSession {
+  /** Refresh the session, as an update from its watch does. */
+  refresh: () => void;
+  /** Open a new watch for the session in place of the current one. */
+  reopen: () => void;
+}
 
 /**
  * Compare two commit hashes, tolerating short vs full SHA.
@@ -50,8 +60,18 @@ export function commitsDisagree(a: string | undefined, b: string | undefined): b
   return a.slice(0, minLen) !== b.slice(0, minLen);
 }
 
+type SyncRead = "status" | "stats" | "version";
+
 class SyncStore {
+  archiveStale: boolean = $state(false);
+  syncPending: boolean = $state(false);
+  upgradePending: boolean = $state(false);
+  writesPaused: boolean = $state(false);
+
   syncing: boolean = $state(false);
+  // Message from the last sync or resync that failed, cleared when one
+  // succeeds. The header Sync button has no other place to report it.
+  lastSyncError: string | null = $state(null);
   progress: SyncProgress | null = $state(null);
   lastSync: string | null = $state(null);
   lastSyncStats: SyncStats | null = $state(null);
@@ -67,18 +87,53 @@ class SyncStore {
   // becomes reachable.
   backendDegraded: boolean = $state(false);
   backendDegradedMessage: string | null = $state(null);
+  // Why the status, stats, or version read from a local server last failed,
+  // when neither flag above covers it. Each read clears only its own entry
+  // when it succeeds, so one read recovering does not hide another that is
+  // still failing. Surfaced in the status bar so stale sync times and counts
+  // are not silent.
+  private failedReads = $state<Record<SyncRead, string | null>>({
+    status: null,
+    stats: null,
+    version: null,
+  });
+
+  get statusError(): string | null {
+    return this.failedReads.status ?? this.failedReads.stats ?? this.failedReads.version;
+  }
   updateAvailable: boolean = $state(false);
   latestVersion: string | null = $state(null);
   readonly buildCommit: string = import.meta.env.VITE_BUILD_COMMIT;
   readonly isDesktop: boolean =
     typeof window !== "undefined" && new URLSearchParams(window.location.search).has("desktop");
 
+  get remoteLiveAllowed(): boolean {
+    return (
+      !isRemoteConnection() ||
+      (this.serverVersion !== null && supportsLiveSessionUpdates(this.serverVersion.api_version))
+    );
+  }
+
   get readOnly(): boolean {
     return this.serverVersion?.read_only === true;
   }
 
-  private watchEventSource: EventSource | null = null;
+  get archiveOnly(): boolean {
+    return this.serverVersion?.archive_only === true;
+  }
+
+  // False until version metadata arrives, so a copied archive never
+  // offers host actions while it loads.
+  get hostSessionActionsAvailable(): boolean {
+    return this.serverVersion !== null && this.serverVersion.host_paths_detached !== true;
+  }
+
+  private watchEventSource: LiveSource | null = null;
+  // The open session, so a finished sync can refresh it and revive a watch
+  // that gave up.
   private watchedSession: WatchedSession | null = null;
+  private watchVisibilityHandler: (() => void) | null = null;
+  private pollVisibilityHandler: (() => void) | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private lastStatsParams: {
     include_one_shot?: boolean;
@@ -89,14 +144,6 @@ class SyncStore {
   private statusHydrated = false;
   private pendingHydration = false;
   private statusProgressActive = false;
-  // Hidden tabs skip the status poll and the watch's refreshes, then catch
-  // up once when shown.
-  private pollMissed = false;
-  private watchUpdatePending = false;
-  private pendingTiming: SessionTiming | null = null;
-  private watchParked = false;
-  private parkTimer: ReturnType<typeof setTimeout> | null = null;
-  private visibilityInstalled = false;
 
   /** Register a callback invoked after any sync completes. */
   onSyncComplete(listener: SyncCompleteListener) {
@@ -115,93 +162,18 @@ class SyncStore {
     }
   }
 
-  /** Reopen the open session's watch after it gave up, and refresh the session when asked or when the watch missed updates. */
+  /**
+   * Reopen the open session's watch after it gave up, and refresh the session
+   * when asked or when the watch missed updates.
+   */
   private resumeSessionWatch(refresh: boolean) {
     const watched = this.watchedSession;
-    if (!watched) return;
-    // A watch closed for a hidden tab has no stream here and reopens when
-    // the tab is shown; a refresh asked for meanwhile waits for that.
-    const gaveUp = this.watchEventSource?.readyState === EVENT_SOURCE_CLOSED;
-    if (gaveUp) this.openWatch(watched);
-    if (refresh || gaveUp) this.deliverWatchUpdate(watched);
-  }
-
-  private installVisibility() {
-    if (this.visibilityInstalled) return;
-    this.visibilityInstalled = true;
-    onPageHidden(() => this.scheduleWatchPark());
-    onPageVisible(() => this.catchUpAfterHidden());
-  }
-
-  private catchUpAfterHidden() {
-    this.cancelWatchPark();
-    if (this.pollTimer !== null && this.pollMissed) {
-      this.pollMissed = false;
-      void this.loadStatus();
-    }
-    const watched = this.watchedSession;
-    if (!watched) return;
-    if (this.watchParked) {
-      this.watchParked = false;
-      this.watchUpdatePending = false;
-      this.pendingTiming = null;
-      // The reopened watch refreshes the session on open, and the
-      // daemon sends the current timing with it.
-      this.openWatch(watched);
-      return;
-    }
-    if (this.watchUpdatePending) {
-      this.watchUpdatePending = false;
-      watched.onUpdate();
-    }
-    if (this.pendingTiming !== null) {
-      const timing = this.pendingTiming;
-      this.pendingTiming = null;
-      watched.onTiming?.(timing);
-    }
-  }
-
-  private openWatch(watched: WatchedSession) {
-    this.watchEventSource = watchSession(
-      watched.id,
-      () => this.deliverWatchUpdate(watched),
-      watched.onTiming ? (t) => this.deliverWatchTiming(watched, t) : undefined,
-    );
-  }
-
-  private deliverWatchUpdate(watched: WatchedSession) {
-    if (this.watchedSession !== watched) return;
-    if (isPageHidden()) {
-      this.watchUpdatePending = true;
-      return;
-    }
-    watched.onUpdate();
-  }
-
-  private deliverWatchTiming(watched: WatchedSession, timing: SessionTiming) {
-    if (this.watchedSession !== watched) return;
-    if (isPageHidden()) {
-      this.pendingTiming = timing;
-      return;
-    }
-    watched.onTiming?.(timing);
-  }
-
-  private scheduleWatchPark() {
-    if (this.parkTimer !== null || this.watchedSession === null || this.watchParked) return;
-    this.parkTimer = setTimeout(() => {
-      this.parkTimer = null;
-      if (!isPageHidden() || this.watchedSession === null) return;
-      this.watchParked = true;
-      this.watchEventSource?.close();
-      this.watchEventSource = null;
-    }, HIDDEN_WATCH_GRACE_MS);
-  }
-
-  private cancelWatchPark() {
-    if (this.parkTimer === null) return;
-    clearTimeout(this.parkTimer);
-    this.parkTimer = null;
+    // A hidden tab has closed its watch; showing the tab reopens the watch
+    // and refreshes the session.
+    if (!watched || this.watchEventSource === null) return;
+    const gaveUp = this.watchEventSource.readyState === LIVE_SOURCE_CLOSED;
+    if (gaveUp) watched.reopen();
+    if (refresh || gaveUp) watched.refresh();
   }
 
   /** Record whether the backend process responded. Only flags a
@@ -220,7 +192,7 @@ class SyncStore {
     }
   }
 
-  markBackendDegraded(message = "sync not ready") {
+  markBackendDegraded(message = m.status_bar_sync_not_ready()) {
     this.remoteUnreachable = false;
     this.backendDegraded = true;
     this.backendDegradedMessage = message;
@@ -231,18 +203,27 @@ class SyncStore {
     this.backendDegradedMessage = null;
   }
 
-  private markBackendFailure(error: unknown) {
+  private markBackendFailure(error: unknown, read: SyncRead) {
     if (error instanceof ApiError && error.status >= 500) {
       this.markBackendDegraded();
       return;
     }
     this.markRemoteReachable(false);
+    if (!isRemoteConnection()) this.failedReads[read] = failureMessage(error);
+  }
+
+  /** Re-read every source of the status bar after a failure it reported. */
+  async retryStatus(): Promise<void> {
+    if (this.failedReads.version !== null) await this.loadVersion();
+    await this.loadStatus();
+    await this.loadStats();
   }
 
   async loadStatus() {
     try {
       const status = await SyncService.getApiV1SyncStatus();
       this.markRemoteReachable(true);
+      this.failedReads.status = null;
       if (this.serverVersion === null) {
         await this.loadVersion({ updateBackendHealth: false });
       }
@@ -252,6 +233,10 @@ class SyncStore {
       const changed = newLastSync !== null && newLastSync !== this.lastSync;
       this.lastSync = newLastSync;
       this.lastSyncStats = status.stats ?? null;
+      this.archiveStale = status.archive_stale === true;
+      this.syncPending = status.sync_pending === true;
+      this.upgradePending = status.upgrade_pending === true;
+      this.writesPaused = status.writes_paused === true;
       const statusProgress = status.progress ?? null;
       let statusProgressCompleted = false;
       if (statusProgress) {
@@ -281,26 +266,28 @@ class SyncStore {
         await this.loadStats();
       }
     } catch (error) {
-      this.markBackendFailure(error);
+      this.markBackendFailure(error, "status");
       this.pendingHydration = false;
-      console.warn("Failed to load sync status:", error);
     }
   }
 
   startPolling() {
     this.stopPolling();
-    this.installVisibility();
+    this.pollVisibilityHandler = () => {
+      if (!document.hidden) void this.loadStatus();
+    };
+    document.addEventListener("visibilitychange", this.pollVisibilityHandler);
     this.pollTimer = setInterval(() => {
-      if (isPageHidden()) {
-        this.pollMissed = true;
-        return;
-      }
+      if (typeof document !== "undefined" && document.hidden) return;
       void this.loadStatus();
     }, POLL_INTERVAL_MS);
   }
 
   stopPolling() {
-    this.pollMissed = false;
+    if (this.pollVisibilityHandler) {
+      document.removeEventListener("visibilitychange", this.pollVisibilityHandler);
+      this.pollVisibilityHandler = null;
+    }
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
@@ -317,11 +304,11 @@ class SyncStore {
       if (this.statsVersion === version) {
         this.stats = result;
         this.clearBackendDegraded();
+        this.failedReads.stats = null;
       }
     } catch (error) {
       if (this.statsVersion === version) {
-        this.markBackendFailure(error);
-        console.warn("Failed to load sync stats:", error);
+        this.markBackendFailure(error, "stats");
       }
     }
   }
@@ -330,12 +317,15 @@ class SyncStore {
     const updateBackendHealth = opts.updateBackendHealth ?? true;
     try {
       this.serverVersion = await MetadataService.getApiV1Version();
+      fileReferences.enabled = this.serverVersion.docbank_enabled === true;
       events.setAvailable(this.serverVersion.read_only !== true);
       this.markRemoteReachable(true);
+      this.failedReads.version = null;
       this.versionMismatch = commitsDisagree(this.buildCommit, this.serverVersion.commit);
     } catch (error) {
+      events.settleStartup();
       if (updateBackendHealth) {
-        this.markBackendFailure(error);
+        this.markBackendFailure(error, "version");
       }
       console.warn("Failed to load version info:", error);
     }
@@ -356,14 +346,18 @@ class SyncStore {
   }
 
   triggerSync(onComplete?: () => void) {
+    if (this.archiveOnly) return;
     if (this.readOnly) {
       void this.refreshReadOnly(onComplete);
       return;
     }
-    this.runSync(triggerSync, onComplete);
+    // A stale archive only becomes current through a full rebuild, which a
+    // plain sync does not run on a daemon with a sync engine.
+    this.runSync(this.archiveStale ? triggerResync : syncOrRebuild, onComplete);
   }
 
   triggerResync(onComplete?: () => void, onError?: (err: Error) => void): boolean {
+    if (this.archiveOnly) return false;
     if (this.readOnly) {
       onError?.(new Error("Full resync is unavailable for read-only backends."));
       return false;
@@ -409,19 +403,20 @@ class SyncStore {
 
     handle.done
       .then((s: SyncStats) => {
+        this.lastSyncError = null;
         this.lastSyncStats = s;
-        this.loadStats();
+        void this.loadStats();
         finalizeSync();
         this.notifySyncComplete(true);
         // Hydrate the authoritative server timestamp.
         // pendingHydration suppresses the notification so
         // the poll path won't double-fire.
         this.pendingHydration = true;
-        this.loadStatus();
+        void this.loadStatus();
         onComplete?.();
       })
       .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === "AbortError") {
+        if (isAbortError(err)) {
           return;
         }
         finalizeSync();
@@ -432,34 +427,94 @@ class SyncStore {
         }
       });
 
+    handle.done.catch((err: unknown) => {
+      if (isAbortError(err)) return;
+      this.lastSyncError = err instanceof Error ? err.message : "Sync failed";
+      reportSyncFailed(err);
+    });
+
     return true;
   }
 
-  /**
-   * Watch one session for changes. While the tab is hidden, updates and
-   * timing wait until it is shown, and after HIDDEN_WATCH_GRACE_MS the
-   * stream closes until then. A tab opened in the background does not open
-   * the stream until it is first shown; opening it then refreshes the
-   * session.
-   */
-  watchSession(sessionId: string, onUpdate: () => void, onTiming?: (t: SessionTiming) => void) {
+  watchSession(
+    sessionId: string,
+    onUpdate: () => Promise<boolean>,
+    onTiming?: (t: SessionTiming) => void,
+  ) {
     this.unwatchSession();
-    this.installVisibility();
-    const watched: WatchedSession = { id: sessionId, onUpdate, onTiming };
-    this.watchedSession = watched;
-    if (isPageHidden()) {
-      this.watchParked = true;
-      return;
+    let settle!: (seen: boolean) => void;
+    const ready = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => settle(false), 1000);
+      settle = (seen) => {
+        clearTimeout(timer);
+        resolve(seen);
+      };
+    });
+    // Replaced by each open() with one that acknowledges the watch's receipts.
+    let refresh: (event?: Event) => void = () => void onUpdate();
+    const open = () => {
+      this.closeSessionStream();
+      let generation = 0;
+      refresh = (event?: Event) => {
+        const current = ++generation;
+        const receipt = (event as (Event & { receipt?: string }) | undefined)?.receipt;
+        void onUpdate().then((success) => {
+          if (
+            success &&
+            receipt !== undefined &&
+            current === generation &&
+            this.watchEventSource === es
+          )
+            es.acknowledge(receipt);
+        });
+      };
+      this.watchEventSource = watchSession(sessionId, refresh, onTiming);
+      const es = this.watchEventSource;
+      es.addEventListener("error", () => {
+        if (this.watchEventSource !== es) return;
+        settle(false);
+      });
+      es.addEventListener("session_missing", () => {
+        if (this.watchEventSource !== es) return;
+        settle(false);
+        refresh();
+      });
+      es.addEventListener("session_ready", (event) => {
+        if (this.watchEventSource !== es) return;
+        settle(true);
+        refresh(event);
+      });
+    };
+    this.watchedSession = { refresh: () => refresh(), reopen: open };
+    if (typeof document === "undefined") {
+      open();
+      return ready;
     }
-    this.openWatch(watched);
+    this.watchVisibilityHandler = () => {
+      if (document.hidden) {
+        this.closeSessionStream();
+      } else if (!this.watchEventSource || this.watchEventSource.readyState === 2) {
+        open();
+        // A rejected reconnect, such as a deleted session's 404, never sends session_ready.
+        void onUpdate();
+      }
+    };
+    document.addEventListener("visibilitychange", this.watchVisibilityHandler);
+    if (!document.hidden) open();
+    else settle(false);
+    return ready;
   }
 
   unwatchSession() {
-    this.cancelWatchPark();
     this.watchedSession = null;
-    this.watchParked = false;
-    this.watchUpdatePending = false;
-    this.pendingTiming = null;
+    if (this.watchVisibilityHandler) {
+      document.removeEventListener("visibilitychange", this.watchVisibilityHandler);
+      this.watchVisibilityHandler = null;
+    }
+    this.closeSessionStream();
+  }
+
+  private closeSessionStream() {
     if (this.watchEventSource) {
       this.watchEventSource.close();
       this.watchEventSource = null;

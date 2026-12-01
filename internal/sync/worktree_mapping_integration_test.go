@@ -13,6 +13,7 @@ import (
 func TestApplyWorktreeMappingToSingleSessionUsesSameFileSiblingForEmptyCwd(
 	t *testing.T,
 ) {
+	t.Parallel()
 	database, err := db.Open(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, database.Close()) })
@@ -35,7 +36,7 @@ func TestApplyWorktreeMappingToSingleSessionUsesSameFileSiblingForEmptyCwd(
 	require.NoError(t, err)
 
 	engine := NewEngine(ctx, database, EngineConfig{Machine: "archive.example"})
-	finalProject, err := engine.applyWorktreeMappingToSingleSession("target")
+	finalProject, err := engine.applyWorktreeMappingToSingleSession(ctx, "target")
 	require.NoError(t, err)
 	assert.Equal(t, "service", finalProject)
 

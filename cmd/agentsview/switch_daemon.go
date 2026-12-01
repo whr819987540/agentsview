@@ -33,18 +33,18 @@ type switchDaemon interface {
 // systemctl; any other server is stopped and restarted the way
 // agentsview update does it.
 func detectSwitchDaemon(ctx context.Context, cfg config.Config) (switchDaemon, error) {
-	records, _ := localWritableDaemonRecordsWithFallback(cfg.DataDir, cfg.AuthToken)
+	records, _ := localWritableDaemonRecordsWithFallback(ctx, cfg.DataDir, cfg.AuthToken)
 	for _, rec := range records {
 		if daemonRuntimeFromRecord(rec).ReadOnly {
 			continue
 		}
 		if unit, ok := findSystemdUnit(ctx, rec.PID, readProcCgroup, runSystemctl); ok {
-			unit.ready = func() bool { return writableDaemonAnswers(cfg) }
+			unit.ready = func(ctx context.Context) bool { return writableDaemonAnswers(ctx, cfg) }
 			return unit, nil
 		}
 		return &backgroundSwitchDaemon{cfg: cfg}, nil
 	}
-	if IsDaemonStarting(cfg.DataDir) {
+	if IsDaemonStarting(ctx, cfg.DataDir) {
 		return nil, errors.New("agentsview server is starting; retry the switch once it is ready")
 	}
 	return noSwitchDaemon{}, nil
@@ -88,8 +88,8 @@ func (d *backgroundSwitchDaemon) start(ctx context.Context, exe string) error {
 // writableDaemonAnswers reports whether a writable server for cfg's data
 // directory answers the ping probe. It accepts a server of any data
 // version, since switch usually starts a build other than its own.
-func writableDaemonAnswers(cfg config.Config) bool {
-	for _, rec := range liveDaemonRecords(cfg.DataDir) {
+func writableDaemonAnswers(ctx context.Context, cfg config.Config) bool {
+	for _, rec := range liveDaemonRecords(ctx, cfg.DataDir) {
 		if !daemonRuntimeFromRecord(rec).ReadOnly && daemonRecordPingConfirmed(rec, cfg.AuthToken) {
 			return true
 		}
@@ -108,7 +108,7 @@ type systemdUnit struct {
 	pid       int
 	systemctl func(ctx context.Context, args ...string) (string, error)
 	// ready reports whether the started server answers.
-	ready        func() bool
+	ready        func(context.Context) bool
 	pollInterval time.Duration
 	// readyTimeout bounds the wait for the started server, which may be
 	// re-parsing a large archive before it listens.
@@ -239,7 +239,7 @@ func (u *systemdUnit) start(ctx context.Context, _ string) error {
 	}
 	started := time.Now()
 	for {
-		if u.ready() {
+		if u.ready(ctx) {
 			return nil
 		}
 		if err := u.alive(ctx); err != nil {

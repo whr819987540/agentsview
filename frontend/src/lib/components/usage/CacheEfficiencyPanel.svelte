@@ -4,6 +4,8 @@
   import { m } from "../../i18n/index.js";
   import { formatMoney, moneyFromMicrodollars, ZERO_MONEY } from "../../money.js";
 
+  // Token totals keep the fork's compact form ("7.9B", "343.1M"), floored to
+  // one decimal.
   function fmtTokens(v: number): string {
     if (v >= 1_000_000_000) {
       const g = Math.floor(v / 100_000_000) / 10;
@@ -74,7 +76,10 @@
   <h3 class="chart-title">{m.usage_cache_efficiency_title()}</h3>
 
   {#if bars.length === 0}
-    <div class="empty">{m.usage_no_token_data()}</div>
+    <!-- Without a current summary, the summary error or refresh status says why. -->
+    {#if usage.summary !== null && !usage.errors.summary}
+      <div class="empty">{m.usage_no_token_data()}</div>
+    {/if}
   {:else}
     <div class="bar-list">
       {#each bars as bar}

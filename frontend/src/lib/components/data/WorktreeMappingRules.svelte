@@ -3,7 +3,9 @@
     Button,
     Checkbox,
     Modal,
+    Table,
     TableHeaderCell,
+    TableSort,
     TextInput,
     Typeahead,
   } from "@kenn-io/kit-ui";
@@ -74,6 +76,15 @@
   let project = $state("");
   let enabled = $state(true);
   let confirmation: Confirmation | null = $state(null);
+  // Upstream's column sorting (#2327) on the fork's table markup.
+  const sort = new TableSort<DbProjectRule>({
+    prefix: row => row.path_prefix,
+    project: row => row.project || derivedLayoutLabel(row),
+    original: row => row.original_project || null,
+    enabled: row => row.enabled ? m.worktree_on() : m.worktree_off(),
+    updated: { value: row => new Date(row.updated_at), firstDirection: "desc" },
+    governed: { value: row => row.governed_sessions, firstDirection: "desc" },
+  });
   const mappingsRead = new LatestRead();
   let machineGeneration = 0;
   let disposed = false;
@@ -354,15 +365,18 @@
         <div class="empty">{m.worktree_no_mappings()}</div>
       {:else}
         <div class="table-scroll">
-          <table class="table">
+          <!-- A bare kit-ui Table renders the fork's plain <table> without
+               kit-ui's table styles. Its columns still sort; `unsorted` only
+               lets the fork keep the visible, unsorted Actions header. -->
+          <Table bare unsorted class="table">
             <thead>
               <tr>
-                <TableHeaderCell label={m.data_rules_col_prefix()} />
-                <TableHeaderCell label={m.data_rules_col_project()} />
-                <TableHeaderCell label={m.data_rules_col_original()} />
-                <TableHeaderCell label={m.data_rules_col_enabled()} />
-                <TableHeaderCell label={m.data_rules_col_updated()} />
-                <TableHeaderCell label={m.data_rules_col_governed()} numeric />
+                <TableHeaderCell label={m.data_rules_col_prefix()} {sort} column="prefix" />
+                <TableHeaderCell label={m.data_rules_col_project()} {sort} column="project" />
+                <TableHeaderCell label={m.data_rules_col_original()} {sort} column="original" />
+                <TableHeaderCell label={m.data_rules_col_enabled()} {sort} column="enabled" />
+                <TableHeaderCell label={m.data_rules_col_updated()} {sort} column="updated" />
+                <TableHeaderCell label={m.data_rules_col_governed()} {sort} column="governed" numeric />
                 {#if !readOnly}
                   <TableHeaderCell label={m.data_rules_col_actions()} />
                 {/if}
@@ -377,7 +391,7 @@
                    path_prefix) instead of id. That pair is unique on SQLite
                    too, since a single archive enforces UNIQUE(machine,
                    path_prefix). -->
-              {#each mappings as mapping (`${mapping.source_archive_id}:${mapping.path_prefix}`)}
+              {#each sort.sort(mappings) as mapping (`${mapping.source_archive_id}:${mapping.path_prefix}`)}
                 <tr class="rule-row" class:disabled={!mapping.enabled}>
                   <td class="col-prefix" title={mapping.path_prefix}>{mapping.path_prefix}</td>
                   <td>
@@ -417,7 +431,7 @@
                 </tr>
               {/each}
             </tbody>
-          </table>
+          </Table>
         </div>
       {/if}
     </div>
@@ -506,11 +520,14 @@
 </section>
 
 {#if confirmation}
+  <!-- `closable` keeps the fork's header close button; kit-ui now hides it
+       when a footer is present. -->
   <Modal
     title={confirmation.kind === "delete"
       ? m.worktree_delete_confirm_title()
       : m.worktree_disable_confirm_title()}
     closeLabel={m.worktree_confirmation_close()}
+    closable
     tone="danger"
     width="440px"
     onclose={() => (confirmation = null)}
@@ -572,7 +589,8 @@
     border-radius: var(--radius-sm);
   }
 
-  .table {
+  /* The <table> element belongs to kit-ui's Table, so reach it globally. */
+  .table-scroll :global(.table) {
     width: 100%;
     border-collapse: collapse;
     font-size: 11px;
@@ -580,10 +598,16 @@
 
   /* The header cells come from kit-ui TableHeaderCell; the local table
      shell keeps them pinned while the body scrolls. */
-  .table :global(thead th) {
+  .table-scroll :global(thead th) {
     position: sticky;
     top: 0;
     z-index: 1;
+  }
+
+  /* Sorting is upstream's; an unsorted column reserves no arrow slot, so
+     the headers keep the fork's widths until a column is sorted. */
+  .table-scroll :global(.kit-th__indicator:not(.on)) {
+    display: none;
   }
 
   tbody td {

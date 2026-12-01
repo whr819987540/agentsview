@@ -1,6 +1,9 @@
 package parser
 
 import (
+	"context"
+	"io"
+
 	"github.com/tidwall/gjson"
 )
 
@@ -11,11 +14,13 @@ import (
 // would resurrect turns the user removed.
 const codexThreadRolledBackEvent = "thread_rolled_back"
 
-// codexRolledBackLines pre-scans a rollout and reports which records
-// thread_rolled_back events removed from the visible thread. Ordinals
-// are counted over valid JSON lines only, which is how every decoder
-// walks the file, so the returned set can be applied by line position
-// during the decode.
+// codexRolledBackLines pre-scans decoded rollout bytes and reports which
+// records thread_rolled_back events removed from the visible thread.
+// Ordinals are 0-based and counted over valid JSON lines only, which is
+// how every decoder walks the file, so the returned set can be applied by
+// line position during the decode. r must yield the same decoded bytes
+// the decode reads: for a compressed rollout that is the decompressed
+// JSONL, never the .jsonl.zst bytes on disk.
 //
 // The scan exists because the decoder's sink is append-only: it cannot
 // un-emit a message once a later line turns out to have cancelled it.
@@ -25,7 +30,9 @@ const codexThreadRolledBackEvent = "thread_rolled_back"
 // The second return value reports whether the file contains any
 // rollback at all, which callers use to refuse a resume cursor: a
 // rolled-back file must be re-read from the start, never appended to.
-func codexRolledBackLines(path string) (map[int]struct{}, bool, error) {
+func codexRolledBackLines(
+	ctx context.Context, r io.Reader,
+) (map[int]struct{}, bool, error) {
 	var (
 		ordinal   int
 		userTurns []int // line ordinal of each still-live user turn
@@ -33,7 +40,9 @@ func codexRolledBackLines(path string) (map[int]struct{}, bool, error) {
 		sawEvent  bool
 	)
 
-	_, err := readJSONLFrom(path, 0, func(line string) {
+	lr := newLineReaderContext(ctx, r, maxLineSize)
+	defer releaseLineReader(lr)
+	visit := func(line string) {
 		current := ordinal
 		ordinal++
 		if _, dead := rolled[current]; dead {
@@ -73,8 +82,17 @@ func codexRolledBackLines(path string) (map[int]struct{}, bool, error) {
 			}
 			return
 		}
-	})
-	if err != nil {
+	}
+	for {
+		line, ok := lr.next()
+		if !ok {
+			break
+		}
+		if gjson.Valid(line) {
+			visit(line)
+		}
+	}
+	if err := lr.Err(); err != nil {
 		return nil, false, err
 	}
 	if !sawEvent {

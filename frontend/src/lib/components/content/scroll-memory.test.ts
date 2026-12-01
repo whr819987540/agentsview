@@ -1,9 +1,5 @@
-import { describe, expect, it } from "vitest";
-import {
-  ScrollMemory,
-  findAnchorIndexAsc,
-  findFirstVisibleVirtualItem,
-} from "./scroll-memory.js";
+import { describe, expect, it } from "vite-plus/test";
+import { ScrollMemory, findAnchorIndexAsc, findFirstVisibleVirtualItem } from "./scroll-memory.js";
 
 describe("ScrollMemory", () => {
   it("returns the remembered anchor for a session", () => {
@@ -89,11 +85,7 @@ describe("findFirstVisibleVirtualItem", () => {
 });
 
 describe("findAnchorIndexAsc", () => {
-  const items = [
-    { ordinals: [0] },
-    { ordinals: [1, 2, 3] },
-    { ordinals: [5] },
-  ];
+  const items = [{ ordinals: [0] }, { ordinals: [1, 2, 3] }, { ordinals: [5] }];
 
   it("finds the item containing the ordinal", () => {
     expect(findAnchorIndexAsc(items, 0)).toBe(0);

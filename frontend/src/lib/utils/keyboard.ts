@@ -5,6 +5,7 @@ import { sync } from "../stores/sync.svelte.js";
 import { router } from "../stores/router.svelte.js";
 import { ignoreShortcut } from "../search/find-input.js";
 import { inSessionSearch } from "../stores/inSessionSearch.svelte.js";
+import { openPromptPicker } from "../components/layout/prompt-picker.js";
 import { messages } from "../stores/messages.svelte.js";
 import { getExportUrl } from "../api/client.js";
 import { SessionsService, type ResumeRequest } from "../api/generated/index";
@@ -171,7 +172,7 @@ export function registerShortcuts(opts: ShortcutOptions): () => void {
       }
     }
 
-    // Escape is handled by escapeHandler once the event reaches the window.
+    // Esc is handled by escapeHandler on window.
     if (e.key === "Escape") return;
 
     // All remaining shortcuts are plain single-key — skip if any modifier is held.
@@ -216,6 +217,9 @@ export function registerShortcuts(opts: ShortcutOptions): () => void {
       },
       "]": () => navigateSessions(1),
       "[": () => navigateSessions(-1),
+      t: () => {
+        if (sessions.activeSessionId) openPromptPicker();
+      },
       o: () => ui.toggleSort(),
       l: () => ui.cycleLayout(),
       r: () => sync.triggerSync(),
@@ -239,7 +243,7 @@ export function registerShortcuts(opts: ShortcutOptions): () => void {
         }
       },
       c: () => {
-        const session = sessions.activeSession;
+        const session = sync.hostSessionActionsAvailable && sessions.activeSession;
         if (session && supportsResume(session.agent)) {
           // Copy a runnable resume command. Cursor needs the backend cwd
           // applied client-side so the copied command is self-contained.
@@ -252,13 +256,13 @@ export function registerShortcuts(opts: ShortcutOptions): () => void {
                 buildResumeCommand(session.agent, session.id, {
                   model: activeResumeModel(session.id),
                 });
-              if (cmd) copyToClipboard(cmd);
+              if (cmd) void copyToClipboard(cmd);
             })
             .catch(() => {
               const cmd = buildResumeCommand(session.agent, session.id, {
                 model: activeResumeModel(session.id),
               });
-              if (cmd) copyToClipboard(cmd);
+              if (cmd) void copyToClipboard(cmd);
             });
         }
       },
@@ -299,14 +303,13 @@ export function registerShortcuts(opts: ShortcutOptions): () => void {
     }
   }
 
-  // Escape always works, but only after every listener on the document has
-  // seen it, including the ones a menu adds when it opens later than these
-  // shortcuts. A menu or popover that closes on Escape claims the key with
-  // preventDefault, so one press closes only that layer and does not also
-  // leave the session.
+  // Escape listens on window so it runs after document-level listeners.
+  // An open kit-ui menu or popover dismisses itself there and calls
+  // preventDefault; that layer, not the session, is what this press closes.
   function escapeHandler(e: KeyboardEvent) {
     if (e.key !== "Escape" || ignoreShortcut(e)) return;
-    // The palette handles its own Escape at window level.
+    // The palette handles Escape after its nested popovers have had a
+    // chance to claim it.
     if (ui.activeModal === "commandPalette") return;
     handleEscape();
   }

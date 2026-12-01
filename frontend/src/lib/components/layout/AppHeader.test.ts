@@ -1,18 +1,21 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi, beforeEach, afterEach } from "vite-plus/test";
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vite-plus/test";
 import { mount, tick, unmount } from "svelte";
 const mocks = vi.hoisted(() => ({
   downloadExport: vi.fn().mockResolvedValue(undefined),
   getMarkdownExportUrl: vi.fn().mockReturnValue("/api/v1/sessions/sess-123/md"),
   copyToClipboard: vi.fn().mockResolvedValue(true),
   reportTelemetry: vi.fn(),
+  syncBrowser: vi.fn(),
 }));
 
 vi.mock("../../utils/telemetry.js", () => ({ reportTelemetry: mocks.reportTelemetry }));
 
-vi.mock("../../api/client.js", () => ({
+vi.mock("../../api/client.js", async (original) => ({
+  relayHost: (await original<typeof import("../../api/client.js")>()).relayHost,
   downloadExport: mocks.downloadExport,
   getMarkdownExportUrl: mocks.getMarkdownExportUrl,
+  syncBrowser: mocks.syncBrowser,
 }));
 
 vi.mock("../../utils/clipboard.js", () => ({
@@ -24,6 +27,7 @@ import { sync } from "../../stores/sync.svelte.js";
 import { settings } from "../../stores/settings.svelte.js";
 import { ui } from "../../stores/ui.svelte.js";
 import { router } from "../../stores/router.svelte.js";
+import { browserSync } from "../../stores/browserSync.svelte.js";
 import { setLocale } from "../../i18n/index.js";
 import type { Session } from "../../api/types.js";
 
@@ -62,8 +66,46 @@ function testSession(overrides: Partial<Session> = {}): Session {
   };
 }
 
+// The fork's top bar keeps its export dropdown instead of upstream's
+// "More actions" menu.
+async function openExportMenu(): Promise<void> {
+  document.querySelector<HTMLButtonElement>('button[aria-label="Export session"]')!.click();
+  await tick();
+}
+
+function menuButton(text: string): HTMLButtonElement | undefined {
+  return Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
+    button.textContent?.includes(text),
+  );
+}
+
+// jsdom has no layout, so TopBar's collapse measurement needs widths: a
+// tab row narrower than the bar keeps the tabs, a wider one collapses them.
+function stubTopBarWidths(tabRow: number, bar: number): () => void {
+  const offsetWidth = vi
+    .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+    .mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("kit-top-bar__probe") ? tabRow : 0;
+    });
+  const clientWidth = vi
+    .spyOn(HTMLElement.prototype, "clientWidth", "get")
+    .mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("kit-top-bar") ? bar : 0;
+    });
+  return () => {
+    offsetWidth.mockRestore();
+    clientWidth.mockRestore();
+  };
+}
+
+const currentTabs = () =>
+  Array.from(document.querySelectorAll('[aria-current="page"]'), (element) =>
+    element.textContent?.trim(),
+  );
+
 describe("AppHeader export actions", () => {
   let component: ReturnType<typeof mount> | undefined;
+  let restoreWidths: (() => void) | undefined;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -85,6 +127,8 @@ describe("AppHeader export actions", () => {
       unmount(component);
       component = undefined;
     }
+    restoreWidths?.();
+    restoreWidths = undefined;
     document.body.innerHTML = "";
     ui.isMobileViewport = false;
     ui.sidebarOpen = true;
@@ -94,24 +138,80 @@ describe("AppHeader export actions", () => {
     settings.error = null;
   });
 
+  // The fork keeps a visible Import button and the transcript controls in
+  // the top bar; upstream moved Import into a "More actions" menu.
+  it.each([
+    {
+      archive_only: false,
+      read_only: false,
+      importLabel: "Import conversations",
+      importDisabled: false,
+      syncLabel: "Sync sessions",
+    },
+    {
+      archive_only: false,
+      read_only: true,
+      importLabel: "Import unavailable in read-only mode",
+      importDisabled: true,
+      syncLabel: "Refresh data",
+    },
+    {
+      archive_only: true,
+      read_only: false,
+      importLabel: "Import unavailable in archive-only mode",
+      importDisabled: true,
+      syncLabel: null,
+    },
+  ])(
+    "offers the available actions for archive_only=$archive_only read_only=$read_only",
+    async ({ archive_only, read_only, importLabel, importDisabled, syncLabel }) => {
+      sync.serverVersion = { archive_only, read_only } as NonNullable<typeof sync.serverVersion>;
+      component = mount(AppHeader, { target: document.body });
+      await tick();
+
+      const syncButton = document.querySelector<HTMLButtonElement>(".sync-btn");
+      if (syncLabel) expect(syncButton?.getAttribute("aria-label")).toBe(syncLabel);
+      else expect(syncButton).toBeNull();
+
+      const importButton = document.querySelector<HTMLButtonElement>(".import-btn")!;
+      expect(importButton.title).toBe(importLabel);
+      expect(importButton.disabled).toBe(importDisabled);
+      importButton.click();
+      await tick();
+      expect(document.querySelector('[role="dialog"]') !== null).toBe(!importDisabled);
+    },
+  );
+
+  it.each([
+    ["claude-ai", "Claude.ai"],
+    ["chatgpt", "ChatGPT"],
+  ] as const)(
+    "shows a spinner on the Import button while %s Sync runs",
+    async (platform, service) => {
+      mocks.syncBrowser.mockReturnValue(new Promise(() => {}));
+      component = mount(AppHeader, { target: document.body });
+      await tick();
+      const importButton = () => document.querySelector<HTMLButtonElement>(".import-btn")!;
+      expect(importButton().getAttribute("aria-label")).toBe("Import conversations");
+      expect(importButton().querySelector(".sync-spinner")).toBeNull();
+      void browserSync.start(platform, undefined, () => {});
+      await tick();
+      expect(importButton().getAttribute("aria-label")).toBe(
+        `${service} Sync is running. Open Import to see progress or stop it.`,
+      );
+      expect(importButton().querySelector(".sync-spinner")).not.toBeNull();
+      browserSync.stop();
+      await tick();
+      expect(importButton().getAttribute("aria-label")).toBe("Import conversations");
+    },
+  );
+
   it("copies markdown export link from export menu", async () => {
     component = mount(AppHeader, { target: document.body });
     await tick();
 
-    const exportButton = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Export session"]',
-    );
-    expect(exportButton).not.toBeNull();
-
-    exportButton!.click();
-    await tick();
-
-    const copyButton = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.includes("Copy markdown export link"),
-    );
-    expect(copyButton).not.toBeNull();
-
-    copyButton!.click();
+    await openExportMenu();
+    menuButton("Copy markdown export link")!.click();
     await tick();
 
     expect(mocks.getMarkdownExportUrl).toHaveBeenCalledWith("sess-123");
@@ -133,20 +233,8 @@ describe("AppHeader export actions", () => {
     component = mount(AppHeader, { target: document.body });
     await tick();
 
-    const exportButton = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Export session"]',
-    );
-    expect(exportButton).not.toBeNull();
-
-    exportButton!.click();
-    await tick();
-
-    const copyPathButton = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
-      (button) => button.textContent?.includes("Copy source file path"),
-    );
-    expect(copyPathButton).toBeDefined();
-
-    copyPathButton!.click();
+    await openExportMenu();
+    menuButton("Copy source file path")!.click();
     await tick();
 
     expect(mocks.copyToClipboard).toHaveBeenCalledWith(
@@ -154,27 +242,25 @@ describe("AppHeader export actions", () => {
     );
   });
 
-  it("toggles follow latest from the session header", async () => {
+  // The fork keeps the transcript controls in the top bar at every width.
+  it("toggles follow latest from the top bar", async () => {
     component = mount(AppHeader, { target: document.body });
     await tick();
 
     const followButton = document.querySelector<HTMLButtonElement>(
       'button[aria-label="Follow latest messages"]',
-    );
-    expect(followButton).not.toBeNull();
-    expect(followButton!.classList.contains("active")).toBe(false);
+    )!;
+    expect(followButton.getAttribute("aria-pressed")).toBe("false");
 
-    followButton!.click();
+    followButton.click();
     await tick();
-
     expect(ui.followLatest).toBe(true);
-    expect(followButton!.classList.contains("active")).toBe(true);
+    expect(followButton.getAttribute("aria-pressed")).toBe("true");
 
-    followButton!.click();
+    followButton.click();
     await tick();
-
     expect(ui.followLatest).toBe(false);
-    expect(followButton!.classList.contains("active")).toBe(false);
+    expect(followButton.getAttribute("aria-pressed")).toBe("false");
   });
 
   it("keeps the sidebar toggle out of the desktop title bar", async () => {
@@ -236,6 +322,20 @@ describe("AppHeader export actions", () => {
   });
 
   it("renders every route as a primary-nav tab", async () => {
+    sync.serverVersion = {
+      api_version: 1,
+      data_version: 1,
+      insight_generation_available: false,
+      friction_available: true,
+      friction_build_allowed: true,
+      friction_readable: true,
+      session_stats_available: false,
+      kata_available: false,
+      version: "dev",
+      commit: "unknown",
+      build_date: "",
+      read_only: false,
+    };
     component = mount(AppHeader, { target: document.body });
     await tick();
 
@@ -261,6 +361,130 @@ describe("AppHeader export actions", () => {
       expect(labels).toContain(expected);
     }
     expect(labels).not.toContain("Token Usage");
+    // The fork removed the Friction Log's web entry points, so even a
+    // server that serves digests gets no tab.
+    expect(labels).not.toContain("Friction Log");
+  });
+
+  it("marks no tab current on /friction, which has no web page", async () => {
+    sync.serverVersion = {
+      api_version: 1,
+      data_version: 1,
+      insight_generation_available: false,
+      friction_available: false,
+      friction_build_allowed: false,
+      friction_readable: true,
+      session_stats_available: false,
+      kata_available: false,
+      version: "dev",
+      commit: "unknown",
+      build_date: "",
+      read_only: true,
+    };
+    router.route = "friction";
+    restoreWidths = stubTopBarWidths(600, 2000);
+    component = mount(AppHeader, { target: document.body });
+    await tick();
+
+    expect(document.querySelector(".kit-top-bar__tabs")).not.toBeNull();
+    expect(currentTabs()).toEqual([]);
+  });
+
+  it("marks no tab current on Settings and the routed tab again after it", async () => {
+    router.route = "settings";
+    restoreWidths = stubTopBarWidths(600, 2000);
+    component = mount(AppHeader, { target: document.body });
+    await tick();
+
+    expect(document.querySelector(".kit-top-bar__tabs")).not.toBeNull();
+    expect(currentTabs()).toEqual([]);
+
+    // Sessions is the tab the bar falls back to, so returning to it is the
+    // case where nothing re-renders the attribute by itself.
+    router.route = "sessions";
+    await tick();
+    expect(currentTabs()).toEqual(["Sessions"]);
+
+    router.route = "settings";
+    await tick();
+    expect(currentTabs()).toEqual([]);
+
+    router.route = "usage";
+    await tick();
+    expect(currentTabs()).toEqual(["Usage"]);
+  });
+
+  it("shows a neutral collapsed menu on Settings and the routed tab after it", async () => {
+    router.route = "settings";
+    restoreWidths = stubTopBarWidths(2000, 600);
+    component = mount(AppHeader, { target: document.body });
+    await tick();
+
+    const trigger = () =>
+      document.querySelector<HTMLElement>(
+        ".kit-top-bar__nav-select .kit-select-dropdown__trigger",
+      )!;
+    const shown = () => ({
+      text: trigger().querySelector(".kit-select-dropdown__value")?.textContent,
+      label: trigger().getAttribute("aria-label"),
+    });
+    expect(shown()).toEqual({ text: "—", label: "Primary navigation: —" });
+
+    router.route = "sessions";
+    await tick();
+    expect(shown()).toEqual({ text: "Sessions", label: "Primary navigation: Sessions" });
+
+    router.route = "settings";
+    await tick();
+    expect(shown()).toEqual({ text: "—", label: "Primary navigation: —" });
+
+    router.route = "usage";
+    await tick();
+    expect(shown()).toEqual({ text: "Usage", label: "Primary navigation: Usage" });
+  });
+
+  it("selects no destination in the open collapsed menu on Settings", async () => {
+    // jsdom has no scrollIntoView; the menu scrolls its highlight into view.
+    Element.prototype.scrollIntoView = vi.fn();
+    onTestFinished(() => {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    });
+    router.route = "settings";
+    restoreWidths = stubTopBarWidths(2000, 600);
+    component = mount(AppHeader, { target: document.body });
+    await tick();
+
+    const trigger = () =>
+      document.querySelector<HTMLElement>(
+        ".kit-top-bar__nav-select .kit-select-dropdown__trigger",
+      )!;
+    // Opens the menu, reads which options claim to be selected, closes it.
+    const selectedOptions = async () => {
+      trigger().click();
+      await tick();
+      const options = [...document.querySelectorAll('.kit-top-bar__nav-select [role="option"]')];
+      expect(options.length).toBeGreaterThan(0);
+      // With no current tab, kit-ui adds a disabled "—" placeholder row
+      // that holds the selection; no destination is selected.
+      const names = options
+        .filter((option) => !option.matches(":disabled"))
+        .filter((option) => option.getAttribute("aria-selected") === "true")
+        .map((option) => option.textContent?.trim());
+      trigger().click();
+      await tick();
+      expect(document.querySelector('.kit-top-bar__nav-select [role="option"]')).toBeNull();
+      return names;
+    };
+
+    expect(await selectedOptions()).toEqual([]);
+
+    router.route = "sessions";
+    await tick();
+    expect(await selectedOptions()).toEqual(["Sessions"]);
+
+    router.route = "settings";
+    await tick();
+    expect(await selectedOptions()).toEqual([]);
   });
 
   it("distinguishes global sync from page refresh controls", async () => {
@@ -281,7 +505,10 @@ describe("AppHeader export actions", () => {
       api_version: 1,
       data_version: 1,
       session_stats_available: false,
+      friction_available: false,
+      friction_build_allowed: false,
       insight_generation_available: false,
+      kata_available: false,
       version: "dev",
       commit: "unknown",
       build_date: "",
@@ -297,6 +524,7 @@ describe("AppHeader export actions", () => {
 
     expect(refreshButton).not.toBeNull();
     expect(refreshButton?.textContent?.trim()).toBe("Refresh");
+    // The fork keeps the sync glyph on read-only Refresh.
     expect(refreshButton?.querySelector("svg.lucide-database-backup")).not.toBeNull();
     expect(document.body.textContent).toContain("Recall");
   });
@@ -306,7 +534,10 @@ describe("AppHeader export actions", () => {
       api_version: 1,
       data_version: 1,
       session_stats_available: false,
+      friction_available: false,
+      friction_build_allowed: false,
       insight_generation_available: false,
+      kata_available: false,
       version: "dev",
       commit: "unknown",
       build_date: "",

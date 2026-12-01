@@ -1,9 +1,10 @@
 import { debounce } from "@kenn-io/kit-ui";
 import { SearchService, SessionsService } from "../api/generated/index.js";
-import { ApiError, isAbortError } from "../api/runtime.js";
+import { ApiError, getServerUrl, isAbortError, isTransient } from "../api/runtime.js";
 import type { DbSearchResult as SearchResult, DbSession } from "../api/generated/index.js";
+import type { GetApiV1SearchParams } from "../api/generated/models/getApiV1SearchParams.js";
 import { resolveRange, type RangeSelection } from "../components/shared/rangeSelection.js";
-import { reportTelemetry } from "../utils/telemetry.js";
+import { reportErrorShown, reportTelemetry } from "../utils/telemetry.js";
 import { isSessionIdQuery, sessionIdsParam, sessionLookupPartial } from "../utils/go-to-session.js";
 
 export type SearchMode = "fulltext" | "semantic" | "hybrid";
@@ -20,6 +21,13 @@ export interface PaletteSearchResult {
   snippet: string;
   rank: number;
   snippetFormat: SnippetFormat;
+}
+
+/** The palette's state when it closed on a picked result. */
+export interface RetainedSearch {
+  query: string;
+  project: string;
+  selectedIndex: number;
 }
 
 export interface SearchFailure {
@@ -127,27 +135,54 @@ function failureKind(
   return isTimeoutDetail(detail) ? "timeout" : "generic";
 }
 
+/** Retries one transient failure, unless another tab selected a different server meanwhile. */
+async function searchFullText(params: GetApiV1SearchParams, signal: AbortSignal) {
+  const server = getServerUrl();
+  try {
+    return await SearchService.getApiV1Search(params, { signal });
+  } catch (error: unknown) {
+    if ((error instanceof ApiError && error.status === 501) || !isTransient(error)) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    if (getServerUrl() !== server) throw error;
+    return SearchService.getApiV1Search(params, { signal });
+  }
+}
+
 export class SearchStore {
   query: string = $state("");
   project: string = $state("");
   sort: SearchSort = $state("relevance");
   mode: SearchMode = $state("fulltext");
   range: RangeSelection = $state({ mode: "relative", days: 0 });
+  // Subagent sessions (Claude Task subagents and the unattended runs nested
+  // under the session that launched them) stay out of results unless the
+  // palette's toggle includes them. Like sort and range, the choice lasts
+  // one palette open.
+  includeSubagents: boolean = $state(false);
   results: PaletteSearchResult[] = $state([]);
   // Sessions whose ID contains the query. They ignore the project, date range,
   // and search mode, because an ID names one session wherever it lives.
   idMatches: DbSession[] = $state([]);
   isSearching: boolean = $state(false);
   error: SearchFailure | null = $state(null);
-  // search_run counts each mode once per palette open; the palette clears this when it closes.
-  reportedModes = new Set<SearchMode>();
+  // Telemetry counts per palette open: search_run once per mode, and search_empty
+  // once when the open ends on an accepted empty result. endSession() closes it.
+  private reportedModes = new Set<SearchMode>();
+  private endedEmpty = false;
 
   private storage: SearchModeStorage | null;
   private abortController: AbortController | null = null;
   private idLookupController: AbortController | null = null;
   private requestVersion = 0;
+  // A query waiting out the debounce, which has no request in flight yet.
+  private queued = false;
+  // Set by retain() and taken by the next palette open through restore().
+  private retained: RetainedSearch | null = null;
+  // The retained results belong to an earlier query than the retained one.
+  private retainedStale = false;
 
   private debouncedSearch = debounce((query: string, project: string) => {
+    this.queued = false;
     void this.executeSearch(query, project);
   }, SEARCH_DEBOUNCE_MS);
 
@@ -157,12 +192,16 @@ export class SearchStore {
   }
 
   search(query: string, project?: string) {
+    // ID matches answer one query; a different query must not show them
+    // while its own lookup runs. Mode, sort, range and project changes keep
+    // them, because an ID lookup ignores those.
+    if (query.trim() !== this.query.trim()) this.idMatches = [];
     this.query = query;
     if (project !== undefined) this.project = project;
 
     this.cancelInFlight();
     if (!query.trim()) {
-      this.debouncedSearch.cancel();
+      this.cancelQueued();
       this.results = [];
       this.idMatches = [];
       this.error = null;
@@ -170,6 +209,8 @@ export class SearchStore {
       return;
     }
 
+    this.queued = true;
+    this.isSearching = true;
     this.debouncedSearch(query, this.project);
   }
 
@@ -182,7 +223,7 @@ export class SearchStore {
       // Storage can be disabled; the in-memory preference still applies.
     }
 
-    this.debouncedSearch.cancel();
+    this.cancelQueued();
     this.cancelInFlight();
     if (this.query.trim()) {
       void this.executeSearch(this.query, this.project);
@@ -192,7 +233,7 @@ export class SearchStore {
   setSort(sort: SearchSort) {
     this.sort = sort;
     if (this.query.trim()) {
-      this.debouncedSearch.cancel();
+      this.cancelQueued();
       this.cancelInFlight();
       void this.executeSearch(this.query, this.project);
     }
@@ -200,14 +241,14 @@ export class SearchStore {
 
   retry() {
     if (!this.query.trim() || !this.error) return;
-    this.debouncedSearch.cancel();
+    this.cancelQueued();
     this.cancelInFlight();
     void this.executeSearch(this.query, this.project);
   }
 
   setRange(range: RangeSelection) {
     this.range = range;
-    this.debouncedSearch.cancel();
+    this.cancelQueued();
     this.cancelInFlight();
     if (this.query.trim()) {
       void this.executeSearch(this.query, this.project);
@@ -218,21 +259,86 @@ export class SearchStore {
     this.range = { mode: "relative", days: 0 };
   }
 
+  setIncludeSubagents(include: boolean) {
+    if (include === this.includeSubagents) return;
+    this.includeSubagents = include;
+    this.cancelQueued();
+    this.cancelInFlight();
+    if (this.query.trim()) {
+      void this.executeSearch(this.query, this.project);
+    }
+  }
+
+  resetIncludeSubagents() {
+    this.includeSubagents = false;
+  }
+
   clear() {
     this.query = "";
     this.results = [];
     this.idMatches = [];
     this.error = null;
     this.isSearching = false;
-    this.debouncedSearch.cancel();
+    this.retained = null;
+    this.retainedStale = false;
+    this.cancelQueued();
     this.cancelInFlight();
+  }
+
+  /**
+   * Keeps the query, project, sort, range, subagent choice and results for
+   * the next palette open, so a picked result that turns out wrong is one
+   * Cmd+K away from the list it came from. The palette calls this instead of
+   * clear() when it closes on a picked result.
+   */
+  retain(search: RetainedSearch) {
+    // An unfinished ID lookup also leaves the retained matches behind the query.
+    this.retainedStale = this.queued || this.isSearching || this.idLookupController !== null;
+    this.cancelQueued();
+    this.cancelInFlight();
+    this.isSearching = false;
+    this.query = search.query;
+    this.project = search.project;
+    this.retained = search;
+  }
+
+  /**
+   * Hands the retained search to a new palette open, once. Returns null when
+   * nothing was retained. When the retained results predate the query, the
+   * query runs again and the selection starts from the top.
+   */
+  restore(): RetainedSearch | null {
+    const search = this.retained;
+    const stale = this.retainedStale;
+    this.retained = null;
+    this.retainedStale = false;
+    if (search === null) return null;
+    if (stale && this.query.trim()) {
+      void this.executeSearch(this.query, this.project);
+      return { ...search, selectedIndex: 0 };
+    }
+    return search;
   }
 
   resetSort() {
     this.sort = "relevance";
   }
 
+  /** Ends a palette open. Call it before clear(), which discards the outcome. */
+  endSession() {
+    // A query that matched a session ID did not end empty.
+    if (this.endedEmpty && this.idMatches.length === 0) reportTelemetry("search_empty");
+    this.endedEmpty = false;
+    this.reportedModes.clear();
+  }
+
+  private cancelQueued() {
+    this.queued = false;
+    this.debouncedSearch.cancel();
+  }
+
   private cancelInFlight() {
+    this.endedEmpty = false;
     this.requestVersion += 1;
     this.abortController?.abort();
     this.abortController = null;
@@ -303,20 +409,21 @@ export class SearchStore {
     const range =
       this.range.mode === "relative" && this.range.days === 0 ? null : resolveRange(this.range);
     const dates = range ? { date_from: range.from, date_to: range.to } : {};
+    // The ID lookup above ignores this, as it ignores the other filters.
+    const subagents = this.includeSubagents ? {} : { exclude_subagents: true };
 
     try {
       let results: PaletteSearchResult[];
       if (mode === "fulltext") {
-        const response = await SearchService.getApiV1Search(
-          {
-            q: query,
-            project: project || undefined,
-            limit: PALETTE_RESULT_LIMIT,
-            sort: this.sort,
-            ...dates,
-          },
-          { signal },
-        );
+        const params = {
+          q: query,
+          project: project || undefined,
+          limit: PALETTE_RESULT_LIMIT,
+          sort: this.sort,
+          ...subagents,
+          ...dates,
+        };
+        const response = await searchFullText(params, signal);
         results = normalizeFullText(response.results ?? []);
       } else {
         const response = await SearchService.getApiV1SearchContent(
@@ -327,6 +434,7 @@ export class SearchStore {
             limit: CONTENT_SEARCH_LIMIT,
             include_one_shot: true,
             include_automated: true,
+            ...subagents,
             ...dates,
             ...(range ? { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
           },
@@ -340,6 +448,7 @@ export class SearchStore {
 
       if (requestVersion !== this.requestVersion || signal.aborted) return;
       this.results = results;
+      this.endedEmpty = results.length === 0;
       this.error = null;
     } catch (error: unknown) {
       if (requestVersion !== this.requestVersion || signal.aborted || isAbortError(error)) {
@@ -348,6 +457,7 @@ export class SearchStore {
       this.results = [];
       const detail = errorDetail(error);
       this.error = { detail, kind: failureKind(mode, error, detail) };
+      reportErrorShown("search");
     } finally {
       if (requestVersion === this.requestVersion && !signal.aborted) {
         this.isSearching = false;

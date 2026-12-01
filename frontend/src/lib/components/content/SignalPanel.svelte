@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import { m } from "../../i18n/index.js";
   import type { Session } from "../../api/types/core.js";
   import {
@@ -18,9 +19,11 @@
 
   interface Props {
     session: Session;
+    /** Controls for a labeled heading row; without them the panel has no heading. */
+    headerActions?: Snippet;
   }
 
-  let { session }: Props = $props();
+  let { session, headerActions }: Props = $props();
 
   const gradeStyle = $derived(
     getGradeStyle(session.health_grade),
@@ -29,6 +32,14 @@
   const penalties = $derived(session.health_penalties);
   const hasPenalties = $derived(
     penalties != null && Object.keys(penalties).length > 0,
+  );
+  // JSON key order is not stable across loads, so list the largest
+  // deduction first and break ties by key.
+  const sortedPenalties = $derived(
+    Object.entries(penalties ?? {}).sort(
+      ([aKey, aValue], [bKey, bValue]) =>
+        bValue - aValue || (aKey < bKey ? -1 : aKey > bKey ? 1 : 0),
+    ),
   );
   const compactions = $derived(session.compaction_count ?? 0);
   const midTaskCompactions = $derived(
@@ -54,6 +65,12 @@
 </script>
 
 <div class="signal-panel">
+  {#if headerActions}
+    <div class="signal-panel-heading">
+      <div class="signal-panel-label">{m.analytics_session_health_title()}</div>
+      {@render headerActions()}
+    </div>
+  {/if}
   {#if !hasUsefulData}
     <div class="no-signal-note">
       {m.signal_panel_not_enough_activity()}
@@ -126,10 +143,10 @@
       {/if}
     </div>
 
-    {#if hasPenalties && penalties}
+    {#if hasPenalties}
       <div class="penalties-row">
         <span class="penalties-heading">{m.signal_panel_penalties()}</span>
-        {#each Object.entries(penalties) as [key, value]}
+        {#each sortedPenalties as [key, value] (key)}
           <div
             class="penalty"
             title={m.signal_panel_penalty_title({ label: getPenaltyLabel(key), value })}
@@ -151,6 +168,18 @@
     background: var(--bg-inset);
     border-bottom: 1px solid var(--border-muted);
     font-size: 12px;
+  }
+  .signal-panel-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin-bottom: 4px;
+  }
+  .signal-panel-label {
+    color: var(--text-secondary);
+    font-weight: 600;
   }
   .signal-row {
     display: flex;

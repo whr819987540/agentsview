@@ -1,5 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { Message } from "../src/lib/api/types.js";
+import type { DbMessage as Message } from "../src/lib/api/generated/index.js";
+import { toggleBlockFilter } from "./helpers/block-filter";
+
+test.afterEach(async ({ page }) => {
+  await page.unrouteAll({ behavior: "wait" });
+});
 
 const SESSION_ID = "test-session-xlarge-5500";
 function message(ordinal: number, content: string, extra: Partial<Message> = {}): Message {
@@ -17,6 +22,8 @@ function message(ordinal: number, content: string, extra: Partial<Message> = {})
     model: "",
     context_tokens: 0,
     output_tokens: 0,
+    has_context_tokens: false,
+    has_output_tokens: false,
     is_system: false,
     ...extra,
   };
@@ -29,6 +36,16 @@ async function installMessages(
 ) {
   const control = { failTail: options.failTail ?? false };
   const hidden = options.hidden ?? ["thinking", "code", "system"];
+  if (options.failTail) {
+    // This fixture owns history recovery. A late live-stream readiness event
+    // can start a background reload that removes the manual retry button.
+    // Keep stream requests in the page where Playwright can intercept them.
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "SharedWorker", { value: undefined });
+    });
+    // HTTP 204 ends an event stream without reconnecting.
+    await page.route("**/api/v1/events*", (route) => route.fulfill({ status: 204 }));
+  }
   await page.addInitScript(
     ({ filters }) => {
       localStorage.setItem("agentsview-block-filters", filters);
@@ -42,13 +59,18 @@ async function installMessages(
     const session = await response.json();
     await route.fulfill({ response, json: { ...session, message_count: all.length } });
   });
+  let initialTailFailure = true;
   await page.route(`**/api/v1/sessions/${SESSION_ID}/messages*`, async (route) => {
     const url = new URL(route.request().url());
     const descending = url.searchParams.get("direction") === "desc";
     const from = Number(url.searchParams.get("from") ?? (descending ? all.length - 1 : 0));
     const limit = Number(url.searchParams.get("limit") ?? 1000);
     if (!descending && from >= 1000 && control.failTail) {
-      await route.fulfill({ status: 503, json: { error: "injected history failure" } });
+      // Keep startup recovery out of this manual-retry scenario. Search's
+      // own history load still gets a transient server failure.
+      const status = initialTailFailure ? 400 : 503;
+      initialTailFailure = false;
+      await route.fulfill({ status, json: { error: "injected history failure" } });
       return;
     }
     const messages = descending
@@ -70,18 +92,6 @@ async function find(page: Page) {
   return input;
 }
 
-async function toggleBlockFilter(page: Page, label: string) {
-  const toggle = page.getByRole("button", { name: "Filter block types" });
-  await toggle.click();
-  await expect(page.locator(".block-filter-dropdown")).toHaveCount(1);
-  await page
-    .locator(".block-filter-item")
-    .filter({ has: page.locator(".block-filter-label", { hasText: label }) })
-    .click();
-  if (await page.locator(".block-filter-dropdown").count()) await toggle.click();
-  await expect(page.locator(".block-filter-dropdown")).toHaveCount(0);
-}
-
 test.describe("session find audit regressions", () => {
   for (const structured of [true, false]) {
     test(`finds thinking inside ${structured ? "structured" : "legacy"} tool groups`, async ({
@@ -96,7 +106,7 @@ test.describe("session find audit regressions", () => {
             has_tool_use: true,
             has_thinking: true,
             tool_calls: structured
-              ? [{ tool_name: "Bash", category: "Bash", result_content: "ordinary" }]
+              ? [{ call_index: 0, tool_name: "Bash", category: "Bash", result_content: "ordinary" }]
               : undefined,
           }),
         ],
@@ -126,7 +136,9 @@ test.describe("session find audit regressions", () => {
       [
         message(0, "", {
           has_tool_use: true,
-          tool_calls: [{ tool_name: "Bash", category: "Bash", result_content: "needle output" }],
+          tool_calls: [
+            { call_index: 0, tool_name: "Bash", category: "Bash", result_content: "needle output" },
+          ],
         }),
         message(1, "needle prose"),
       ],
@@ -217,7 +229,9 @@ test("searches the displayed image placeholder rather than serialized result met
   await installMessages(page, [
     message(0, "", {
       has_tool_use: true,
-      tool_calls: [{ tool_name: "view_image", result_content: result }],
+      tool_calls: [
+        { call_index: 0, tool_name: "view_image", category: "", result_content: result },
+      ],
     }),
   ]);
   const input = await find(page);

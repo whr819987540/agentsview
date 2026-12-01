@@ -25,6 +25,10 @@ export type GetApiV1SearchParams = {
    */
   sort?: GetApiV1SearchSort;
   /**
+   * Leave out subagent sessions: Claude Task subagents and unattended runs, such as claude -p or codex exec, nested under the session that started them. Forks and continuations stay. Defaults to false.
+   */
+  exclude_subagents?: boolean;
+  /**
    * Maximum number of results
    * @minimum 0
    */

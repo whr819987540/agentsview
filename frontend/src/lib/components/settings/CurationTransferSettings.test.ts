@@ -155,7 +155,10 @@ describe("CurationTransferSettings", () => {
     await settle();
 
     expect(curation.getApiV1CurationExport).toHaveBeenCalledTimes(1);
-    expect(saveCurationExport).toHaveBeenCalledWith(exportDoc, "agentsview-curation-2026-11-24.json");
+    expect(saveCurationExport).toHaveBeenCalledWith(
+      exportDoc,
+      "agentsview-curation-2026-11-24.json",
+    );
     const summary = document.body.querySelector('[role="status"]')?.textContent ?? "";
     expect(summary).toContain("agentsview-curation-2026-11-24.json");
     expect(summary).toMatch(/Curated sessions\s*3/);
@@ -163,7 +166,9 @@ describe("CurationTransferSettings", () => {
   });
 
   it("explains a replica server once and turns both actions off", async () => {
-    curation.getApiV1CurationExport.mockRejectedValue(new ApiError(501, "not available in remote mode"));
+    curation.getApiV1CurationExport.mockRejectedValue(
+      new ApiError(501, "not available in remote mode"),
+    );
 
     button("Export to file").click();
     await settle();
@@ -235,7 +240,7 @@ describe("CurationTransferSettings", () => {
 
   it("shows the server's reason when it rejects the file", async () => {
     curation.postApiV1CurationImport.mockRejectedValue(
-      new ApiError(400, "invalid curation export: session s1 has end mark kind \"all\""),
+      new ApiError(400, 'invalid curation export: session s1 has end mark kind "all"'),
     );
 
     await chooseFile("curation.json", JSON.stringify(exportDoc));
@@ -256,13 +261,17 @@ describe("CurationTransferSettings", () => {
 
     await chooseFile("curation.json", JSON.stringify(exportDoc));
 
-    expect(document.body.textContent).toContain("This archive already has everything in this file.");
+    expect(document.body.textContent).toContain(
+      "This archive already has everything in this file.",
+    );
     expect(hasButton("Import")).toBe(false);
   });
 
   it("lists ten skipped sessions and counts the rest", async () => {
     const ids = Array.from({ length: 12 }, (_, i) => `u${String(i + 1).padStart(2, "0")}`);
-    curation.postApiV1CurationImport.mockResolvedValue(result({ unmatched: ids, ambiguous: ["twin"] }));
+    curation.postApiV1CurationImport.mockResolvedValue(
+      result({ unmatched: ids, ambiguous: ["twin"] }),
+    );
 
     await chooseFile("curation.json", JSON.stringify(exportDoc));
 
@@ -299,7 +308,9 @@ describe("CurationTransferSettings", () => {
     component = mount(CurationTransferSettings, { target: document.body });
     flushSync();
 
-    expect(document.body.textContent).toContain("This archive is read-only, so imports are turned off.");
+    expect(document.body.textContent).toContain(
+      "This archive is read-only, so imports are turned off.",
+    );
     expect(button("Choose file…").disabled).toBe(true);
     expect(button("Export to file").disabled).toBe(false);
   });

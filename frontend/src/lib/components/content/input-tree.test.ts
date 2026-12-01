@@ -319,9 +319,7 @@ describe("inForkFamily", () => {
   // │   └ helper (subagent)
   // └ side (fork)
   const continued = treeNode("base", undefined, [
-    treeNode("main", "fork", [
-      treeNode("moved", "continuation", [treeNode("helper", "subagent")]),
-    ]),
+    treeNode("main", "fork", [treeNode("moved", "continuation", [treeNode("helper", "subagent")])]),
     treeNode("side", "fork"),
   ]);
 

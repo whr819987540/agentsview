@@ -295,7 +295,7 @@ func TestClaudeForkFamilyLinksEachSessionToItsSource(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			results, excluded, err := claudeParseFile(
-				paths[tt.id], "my_app", "local",
+				t.Context(), paths[tt.id], "my_app", "local",
 				claudeParseOptions{siblingLineage: true},
 			)
 			require.NoError(t, err)
@@ -316,7 +316,7 @@ func TestClaudeForkFamilyOriginalHasNoParent(t *testing.T) {
 	t.Parallel()
 	paths := ptrFamily(t)
 	results, _, err := claudeParseFile(
-		paths[ptrOrigID], "my_app", "local",
+		t.Context(), paths[ptrOrigID], "my_app", "local",
 		claudeParseOptions{siblingLineage: true},
 	)
 	require.NoError(t, err)
@@ -364,7 +364,7 @@ func TestClaudeHandoffResolvesFromEachSignalAlone(t *testing.T) {
 			paths := ptrFamilyWith(t, tt.opts)
 
 			results, excluded, err := claudeParseFile(
-				paths[ptrContID], "my_app", "local",
+				t.Context(), paths[ptrContID], "my_app", "local",
 				claudeParseOptions{siblingLineage: true},
 			)
 			require.NoError(t, err)
@@ -374,7 +374,7 @@ func TestClaudeHandoffResolvesFromEachSignalAlone(t *testing.T) {
 			assert.Equal(t, tt.wantPrompts, userContents(results[0].Messages))
 
 			forkResults, _, err := claudeParseFile(
-				paths[ptrFork2ID], "my_app", "local",
+				t.Context(), paths[ptrFork2ID], "my_app", "local",
 				claudeParseOptions{siblingLineage: true},
 			)
 			require.NoError(t, err)
@@ -521,7 +521,7 @@ func TestClaudeForkRewoundIntoCopiedHistory(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			results, excluded, err := claudeParseFile(
-				paths[tt.id], "my_app", "local",
+				t.Context(), paths[tt.id], "my_app", "local",
 				claudeParseOptions{siblingLineage: true},
 			)
 			require.NoError(t, err)
@@ -543,7 +543,7 @@ func TestClaudeForkRewoundIntoCopiedHistoryLeavesOriginalAlone(t *testing.T) {
 	t.Parallel()
 	paths := ptrRewoundForkFamily(t)
 	results, _, err := claudeParseFile(
-		paths[rwOrigID], "my_app", "local",
+		t.Context(), paths[rwOrigID], "my_app", "local",
 		claudeParseOptions{siblingLineage: true},
 	)
 	require.NoError(t, err)
@@ -596,7 +596,7 @@ func TestClaudeHandoffOpeningWithAttachmentKeepsBranches(t *testing.T) {
 	require.NoError(t, os.WriteFile(contPath, []byte(cont), 0o644))
 
 	results, excluded, err := claudeParseFile(
-		contPath, "my_app", "local",
+		t.Context(), contPath, "my_app", "local",
 		claudeParseOptions{siblingLineage: true},
 	)
 	require.NoError(t, err)
@@ -669,7 +669,7 @@ func TestClaudeForkRewoundIntoCopiedHistoryKeepsLongBranch(t *testing.T) {
 	require.NoError(t, os.WriteFile(forkPath, []byte(fork), 0o644))
 
 	results, excluded, err := claudeParseFile(
-		forkPath, "my_app", "local",
+		t.Context(), forkPath, "my_app", "local",
 		claudeParseOptions{siblingLineage: true},
 	)
 	require.NoError(t, err)
@@ -788,7 +788,7 @@ func TestClaudeHandoffWithForkSourceTextStaysContinuation(t *testing.T) {
 			require.NoError(t, os.WriteFile(contPath, []byte(cont), 0o644))
 
 			results, excluded, err := claudeParseFile(
-				contPath, "my_app", "local",
+				t.Context(), contPath, "my_app", "local",
 				claudeParseOptions{siblingLineage: true},
 			)
 			require.NoError(t, err)
@@ -835,7 +835,7 @@ func TestClaudeHandoffNamedByContinuedInLinksDespiteSplitReplay(t *testing.T) {
 	require.NoError(t, os.WriteFile(contPath, []byte(cont), 0o644))
 
 	results, excluded, err := claudeParseFile(
-		contPath, "my_app", "local",
+		t.Context(), contPath, "my_app", "local",
 		claudeParseOptions{siblingLineage: true},
 	)
 	require.NoError(t, err)
@@ -896,7 +896,7 @@ func TestClaudeHandoffBranchLeavingAtCopyEndHangsOffParent(t *testing.T) {
 	require.NoError(t, os.WriteFile(contPath, []byte(cont), 0o644))
 
 	results, excluded, err := claudeParseFile(
-		contPath, "my_app", "local",
+		t.Context(), contPath, "my_app", "local",
 		claudeParseOptions{siblingLineage: true},
 	)
 	require.NoError(t, err)

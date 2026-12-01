@@ -246,7 +246,7 @@ func loadOpenCodeV2Messages(ctx context.Context, db *sql.DB, sessionID, cwd stri
 		present = true
 		fmt.Fprintf(hash, "%s\x00%s\x00%d\x00%s\x00", id, kind, created, raw)
 		var data openCodeV2Message
-		if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		if err := json.Unmarshal([]byte(raw), &data, jsontext.AllowInvalidUTF8(true)); err != nil {
 			return nil, true, "", fmt.Errorf("decoding opencode v2 message %s: %w", id, err)
 		}
 		pm := ParsedMessage{Ordinal: len(parsed), Timestamp: millisToTime(created), SourceUUID: id}
@@ -286,7 +286,7 @@ func loadOpenCodeV2Messages(ctx context.Context, db *sql.DB, sessionID, cwd stri
 					}
 				case "tool":
 					pm.HasToolUse = true
-					call, err := openCodeV2ToolCall(item, cwd)
+					call, err := openCodeV2ToolCall(ctx, item, cwd)
 					if err != nil {
 						return nil, true, "", fmt.Errorf("decoding opencode v2 tool %s: %w", item.ID, err)
 					}
@@ -294,7 +294,7 @@ func loadOpenCodeV2Messages(ctx context.Context, db *sql.DB, sessionID, cwd stri
 				}
 			}
 			pm.Content = strings.Join(texts, "\n")
-			applyOpenCodeTokenUsage(&pm, openCodeMessageData{ModelID: data.Model.ID}, raw, nil)
+			applyOpenCodeTokenUsage(&pm, openCodeMessageData{ModelID: data.Model.ID}, raw, nil, true)
 		case "system", "synthetic", "skill", "compaction":
 			pm.Role, pm.IsSystem, pm.Content = RoleUser, true, data.Text
 			if kind == "compaction" {
@@ -304,7 +304,10 @@ func loadOpenCodeV2Messages(ctx context.Context, db *sql.DB, sessionID, cwd stri
 		case "shell":
 			pm.Role, pm.HasToolUse = RoleUser, true
 			pm.Content = data.Command
-			input, err := json.Marshal(map[string]string{"command": data.Command})
+			input, err := json.Marshal(
+				map[string]string{"command": data.Command},
+				jsontext.AllowInvalidUTF8(true),
+			)
 			if err != nil {
 				return nil, true, "", err
 			}
@@ -336,7 +339,7 @@ func loadOpenCodeV2Messages(ctx context.Context, db *sql.DB, sessionID, cwd stri
 	return parsed, present, fmt.Sprintf("opencode-v2:%x", hash.Sum(nil)), rows.Err()
 }
 
-func openCodeV2ToolCall(item openCodeV2Content, cwd string) (ParsedToolCall, error) {
+func openCodeV2ToolCall(ctx context.Context, item openCodeV2Content, cwd string) (ParsedToolCall, error) {
 	call := ParsedToolCall{
 		ToolUseID: item.ID, ToolName: item.Name, Category: NormalizeToolCategory(item.Name),
 		InputJSON: string(item.State.Input),
@@ -347,7 +350,7 @@ func openCodeV2ToolCall(item openCodeV2Content, cwd string) (ParsedToolCall, err
 	if item.Name == "skill" {
 		call.SkillName = gjson.Get(call.InputJSON, "name").Str
 	} else {
-		call.SkillName = inferOpenCodeSkillName(item.Name, call.InputJSON, cwd)
+		call.SkillName = inferOpenCodeSkillName(ctx, item.Name, call.InputJSON, cwd)
 	}
 	if item.State.Status == "completed" || item.State.Status == "error" {
 		var texts []string
@@ -404,7 +407,11 @@ func openCodeV2ToolCall(item openCodeV2Content, cwd string) (ParsedToolCall, err
 		}
 		content := strings.Join(texts, "\n")
 		if hasFiles {
-			encoded, err := json.Marshal(blocks, json.Deterministic(true))
+			encoded, err := json.Marshal(
+				blocks,
+				json.Deterministic(true),
+				jsontext.AllowInvalidUTF8(true),
+			)
 			if err != nil {
 				return call, err
 			}

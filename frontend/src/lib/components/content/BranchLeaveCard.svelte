@@ -72,6 +72,8 @@
     padding: 6px 10px;
     border-left: 3px solid
       color-mix(in srgb, var(--accent-blue) 55%, transparent);
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
     background: color-mix(in srgb, var(--accent-blue) 6%, transparent);
     color: var(--text-secondary);
     font-size: 12px;

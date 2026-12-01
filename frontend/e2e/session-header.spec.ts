@@ -146,3 +146,77 @@ test("fits the header again when the window narrows and widens", async ({ page }
   await page.setViewportSize({ width: 1440, height: 600 });
   await expect(time).toBeVisible();
 });
+
+// Upstream's header tests (#3039, #3449, #3478) check its two-row header, the
+// View menu, and the phone metadata strip, which the fork's single-row header
+// does not have. The tests below keep the upstream behaviors the fork header
+// shares: the prompt picker shortcut, rename errors, and plan usage.
+
+test("opens the prompt picker with t although the header shows no picker button", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`/sessions/${SESSION}`);
+  await expect(page.locator(".message-list-scroll")).toHaveAttribute("data-loaded", "true");
+  await expect(
+    page.locator(".session-breadcrumb").getByRole("button", { name: "Jump to prompt" }),
+  ).toBeHidden();
+
+  await page.keyboard.press("t");
+  const search = page.getByRole("combobox", { name: "Search prompts" });
+  await expect(search).toBeFocused();
+  const panel = (await page.locator(".kit-typeahead__panel").boundingBox())!;
+  expect(panel.x).toBeGreaterThanOrEqual(0);
+  expect(panel.x + panel.width).toBeLessThanOrEqual(1280);
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveCount(0);
+});
+
+test("a failed rename shows its error and keeps the session actions in the header", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.goto(`/sessions/${SESSION}`);
+  await expect(page.locator(".message-list-scroll")).toHaveAttribute("data-loaded", "true");
+  const message = "Synthetic rename failure: the archive could not save this name";
+  await page.route("**/api/v1/sessions/*/rename", (route) =>
+    route.fulfill({ status: 400, json: { error: message } }),
+  );
+  await page.locator(".session-breadcrumb .actions-btn").click();
+  await page.locator(".actions-menu-item", { hasText: "Rename" }).click();
+  const input = page.locator(".session-breadcrumb .rename-input");
+  await input.fill("Synthetic name");
+  await input.press("Enter");
+
+  const error = page.locator(".session-breadcrumb .rename-error");
+  await expect(error).toHaveText(message);
+  await expect(error).toHaveAttribute("title", message);
+  await expect(input).toHaveValue("Synthetic name");
+  await expect.poll(() => actionsOverflow(page)).toBeLessThanOrEqual(0);
+  await page.unrouteAll({ behavior: "wait" });
+});
+
+test("the plan usage popup opens inside the window", async ({ page }) => {
+  // A plan usage outcome without figures gives any session the popup.
+  await page.route("**/api/v1/sessions/*/usage**", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({
+      response,
+      json: { ...body, plan_usage: { outcome_kind: "settled_no_row" } },
+    });
+  });
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.goto(`/sessions/${SESSION}`);
+  const trigger = page.locator(".session-breadcrumb .plan-usage-trigger");
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  const menu = page.locator(".session-breadcrumb .plan-usage-menu");
+  await expect(menu.locator(".plan-usage-headline")).toBeVisible();
+  const placed = (await menu.boundingBox())!;
+  const anchor = (await trigger.boundingBox())!;
+  expect(placed.x).toBeGreaterThanOrEqual(0);
+  expect(placed.x + placed.width).toBeLessThanOrEqual(1280);
+  expect(placed.y).toBeGreaterThanOrEqual(anchor.y + anchor.height - 0.5);
+  await page.unrouteAll({ behavior: "wait" });
+});

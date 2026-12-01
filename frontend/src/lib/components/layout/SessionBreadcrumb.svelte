@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DocbankStatus from "../content/DocbankStatus.svelte";
   import {
     ArrowDownToLineIcon,
     ChartColumnIcon,
@@ -18,20 +19,7 @@
     SquareTerminalIcon,
     TriangleAlertIcon,
   } from "../../icons.js";
-  import { onDestroy, onMount, untrack } from "svelte";
   import type { Session } from "../../api/types.js";
-  import type { SessionToolSequencesResponse } from "../../api/generated/index.js";
-  import {
-    OpenersService,
-    SessionsService,
-    type Opener,
-    type ResumeRequest,
-    type ResumeResponse,
-  } from "../../api/generated/index";
-  import {
-    ApiError,
-    isAbortError,
-  } from "../../api/runtime.js";
   import { copyToClipboard } from "../../utils/clipboard.js";
   import {
     agentColor,
@@ -39,15 +27,21 @@
     agentLabel,
     entrypointBadge,
   } from "../../utils/agents.js";
-  import { formatCost, formatTokenUsage } from "../../utils/format.js";
-  import type { Money } from "../../money.js";
+  import { formatCost } from "../../utils/format.js";
   import { normalizeMessagePreview } from "../../utils/messages.js";
   import { getGradeStyle, getGradeLabel } from "../../utils/grade.js";
-  import SignalPanel from "../content/SignalPanel.svelte";
-  import ToolSequencesPanel from "../content/ToolSequencesPanel.svelte";
+  import { failureMessage } from "../../utils/failure.js";
+  import { sessionDisplayId } from "../../utils/sessionDisplayId.js";
   import SessionFilterControl from "../filters/SessionFilterControl.svelte";
   import SidebarToggleButton from "./SidebarToggleButton.svelte";
   import { fitHeaderDensity } from "./header-density.js";
+  import { SessionOpeners } from "./sessionOpeners.svelte.js";
+  import {
+    SessionUsage,
+    type SessionUsageBreakdownEntry,
+  } from "./sessionUsage.svelte.js";
+  import SessionSignalPanels from "./SessionSignalPanels.svelte";
+  import SessionPromptPicker from "./SessionPromptPicker.svelte";
   import { sessions } from "../../stores/sessions.svelte.js";
   import {
     branchSessions,
@@ -57,21 +51,13 @@
     type EndMarkSession,
   } from "../../stores/sessionEndMarks.svelte.js";
   import { isBranchChild } from "../sidebar/session-list-utils.js";
-  import { showFlash } from "@kenn-io/kit-ui";
+  import { showFlash, Table, TableHeaderCell } from "@kenn-io/kit-ui";
   import { router } from "../../stores/router.svelte.js";
   import { insights } from "../../stores/insights.svelte.js";
-  import {
-    supportsResume,
-    buildResumeCommand,
-    formatResumeResponseCommand,
-  } from "../../utils/resume.js";
-  import { codexDesktopLink } from "../../utils/codex.js";
-  import { claudeCodeLink } from "../../utils/claude.js";
-  import { LatestRead } from "../../utils/latest-read.js";
+  import { sync } from "../../stores/sync.svelte.js";
 
   import { inSessionSearch } from "../../stores/inSessionSearch.svelte.js";
   import { messages as messagesStore } from "../../stores/messages.svelte.js";
-  import { sessionTiming } from "../../stores/sessionTiming.svelte.js";
   import { formatModelEffort } from "../../utils/model.js";
   import { ui } from "../../stores/ui.svelte.js";
   import { m } from "../../i18n/index.js";
@@ -86,289 +72,37 @@
   let menuOpen = $state(false);
   let renaming = $state(false);
   let renameValue = $state("");
+  // A rejected rename keeps the typed name and says why, so it can be
+  // retried; the session it was for, so a switch drops it.
+  let renameError = $state("");
+  let renameSessionId = $state<string | undefined>();
   let renameInput = $state<HTMLInputElement | null>(null);
   let menuBtnEl = $state<HTMLButtonElement | null>(null);
   let actionsEl = $state<HTMLDivElement | null>(null);
   let menuEl = $state<HTMLDivElement | null>(null);
-  let showOpenMenu = $state(false);
-  let openers: Opener[] = $state([]);
-  let openFeedback = $state("");
-  let openFeedbackKind = $state<"success" | "error">("success");
-  let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
-  let sessionDir = $state<string | null>(null);
-  let toolSequencesData = $state<SessionToolSequencesResponse | null>(null);
-  let toolSequencesLoading = $state(false);
-  let toolSequencesFailed = $state(false);
-  let toolSequencesUnavailable = $state(false);
-  let toolSequencesRetry = $state(0);
-  // The session, loaded message revision, end state and retry count the current or last read was for.
-  let toolSequencesIdentity = "";
-  let toolSequencesTimer: ReturnType<typeof setTimeout> | undefined;
-  // The session the read clock and conflict count below belong to.
-  let toolSequencesSessionId = "";
-  // When the last read for that session began; 0 before the first read.
-  let toolSequencesStartedAt = 0;
-  // Reads in a row that a sync interrupted with a 409.
-  let toolSequencesConflicts = 0;
-  const openersRead = new LatestRead();
-  const directoryRead = new LatestRead();
-  const costRead = new LatestRead();
-  const breakdownRead = new LatestRead();
-  const toolSequencesRead = new LatestRead();
-
-  interface SessionDirectoryResponse {
-    path: string;
-  }
-
-  interface SessionUsageBreakdownEntry {
-    ordinal: number;
-    message_ordinal?: number;
-    source: string;
-    label: string;
-    timestamp: string;
-    model: string;
-    input_tokens: number;
-    output_tokens: number;
-    cache_creation_input_tokens: number;
-    cache_read_input_tokens: number;
-    cost: Money;
-    has_cost: boolean;
-  }
-
-  onMount(() => {
-    const signal = openersRead.begin();
-    OpenersService.getApiV1Openers({ signal })
-      .then((res) => {
-        if (!openersRead.isCurrent(signal)) return;
-        openers = res.openers;
-      })
-      .catch((e) => {
-        if (!isAbortError(e)) openers = [];
-      })
-      .finally(() => openersRead.finish(signal));
-    return () => openersRead.cancel();
-  });
-
-  let resolvedSessionDirId: string | null = null;
-  let pendingSessionDirId: string | null = null;
-  $effect(() => {
-    if (!session) {
-      directoryRead.cancel();
-      sessionDir = null;
-      resolvedSessionDirId = null;
-      pendingSessionDirId = null;
-      return;
-    }
-    const id = session.id;
-    if (id === resolvedSessionDirId || id === pendingSessionDirId) return;
-    const signal = directoryRead.begin();
-    pendingSessionDirId = id;
-    sessionDir = null;
-    SessionsService.getApiV1SessionsByIdDirectory({ id }, { signal })
-      .then(({ path }) => {
-        if (session?.id === id && directoryRead.isCurrent(signal)) {
-          sessionDir = (path as SessionDirectoryResponse["path"]) || null;
-          resolvedSessionDirId = id;
-        }
-      })
-      .catch((e) => {
-        if (isAbortError(e)) return;
-        // Don't cache the ID on failure so the next
-        // session refresh retries the lookup.
-      })
-      .finally(() => {
-        if (
-          directoryRead.finish(signal) &&
-          pendingSessionDirId === id
-        ) {
-          pendingSessionDirId = null;
-        }
-      });
-  });
-
-  let sessionCost = $state<Money | null>(null);
-  let sessionCostIsRollup = $state(false);
-  let sessionRollupSubagentCount = $state(0);
-  let sessionUsageBreakdownCount = $state(0);
-  let sessionUsageBreakdown = $state<SessionUsageBreakdownEntry[]>([]);
-  // Key of the last successful usage fetch. Cost depends on more
-  // than output tokens (input/cache tokens and explicit usage-event
-  // costs), so the key includes every cost-affecting field present
-  // in API session responses. A resync that changes none of these
-  // (e.g. a cost-only usage event) keeps a stale cost until the
-  // next keyed field moves; closing that would need a freshness
-  // marker in the session API.
-  let costFetchKey: string | null = null;
-  let costSessionId: string | null = null;
-  let breakdownFetchKey: string | null = null;
-
-  function childUsageFetchKey(parentId: string): string {
-    return Array.from(sessions.childSessions.values())
-      .filter((child) => child.parent_session_id === parentId)
-      .map((child) =>
-        [
-          child.id,
-          child.relationship_type ?? "",
-          child.transcript_revision ?? "",
-          child.message_count ?? 0,
-          child.total_output_tokens ?? 0,
-          child.peak_context_tokens ?? 0,
-          child.ended_at ?? "",
-        ].join("\t")
-      )
-      .sort()
-      .join("\n");
-  }
-
-  function usageFetchKey(s: Session): string {
-    return [
-      s.id,
-      s.transcript_revision ?? "",
-      s.total_output_tokens ?? 0,
-      s.peak_context_tokens ?? 0,
-      s.has_total_output_tokens ?? "",
-      s.has_peak_context_tokens ?? "",
-      s.message_count ?? 0,
-      s.ended_at ?? "",
-      sessions.activeSessionUsageVersion,
-      childUsageFetchKey(s.id),
-    ].join("\n");
-  }
-
-  function resetUsageBreakdown() {
-    breakdownRead.cancel();
-    sessionUsageBreakdownCount = 0;
-    sessionUsageBreakdown = [];
-    usageBreakdownOpen = false;
-    usageBreakdownLoading = false;
-    breakdownFetchKey = null;
-  }
 
   $effect(() => {
-    if (!session) {
-      costRead.cancel();
-      sessionCost = null;
-      sessionCostIsRollup = false;
-      sessionRollupSubagentCount = 0;
-      resetUsageBreakdown();
-      costFetchKey = null;
-      costSessionId = null;
-      return;
+    if (renameSessionId && renameSessionId !== session?.id) {
+      renaming = false;
+      renameError = "";
+      renameSessionId = undefined;
     }
-    const id = session.id;
-    const key = usageFetchKey(session);
-    if (id !== costSessionId) {
-      // Entering a different session invalidates both the displayed
-      // cost and the fetch cache; the cached key must never satisfy
-      // the early return below while another session's request is
-      // still in flight.
-      sessionCost = null;
-      sessionCostIsRollup = false;
-      sessionRollupSubagentCount = 0;
-      resetUsageBreakdown();
-      costFetchKey = null;
-    }
-    if (key === costFetchKey) return;
-    const signal = costRead.begin();
-    costSessionId = id;
-    SessionsService.getApiV1SessionsByIdUsage({ id }, { rollup: true }, { signal })
-      .then((res) => {
-        if (!costRead.isCurrent(signal)) return;
-        costFetchKey = key;
-        sessionRollupSubagentCount = res.rollup_subagent_count ?? 0;
-        sessionCostIsRollup =
-          sessionRollupSubagentCount > 0 && res.has_rollup_cost === true;
-        sessionCost = sessionCostIsRollup
-          ? (res.rollup_cost ?? null)
-          : res.has_cost
-            ? res.cost
-            : null;
-        sessionUsageBreakdownCount = res.breakdown_count ?? 0;
-      })
-      .catch((e) => {
-        if (isAbortError(e) || !costRead.isCurrent(signal)) return;
-        sessionUsageBreakdownCount = 0;
-        // Leave the fetch key unset so the next
-        // session refresh retries the lookup.
-      })
-      .finally(() => costRead.finish(signal));
   });
 
-  // Breakdown rows are fetched only when the menu opens; large
-  // sessions can have thousands of entries and the count-only
-  // /usage fetch above happens automatically on every session.
-  $effect(() => {
-    if (!usageBreakdownOpen || !session) {
-      breakdownRead.cancel();
-      usageBreakdownLoading = false;
-      return;
-    }
-    const id = session.id;
-    const key = usageFetchKey(session);
-    if (key === breakdownFetchKey) return;
-    const signal = breakdownRead.begin();
-    usageBreakdownLoading = true;
-    SessionsService.getApiV1SessionsByIdUsage({ id }, { breakdown: true }, { signal })
-      .then((res) => {
-        if (!breakdownRead.isCurrent(signal)) return;
-        breakdownFetchKey = key;
-        usageBreakdownLoading = false;
-        sessionUsageBreakdown = Array.isArray(res.breakdown) ? res.breakdown : [];
-      })
-      .catch((e) => {
-        if (isAbortError(e) || !breakdownRead.isCurrent(signal)) return;
-        usageBreakdownLoading = false;
-        sessionUsageBreakdown = [];
-        // Leave the fetch key unset so reopening retries.
-      })
-      .finally(() => breakdownRead.finish(signal));
-  });
+  // The Resume/Open menu's state and the usage figures live in upstream's
+  // shared helpers; this header keeps the fork's single-row markup.
+  const openers = new SessionOpeners(() => session);
+  const usageStats = new SessionUsage(() => session);
 
-  onDestroy(() => {
-    openersRead.cancel();
-    directoryRead.cancel();
-    costRead.cancel();
-    breakdownRead.cancel();
-    stopToolSequences();
-  });
-
-  let sessionCostLabel = $derived(
-    sessionCost !== null ? formatCost(sessionCost) : null,
-  );
+  // The fork writes the subagent count with the browser's grouping
+  // ("1,500"), not the compact app format.
   let sessionCostTitle = $derived(
-        sessionCostIsRollup
+    usageStats.costIsRollup
       ? m.session_breadcrumb_total_cost_title({
-          count: sessionRollupSubagentCount,
-          countLabel: sessionRollupSubagentCount.toLocaleString(),
+          count: usageStats.rollupSubagentCount,
+          countLabel: usageStats.rollupSubagentCount.toLocaleString(),
         })
       : m.session_breadcrumb_estimated_session_cost(),
-  );
-  // Menu rows render only while open, so the collapsed dropdown
-  // stays DOM-free.
-  let usageBreakdownOpen = $state(false);
-  let usageBreakdownLoading = $state(false);
-
-  let sessionContextTokens = $derived(session?.peak_context_tokens ?? 0);
-  let sessionOutputTokens = $derived(session?.total_output_tokens ?? 0);
-  let sessionHasContextTokens = $derived(
-    session
-      ? (session.has_peak_context_tokens ?? session.peak_context_tokens > 0)
-      : false,
-  );
-  let sessionHasOutputTokens = $derived(
-    session
-      ? (session.has_total_output_tokens ?? session.total_output_tokens > 0)
-      : false,
-  );
-  let sessionTokenSummary = $derived(
-    session
-      ? formatTokenUsage(
-          sessionContextTokens,
-          sessionHasContextTokens,
-          sessionOutputTokens,
-          sessionHasOutputTokens,
-        )
-      : null,
   );
 
   let mainModelInfo = $derived(
@@ -378,118 +112,9 @@
   );
   let mainModel = $derived(formatModelEffort(mainModelInfo));
 
-  let resumeModel = $derived(
-    session ? messagesStore.resumeModelFor(session.id) : "",
-  );
-
   const gradeStyle = $derived(
     getGradeStyle(session?.health_grade),
   );
-
-  $effect(() => {
-    if (ui.signalPanelOpen && session?.id) {
-      sessions.fetchSignalDetail(session.id);
-    }
-  });
-
-  // Every new message changes the transcript revision, and each read loads the whole session, so a busy session reads at most this often.
-  const TOOL_SEQUENCES_MIN_INTERVAL_MS = 5_000;
-  const TOOL_SEQUENCES_MAX_CONFLICTS = 3;
-
-  function stopToolSequences() {
-    toolSequencesRead.cancel();
-    clearTimeout(toolSequencesTimer);
-    toolSequencesTimer = undefined;
-  }
-
-  $effect(() => {
-    const id = session?.id;
-    const termination = session?.termination_status ?? "";
-    const visible = ui.signalPanelOpen;
-    const retry = toolSequencesRetry;
-    if (!visible || !id) {
-      stopToolSequences();
-      toolSequencesData = null;
-      toolSequencesLoading = false;
-      toolSequencesFailed = false;
-      toolSequencesUnavailable = false;
-      toolSequencesIdentity = "";
-      toolSequencesSessionId = "";
-      return;
-    }
-
-    if (untrack(() => toolSequencesData?.session_id !== id)) toolSequencesData = null;
-    if (toolSequencesSessionId !== id) {
-      toolSequencesSessionId = id;
-      toolSequencesStartedAt = 0;
-      toolSequencesConflicts = 0;
-    }
-    const loadedRevision = messagesStore.sessionId === id ? messagesStore.loadedRevision : null;
-    if (loadedRevision === null && messagesStore.loading) {
-      // The message list is replacing its rows; read once they land so the sequences match them.
-      stopToolSequences();
-      toolSequencesIdentity = "";
-      toolSequencesLoading = true;
-      toolSequencesFailed = false;
-      toolSequencesUnavailable = false;
-      return;
-    }
-    // A failed read keeps its identity, so only a new revision, end state or retry reads again.
-    const identity = [id, loadedRevision ?? "", termination, retry].join("\n");
-    if (identity === toolSequencesIdentity) return;
-    toolSequencesIdentity = identity;
-    stopToolSequences();
-    toolSequencesLoading = true;
-    toolSequencesFailed = false;
-    toolSequencesUnavailable = false;
-    const wait = toolSequencesStartedAt + TOOL_SEQUENCES_MIN_INTERVAL_MS - Date.now();
-    if (toolSequencesStartedAt > 0 && wait > 0) {
-      toolSequencesTimer = setTimeout(() => readToolSequences(id), wait);
-    } else {
-      readToolSequences(id);
-    }
-  });
-
-  // Someone asked for the retry, so it skips the interval that paces automatic reads.
-  function retryToolSequences() {
-    toolSequencesStartedAt = 0;
-    toolSequencesRetry++;
-  }
-
-  function readToolSequences(id: string) {
-    toolSequencesTimer = undefined;
-    toolSequencesStartedAt = Date.now();
-    const signal = toolSequencesRead.begin();
-    SessionsService.getApiV1SessionsByIdToolSequences({ id }, { signal })
-      .then((response) => {
-        if (!toolSequencesRead.finish(signal)) return;
-        toolSequencesConflicts = 0;
-        toolSequencesLoading = false;
-        toolSequencesData = response;
-      })
-      .catch((error) => {
-        if (isAbortError(error) || !toolSequencesRead.finish(signal)) return;
-        const conflict = error instanceof ApiError && error.status === 409;
-        if (conflict && ++toolSequencesConflicts < TOOL_SEQUENCES_MAX_CONFLICTS) {
-          // A sync landed during the read; keep what is shown and read again after the interval.
-          toolSequencesRetry++;
-          return;
-        }
-        toolSequencesConflicts = 0;
-        toolSequencesLoading = false;
-        toolSequencesData = null;
-        if (error instanceof ApiError && error.status === 501) {
-          toolSequencesUnavailable = true;
-        } else {
-          toolSequencesFailed = true;
-        }
-      });
-  }
-
-  function sessionDisplayId(id: string): string {
-    const idx = id.indexOf(":");
-    return idx >= 0 ? id.slice(idx + 1) : id;
-  }
 
   function formatTokenCount(value: number): string {
     return Math.max(0, value).toLocaleString();
@@ -550,6 +175,18 @@
     router.navigate("recall", { tab: "generated" });
   }
 
+  const insightGenerationAvailable = $derived(
+    sync.serverVersion?.insight_generation_available ??
+      (sync.serverVersion?.read_only !== true),
+  );
+
+  function handleToolEffectiveness() {
+    if (!session || !insightGenerationAvailable) return;
+    closeMenu();
+    insights.generateForSession(session, "tool_effectiveness");
+    router.navigate("recall", { tab: "generated" });
+  }
+
   function toggleMenu() {
     menuOpen = !menuOpen;
   }
@@ -559,7 +196,9 @@
   }
 
   function startRename() {
+    renameError = "";
     if (!session) return;
+    renameSessionId = session.id;
     renameValue =
       session.display_name
       ?? normalizeMessagePreview(session.first_message)
@@ -572,16 +211,19 @@
   async function submitRename() {
     if (!renaming || !session) return;
     renaming = false;
-    const name = renameValue.trim() || null;
+    const name = renameValue.trim() || null, id = session.id;
     try {
-      await sessions.renameSession(session.id, name);
-    } catch {
-      // name reverts in UI
+      await sessions.renameSession(id, name);
+    } catch (error) {
+      if (id !== session?.id) return;
+      renameError = failureMessage(error);
+      renaming = true;
     }
   }
 
   function cancelRename() {
     renaming = false;
+    renameError = "";
   }
 
   interface EndMarkTarget {
@@ -633,230 +275,18 @@
     }
   }
 
-  function showFeedback(msg: string, kind: "success" | "error" = "success") {
-    openFeedback = msg;
-    openFeedbackKind = kind;
-    clearTimeout(feedbackTimer);
-    feedbackTimer = setTimeout(() => { openFeedback = ""; }, 2000);
-  }
-
-  async function handleResumeIn(opener: Opener) {
-    if (!session) return;
-    showOpenMenu = false;
-    try {
-      const resp = await SessionsService.postApiV1SessionsByIdResume(
-        { id: session.id },
-        { opener_id: opener.id } satisfies ResumeRequest,
-      );
-      if (resp.launched) {
-        showFeedback(m.session_breadcrumb_resumed_in({
-          target: resp.terminal ?? opener.name,
-        }));
-        return;
-      }
-      // Launch failed — fall back to clipboard copy.
-      if (resp.command) {
-        const cmd = formatResumeResponseCommand(session.agent, resp);
-        const ok = cmd ? await copyToClipboard(cmd) : false;
-        showFeedback(
-          ok
-            ? m.session_breadcrumb_command_copied()
-            : m.session_breadcrumb_failed(),
-          ok ? "success" : "error",
-        );
-        return;
-      }
-    } catch {
-      // Fall back to local command build.
-    }
-    const cmd = buildResumeCommand(session.agent, session.id, {
-      model: resumeModel,
-    });
-    if (cmd) {
-      const ok = await copyToClipboard(cmd);
-      showFeedback(
-        ok
-          ? m.session_breadcrumb_command_copied()
-          : m.session_breadcrumb_failed(),
-        ok ? "success" : "error",
-      );
-    } else {
-      showFeedback(m.session_breadcrumb_not_supported(), "error");
-    }
-  }
-
-  async function handleCopyResumeCommand() {
-    if (!session) return;
-    showOpenMenu = false;
-    try {
-      const resp = await SessionsService.postApiV1SessionsByIdResume(
-        { id: session.id },
-        { command_only: true } satisfies ResumeRequest,
-      );
-      if (resp.command) {
-        const cmd = formatResumeResponseCommand(session.agent, resp);
-        const ok = cmd ? await copyToClipboard(cmd) : false;
-        showFeedback(
-          ok
-            ? m.session_breadcrumb_command_copied()
-            : m.session_breadcrumb_failed(),
-          ok ? "success" : "error",
-        );
-        return;
-      }
-    } catch {
-      // Fall back to local build.
-    }
-    const cmd = buildResumeCommand(session.agent, session.id, {
-      model: resumeModel,
-    });
-    if (cmd) {
-      const ok = await copyToClipboard(cmd);
-      showFeedback(
-        ok
-          ? m.session_breadcrumb_command_copied()
-          : m.session_breadcrumb_failed(),
-        ok ? "success" : "error",
-      );
-    } else {
-      showFeedback(m.session_breadcrumb_not_supported(), "error");
-    }
-  }
-
-  async function handleCopyFilePath() {
-    showOpenMenu = false;
-    if (!sessionDir) {
-      showFeedback(m.session_breadcrumb_no_path_available(), "error");
-      return;
-    }
-    const ok = await copyToClipboard(sessionDir);
-    showFeedback(
-      ok
-        ? m.session_breadcrumb_path_copied()
-        : m.session_breadcrumb_failed(),
-      ok ? "success" : "error",
-    );
-  }
-
-  async function handleOpenIn(opener: Opener) {
-    if (!session) return;
-    showOpenMenu = false;
-    try {
-      await SessionsService.postApiV1SessionsByIdOpen(
-        { id: session.id },
-        { opener_id: opener.id },
-      );
-      showFeedback(m.session_breadcrumb_opened_in({
-        target: opener.name,
-      }));
-    } catch {
-      showFeedback(m.session_breadcrumb_failed_to_open(), "error");
-    }
-  }
-
-  async function handleResumeDefault() {
-    if (!session) return;
-    showOpenMenu = false;
-    try {
-      const resp = await SessionsService.postApiV1SessionsByIdResume({ id: session.id }, {});
-      if (resp.launched) {
-        showFeedback(
-          m.session_breadcrumb_resumed_in({
-            target: resp.terminal ?? "terminal",
-          }),
-        );
-        return;
-      }
-      if (resp.command) {
-        const cmd = formatResumeResponseCommand(session.agent, resp);
-        const ok = cmd ? await copyToClipboard(cmd) : false;
-        showFeedback(
-          ok
-            ? m.session_breadcrumb_command_copied()
-            : m.session_breadcrumb_failed(),
-          ok ? "success" : "error",
-        );
-        return;
-      }
-    } catch {
-      // Fall back to local command build.
-    }
-    const cmd = buildResumeCommand(session.agent, session.id, {
-      model: resumeModel,
-    });
-    if (cmd) {
-      const ok = await copyToClipboard(cmd);
-      showFeedback(
-        ok
-          ? m.session_breadcrumb_command_copied()
-          : m.session_breadcrumb_failed(),
-        ok ? "success" : "error",
-      );
-    } else {
-      showFeedback(m.session_breadcrumb_not_supported(), "error");
-    }
-  }
-
-  // Remote sessions have host-prefixed IDs (host~rawID).
-  const isLocal = $derived(
-    !session?.id.includes("~"),
-  );
-
-  const canLaunch = $derived(
-    session
-      ? supportsResume(session.agent) && isLocal
-      : false,
-  );
-
-  const codexLink = $derived(
-    session ? codexDesktopLink(session.agent, session.id) : null,
-  );
-
-  const claudeLink = $derived(
-    session?.agent === "claude" && isLocal
-      ? claudeCodeLink(sessionDir)
-      : null,
-  );
-  const canCopyCommand = $derived(session ? supportsResume(session.agent) : false);
-
-  const terminalOpeners = $derived(
-    openers.filter((o) => o.kind === "terminal"),
-  );
-
-  const claudeDesktopOpener = $derived(
-    session?.agent === "claude"
-      ? openers.find((o) => o.id === "claude-desktop") ?? null
-      : null,
-  );
-
-  const editorOpeners = $derived(
-    openers.filter((o) => o.kind === "editor"),
-  );
-
-  const fileOpeners = $derived(
-    openers.filter((o) => o.kind === "files"),
-  );
-
-  const showDropdown = $derived(
-    canCopyCommand ||
-    codexLink !== null ||
-    (isLocal && (
-      editorOpeners.length > 0 ||
-      fileOpeners.length > 0 ||
-      (sessionDir !== null && !!session?.file_path)
-    )),
-  );
-
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
       if (renaming) {
         cancelRename();
       } else if (menuOpen) {
         closeMenu();
-      } else if (showOpenMenu) {
-        showOpenMenu = false;
-      } else if (usageBreakdownOpen) {
-        usageBreakdownOpen = false;
+      } else if (openers.menuOpen) {
+        openers.menuOpen = false;
+      } else if (usageStats.breakdownOpen) {
+        usageStats.breakdownOpen = false;
+      } else if (usageStats.planUsageOpen) {
+        usageStats.planUsageOpen = false;
       } else {
         return;
       }
@@ -864,14 +294,14 @@
       e.preventDefault();
       return;
     }
-    if (showOpenMenu && isLocal) {
+    if (openers.menuOpen && openers.isLocal) {
       // Number key shortcuts (1-9) for quick selection.
       const num = parseInt(e.key);
       if (num >= 1 && num <= 9) {
         const idx = num - 1;
-        if (idx < terminalOpeners.length) {
+        if (idx < openers.terminalOpeners.length) {
           e.preventDefault();
-          handleResumeIn(terminalOpeners[idx]!);
+          void openers.resumeIn(openers.terminalOpeners[idx]!);
         }
       }
     }
@@ -890,7 +320,7 @@
     }
     // Close open menu
     if (!(target as HTMLElement).closest?.(".open-group")) {
-      showOpenMenu = false;
+      openers.menuOpen = false;
     }
   }
 </script>
@@ -937,6 +367,7 @@
       }}
       onblur={submitRename}
     />
+    {#if renameError}<span class="rename-error" role="alert" title={renameError}>{renameError}</span>{/if}
   {:else}
     <span class="breadcrumb-current">
       {session?.display_name ?? session?.project ?? ""}
@@ -966,9 +397,11 @@
           class="malformed-badge"
           title={m.session_breadcrumb_malformed_lines_tooltip({
             count: session.parser_malformed_lines,
+            countLabel: session.parser_malformed_lines.toLocaleString(),
           })}
         >{m.session_breadcrumb_malformed_lines({
           count: session.parser_malformed_lines,
+          countLabel: session.parser_malformed_lines.toLocaleString(),
         })}</span>
       {/if}
       {#if (session.agent === "antigravity" || session.agent === "antigravity-cli") && session.decode_confidence === "low"}
@@ -981,7 +414,11 @@
         <span class="session-time">
           {new Date(session.started_at).toLocaleDateString(
             undefined,
-            { month: "short", day: "numeric" },
+            {
+              year: ui.alwaysShowYear ? "numeric" : undefined,
+              month: "short",
+              day: "numeric",
+            },
           )}
           {new Date(session.started_at).toLocaleTimeString(
             undefined,
@@ -1000,58 +437,58 @@
       >
         {getGradeLabel(session.health_grade)}
       </button>
-      {#if showDropdown}
+      {#if openers.showDropdown}
         <span class="open-group">
           <button
             class="resume-btn"
-            class:has-feedback-success={openFeedback !== "" && openFeedbackKind === "success"}
-            class:has-feedback-error={openFeedback !== "" && openFeedbackKind === "error"}
-            onclick={(e) => { e.stopPropagation(); showOpenMenu = !showOpenMenu; }}
-            title={canLaunch
+            class:has-feedback-success={openers.feedback !== "" && openers.feedbackKind === "success"}
+            class:has-feedback-error={openers.feedback !== "" && openers.feedbackKind === "error"}
+            onclick={(e) => { e.stopPropagation(); openers.menuOpen = !openers.menuOpen; }}
+            title={openers.canLaunch
               ? m.session_breadcrumb_resume_session_in_terminal()
               : m.session_breadcrumb_session_actions()}
-            aria-label={canLaunch
+            aria-label={openers.canLaunch
               ? m.session_breadcrumb_resume_session()
               : m.session_breadcrumb_session_actions()}
           >
-            {#if openFeedback}
-              {#if openFeedbackKind === "error"}
+            {#if openers.feedback}
+              {#if openers.feedbackKind === "error"}
                 <TriangleAlertIcon size="11" strokeWidth="2.2" aria-hidden="true" />
               {:else}
                 <CheckIcon size="11" strokeWidth="2.4" aria-hidden="true" />
               {/if}
-              {openFeedback}
+              {openers.feedback}
             {:else}
-              {canLaunch
+              {openers.canLaunch
                 ? m.session_breadcrumb_resume()
                 : m.session_breadcrumb_open()}
               <ChevronDownIcon size="8" strokeWidth="2.6" aria-hidden="true" />
             {/if}
           </button>
-          {#if showOpenMenu}
+          {#if openers.menuOpen}
             <div class="open-menu">
-              {#if canLaunch}
-                {#each terminalOpeners as opener, i (opener.id)}
+              {#if openers.canLaunch}
+                {#each openers.terminalOpeners as opener, i (opener.id)}
                   <button
                     class="open-menu-item"
-                    onclick={() => handleResumeIn(opener)}
+                    onclick={() => void openers.resumeIn(opener)}
                   >
                     <span class="open-menu-num">{i + 1}</span>
                     <span class="open-menu-name">{opener.name}</span>
                   </button>
                 {/each}
-                <button class="open-menu-item" onclick={handleResumeDefault}>
+                <button class="open-menu-item" onclick={() => void openers.resumeDefault()}>
                   <span class="open-menu-num">
                     <SquareTerminalIcon size="10" strokeWidth="2" aria-hidden="true" />
                   </span>
                   <span class="open-menu-name">{m.session_breadcrumb_default_terminal()}</span>
                 </button>
-                {#if codexLink}
+                {#if openers.codexLink}
                   <div class="open-menu-divider"></div>
                   <a
                     class="open-menu-item"
                     data-testid="codex-desktop-link"
-                    href={codexLink}
+                    href={openers.codexLink}
                     title={m.session_breadcrumb_open_in_codex_desktop()}
                   >
                     <span class="open-menu-num">
@@ -1060,12 +497,12 @@
                     <span class="open-menu-name">{m.session_breadcrumb_open_in_codex_desktop()}</span>
                   </a>
                 {/if}
-                {#if claudeLink}
+                {#if openers.claudeLink}
                   <div class="open-menu-divider"></div>
                   <a
                     class="open-menu-item"
                     data-testid="claude-code-link"
-                    href={claudeLink}
+                    href={openers.claudeLink}
                     title={m.session_breadcrumb_open_in_claude_code()}
                   >
                     <span class="open-menu-num">
@@ -1075,29 +512,29 @@
                   </a>
                 {/if}
               {/if}
-              {#if canCopyCommand}
-                {#if canLaunch}<div class="open-menu-divider"></div>{/if}
-                <button class="open-menu-item" onclick={handleCopyResumeCommand}>
+              {#if openers.canCopyCommand}
+                {#if openers.canLaunch}<div class="open-menu-divider"></div>{/if}
+                <button class="open-menu-item" onclick={() => void openers.copyResumeCommand()}>
                   <span class="open-menu-num">
                     <CopyIcon size="10" strokeWidth="2" aria-hidden="true" />
                   </span>
                   <span class="open-menu-name">{m.session_breadcrumb_copy_command()}</span>
                 </button>
               {/if}
-              {#if isLocal}
-              <button class="open-menu-item" onclick={handleCopyFilePath}>
+              {#if openers.isLocal}
+              <button class="open-menu-item" onclick={() => void openers.copyFilePath()}>
                 <span class="open-menu-num">
                   <FileTextIcon size="10" strokeWidth="2" aria-hidden="true" />
                 </span>
                 <span class="open-menu-name">{m.session_breadcrumb_copy_directory_path()}</span>
               </button>
-              {#if editorOpeners.length > 0 || fileOpeners.length > 0}
+              {#if openers.editorOpeners.length > 0 || openers.fileOpeners.length > 0}
                 <div class="open-menu-divider"></div>
                 <div class="open-menu-section">{m.session_breadcrumb_open_in()}</div>
-                {#each editorOpeners as opener (opener.id)}
+                {#each openers.editorOpeners as opener (opener.id)}
                   <button
                     class="open-menu-item"
-                    onclick={() => handleOpenIn(opener)}
+                    onclick={() => void openers.openIn(opener)}
                   >
                     <span class="open-menu-num">
                       <CodeIcon size="10" strokeWidth="2" aria-hidden="true" />
@@ -1105,10 +542,10 @@
                     <span class="open-menu-name">{opener.name}</span>
                   </button>
                 {/each}
-                {#each fileOpeners as opener (opener.id)}
+                {#each openers.fileOpeners as opener (opener.id)}
                   <button
                     class="open-menu-item"
-                    onclick={() => handleOpenIn(opener)}
+                    onclick={() => void openers.openIn(opener)}
                   >
                     <span class="open-menu-num">
                       <FolderIcon size="10" strokeWidth="2" aria-hidden="true" />
@@ -1118,11 +555,11 @@
                 {/each}
               {/if}
               {/if}
-              {#if canLaunch && claudeDesktopOpener}
+              {#if openers.canLaunch && openers.claudeDesktopOpener}
                 <div class="open-menu-divider"></div>
                 <button
                   class="open-menu-item"
-                  onclick={() => handleResumeIn(claudeDesktopOpener)}
+                  onclick={() => void openers.resumeIn(openers.claudeDesktopOpener!)}
                 >
                   <span class="open-menu-num">
                     <CirclePlayIcon size="10" strokeWidth="2" aria-hidden="true" />
@@ -1140,47 +577,47 @@
           class="session-id"
           title={m.session_breadcrumb_copy_session_id_value({ id: rawId })}
           onclick={() => copySessionId(rawId, session.id)}
-          aria-label={m.session_breadcrumb_copy_session_id()}
         >
           {copiedSessionId === session.id
             ? m.session_breadcrumb_copied()
             : rawId.slice(0, 8)}
         </button>
       {/if}
-      {#if sessionTokenSummary}
+      {#if usageStats.tokenSummary}
         <span class="token-badge token-badge--desktop">
-          {sessionTokenSummary}
+          {usageStats.tokenSummary}
         </span>
         <span
           class="token-badge token-badge--mobile"
-          title={sessionTokenSummary}
+          title={usageStats.tokenSummary}
         >
-          {sessionTokenSummary}
+          {usageStats.tokenSummary}
         </span>
       {/if}
-      {#if sessionUsageBreakdownCount > 0}
-        <details class="usage-breakdown" bind:open={usageBreakdownOpen}>
+      {#if usageStats.breakdownCount > 0}
+        <!-- kit-ui-check-ignore: the fork's session header keeps its native usage disclosures so the header looks as it did. -->
+        <details class="usage-breakdown" bind:open={usageStats.breakdownOpen}>
           <summary
             class="usage-breakdown-trigger"
             title={m.session_breadcrumb_usage_breakdown_title()}
           >
             {m.session_breadcrumb_usage_breakdown_steps({
-              count: sessionUsageBreakdownCount,
-              countLabel: sessionUsageBreakdownCount.toLocaleString(),
+              count: usageStats.breakdownCount,
+              countLabel: usageStats.breakdownCount.toLocaleString(),
             })}
           </summary>
-          {#if usageBreakdownOpen}
+          {#if usageStats.breakdownOpen}
             <div class="usage-breakdown-menu">
-              {#if usageBreakdownLoading}
+              {#if usageStats.breakdownLoading}
                 <div class="usage-breakdown-status">
                   {m.session_breadcrumb_usage_breakdown_loading()}
                 </div>
-              {:else if sessionUsageBreakdown.length === 0}
+              {:else if usageStats.breakdown.length === 0}
                 <div class="usage-breakdown-status">
                   {m.session_breadcrumb_failed()}
                 </div>
               {:else}
-              {#each sessionUsageBreakdown as row (row.ordinal)}
+              {#each usageStats.breakdown as row (row.ordinal)}
                 <div class="usage-breakdown-row" title={formatBreakdownTitle(row)}>
                   <span class="usage-breakdown-label">
                     {row.label}
@@ -1205,14 +642,102 @@
           {/if}
         </details>
       {/if}
-      {#if sessionCostLabel}
+      {#if usageStats.costLabel}
         <span class="cost-badge" title={sessionCostTitle}>
-          {#if sessionCostIsRollup}
-            {m.session_breadcrumb_total_cost()}: {sessionCostLabel}
+          {#if usageStats.costIsRollup}
+            {m.session_breadcrumb_total_cost()}: {usageStats.costLabel}
           {:else}
-            {sessionCostLabel}
+            {usageStats.costLabel}
           {/if}
         </span>
+      {/if}
+      {#if usageStats.planUsageDisplay}
+        {@const planUsage = usageStats.planUsageDisplay}
+        <!-- Codex plan usage. describePlanUsage returns nothing for agents
+             without plan usage, so other sessions never show this chip. -->
+        <!-- kit-ui-check-ignore: the fork's session header keeps its native usage disclosures so the header looks as it did. -->
+        <details class="plan-usage" bind:open={usageStats.planUsageOpen}>
+          <summary
+            class="usage-breakdown-trigger plan-usage-trigger"
+            class:plan-usage-trigger--empty={!planUsage.hasFigures}
+            title={usageStats.planUsageTitle}
+          >
+            {#if usageStats.planUsageWarnings.length > 0}
+              <TriangleAlertIcon size="10" strokeWidth="2.2" aria-hidden="true" />
+            {/if}
+            {planUsage.trigger}
+            {#if usageStats.planUsageSrText}
+              <span class="kit-sr-only">, {usageStats.planUsageSrText}</span>
+            {/if}
+          </summary>
+          {#if usageStats.planUsageOpen}
+            {@const rootId = planUsage.countedUnder}
+            {@const showFiveHour = planUsage.groups.some((g) => g.fiveHour)}
+            <div class="usage-breakdown-menu plan-usage-menu">
+              {#if rootId}
+                <a
+                  class="plan-usage-headline plan-usage-root"
+                  href={router.buildSessionHref(rootId)}
+                  onclick={(event) => {
+                    event.preventDefault();
+                    usageStats.planUsageOpen = false;
+                    router.navigateToSession(rootId);
+                  }}
+                >
+                  {usageStats.countedUnderLabel}
+                </a>
+              {:else}
+                <div class="plan-usage-headline">{planUsage.headline}</div>
+              {/if}
+              {#if planUsage.staleNote}
+                <div class="plan-usage-stale">{planUsage.staleNote}</div>
+              {/if}
+              {#if planUsage.totals.length > 0}
+                <ul class="plan-usage-totals">
+                  {#each planUsage.totals as line (line)}
+                    <li>{line}</li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if planUsage.groups.length > 0}
+                <Table unsorted
+                  class="plan-usage-groups"
+                  stickyHeader={false}
+                  ariaLabel={m.plan_usage_title()}
+                >
+                  {#snippet header()}
+                    <TableHeaderCell label={m.plan_usage_col_split()} />
+                    <TableHeaderCell label={m.plan_usage_col_weekly()} numeric />
+                    {#if showFiveHour}
+                      <TableHeaderCell label={m.plan_usage_col_five_hour()} numeric />
+                    {/if}
+                    <TableHeaderCell label={m.plan_usage_col_credits()} numeric />
+                  {/snippet}
+                  {#each planUsage.groups as group (group.key)}
+                    <tr>
+                      <td>{group.label}</td>
+                      <td class="plan-usage-num">{group.weekly}</td>
+                      {#if showFiveHour}
+                        <td class="plan-usage-num">{group.fiveHour}</td>
+                      {/if}
+                      <td class="plan-usage-num">{group.credits}</td>
+                    </tr>
+                  {/each}
+                </Table>
+              {/if}
+              {#if planUsage.hasFigures}
+                <p class="plan-usage-note">{m.plan_usage_credits_note()}</p>
+              {/if}
+              {#if usageStats.captureCoverageLines.length > 0}
+                <div class="plan-usage-capture">
+                  {#each usageStats.captureCoverageLines as line (line)}
+                    <div>{line}</div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/if}
+        </details>
       {/if}
       {#if mainModelInfo.model}
         <span
@@ -1272,6 +797,9 @@
         >
           <ChartColumnIcon size="13" strokeWidth="2" aria-hidden="true" />
         </button>
+        <!-- The fork header shows no prompt-picker button; the `t` shortcut
+             opens the picker from this invisible anchor. -->
+        <SessionPromptPicker hiddenTrigger />
         <button
           class="insight-btn"
           title={m.insights_page_agent_analysis()}
@@ -1352,6 +880,14 @@
                 {ended ? m.session_end_mark_unmark() : m.session_end_mark_mark()}
               </button>
             {/if}
+            {#if insightGenerationAvailable}
+              <button
+                class="actions-menu-item"
+                onclick={handleToolEffectiveness}
+              >
+                {m.session_breadcrumb_tool_effectiveness()}
+              </button>
+            {/if}
             <button
               class="actions-menu-item danger"
               onclick={handleDelete}
@@ -1365,17 +901,12 @@
   {/if}
 </div>
 
+<DocbankStatus />
+
 {#if ui.signalPanelOpen && session}
-  <SignalPanel {session} />
-  <ToolSequencesPanel
-    data={toolSequencesData?.session_id === session.id ? toolSequencesData : null}
-    timing={sessionTiming.timing?.session_id === session.id ? sessionTiming.timing : null}
-    sessionId={session.id}
-    loading={toolSequencesLoading}
-    failed={toolSequencesFailed}
-    unavailable={toolSequencesUnavailable}
-    onretry={retryToolSequences}
-  />
+  <!-- The fork's diagnostics panel has no heading or close button; the
+       grade chip opens and closes it. -->
+  <SessionSignalPanels {session} />
 {/if}
 
 <style>
@@ -1436,6 +967,15 @@
     padding: 2px 6px;
     outline: none;
     font-family: inherit;
+  }
+
+  .rename-error {
+    color: var(--accent-red);
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
   }
 
   .breadcrumb-meta {
@@ -1681,9 +1221,85 @@
     flex-shrink: 0;
   }
 
-  .usage-breakdown {
+  .usage-breakdown,
+  .plan-usage {
     position: relative;
     flex-shrink: 0;
+  }
+
+  .plan-usage-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .plan-usage-trigger--empty {
+    font-style: italic;
+  }
+
+  .plan-usage[open] .usage-breakdown-trigger {
+    color: var(--text-secondary);
+    background: var(--bg-surface-hover);
+  }
+
+  .plan-usage-menu {
+    width: min(420px, calc(100vw - 24px));
+    max-height: 360px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .plan-usage-headline {
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .plan-usage-root {
+    color: var(--accent-blue);
+    text-decoration: none;
+  }
+
+  .plan-usage-root:hover {
+    text-decoration: underline;
+  }
+
+  .plan-usage-stale {
+    color: var(--accent-amber);
+  }
+
+  .plan-usage-totals {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .plan-usage-menu :global(.plan-usage-groups) {
+    flex: none;
+    border: 1px solid var(--border-muted);
+    border-radius: 4px;
+  }
+
+  .plan-usage-num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .plan-usage-note,
+  .plan-usage-capture {
+    margin: 0;
+    color: var(--text-muted);
+    line-height: 1.4;
+  }
+
+  .plan-usage-capture {
+    padding-top: 6px;
+    border-top: 1px solid var(--border-muted);
   }
 
   .usage-breakdown-trigger {

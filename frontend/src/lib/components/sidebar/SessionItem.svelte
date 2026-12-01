@@ -1,10 +1,10 @@
 <script lang="ts">
   import { m } from "../../i18n/index.js";
-  import {
-    getSessionStatus,
-    sessions,
-    type SessionGroupInput,
-  } from "../../stores/sessions.svelte.js";
+  import { failureMessage } from "../../utils/failure.js";
+  import { getSessionStatus } from "../../stores/sessionStatus.svelte.js";
+  import { sessions } from "../../stores/sessions.svelte.js";
+  import { ui } from "../../stores/ui.svelte.js";
+  import type { SessionGroupInput } from "../../stores/sessionGroups.js";
   import {
     buildReadProgressToken,
     readProgress,
@@ -16,7 +16,13 @@
     rowSessions,
     sessionEndMarks,
   } from "../../stores/sessionEndMarks.svelte.js";
-  import { formatRelativeTime, truncate } from "../../utils/format.js";
+  import {
+    formatNumber,
+    formatRelativeTime,
+    formatTimestamp,
+    truncate,
+  } from "../../utils/format.js";
+  import { sessionMachineDisplay } from "../../utils/machines.js";
   import { agentColor as getAgentColor, agentLabel, entrypointBadge } from "../../utils/agents.js";
   import {
     normalizeMessagePreview,
@@ -171,8 +177,13 @@
     getAgentColor(session.agent),
   );
 
+  // Hosted copies can list several source machines for one session.
+  function machineDisplay(s: SessionGroupInput) {
+    return sessionMachineDisplay(s, sessions.machineLabels);
+  }
+
   function hasMachineTag(s: SessionGroupInput): boolean {
-    return !!s.machine && s.machine !== "local";
+    return machineDisplay(s).ids.some((id) => id !== "local");
   }
 
   let showMachine = $derived(!compact && hasMachineTag(session));
@@ -201,7 +212,7 @@
   /** Whether this session is a team member (received a <teammate-message>). */
   let isTeamSession = $derived(
     session.is_teammate
-      ?? session.first_message?.includes("<teammate-message")
+      ?? sessions.view(session).first_message?.includes("<teammate-message")
       ?? false,
   );
 
@@ -215,7 +226,7 @@
     if (name) {
       return { text: name, isShell: false };
     }
-    let msg = session.first_message ?? "";
+    let msg = sessions.view(session).first_message ?? "";
     if (msg.includes("<teammate-message")) {
       msg = msg
         .replace(/<teammate-message[^>]*>/g, "")
@@ -238,8 +249,11 @@
     return { text: session.project, isShell: false };
   });
 
+  const userMessageCount = $derived(session.user_message_count ?? 0);
+  let fullTime = $derived(formatTimestamp(session.ended_at ?? session.started_at, true));
+
   let timeStr = $derived(
-    formatRelativeTime(session.ended_at ?? session.started_at),
+    formatRelativeTime(session.ended_at ?? session.started_at, ui.alwaysShowYear),
   );
 
   let isStarred = $derived(starred.isStarred(session.id));
@@ -287,6 +301,7 @@
   }
 
   // Context menu state
+  let sessionLinkRef: HTMLAnchorElement | undefined = $state(undefined);
   let contextMenu: { x: number; y: number } | null = $state(null);
   let folderPicker: { x: number; y: number } | null = $state(null);
   let projectEditor: { x: number; y: number } | null = $state(null);
@@ -297,7 +312,13 @@
   // Rename state
   let renaming = $state(false);
   let renameValue = $state("");
-  let renameInput: HTMLInputElement | undefined = $state(undefined);
+  let renameError = $state("");
+
+  /** Focus the rename input and select its text as soon as it mounts. */
+  function focusRenameInput(node: HTMLInputElement) {
+    node.focus();
+    node.select();
+  }
 
   function mountOverlay(node: HTMLElement) {
     document.body.appendChild(node);
@@ -308,13 +329,75 @@
     };
   }
 
-  function handleContextMenu(e: MouseEvent) {
-    e.preventDefault();
-    contextMenu = { x: e.clientX, y: e.clientY };
+  const MENU_EDGE_GAP = 4;
+
+  /** Keeps the open context menu inside the viewport. Opened near the
+   * bottom or right edge, it moves up or left so every action stays
+   * visible; the page does not scroll to reveal a clipped menu. */
+  function keepInViewport(node: HTMLElement, at: { x: number; y: number } | null) {
+    const place = (point: { x: number; y: number } | null) => {
+      if (!point) return;
+      const { width, height } = node.getBoundingClientRect();
+      const x = Math.max(
+        MENU_EDGE_GAP,
+        Math.min(point.x, window.innerWidth - MENU_EDGE_GAP - width),
+      );
+      const y = Math.max(
+        MENU_EDGE_GAP,
+        Math.min(point.y, window.innerHeight - MENU_EDGE_GAP - height),
+      );
+      node.style.left = `${x}px`;
+      node.style.top = `${y}px`;
+    };
+    place(at);
+    return { update: place };
   }
 
-  function closeContextMenu() {
+  function handleContextMenu(e: MouseEvent) {
+    e.preventDefault();
+    // Shift+F10 and the menu key carry no pointer position; open the menu
+    // at the row instead.
+    const hasPointer =
+      Number.isFinite(e.clientX) &&
+      Number.isFinite(e.clientY) &&
+      (e.clientX !== 0 || e.clientY !== 0);
+    if (!hasPointer && e.currentTarget instanceof HTMLElement) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      contextMenu = { x: rect.left + 12, y: rect.bottom };
+    } else {
+      contextMenu = { x: e.clientX || 0, y: e.clientY || 0 };
+    }
+  }
+
+  function closeContextMenu(restoreFocus = false) {
     contextMenu = null;
+    if (restoreFocus) sessionLinkRef?.focus();
+  }
+
+  /** Moves keyboard focus into the opened menu so Shift+F10 and screen-reader
+   * users can navigate its actions immediately. */
+  function focusContextMenu(node: HTMLElement) {
+    node.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+  }
+
+  function handleMenuKeydown(e: KeyboardEvent) {
+    const menu = e.currentTarget as HTMLElement;
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    if (items.length === 0) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(current + 1 + items.length) % items.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(current - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    }
   }
 
   function startProjectEditor(e: MouseEvent) {
@@ -401,13 +484,13 @@
   }
 
   function startRename() {
+    renameError = "";
     renameValue =
       session.display_name
-      ?? normalizeMessagePreview(session.first_message)
+      ?? normalizeMessagePreview(sessions.view(session).first_message)
       ?? "";
     renaming = true;
     closeContextMenu();
-    requestAnimationFrame(() => renameInput?.select());
   }
 
   async function submitRename() {
@@ -416,8 +499,9 @@
     const name = renameValue.trim() || null;
     try {
       await sessions.renameSession(session.id, name);
-    } catch {
-      // silently fail
+    } catch (error) {
+      renameError = failureMessage(error);
+      renaming = true;
     }
   }
 
@@ -457,6 +541,17 @@
     }
   }
 
+  function activateSession() {
+    if (selectMode) {
+      sessions.toggleSelection(session.id);
+    } else {
+      sessions.selectSession(session.id);
+    }
+  }
+
+  /** The session link covers the whole row, so this handles clicks
+   * almost anywhere on it. Modified clicks keep the browser's link
+   * behavior, except a shift-click in multi-select mode. */
   function handleSessionClick(e: MouseEvent) {
     if (isRangeClick(e)) {
       e.preventDefault();
@@ -473,13 +568,18 @@
       return;
     }
     e.preventDefault();
-    if (selectMode) {
-      sessions.toggleSelection(session.id);
-    } else {
-      sessions.selectSession(session.id);
-    }
+    activateSession();
   }
 
+  /** Space activates the row too, as it did when the row was a button. */
+  function handleSessionKeydown(e: KeyboardEvent) {
+    if (e.key !== " " || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    activateSession();
+  }
+
+  /** Clicks on the parts of the row that sit above the session link, such
+   * as the status dot and the agent tag, open the session too. */
   function handleRowClick(e: MouseEvent) {
     const target = e.target;
     if (!(target instanceof Element)) {
@@ -501,11 +601,7 @@
     ) {
       return;
     }
-    if (selectMode) {
-      sessions.toggleSelection(session.id);
-    } else {
-      sessions.selectSession(session.id);
-    }
+    activateSession();
   }
 
   function handleSelectClick(e: MouseEvent) {
@@ -539,11 +635,14 @@
   $effect(() => {
     if (!contextMenu && !projectEditor) return;
     function handler(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        // Claim the key so the global Escape does not also leave the session.
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        // Claim Escape so the window-level shortcut handler does not also
+        // deselect the open session transcript.
         e.preventDefault();
+        const restore = !!contextMenu;
         contextMenu = null;
         projectEditor = null;
+        if (restore) sessionLinkRef?.focus();
       }
     }
     document.addEventListener("keydown", handler);
@@ -551,38 +650,25 @@
   });
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
+<!-- The session link is the row's keyboard control; the row's own click
+     handler only covers the parts that sit above the link. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div
   class="session-item"
   class:active={isActive}
   class:compact
+  class:years={ui.alwaysShowYear}
   class:depth-1={depth === 1}
   class:depth-2={depth >= 2}
   class:orphaned-teammate={isOrphanedTeammate}
   data-session-id={session.id}
-  role="button"
   aria-current={isActive ? "page" : undefined}
-  tabindex="0"
   style:padding-left="{8 + depth * 16 + inset * 14}px"
   draggable={canFile && !renaming ? "true" : undefined}
   ondragstart={handleDragStart}
   ondragend={endSidebarDrag}
   onclick={handleRowClick}
-  onkeydown={(e) => {
-    if (e.target !== e.currentTarget) {
-      return;
-    }
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      if (selectMode) {
-        sessions.toggleSelection(session.id);
-      } else {
-        sessions.selectSession(session.id);
-      }
-    }
-  }}
   oncontextmenu={handleContextMenu}
 >
   {#if guides?.length}
@@ -595,7 +681,7 @@
       type="button"
       class="tree-toggle"
       onclick={handleToggle}
-      tabindex="-1"
+      aria-expanded={expanded}
       aria-label={expanded ? m.sidebar_row_collapse() : m.sidebar_row_expand()}
     >
       {#if expanded}
@@ -636,12 +722,11 @@
 
   <div class="session-info">
     {#if renaming}
-      <!-- svelte-ignore a11y_autofocus -->
       <input
-        bind:this={renameInput}
         bind:value={renameValue}
         class="rename-input"
-        autofocus
+        aria-label={m.sidebar_row_rename()}
+        {@attach focusRenameInput}
         onclick={(e) => e.stopPropagation()}
         onblur={submitRename}
         onkeydown={(e) => {
@@ -655,12 +740,19 @@
           }
         }}
       />
+      {#if renameError}<span class="rename-error" role="alert" title={renameError}>{renameError}</span>{/if}
     {:else}
+      <!-- The link is the row's one primary control: its ::before stretches
+           over the whole row, so a click almost anywhere opens the session.
+           The toggle, checkbox, marks, and tags sit above it. -->
       <a
+        bind:this={sessionLinkRef}
         class="session-info-link"
         href={sessionHref}
+        aria-current={isActive ? "page" : undefined}
         draggable={canFile ? "false" : undefined}
         onclick={handleSessionClick}
+        onkeydown={handleSessionKeydown}
       >
         <div
           class="session-name"
@@ -683,7 +775,9 @@
           {#if !hideProject}
             <span class="session-project" title={session.project}>{session.project}</span>
           {/if}
-          <span class="session-time">{timeStr}</span>
+          {#if !ui.alwaysShowYear}
+            <span class="session-time" title={fullTime}>{timeStr}</span>
+          {/if}
           {#if hasUnread}
             <span
               class="session-unread-indicator"
@@ -692,7 +786,13 @@
               title={m.read_progress_unread_messages()}
             ></span>
           {/if}
-          <span class="session-count">{session.user_message_count}</span>
+          <span
+            class="session-count"
+            title={m.sidebar_row_user_message_count({
+              count: userMessageCount,
+              countLabel: formatNumber(userMessageCount),
+            })}
+          >{session.user_message_count}</span>
           {#if hasSubagents}
             <UserRoundIcon class="group-hint-icon" size="9" strokeWidth="2" aria-hidden="true" />
           {/if}
@@ -702,7 +802,18 @@
           {#if childCount > 0 && !onToggleExpand}
             <span class="continuation-badge">x{continuationCount}</span>
           {/if}
+          {#if starred.errors[session.id]}
+            <span class="star-error" role="alert" title={starred.errors[session.id]}
+              >{starred.errors[session.id]}</span
+            >
+          {/if}
         </div>
+        <!-- A full date with its year takes a line of its own. -->
+        {#if ui.alwaysShowYear}
+          <div class="session-time-line">
+            <span class="session-time" title={fullTime}>{timeStr}</span>
+          </div>
+        {/if}
       </a>
     {/if}
   </div>
@@ -773,8 +884,9 @@
       {/if}
     {/if}
     {#if machine}
-      <span class="machine-tag" title={s.machine}>
-        {truncate(sessions.machineLabel(s.machine), 18)}
+      {@const machines = machineDisplay(s)}
+      <span class="machine-tag" title={machines.title}>
+        {truncate(machines.label, 18)}
       </span>
     {/if}
   {/snippet}
@@ -796,40 +908,57 @@
 {#if contextMenu}
   <div
     class="context-menu"
+    role="menu"
+    aria-label={m.sidebar_row_actions()}
+    tabindex="-1"
+    onkeydown={handleMenuKeydown}
     use:mountOverlay
-    style="left: {contextMenu.x}px; top: {contextMenu.y}px;"
+    use:keepInViewport={contextMenu}
+    use:focusContextMenu
   >
-    <button class="context-menu-item" onclick={startRename}>
+    <button type="button" role="menuitem" class="context-menu-item" onclick={startRename}>
       {m.sidebar_row_rename()}
     </button>
     {#if !sync.readOnly}
-      <button class="context-menu-item" onclick={startProjectEditor}>
+      <button type="button" role="menuitem" class="context-menu-item" onclick={startProjectEditor}>
         {m.sidebar_row_change_project()}
       </button>
     {/if}
     {#if canFile}
-      <button class="context-menu-item" onclick={openFolderPicker}>
+      <button type="button" role="menuitem" class="context-menu-item" onclick={openFolderPicker}>
         {m.sidebar_row_move_to_folder()}
       </button>
     {/if}
     {#if hasMarks && sessionEndMarks.editable}
-      <button class="context-menu-item" onclick={() => void toggleLater()}>
+      <button
+        type="button"
+        role="menuitem"
+        class="context-menu-item"
+        onclick={() => void toggleLater()}
+      >
         {isLater ? m.session_later_mark_unmark() : m.session_later_mark_mark()}
       </button>
-      <button class="context-menu-item" onclick={() => void toggleEnded()}>
+      <button
+        type="button"
+        role="menuitem"
+        class="context-menu-item"
+        onclick={() => void toggleEnded()}
+      >
         {isEnded ? m.session_end_mark_unmark() : m.session_end_mark_mark()}
       </button>
     {/if}
     <button
+      type="button"
+      role="menuitem"
       class="context-menu-item"
       onclick={() => {
         window.open(sessionHref, "_blank", "noopener");
-        closeContextMenu();
+        closeContextMenu(true);
       }}
     >
       {m.sidebar_row_open_in_new_tab()}
     </button>
-    <button class="context-menu-item danger" onclick={handleDelete}>
+    <button type="button" role="menuitem" class="context-menu-item danger" onclick={handleDelete}>
       {m.sidebar_row_delete()}
     </button>
   </div>
@@ -977,6 +1106,9 @@
   /* Tree toggle */
   .tree-toggle {
     all: unset;
+    /* Above the stretched session link. */
+    position: relative;
+    z-index: 1;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1009,6 +1141,9 @@
   }
 
   .side-meta {
+    /* Above the stretched session link, so the tags' tooltips show. */
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -1061,6 +1196,9 @@
   /* The waiting bubble is 10px wide and the other status dots are 6px.
      One slot for both keeps the title in place when the status changes. */
   .status-slot {
+    /* Above the stretched session link, so the dot's tooltip shows. */
+    position: relative;
+    z-index: 1;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1078,6 +1216,34 @@
     color: inherit;
     text-decoration: none;
     min-width: 0;
+  }
+
+  /* Stretch the link over the whole row (the nearest positioned
+     ancestor), so a click in the gutter or padding opens the session. */
+  .session-info-link::before {
+    content: "";
+    position: absolute;
+    /* kit-ui-check-ignore: an absolute stretched-link layer inside the row, not a viewport overlay. */
+    inset: 0;
+  }
+
+  /* The focus ring outlines the whole row, as it did when the row itself
+     took focus. */
+  .session-info-link:focus-visible {
+    outline: none;
+  }
+
+  .session-info-link:focus-visible::before {
+    outline: var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  /* The link's text sits above its stretched layer, so hover tooltips
+     still show and a double-click can tell the title apart. */
+  .session-name,
+  .session-meta,
+  .session-time-line {
+    position: relative;
   }
 
   .session-name {
@@ -1106,6 +1272,19 @@
     color: var(--text-secondary);
   }
 
+  /* The row keeps its fixed height for the virtual list, so the error
+     stays on one line under the input; the full text is in its title. */
+  .rename-error {
+    display: block;
+    margin-top: 2px;
+    color: var(--accent-red);
+    font-size: 10px;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .rename-input {
     font-size: 12px;
     font-weight: 450;
@@ -1131,6 +1310,38 @@
 
   .compact .session-meta {
     font-size: 9px;
+  }
+
+  /* With "Always show year" on, the full date takes a third line. */
+  .session-item.years {
+    height: 56px;
+  }
+
+  .session-item.years.compact {
+    height: 50px;
+  }
+
+  .session-time-line {
+    font-size: 10px;
+    color: var(--text-muted);
+    line-height: 1.3;
+    letter-spacing: 0.01em;
+  }
+
+  .compact .session-time-line {
+    font-size: 9px;
+  }
+
+  .session-item.active .session-time-line {
+    color: var(--text-secondary);
+  }
+
+  .star-error {
+    min-width: 0;
+    color: var(--accent-red);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .session-project {
@@ -1180,6 +1391,9 @@
   }
 
   .star-btn {
+    /* Above the stretched session link. */
+    position: relative;
+    z-index: 1;
     width: 20px;
     height: 20px;
     display: flex;
@@ -1218,6 +1432,9 @@
      their mark. Read-only servers show only the filled mark. */
   .later-slot,
   .end-slot {
+    /* Above the stretched session link. */
+    position: relative;
+    z-index: 1;
     display: flex;
     flex-shrink: 0;
     opacity: 0;
@@ -1293,6 +1510,12 @@
     background: var(--bg-surface-hover);
   }
 
+  :global(.context-menu .context-menu-item:focus-visible) {
+    background: var(--bg-surface-hover);
+    outline: var(--focus-ring);
+    outline-offset: -2px;
+  }
+
   :global(.context-menu .context-menu-item.danger) {
     color: var(--accent-red, #e55);
   }
@@ -1365,6 +1588,9 @@
 
   .select-checkbox {
     all: unset;
+    /* Above the stretched session link. */
+    position: relative;
+    z-index: 1;
     display: flex;
     align-items: center;
     justify-content: center;

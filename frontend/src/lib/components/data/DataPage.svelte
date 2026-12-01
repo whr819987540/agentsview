@@ -10,6 +10,8 @@
   import ProjectWorkspace from "./ProjectWorkspace.svelte";
   import WorktreeMappingRules from "./WorktreeMappingRules.svelte";
   import RangePicker from "../shared/RangePicker.svelte";
+  import LoadError from "../shared/LoadError.svelte";
+  import LoadingState from "../shared/LoadingState.svelte";
   import type { RangeSelection } from "../shared/rangeSelection.js";
   import {
     FlashBanner,
@@ -206,6 +208,9 @@
     <!-- Inventory-first ordering: once inventory has loaded once it keeps
          rendering through background reloads; loading/error below only
          apply before that first successful load. -->
+    {#if data.error}
+      <LoadError message={data.error} onRetry={() => data.load()} />
+    {/if}
     {#if data.unknownProjectKey}
       <div class="notice" role="status">{m.data_unknown_project_key()}</div>
     {/if}
@@ -253,13 +258,10 @@
         {/if}
       </div>
     {/if}
-  {:else if data.loading}
-    <div class="status">{m.data_loading()}</div>
   {:else if data.error}
-    <div class="status error">
-      <span>{data.error}</span>
-      <button class="retry-btn" onclick={() => data.load()}>{m.shared_retry()}</button>
-    </div>
+    <LoadError message={data.error} onRetry={() => data.load()} />
+  {:else if data.loading}
+    <LoadingState label={m.data_loading()} />
   {/if}
 </div>
 
@@ -287,6 +289,15 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 16px;
+  }
+
+  /* The page clips its overflow so the inventory panes can fill it; the
+     rules view scrolls inside it instead, so a long mapping list never
+     pushes the form and Apply mappings out of reach. */
+  .data-page > :global(.rules-view) {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
   }
 
   h2 {
@@ -355,25 +366,4 @@
     text-align: center;
   }
 
-  .status.error {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    color: var(--accent-red);
-  }
-
-  .retry-btn {
-    padding: 2px 8px;
-    border: 1px solid var(--accent-red);
-    border-radius: var(--radius-sm);
-    font-size: 11px;
-    color: var(--accent-red);
-    cursor: pointer;
-  }
-
-  .retry-btn:hover {
-    background: var(--accent-red);
-    color: var(--accent-red-foreground);
-  }
 </style>

@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,10 +20,17 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// uuidRe matches a standard UUID (8-4-4-4-12 hex) at the end of a rollout filename stem.
+const codexUUIDPattern = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-` +
+	`[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
+
+// uuidRe matches the session key that ends a rollout filename stem: the thread
+// UUID, or <thread>_<rollout> for a file Codex thread/revert wrote.
 var uuidRe = regexp.MustCompile(
-	`^rollout-.*-([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-` +
-		`[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$`,
+	`^rollout-.*-(` + codexUUIDPattern + `(?:_` + codexUUIDPattern + `)?)$`,
+)
+
+var codexRevertPageKeyRe = regexp.MustCompile(
+	`^(` + codexUUIDPattern + `)_` + codexUUIDPattern + `$`,
 )
 
 const (
@@ -494,7 +503,7 @@ func ResolveCodexShallowWatchRoots(root string) []string {
 // expansion. The name carries no legacy entrypoint verb so the
 // provider can call it without shimming a Discover* free function.
 func ClaudeProjectSessionFiles(projectsDir string) []DiscoveredFile {
-	return projectJSONLSessionFiles(projectsDir, AgentClaude, claudeS3Scanner, nil)
+	return projectJSONLSessionFiles(projectsDir, AgentClaude, claudeS3Scanner, nil, nil)
 }
 
 // IcodemateCLIProjectSessionFiles enumerates a terminal CLI projects root in
@@ -503,7 +512,7 @@ func ClaudeProjectSessionFiles(projectsDir string) []DiscoveredFile {
 // the icodemate provider segment (.../raw/icodemate) so machine metadata and
 // source labeling match the owning agent instead of Claude's.
 func IcodemateCLIProjectSessionFiles(projectsDir string) []DiscoveredFile {
-	return projectJSONLSessionFiles(projectsDir, AgentIcodemate, icodemateCLIS3Scanner, nil)
+	return projectJSONLSessionFiles(projectsDir, AgentIcodemate, icodemateCLIS3Scanner, nil, nil)
 }
 
 // ProjectJSONLSessionCandidates finds only the requested Claude-layout filename
@@ -516,7 +525,7 @@ func ProjectJSONLSessionCandidates(
 	if agent == AgentIcodemate {
 		scanner = icodemateCLIS3Scanner
 	}
-	return projectJSONLSessionFiles(root, agent, scanner, ids)
+	return projectJSONLSessionFiles(root, agent, scanner, ids, nil)
 }
 
 // projectJSONLSessionFiles walks one Claude-layout projects root
@@ -524,12 +533,17 @@ func ProjectJSONLSessionCandidates(
 // DiscoveredFile with the owning agent, and routes s3:// roots through the
 // agent's own S3 scanner so the provider segment and agent metadata match.
 // Transient read errors on individual projects are skipped: a project
-// directory echoed by a concurrent watch may disappear mid-walk.
+// directory echoed by a concurrent watch may disappear mid-walk. When
+// subagentIdx is non-nil (unfiltered local Claude discovery), each scanned
+// project's regular subagent transcripts and any directory-reading errors are
+// recorded so the sync pass can reuse the scan without masking incomplete
+// continuation visibility.
 func projectJSONLSessionFiles(
 	projectsDir string,
 	agent AgentType,
 	scanner func() S3SessionScanner,
 	wanted map[string]struct{},
+	subagentIdx *ClaudeSubagentIndex,
 ) []DiscoveredFile {
 	if strings.HasPrefix(projectsDir, "s3://") {
 		return s3PrefixScan(projectsDir, scanner())
@@ -565,6 +579,9 @@ func projectJSONLSessionFiles(
 		}
 		sessionFiles, err := os.ReadDir(projDir)
 		if err != nil {
+			if subagentIdx != nil && wanted == nil {
+				subagentIdx.recordProjectScan(projDir, claudeSubagentProjectScan{readErr: err}, nil)
+			}
 			continue
 		}
 
@@ -597,18 +614,27 @@ func projectJSONLSessionFiles(
 		// subagents/workflows/<workflow-id>/agent-<id>.jsonl, so walk the
 		// whole subagents tree instead of assuming transcripts are direct
 		// children of subagents/.
+		recordSubagents := subagentIdx != nil && wanted == nil
+		var scan claudeSubagentProjectScan
+		var projSubagents []string
 		for _, sf := range sessionFiles {
 			if !sf.IsDir() {
 				continue
 			}
-			subagentsDir := filepath.Join(
-				projDir, sf.Name(), "subagents",
-			)
+			parentDir := filepath.Join(projDir, sf.Name())
+			subagentsDir := filepath.Join(parentDir, "subagents")
+			var parentWalkErr error
 			_ = filepath.WalkDir(
 				subagentsDir,
 				func(path string, sub os.DirEntry, err error) error {
-					if err != nil || sub.IsDir() {
-						return nil //nolint:nilerr // Unavailable optional subagent paths are skipped during discovery.
+					if err != nil {
+						if recordSubagents && parentWalkErr == nil && !errors.Is(err, os.ErrNotExist) {
+							parentWalkErr = err
+						}
+						return nil
+					}
+					if sub.IsDir() {
+						return nil
 					}
 					name := sub.Name()
 					if !strings.HasPrefix(name, "agent-") ||
@@ -625,9 +651,21 @@ func projectJSONLSessionFiles(
 						Project: entry.Name(),
 						Agent:   agent,
 					})
+					if recordSubagents && sub.Type().IsRegular() {
+						projSubagents = append(projSubagents, path)
+					}
 					return nil
 				},
 			)
+			if recordSubagents && parentWalkErr != nil {
+				scan.parentErrs = append(scan.parentErrs, claudeSubagentParentErr{
+					parentDir: filepath.Clean(parentDir),
+					err:       parentWalkErr,
+				})
+			}
+		}
+		if recordSubagents {
+			subagentIdx.recordProjectScan(projDir, scan, projSubagents)
 		}
 	}
 
@@ -771,19 +809,44 @@ func claudeFindSourceFile(
 	return ""
 }
 
+// isCodexSessionFilename reports whether name is a Codex rollout, plain
+// (.jsonl) or compressed by Codex (.jsonl.zst); both forms name one session.
 func isCodexSessionFilename(name string) bool {
-	return strings.HasPrefix(name, "rollout-") &&
-		strings.HasSuffix(name, ".jsonl")
+	return strings.HasPrefix(name, "rollout-") && hasCodexRolloutSuffix(name)
 }
 
-// CodexSessionUUIDFromFilename extracts the canonical session UUID
-// from a Codex rollout filename. Returns "" when the filename does
-// not match Codex session naming.
+// CodexSessionUUIDFromFilename extracts the session key from a Codex
+// rollout filename: the thread UUID, or <thread>_<rollout> for a file
+// Codex thread/revert wrote. Returns "" when the filename does not
+// match Codex session naming.
 func CodexSessionUUIDFromFilename(name string) string {
 	if !isCodexSessionFilename(name) {
 		return ""
 	}
 	return extractUUIDFromRollout(name)
+}
+
+// CodexSessionUUIDFromPath is CodexSessionUUIDFromFilename for a stored session
+// path. A foreign raw-archive session stores "archive://<root>/<escaped key>",
+// so the file name sits inside the escaped last segment.
+func CodexSessionUUIDFromPath(path string) string {
+	if rest, ok := strings.CutPrefix(path, "archive://"); ok {
+		if _, after, found := strings.CutLast(rest, "/"); found {
+			if unescaped, err := url.PathUnescape(after); err == nil {
+				path = unescaped
+			}
+		}
+	}
+	return CodexSessionUUIDFromFilename(path[strings.LastIndexAny(path, `/\`)+1:])
+}
+
+// CodexThreadIDFromSessionKey returns the thread UUID of a revert page key
+// (<thread>_<rollout>) and returns any other key unchanged.
+func CodexThreadIDFromSessionKey(key string) string {
+	if m := codexRevertPageKeyRe.FindStringSubmatch(key); m != nil {
+		return m[1]
+	}
+	return key
 }
 
 // CodexLayout reports which on-disk layout a Codex session path uses.
@@ -809,10 +872,16 @@ func CodexSessionPathInfo(root, path string) (CodexLayout, string, bool) {
 	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+sep) {
 		return CodexLayoutUnknown, "", false
 	}
-	if !strings.HasSuffix(path, ".jsonl") {
+	if !hasCodexRolloutSuffix(path) {
 		return CodexLayoutUnknown, "", false
 	}
 	parts := strings.Split(rel, sep)
+	if n := len(parts); n >= 6 && parts[n-5] == "sessions" {
+		home := filepath.Join(append([]string{root}, parts[:n-5]...)...)
+		if _, sessions := codexLabeledHome(root, home); sessions != "" {
+			parts = parts[n-4:]
+		}
+	}
 	switch len(parts) {
 	case 1:
 		if !isCodexSessionFilename(parts[0]) {
@@ -832,6 +901,74 @@ func CodexSessionPathInfo(root, path string) (CodexLayout, string, bool) {
 	default:
 		return CodexLayoutUnknown, "", false
 	}
+}
+
+// codexLabeledHome identifies a marked home within root.
+func codexLabeledHome(root, home string) (string, string) {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(home))
+	if err != nil || !filepath.IsLocal(rel) || !strings.HasPrefix(filepath.Base(home), ".codex-run-v1-") {
+		return "", ""
+	}
+	label := filepath.ToSlash(filepath.Dir(rel))
+	if label == "." {
+		label = ""
+	}
+	return label, filepath.Join(home, "sessions")
+}
+
+func codexLabeledSession(root, path string) (string, string) {
+	if _, _, ok := CodexSessionPathInfo(root, path); !ok {
+		return "", ""
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	if err != nil {
+		return "", ""
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	n := len(parts)
+	if n < 6 || parts[n-5] != "sessions" {
+		return "", ""
+	}
+	home := filepath.Join(append([]string{root}, parts[:n-5]...)...)
+	return codexLabeledHome(root, home)
+}
+
+// CodexSourceLabel returns the label preceding a marked Codex run home.
+func CodexSourceLabel(root, path string) string {
+	label, _ := codexLabeledSession(root, path)
+	return label
+}
+
+// CodexSourceLabelForRoots uses the outermost matching root for the label.
+func CodexSourceLabelForRoots(roots []string, path string) string {
+	_, label := CodexSourceLabelRoot(roots, path)
+	return label
+}
+
+// CodexSourceLabelRoot returns the outermost matching root and its label.
+func CodexSourceLabelRoot(roots []string, path string) (string, string) {
+	var selected, label string
+	for _, root := range roots {
+		candidate := CodexSourceLabel(root, path)
+		if candidate == "" {
+			continue
+		}
+		rel, err := filepath.Rel(root, selected)
+		if selected == "" || (err == nil && filepath.IsLocal(rel)) {
+			selected = root
+			label = candidate
+		}
+	}
+	return selected, label
+}
+
+// CodexLabeledIndexSessions returns the sessions directory for a marked run's index.
+func CodexLabeledIndexSessions(root, indexPath string) string {
+	if filepath.Base(indexPath) != CodexSessionIndexFilename {
+		return ""
+	}
+	_, sessions := codexLabeledHome(root, filepath.Dir(indexPath))
+	return sessions
 }
 
 // walkCodexDayDirs traverses a Codex sessions directory with
@@ -874,11 +1011,12 @@ func walkCodexDayDirs(
 	}
 }
 
-// extractUUIDFromRollout extracts the UUID from a Codex filename
-// like rollout-{timestamp}-{uuid}.jsonl using regex matching on the
-// standard 8-4-4-4-12 hex format.
+// extractUUIDFromRollout extracts the session key from a Codex filename
+// like rollout-{timestamp}-{uuid}.jsonl or its compressed .jsonl.zst form:
+// the thread UUID, or {thread}_{rollout} for a file Codex thread/revert
+// wrote.
 func extractUUIDFromRollout(filename string) string {
-	stem := strings.TrimSuffix(filename, ".jsonl")
+	stem := codexRolloutStem(filename)
 	match := uuidRe.FindStringSubmatch(stem)
 	if len(match) < 2 {
 		return ""
@@ -991,6 +1129,10 @@ func BuildGeminiProjectMap(
 	geminiDir string,
 ) map[string]string {
 	result := make(map[string]string)
+	// Deleted project paths that share an existing ancestor resolve through
+	// the same sibling scan, so one memo keeps a long, stale project list
+	// from rescanning that ancestor for every path.
+	ctx := WithProjectRootMemo(context.Background())
 
 	data, err := os.ReadFile(
 		filepath.Join(geminiDir, "projects.json"),
@@ -998,7 +1140,7 @@ func BuildGeminiProjectMap(
 	if err == nil {
 		var pf geminiProjectsFile
 		if err := json.Unmarshal(data, &pf); err == nil {
-			addProjectPaths(result, pf.Projects)
+			addProjectPaths(ctx, result, pf.Projects)
 		}
 	}
 
@@ -1014,7 +1156,7 @@ func BuildGeminiProjectMap(
 			for _, p := range tf.TrustedFolders {
 				paths[p] = ""
 			}
-			addProjectPaths(result, paths)
+			addProjectPaths(ctx, result, paths)
 		}
 	}
 
@@ -1024,6 +1166,7 @@ func BuildGeminiProjectMap(
 // addProjectPaths adds hash and name entries for the given
 // absolute paths.
 func addProjectPaths(
+	ctx context.Context,
 	result map[string]string,
 	paths map[string]string,
 ) {
@@ -1035,7 +1178,7 @@ func addProjectPaths(
 
 	for _, absPath := range sorted {
 		name := paths[absPath]
-		project := ExtractProjectFromCwd(absPath)
+		project := ExtractProjectFromCwdWithBranchContext(ctx, absPath, "")
 		if project == "" {
 			project = "unknown"
 		}

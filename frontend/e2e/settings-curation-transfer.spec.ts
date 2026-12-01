@@ -78,7 +78,9 @@ test("previews an import against this archive, then applies it", async ({ page }
 
   const chooser = page.waitForEvent("filechooser");
   await page.getByRole("button", { name: "Choose file…" }).click();
-  await (await chooser).setFiles({
+  await (
+    await chooser
+  ).setFiles({
     name: "curation.json",
     mimeType: "application/json",
     buffer: Buffer.from(JSON.stringify(doc)),

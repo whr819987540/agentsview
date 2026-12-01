@@ -15,6 +15,10 @@ function toolRow(...ordinals: number[]): DisplayItem {
   return { kind: "tool-group", messages: [], ordinals, timestamp: "" };
 }
 
+function emptyRow(...ordinals: number[]): DisplayItem {
+  return { kind: "empty-group", messages: [], ordinals, timestamp: "" };
+}
+
 // A fork view: two inherited messages and a tool group, the boundary row at
 // -1, then the fork's own rows.
 const forkRows = [
@@ -37,6 +41,12 @@ describe("hideInheritedRows", () => {
 
   it("shows every row when expanded", () => {
     expect(hideInheritedRows(forkRows, false)).toBe(forkRows);
+  });
+
+  it("hides a run of empty inherited messages with the rest of the context", () => {
+    const rows = [emptyRow(-4, -3), messageRow(-2), messageRow(-1), emptyRow(0, 1)];
+    expect(hideInheritedRows(rows, true).map((item) => item.ordinals)).toEqual([[-1], [0, 1]]);
+    expect(countInheritedMessages(rows)).toBe(3);
   });
 
   it("returns the same rows when none are inherited", () => {

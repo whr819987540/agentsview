@@ -17,11 +17,7 @@ interface PrimaryCandidate {
  * and the transcript says so where it leaves it.
  */
 export function isClaudeHandoff(s: PrimaryCandidate): boolean {
-  return (
-    s.agent === "claude" &&
-    s.relationship_type === "continuation" &&
-    s.session_kind === "bg"
-  );
+  return s.agent === "claude" && s.relationship_type === "continuation" && s.session_kind === "bg";
 }
 
 function recencyKey(s: PrimaryCandidate): string {

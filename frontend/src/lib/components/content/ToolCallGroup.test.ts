@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { sessionTiming } from "../../stores/sessionTiming.svelte.js";
 import { mount, tick, unmount } from "svelte";
 import type { DbMessage as Message } from "../../api/generated/index.js";
 // @ts-ignore
 import ToolCallGroup from "./ToolCallGroup.svelte";
+
+const copyMock = vi.hoisted(() => vi.fn().mockResolvedValue(true));
+vi.mock("../../utils/clipboard.js", () => ({ copyToClipboard: copyMock }));
+vi.mock("@kenn-io/kit-ui/utils/clipboard", () => ({ copyToClipboard: copyMock }));
 
 function makeToolMessage(ordinal: number): Message {
   return {
@@ -24,12 +28,7 @@ function makeToolMessage(ordinal: number): Message {
     output_tokens: 0,
     has_context_tokens: false,
     has_output_tokens: false,
-    tool_calls: [
-      {
-        category: "",
-        tool_name: "bash",
-      },
-    ],
+    tool_calls: [{ call_index: 0, category: "", tool_name: "bash" }],
     is_system: false,
   };
 }
@@ -40,6 +39,24 @@ afterEach(() => {
 });
 
 describe("ToolCallGroup", () => {
+  // The fork does not add upstream's per-member copy-link buttons; the
+  // group keeps its own copy button.
+  it("copies the group without per-member link buttons", async () => {
+    copyMock.mockClear();
+    const messages = [makeToolMessage(7), makeToolMessage(9)];
+    const component = mount(ToolCallGroup, {
+      target: document.body,
+      props: { messages, timestamp: messages[0]!.timestamp },
+    });
+    await tick();
+    expect(document.querySelector('[aria-label="Copy link to message"]')).toBeNull();
+    document.querySelector<HTMLButtonElement>('[aria-label="Copy tool calls"]')!.click();
+    await tick();
+    expect(copyMock).toHaveBeenCalledTimes(1);
+    expect(copyMock.mock.calls[0]![0]).not.toContain("?msg=");
+    unmount(component);
+  });
+
   it("omits duration for legacy calls without stored timing", async () => {
     const message = makeToolMessage(1);
     message.tool_calls = [];
@@ -65,6 +82,7 @@ describe("ToolCallGroup", () => {
       const message = makeToolMessage(1);
       message.tool_calls = [
         {
+          call_index: 0,
           tool_use_id: "call-1",
           tool_name: "Bash",
           category: "Bash",

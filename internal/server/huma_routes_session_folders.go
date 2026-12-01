@@ -14,16 +14,20 @@ import (
 // Session folders group a project's sessions in the sidebar. They live in
 // the local SQLite archive only; replicas list no folders and refuse edits.
 func (s *Server) registerSessionFolderRoutes() {
-	group := huma.NewGroup(s.api, "/api/v1/session-folders")
+	// The group stops at /api/v1 so no route path starts with a
+	// parameter: huma-check joins every group path to every group prefix,
+	// and "/{id}" under /api/v1 would match any one-segment request URL.
+	group := huma.NewGroup(s.api, "/api/v1")
 	configureRouteGroup(group, "SessionFolders")
 
-	s.get(group, "", "List session folders", s.humaListSessionFolders)
-	s.post(group, "", "Create session folder", s.humaCreateSessionFolder)
-	s.patch(group, "/{id}", "Rename session folder", s.humaRenameSessionFolder)
-	s.put(group, "/{id}/parent", "Move session folder", s.humaMoveSessionFolder)
-	s.deleteRoute(group, "/{id}", "Delete session folder", s.humaDeleteSessionFolder)
-	s.put(group, "/{id}/sessions", "Move sessions into a folder", s.humaMoveSessionsToFolder)
-	s.post(group, "/remove-sessions",
+	s.get(group, "/session-folders", "List session folders", s.humaListSessionFolders)
+	s.post(group, "/session-folders", "Create session folder", s.humaCreateSessionFolder)
+	s.patch(group, "/session-folders/{id}", "Rename session folder", s.humaRenameSessionFolder)
+	s.put(group, "/session-folders/{id}/parent", "Move session folder", s.humaMoveSessionFolder)
+	s.deleteRoute(group, "/session-folders/{id}", "Delete session folder", s.humaDeleteSessionFolder)
+	s.put(group, "/session-folders/{id}/sessions",
+		"Move sessions into a folder", s.humaMoveSessionsToFolder)
+	s.post(group, "/session-folders/remove-sessions",
 		"Return sessions to their project's top level", s.humaRemoveSessionsFromFolders)
 }
 

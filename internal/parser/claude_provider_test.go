@@ -9,12 +9,122 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"go.kenn.io/agentsview/internal/testjsonl"
 )
+
+func TestClaudeProviderScopedDiscoveryBoundsTraversal(t *testing.T) {
+	base := filepath.Clean(t.TempDir())
+	for i := range 128 {
+		writeSourceFile(t, filepath.Join(base, fmt.Sprintf("sibling-%d", i), "other.jsonl"), claudeProviderFixture("other"))
+	}
+	for _, mode := range []string{"project", "subagents", "file", "gone", "ancestor file", "unreadable scope", "overlap", "multi-root", "unreadable nested", "symlink", "yield error", "root yield error", "file yield error"} {
+		t.Run(mode, func(t *testing.T) {
+			root := base
+			if mode == "symlink" || mode == "root yield error" {
+				root = filepath.Clean(t.TempDir())
+			}
+			project := filepath.Join(root, "target")
+			if mode == "symlink" {
+				require.NoError(t, os.Symlink(filepath.Clean(t.TempDir()), project))
+			}
+			main := filepath.Join(project, "session-main.jsonl")
+			subagents := filepath.Join(project, "session-main", "subagents")
+			child := filepath.Join(subagents, "agent-child.jsonl")
+			healthy := filepath.Join(root, "healthy", "session-healthy.jsonl")
+			writeSourceFile(t, main, claudeProviderFixture("main"))
+			writeSourceFile(t, child, claudeProviderFixture("child"))
+			writeSourceFile(t, filepath.Join(project, "blocked"), "file")
+			roots := []string{root}
+			if mode == "multi-root" {
+				roots = append(roots, filepath.Clean(t.TempDir()))
+				healthy = filepath.Join(roots[1], "healthy", "session-healthy.jsonl")
+			}
+			writeSourceFile(t, healthy, claudeProviderFixture("healthy"))
+			bounded := mode == "project" || mode == "subagents" || mode == "file" || mode == "gone" || mode == "ancestor file" || mode == "unreadable scope"
+			requested := []string{subagents, project, filepath.Dir(healthy)}
+			want := []string{main, child, healthy}
+			switch mode {
+			case "project":
+				requested, want = []string{project}, []string{main, child}
+			case "subagents":
+				requested, want = []string{subagents}, []string{child}
+			case "file", "file yield error":
+				requested, want = []string{main}, []string{main}
+			case "gone":
+				requested, want = []string{filepath.Join(root, "gone")}, nil
+			case "ancestor file":
+				requested, want = []string{filepath.Join(project, "blocked", "subagents")}, nil
+			case "unreadable scope":
+				requested, want = []string{project}, nil
+			case "unreadable nested":
+				want = []string{main, healthy}
+			case "root yield error":
+				requested = []string{root}
+			}
+			provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: roots})
+			require.True(t, ok)
+			var scopes []ReconciliationScope
+			for _, path := range requested {
+				plan, err := provider.ResolveReconciliationScopes(t.Context(), ReconciliationScopeRequest{Roots: []string{path}})
+				require.NoError(t, err)
+				scopes = append(scopes, plan.Scopes...)
+			}
+			reads := make(map[string]int)
+			ctx := withStreamingDirectoryReader(t.Context(), func(ctx context.Context, path string, yield func(os.DirEntry) error) error {
+				reads[path]++
+				if mode == "unreadable scope" && path == project || mode == "unreadable nested" && path == subagents {
+					return os.ErrPermission
+				}
+				return streamDirectoryEntriesDirect(ctx, path, yield)
+			})
+			var paths []string
+			stop := errors.New("consumer stopped")
+			err := provider.(ScopedStreamingDiscoverer).DiscoverScopesEach(ctx, scopes, func(source SourceRef) error {
+				paths = append(paths, source.DisplayPath)
+				wantRoot, wantProject := root, "target"
+				if source.DisplayPath == healthy {
+					wantRoot, wantProject = roots[len(roots)-1], "healthy"
+				}
+				assert.Equal(t, wantRoot, source.Opaque.(claudeSource).Root)
+				assert.Equal(t, wantProject, source.ProjectHint)
+				if strings.HasSuffix(mode, "yield error") {
+					return stop
+				}
+				return nil
+			})
+			switch mode {
+			case "unreadable scope", "unreadable nested":
+				require.ErrorIs(t, err, os.ErrPermission)
+				assert.ElementsMatch(t, want, paths)
+			case "yield error", "root yield error", "file yield error":
+				require.Equal(t, stop, err)
+				assert.Len(t, paths, 1)
+			default:
+				require.NoError(t, err)
+				assert.ElementsMatch(t, want, paths)
+			}
+			if bounded {
+				assert.LessOrEqual(t, len(reads), 3, "discovery work must stay constant as siblings grow")
+				for path := range reads {
+					assert.True(t, reconciliationScopeWithinOrSame(path, requested[0]), "read outside the requested subtree: %s", path)
+				}
+			}
+			if mode == "multi-root" {
+				assert.Equal(t, map[string]int{project: 1, filepath.Dir(subagents): 1, subagents: 1, filepath.Dir(healthy): 1}, reads)
+			}
+			for path, count := range reads {
+				assert.Equal(t, 1, count, "repeated directory read: %s", path)
+			}
+		})
+	}
+}
 
 func TestClaudeProviderSourceMethods(t *testing.T) {
 	root := t.TempDir()
@@ -50,7 +160,7 @@ func TestClaudeProviderSourceMethods(t *testing.T) {
 	require.Len(t, plan.Roots, 1)
 	assert.Equal(t, root, plan.Roots[0].Path)
 	assert.True(t, plan.Roots[0].Recursive)
-	assert.Equal(t, []string{"*.jsonl"}, plan.Roots[0].IncludeGlobs)
+	assert.Equal(t, []string{"*.jsonl", "agent-*.meta.json"}, plan.Roots[0].IncludeGlobs)
 
 	discovered, err := provider.Discover(t.Context())
 	require.NoError(t, err)
@@ -129,7 +239,7 @@ func TestClaudeFullParseHonorsContextBetweenLines(t *testing.T) {
 	ctx := newCancelOnErrCheckContext(t, 4)
 
 	_, _, err := claudeParseFile(
-		path, "project", "machine", claudeParseOptions{ctx: ctx},
+		ctx, path, "project", "machine", claudeParseOptions{},
 	)
 
 	require.ErrorIs(t, err, context.Canceled)
@@ -275,6 +385,49 @@ func TestClaudeProviderStreamingDiscoveryPropagatesProjectSymlinkErrors(t *testi
 }
 
 func TestClaudeRawCaptureRootReplacementIsIncomplete(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		file bool
+		err  error
+	}{
+		{name: "project temporarily vanishes after enumeration", err: os.ErrNotExist},
+		{name: "project temporarily becomes a file after enumeration", file: true, err: syscall.ENOTDIR},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			root := filepath.Join(base, "sessions")
+			project := filepath.Join(root, "project")
+			writeSourceFile(t, filepath.Join(project, "session-main.jsonl"), claudeProviderFixture("hello claude"))
+			provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
+			require.True(t, ok)
+			ctx := withStreamingDirectoryReader(t.Context(), func(ctx context.Context, path string, yield func(os.DirEntry) error) error {
+				return streamDirectoryEntriesDirect(ctx, path, func(entry os.DirEntry) error {
+					if path != root || entry.Name() != "project" {
+						return yield(entry)
+					}
+					moved := filepath.Join(base, "moved-project")
+					require.NoError(t, os.Rename(project, moved))
+					if tc.file {
+						require.NoError(t, os.WriteFile(project, []byte("replacement"), 0o600))
+					}
+					err := yield(entry)
+					if tc.file {
+						require.NoError(t, os.Remove(project))
+					}
+					require.NoError(t, os.Rename(moved, project))
+					return err
+				})
+			})
+
+			discovery, err := DiscoverRawCaptureSources(ctx, provider)
+
+			require.ErrorIs(t, err, tc.err)
+			var incomplete DiscoveryIncompleteError
+			require.ErrorAs(t, err, &incomplete)
+			assert.False(t, discovery.Complete)
+		})
+	}
+
 	base := t.TempDir()
 	root := filepath.Join(base, "sessions")
 	require.NoError(t, os.Mkdir(root, 0o700))
@@ -685,8 +838,96 @@ func TestClaudeProviderParseResolvesPersistedToolResultsThroughStoredPathResolve
 	toolResults := messages[2].ToolResults
 	require.Len(t, toolResults, 1)
 	assert.Equal(t, len(fullOutput), toolResults[0].ContentLength)
-	assert.Equal(t, fullOutput, DecodeContent(toolResults[0].ContentRaw),
+	assert.Equal(t, fullOutput, toolResults[0].DecodedContent(),
 		"a stored persisted-output path must resolve through ParseRequest.StoredPathResolver")
+}
+
+// A changed tool result must recapture every source whose raw capture plan
+// uploads it. Sync selects only the owning transcript, because a subagent's
+// transcript-only fingerprint cannot change with its parent's results.
+func TestClaudeToolResultChangeSelectsSourcesByConsumer(t *testing.T) {
+	root := t.TempDir()
+	projectDir := filepath.Join(root, "project-a")
+	owner := filepath.Join(projectDir, "session-1.jsonl")
+	subagent := filepath.Join(projectDir, "session-1", "subagents", "agent-a1.jsonl")
+	for _, path := range []string{owner, subagent, filepath.Join(projectDir, "session-2.jsonl")} {
+		writeSourceFile(t, path, claudeProviderFixture(filepath.Base(path)))
+	}
+	result := filepath.Join(projectDir, "session-1", "tool-results", "out.txt")
+	writeSourceFile(t, result, "output\n")
+	resultInfo, err := os.Stat(result)
+	require.NoError(t, err)
+
+	provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
+	require.True(t, ok)
+	discovered, err := provider.Discover(t.Context())
+	require.NoError(t, err)
+	require.Len(t, discovered, 3)
+	var uploaders []string
+	for _, source := range discovered {
+		plan, supported, err := ResolveRawCapturePlan(t.Context(), provider, source)
+		require.NoError(t, err)
+		require.True(t, supported)
+		for _, entry := range plan.Entries {
+			info, err := os.Stat(entry.LocalPath)
+			require.NoError(t, err)
+			if os.SameFile(resultInfo, info) {
+				uploaders = append(uploaders, source.Key)
+			}
+		}
+	}
+	keys := func(sources []SourceRef) []string {
+		out := make([]string, 0, len(sources))
+		for _, source := range sources {
+			out = append(out, source.Key)
+		}
+		return out
+	}
+
+	req := ChangedPathRequest{Path: result, EventKind: "change", WatchRoot: root}
+	captured, err := RawCaptureSourcesForChangedPath(t.Context(), provider, req)
+	require.NoError(t, err)
+	synced, err := provider.SourcesForChangedPath(t.Context(), req)
+	require.NoError(t, err)
+
+	assert.ElementsMatch(t, []string{owner, subagent}, uploaders)
+	assert.ElementsMatch(t, uploaders, keys(captured))
+	assert.Equal(t, []string{owner}, keys(synced))
+}
+
+func TestClaudePlanRawCaptureCarriesRecordedForkParent(t *testing.T) {
+	root := t.TempDir()
+	projectDir := filepath.Join(root, "demo-project")
+	worktreeDir := filepath.Join(root, "demo-project-worktree")
+	require.NoError(t, os.MkdirAll(projectDir, 0o755))
+	require.NoError(t, os.MkdirAll(worktreeDir, 0o755))
+	origPath := filepath.Join(projectDir, "orig-1111.jsonl")
+	forkPath := filepath.Join(worktreeDir, "fork-2222.jsonl")
+	require.NoError(t, os.WriteFile(origPath, []byte(compactedOriginalContent()), 0o644))
+	fork := compactedForkContent(lineageDerivedFromLine("fork-2222", "fork:orig-1111"))
+	require.NoError(t, os.WriteFile(forkPath, []byte(fork), 0o644))
+
+	provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
+	require.True(t, ok)
+	sources, err := provider.Discover(t.Context())
+	require.NoError(t, err)
+	var forkSource SourceRef
+	for _, source := range sources {
+		if strings.HasSuffix(source.Key, "fork-2222.jsonl") {
+			forkSource = source
+		}
+	}
+	require.NotEmpty(t, forkSource.Key)
+
+	// The fork's root is not the original's and it sits in another
+	// project directory, so only the recorded link names the transcript
+	// the parser trims against.
+	plan, supported, err := ResolveRawCapturePlan(t.Context(), provider, forkSource)
+	require.NoError(t, err)
+	require.True(t, supported)
+	require.Len(t, plan.Entries, 2)
+	assert.Equal(t, "demo-project/orig-1111.jsonl", plan.Entries[1].Path)
+	assert.True(t, plan.Entries[1].Appendable)
 }
 
 func TestClaudePlanRawCaptureCarriesLineageSiblingInputs(t *testing.T) {
@@ -770,6 +1011,7 @@ func TestClaudeProviderParseIncremental(t *testing.T) {
 	root := t.TempDir()
 	sourcePath := filepath.Join(root, "-Users-dev-code-demo", "inc.jsonl")
 	initial := testjsonl.JoinJSONL(
+		`{"type":"agent-setting","entrypoint":"sdk-cli"}`,
 		testjsonl.ClaudeUserJSON("hello world", tsEarly),
 		testjsonl.ClaudeAssistantJSON("hi there", tsEarlyS1),
 	)
@@ -803,11 +1045,13 @@ func TestClaudeProviderParseIncremental(t *testing.T) {
 	outcome, status, err := provider.ParseIncremental(
 		t.Context(),
 		IncrementalRequest{
-			Source:       source,
-			Fingerprint:  SourceFingerprint{Key: sourcePath, Size: currentInfo.Size()},
-			SessionID:    "inc",
-			Offset:       info.Size(),
-			StartOrdinal: 2,
+			Source:                 source,
+			Fingerprint:            SourceFingerprint{Key: sourcePath, Size: currentInfo.Size()},
+			SessionID:              "inc",
+			Offset:                 info.Size(),
+			StartOrdinal:           2,
+			StoredEntrypoint:       "sdk-cli",
+			StoredUserMessageCount: 1,
 		},
 	)
 	require.NoError(t, err)
@@ -821,6 +1065,41 @@ func TestClaudeProviderParseIncremental(t *testing.T) {
 	assert.Equal(t, 3, outcome.Messages[1].Ordinal)
 	assert.Equal(t, RoleAssistant, outcome.Messages[1].Role)
 	assert.Contains(t, outcome.Messages[1].Content, "got it")
+}
+
+func TestClaudeProviderFirstPromptReparseEligibleKinds(t *testing.T) {
+	for _, tc := range []struct {
+		kind string
+		want IncrementalStatus
+	}{
+		{"", IncrementalNeedsFullParse},
+		{SessionKindRoborev, IncrementalApplied},
+		{SessionKindNonInteractive, IncrementalApplied},
+	} {
+		t.Run("kind="+tc.kind, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "project", "first.jsonl")
+			initial := `{"type":"agent-setting","entrypoint":"sdk-cli"}` + "\n"
+			prompt := `{"type":"user","uuid":"first","turnOrigin":"sdk","message":{"content":"Review the change."}}` + "\n"
+			writeSourceFile(t, path, initial+prompt)
+			provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}, Machine: "local"})
+			require.True(t, ok)
+			source, found, err := provider.FindSource(t.Context(), FindSourceRequest{RawSessionID: "first"})
+			require.NoError(t, err)
+			require.True(t, found)
+			outcome, status, err := provider.ParseIncremental(t.Context(), IncrementalRequest{
+				Source: source, Fingerprint: SourceFingerprint{Key: path, Size: int64(len(initial) + len(prompt))},
+				SessionID: "first", Offset: int64(len(initial)), StoredEntrypoint: "sdk-cli", StoredSessionKind: tc.kind,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, status)
+			assert.Equal(t, tc.want == IncrementalNeedsFullParse, outcome.ForceReplace)
+			if tc.want == IncrementalApplied {
+				require.Len(t, outcome.Messages, 1)
+				assert.Equal(t, "Review the change.", outcome.Messages[0].Content)
+			}
+		})
+	}
 }
 
 func TestClaudeProviderParseIncrementalWebSearchResultNeedsFullParse(t *testing.T) {
@@ -880,6 +1159,77 @@ func TestClaudeProviderParseIncrementalWebSearchResultNeedsFullParse(t *testing.
 	assert.Equal(t, IncrementalNeedsFullParse, status)
 	assert.True(t, outcome.ForceReplace,
 		"the stored assistant row must be rewritten with the billed search")
+}
+
+// A tool result can split one response, so an appended search can belong to
+// a response whose earlier records and searches are already stored. Only a
+// full parse sees the response's whole search total.
+func TestClaudeProviderParseIncrementalSplitResponseSearchNeedsFullParse(t *testing.T) {
+	root := t.TempDir()
+	sourcePath := filepath.Join(
+		root, "-Users-dev-code-demo", "inc-split-search.jsonl")
+	initial := testjsonl.JoinJSONL(
+		`{"type":"user","timestamp":"2026-07-30T10:00:00Z",`+
+			`"uuid":"u1","message":{"content":"find something"}}`,
+		`{"type":"assistant","timestamp":"2026-07-30T10:00:01Z",`+
+			`"uuid":"a1","parentUuid":"u1","message":{"id":"msg_1",`+
+			`"model":"claude-sonnet-4-5","content":[{"type":"tool_use",`+
+			`"id":"toolu_s1","name":"WebSearch","input":{"query":"a"}}],`+
+			`"usage":{"input_tokens":10,"output_tokens":5,`+
+			`"server_tool_use":{"web_search_requests":0}}}}`,
+		`{"type":"user","timestamp":"2026-07-30T10:00:04Z",`+
+			`"uuid":"u2","parentUuid":"a1","message":{"content":[{"type":`+
+			`"tool_result","tool_use_id":"toolu_s1","content":"hits"}]},`+
+			`"toolUseResult":{"query":"a","searchCount":2}}`,
+	)
+	writeSourceFile(t, sourcePath, initial)
+
+	appended := testjsonl.JoinJSONL(
+		`{"type":"assistant","timestamp":"2026-07-30T10:00:05Z",`+
+			`"uuid":"a2","parentUuid":"u2","message":{"id":"msg_1",`+
+			`"model":"claude-sonnet-4-5","content":[{"type":"tool_use",`+
+			`"id":"toolu_s2","name":"WebSearch","input":{"query":"b"}}],`+
+			`"usage":{"input_tokens":10,"output_tokens":5,`+
+			`"server_tool_use":{"web_search_requests":0}}}}`,
+		`{"type":"user","timestamp":"2026-07-30T10:00:08Z",`+
+			`"uuid":"u3","parentUuid":"a2","message":{"content":[{"type":`+
+			`"tool_result","tool_use_id":"toolu_s2","content":"hits"}]},`+
+			`"toolUseResult":{"query":"b","searchCount":3}}`,
+	)
+	f, err := os.OpenFile(sourcePath, os.O_APPEND|os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	_, err = f.WriteString(appended)
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	provider, ok := NewProvider(AgentClaude, ProviderConfig{
+		Roots:   []string{root},
+		Machine: "devbox",
+	})
+	require.True(t, ok)
+	source, ok, err := provider.FindSource(t.Context(), FindSourceRequest{
+		RawSessionID: "inc-split-search",
+	})
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	outcome, status, err := provider.ParseIncremental(
+		t.Context(),
+		IncrementalRequest{
+			Source: source,
+			Fingerprint: SourceFingerprint{
+				Key:  sourcePath,
+				Size: int64(len(initial) + len(appended)),
+			},
+			SessionID:     "inc-split-search",
+			Offset:        int64(len(initial)),
+			StartOrdinal:  3,
+			LastEntryUUID: "u2",
+		},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, IncrementalNeedsFullParse, status)
+	assert.True(t, outcome.ForceReplace)
 }
 
 func TestClaudeProviderParseIncrementalPreservesLinkWithoutMessage(t *testing.T) {
@@ -991,9 +1341,655 @@ func TestClaudeProviderParseIncrementalEmptyTruncationNeedsFullParse(t *testing.
 	assert.True(t, outcome.ForceReplace)
 }
 
+func TestClaudeSubagentMetaTitle(t *testing.T) {
+	tests := []struct {
+		name      string
+		relPath   string
+		jsonl     string
+		metaJSON  string
+		wantTitle string
+	}{
+		{
+			name:      "subagent reads description from sibling meta.json",
+			relPath:   filepath.Join("proj", "parent-1", "subagents", "agent-a1.jsonl"),
+			jsonl:     claudeProviderFixture("audit auth handler"),
+			metaJSON:  `{"agentType":"general-purpose","description":"  Audit auth handler: token checks  ","finished":true}`,
+			wantTitle: "Audit auth handler: token checks",
+		},
+		{
+			name:      "multiline and control characters in meta.json description normalize to one line",
+			relPath:   filepath.Join("proj", "parent-1", "subagents", "agent-norm.jsonl"),
+			jsonl:     claudeProviderFixture("work"),
+			metaJSON:  `{"description":"  Audit\n\tauth\u0000  handler\r\nchecks  "}`,
+			wantTitle: "Audit auth handler checks",
+		},
+		{
+			name:      "long meta.json description truncates at rune limit",
+			relPath:   filepath.Join("proj", "parent-1", "subagents", "agent-long.jsonl"),
+			jsonl:     claudeProviderFixture("work"),
+			metaJSON:  `{"description":"` + strings.Repeat("a", 240) + `"}`,
+			wantTitle: strings.Repeat("a", 200) + "...",
+		},
+		{
+			name:      "nested workflow subagent reads sibling meta.json",
+			relPath:   filepath.Join("proj", "parent-1", "subagents", "workflows", "wf-1", "agent-w1.jsonl"),
+			jsonl:     claudeProviderFixture("workflow step"),
+			metaJSON:  `{"description":"Workflow review step"}`,
+			wantTitle: "Workflow review step",
+		},
+		{
+			name:    "transcript custom-title takes precedence over meta.json",
+			relPath: filepath.Join("proj", "parent-1", "subagents", "agent-a2.jsonl"),
+			jsonl: testjsonl.JoinJSONL(
+				testjsonl.ClaudeUserJSON("work", tsEarly),
+				testjsonl.ClaudeAssistantJSON("done", tsEarlyS1),
+				`{"type":"custom-title","customTitle":"Renamed subagent"}`,
+			),
+			metaJSON:  `{"description":"Meta fallback"}`,
+			wantTitle: "Renamed subagent",
+		},
+		{
+			name:    "transcript ai-title takes precedence over meta.json",
+			relPath: filepath.Join("proj", "parent-1", "subagents", "agent-a3.jsonl"),
+			jsonl: testjsonl.JoinJSONL(
+				testjsonl.ClaudeUserJSON("work", tsEarly),
+				testjsonl.ClaudeAssistantJSON("done", tsEarlyS1),
+				`{"type":"ai-title","aiTitle":"Generated title"}`,
+			),
+			metaJSON:  `{"description":"Meta fallback"}`,
+			wantTitle: "Generated title",
+		},
+		{
+			name:      "malformed meta.json leaves SessionName empty without error",
+			relPath:   filepath.Join("proj", "parent-1", "subagents", "agent-a4.jsonl"),
+			jsonl:     claudeProviderFixture("work"),
+			metaJSON:  `{not valid json`,
+			wantTitle: "",
+		},
+		{
+			name:      "non-string description leaves SessionName empty",
+			relPath:   filepath.Join("proj", "parent-1", "subagents", "agent-a5.jsonl"),
+			jsonl:     claudeProviderFixture("work"),
+			metaJSON:  `{"description":123}`,
+			wantTitle: "",
+		},
+		{
+			name:      "top-level session ignores sibling meta.json",
+			relPath:   filepath.Join("proj", "session-root.jsonl"),
+			jsonl:     claudeProviderFixture("root prompt"),
+			metaJSON:  `{"description":"Should be ignored"}`,
+			wantTitle: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			jsonlPath := filepath.Join(root, tc.relPath)
+			writeSourceFile(t, jsonlPath, tc.jsonl)
+			if tc.metaJSON != "" {
+				metaPath := strings.TrimSuffix(jsonlPath, ".jsonl") + ".meta.json"
+				writeSourceFile(t, metaPath, tc.metaJSON)
+			}
+			provider, ok := NewProvider(AgentClaude, ProviderConfig{
+				Roots:   []string{root},
+				Machine: "devbox",
+			})
+			require.True(t, ok)
+			sources, err := provider.Discover(t.Context())
+			require.NoError(t, err)
+			require.Len(t, sources, 1)
+
+			outcome, err := provider.Parse(t.Context(), ParseRequest{Source: sources[0], Machine: "devbox"})
+			require.NoError(t, err)
+			require.Len(t, outcome.Results, 1)
+			assert.Equal(t, tc.wantTitle, outcome.Results[0].Result.Session.SessionName)
+		})
+	}
+}
+
+func TestClaudeSubagentMetaChangedPathCaptureAndStatHash(t *testing.T) {
+	root := t.TempDir()
+	subPath := filepath.Join(root, "-Users-dev-proj", "parent-1", "subagents", "agent-a1.jsonl")
+	metaPath := strings.TrimSuffix(subPath, ".jsonl") + ".meta.json"
+	topPath := filepath.Join(root, "-Users-dev-proj", "parent-1.jsonl")
+	writeSourceFile(t, topPath, claudeProviderFixture("root"))
+	writeSourceFile(t, subPath, claudeProviderFixture("subagent"))
+
+	provider, ok := NewProvider(AgentClaude, ProviderConfig{
+		Roots:   []string{root},
+		Machine: "devbox",
+	})
+	require.True(t, ok)
+	hasher, ok := provider.(MultiFileStatHasher)
+	require.True(t, ok)
+
+	topDigestBefore := hasher.ComputeMultiFileStatHash(topPath)
+	subDigestBefore := hasher.ComputeMultiFileStatHash(subPath)
+	require.NotZero(t, subDigestBefore)
+
+	writeSourceFile(t, metaPath, `{"description":"Review query plan"}`)
+
+	subDigestAfter := hasher.ComputeMultiFileStatHash(subPath)
+	assert.NotEqual(t, subDigestBefore, subDigestAfter, "writing sibling .meta.json must change subagent stat digest")
+	assert.Equal(t, topDigestBefore, hasher.ComputeMultiFileStatHash(topPath), "top-level stat digest must stay unchanged")
+
+	changed, err := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{
+		Path: metaPath, EventKind: "write", WatchRoot: root,
+	})
+	require.NoError(t, err)
+	require.Len(t, changed, 1)
+	assert.Equal(t, subPath, changed[0].DisplayPath)
+
+	rawChanged, err := RawCaptureSourcesForChangedPath(t.Context(), provider, ChangedPathRequest{
+		Path: metaPath, EventKind: "write", WatchRoot: root,
+	})
+	require.NoError(t, err)
+	require.Len(t, rawChanged, 1)
+	assert.Equal(t, subPath, rawChanged[0].DisplayPath)
+
+	captureProvider, ok := provider.(RawCaptureProvider)
+	require.True(t, ok)
+	plan, err := captureProvider.PlanRawCapture(t.Context(), changed[0])
+	require.NoError(t, err)
+	var capturedPaths []string
+	for _, entry := range plan.Entries {
+		capturedPaths = append(capturedPaths, entry.LocalPath)
+	}
+	assert.Contains(t, capturedPaths, subPath)
+	assert.Contains(t, capturedPaths, metaPath)
+}
+
+func TestClaudeSubagentContinuationKeepsTranscriptAITitleOverLaterMeta(t *testing.T) {
+	root := t.TempDir()
+	firstPath := filepath.Join(root, "-Users-dev-proj", "parent-1", "subagents", "agent-c1.jsonl")
+	secondPath := filepath.Join(root, "-Users-dev-proj", "parent-2", "subagents", "agent-c1.jsonl")
+
+	firstBody := testjsonl.JoinJSONL(
+		testjsonl.ClaudeUserJSON("first step", "2026-06-16T10:00:00Z"),
+		testjsonl.ClaudeAssistantJSON("done 1", "2026-06-16T10:00:05Z"),
+		`{"type":"ai-title","aiTitle":"Transcript AI title"}`,
+	)
+	secondBody := testjsonl.JoinJSONL(
+		testjsonl.ClaudeUserJSON("second step", "2026-06-16T10:05:00Z"),
+		testjsonl.ClaudeAssistantJSON("done 2", "2026-06-16T10:05:05Z"),
+	)
+	writeSourceFile(t, firstPath, firstBody)
+	writeSourceFile(t, secondPath, secondBody)
+	writeSourceFile(t, strings.TrimSuffix(secondPath, ".jsonl")+".meta.json", `{"description":"Later continuation meta"}`)
+
+	provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}, Machine: "devbox"})
+	require.True(t, ok)
+	sources, err := provider.Discover(t.Context())
+	require.NoError(t, err)
+	require.NotEmpty(t, sources)
+
+	outcome, err := provider.Parse(t.Context(), ParseRequest{Source: sources[0], Machine: "devbox"})
+	require.NoError(t, err)
+	require.Len(t, outcome.Results, 1)
+	assert.Equal(t, "Transcript AI title", outcome.Results[0].Result.Session.SessionName)
+}
+
+func TestClaudeSubagentIncrementalAITitleSupersedesMetaTitle(t *testing.T) {
+	root := t.TempDir()
+	subPath := filepath.Join(root, "-Users-dev-proj", "parent-1", "subagents", "agent-ai1.jsonl")
+	metaPath := strings.TrimSuffix(subPath, ".jsonl") + ".meta.json"
+	initial := claudeProviderFixture("initial prompt")
+	writeSourceFile(t, subPath, initial)
+	writeSourceFile(t, metaPath, `{"description":"Sidecar title"}`)
+
+	provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}, Machine: "devbox"})
+	require.True(t, ok)
+	sources, err := provider.Discover(t.Context())
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+
+	// Append an ai-title record after initial ingestion.
+	appended := initial + "\n" + `{"type":"ai-title","aiTitle":"Generated AI title"}` + "\n"
+	writeSourceFile(t, subPath, appended)
+
+	storedMeta := "Sidecar title"
+	outcome, status, err := provider.ParseIncremental(t.Context(), IncrementalRequest{
+		Source:            sources[0],
+		Fingerprint:       SourceFingerprint{Key: subPath, Size: int64(len(appended))},
+		SessionID:         "agent-ai1",
+		Offset:            int64(len(initial)),
+		StartOrdinal:      2,
+		StoredSessionName: &storedMeta,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, IncrementalNeedsFullParse, status)
+	assert.True(t, outcome.ForceReplace)
+
+	// Once the generated title is stored, repeating the same ai-title stays incremental.
+	storedAI := "Generated AI title"
+	outcome, status, err = provider.ParseIncremental(t.Context(), IncrementalRequest{
+		Source:            sources[0],
+		Fingerprint:       SourceFingerprint{Key: subPath, Size: int64(len(appended))},
+		SessionID:         "agent-ai1",
+		Offset:            int64(len(initial)),
+		StartOrdinal:      2,
+		StoredSessionName: &storedAI,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, IncrementalApplied, status)
+	assert.False(t, outcome.ForceReplace)
+}
+
+func TestClaudeSubagentIndexResolvesContinuationSiblings(t *testing.T) {
+	t.Run("discovery populates pass-scoped index without re-scanning disk", func(t *testing.T) {
+		root := t.TempDir()
+		p1 := filepath.Join(root, "proj", "parent-1", "subagents", "agent-a1.jsonl")
+		p2 := filepath.Join(root, "proj", "parent-2", "subagents", "workflows", "wf", "agent-a1.jsonl")
+		sameParent := filepath.Join(root, "proj", "parent-1", "subagents", "workflows", "wf", "agent-a1.jsonl")
+		otherAgent := filepath.Join(root, "proj", "parent-2", "subagents", "agent-other.jsonl")
+		for _, path := range []string{p1, p2, sameParent, otherAgent} {
+			writeSourceFile(t, path, claudeProviderFixture("msg"))
+		}
+
+		ctx := WithClaudeSubagentIndex(t.Context(), NewLazyClaudeSubagentIndex())
+		provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
+		require.True(t, ok)
+		_, err := provider.Discover(ctx)
+		require.NoError(t, err)
+
+		// A sibling created after discovery is not seen in the same pass,
+		// proving lookups reuse the discovery scan without re-walking disk.
+		lateSibling := filepath.Join(root, "proj", "parent-3", "subagents", "agent-a1.jsonl")
+		writeSourceFile(t, lateSibling, claudeProviderFixture("late"))
+
+		got, err := ClaudeSubagentMetaPaths(ctx, p1)
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			strings.TrimSuffix(p1, ".jsonl") + ".meta.json",
+			strings.TrimSuffix(p2, ".jsonl") + ".meta.json",
+		}, got)
+
+		gotOther, err := ClaudeSubagentMetaPaths(ctx, otherAgent)
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			strings.TrimSuffix(otherAgent, ".jsonl") + ".meta.json",
+		}, gotOther)
+	})
+
+	t.Run("discovery records unlistable sibling subagents error in shared index", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 0111 permission error requires non-root unix")
+		}
+		root := t.TempDir()
+		p1 := filepath.Join(root, "proj", "parent-1", "subagents", "agent-a1.jsonl")
+		p2 := filepath.Join(root, "proj", "parent-2", "subagents", "agent-a1.jsonl")
+		writeSourceFile(t, p1, claudeProviderFixture("first"))
+		writeSourceFile(t, p2, claudeProviderFixture("second"))
+
+		p2SubagentsDir := filepath.Dir(p2)
+		require.NoError(t, os.Chmod(p2SubagentsDir, 0o111))
+		t.Cleanup(func() { _ = os.Chmod(p2SubagentsDir, 0o700) })
+
+		ctx := WithClaudeSubagentIndex(t.Context(), NewLazyClaudeSubagentIndex())
+		provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
+		require.True(t, ok)
+		discovered, err := provider.Discover(ctx)
+		require.NoError(t, err)
+		require.Len(t, discovered, 1)
+		assert.Equal(t, p1, discovered[0].DisplayPath)
+
+		_, err = ClaudeSubagentMetaPaths(ctx, p1)
+		require.Error(t, err)
+		assert.Zero(t, ClaudeSubagentMetaStatHash(ctx, p1))
+		assert.Zero(t, ClaudeMultiFileStatHash(ctx, p1))
+	})
+
+	t.Run("lazy index scans on demand and resolves on-disk siblings", func(t *testing.T) {
+		root := t.TempDir()
+		p1 := filepath.Join(root, "proj", "parent-1", "subagents", "agent-a1.jsonl")
+		p2 := filepath.Join(root, "proj", "parent-2", "subagents", "agent-a1.jsonl")
+		writeSourceFile(t, p1, claudeProviderFixture("first"))
+		writeSourceFile(t, p2, claudeProviderFixture("second"))
+
+		ctx := WithClaudeSubagentIndex(t.Context(), NewLazyClaudeSubagentIndex())
+		got, err := ClaudeSubagentMetaPaths(ctx, p1)
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			strings.TrimSuffix(p1, ".jsonl") + ".meta.json",
+			strings.TrimSuffix(p2, ".jsonl") + ".meta.json",
+		}, got)
+	})
+
+	t.Run("lazy index ignores unreadable subtree under current parent but reports other parents", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 0000 permission error requires non-root unix")
+		}
+		root := t.TempDir()
+		p1 := filepath.Join(root, "proj", "parent-1", "subagents", "agent-a1.jsonl")
+		p2 := filepath.Join(root, "proj", "parent-2", "subagents", "agent-a1.jsonl")
+		writeSourceFile(t, p1, claudeProviderFixture("first"))
+		writeSourceFile(t, p2, claudeProviderFixture("second"))
+		unreadable := filepath.Join(root, "proj", "parent-1", "subagents", "aaa-unreadable")
+		require.NoError(t, os.MkdirAll(unreadable, 0o700))
+		require.NoError(t, os.Chmod(unreadable, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(unreadable, 0o700) })
+
+		idx := NewLazyClaudeSubagentIndex()
+		siblingsForP1, err := idx.siblingTranscripts(p1)
+		require.NoError(t, err)
+		assert.Equal(t, []string{p2}, siblingsForP1)
+
+		_, err = idx.siblingTranscripts(p2)
+		require.Error(t, err)
+	})
+}
+
 func claudeProviderFixture(firstMessage string) string {
 	return testjsonl.JoinJSONL(
 		testjsonl.ClaudeUserJSON(firstMessage, tsEarly),
 		testjsonl.ClaudeAssistantJSON("Done.", tsEarlyS1),
 	)
+}
+
+func TestClaudeParseSourceSizeIncludesToolResultsSidecars(t *testing.T) {
+	root := t.TempDir()
+	project := filepath.Join(root, "proj")
+	sessionPath := filepath.Join(project, "parent-1.jsonl")
+	sessionContent := claudeProviderFixture("parent")
+	writeSourceFile(t, sessionPath, sessionContent)
+
+	smallSidecar := filepath.Join(project, "parent-1", "tool-results", "small.txt")
+	smallPayload := strings.Repeat("x", 4096)
+	writeSourceFile(t, smallSidecar, smallPayload)
+
+	oversizedSidecar := filepath.Join(project, "parent-1", "tool-results", "oversized.txt")
+	writeSourceFile(t, oversizedSidecar, "head")
+	require.NoError(t, os.Truncate(oversizedSidecar, maxPersistedToolResultSize+8192))
+
+	sub1 := filepath.Join(project, "parent-1", "subagents", "agent-a1.jsonl")
+	sub2 := filepath.Join(project, "parent-2", "subagents", "agent-a1.jsonl")
+	sub1Content := claudeProviderFixture("sub1")
+	sub2Content := claudeProviderFixture("sub2")
+	writeSourceFile(t, sub1, sub1Content)
+	writeSourceFile(t, sub2, sub2Content)
+
+	subOwnSidecar := filepath.Join(project, "parent-1", "subagents", "agent-a1", "tool-results", "sub.txt")
+	subOwnPayload := strings.Repeat("y", 2048)
+	writeSourceFile(t, subOwnSidecar, subOwnPayload)
+
+	parent2Sidecar := filepath.Join(project, "parent-2", "tool-results", "p2.txt")
+	parent2Payload := strings.Repeat("z", 1024)
+	writeSourceFile(t, parent2Sidecar, parent2Payload)
+
+	provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
+	require.True(t, ok)
+	sizer := provider.(ParseSourceSizer)
+
+	parentRef, found, err := provider.FindSource(t.Context(), FindSourceRequest{StoredFilePath: sessionPath})
+	require.NoError(t, err)
+	require.True(t, found)
+	gotParent, err := sizer.ParseSourceSize(t.Context(), parentRef)
+	require.NoError(t, err)
+	wantParent := int64(len(sessionContent)) + int64(len(smallPayload)) + int64(maxPersistedToolResultSize)
+	assert.Equal(t, wantParent, gotParent)
+
+	subRef, found, err := provider.FindSource(t.Context(), FindSourceRequest{StoredFilePath: sub1})
+	require.NoError(t, err)
+	require.True(t, found)
+	gotSub, err := sizer.ParseSourceSize(t.Context(), subRef)
+	require.NoError(t, err)
+	wantSub := int64(len(sub1Content)+len(sub2Content)) +
+		int64(len(smallPayload)) + int64(maxPersistedToolResultSize) +
+		int64(len(subOwnPayload)) + int64(len(parent2Payload))
+	assert.Equal(t, wantSub, gotSub)
+}
+
+func TestClaudeParseClonesMetadataSubstringsFromLargeLines(t *testing.T) {
+	dir := t.TempDir()
+	sessionPath := filepath.Join(dir, "proj", "session-clone.jsonl")
+	bigPayload := strings.Repeat("tool output line 0123456789\n", 20000)
+	inline := mustJSONString(t, bigPayload)
+	content := strings.Join([]string{
+		`{"type":"user","timestamp":"2026-01-01T00:00:00Z","uuid":"u-root","promptSource":"cli","cwd":"/tmp/p","message":{"role":"user","content":"run"}}`,
+		`{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","uuid":"a-1","parentUuid":"u-root","effort":"high","requestId":"req-1","message":{"id":"msg-1","role":"assistant","model":"claude-sonnet-4","stop_reason":"tool_use","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat big.txt"}}]}}`,
+		`{"type":"user","timestamp":"2026-01-01T00:00:02Z","uuid":"u-result","parentUuid":"a-1","promptSource":"tool","message":{"role":"user","content":[{"type":"text","text":"checked"},{"type":"tool_result","tool_use_id":"toolu_1","content":` + inline + `,"is_error":false}]}}`,
+	}, "\n") + "\n"
+	writeSourceFile(t, sessionPath, content)
+
+	results, err := parseClaudeSession(sessionPath, "proj", "local")
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Len(t, results[0].Messages, 3)
+
+	resMsg := results[0].Messages[2]
+	require.Len(t, resMsg.ToolResults, 1)
+	raw := resMsg.ToolResults[0].ContentRaw
+	require.Greater(t, len(raw), 500_000)
+
+	rawStart := uintptr(unsafe.Pointer(unsafe.StringData(raw)))
+	// The raw output is a substring of the compact JSON line retained by
+	// the parser. Locate that line's exact bounds using the output's offset.
+	// Padding the output range can include unrelated neighboring allocations.
+	line := compactClaudeEntry([]byte(strings.Split(content, "\n")[2]))
+	rawOffset := strings.Index(line, raw)
+	require.GreaterOrEqual(t, rawOffset, 0)
+	lineStart := rawStart - uintptr(rawOffset)
+	lineEnd := lineStart + uintptr(len(line))
+
+	assertNotPinnedToRaw := func(name, s string) {
+		t.Helper()
+		require.NotEmpty(t, s, name)
+		ptr := uintptr(unsafe.Pointer(unsafe.StringData(s)))
+		pinsLine := ptr >= lineStart && ptr < lineEnd
+		assert.False(t, pinsLine, "%s must be cloned so it does not pin the large tool_result line", name)
+	}
+
+	assertNotPinnedToRaw("SourceUUID", resMsg.SourceUUID)
+	assertNotPinnedToRaw("SourceParentUUID", resMsg.SourceParentUUID)
+	assertNotPinnedToRaw("PromptSource", resMsg.PromptSource)
+	assertNotPinnedToRaw("Content", resMsg.Content)
+	assertNotPinnedToRaw("ToolUseID", resMsg.ToolResults[0].ToolUseID)
+	assert.Equal(t, "u-result", resMsg.SourceUUID)
+	assert.Equal(t, "a-1", resMsg.SourceParentUUID)
+	assert.Equal(t, "tool", resMsg.PromptSource)
+	assert.Equal(t, "checked", resMsg.Content)
+	assert.Equal(t, "toolu_1", resMsg.ToolResults[0].ToolUseID)
+	assert.Equal(t, bigPayload, DecodeContent(raw))
+}
+
+// The resolved line must be the bytes json.Marshal with json.Deterministic
+// produces for it: sorted keys and minimal JSON for values it passes through.
+// A block whose saved output was read keeps its placeholder and names the
+// output by index.
+func TestResolveClaudePersistedToolResultsOutput(t *testing.T) {
+	dir := t.TempDir()
+	sessionPath := filepath.Join(dir, "proj", "s.jsonl")
+	found := filepath.Join(dir, "proj", "s", "tool-results", "found.txt")
+	copied := filepath.Join(dir, "proj", "s", "tool-results", "copied.txt")
+	empty := filepath.Join(dir, "proj", "s", "tool-results", "empty.txt")
+	missing := filepath.Join(dir, "proj", "s", "tool-results", "missing.txt")
+	const output = "line1\n\"quoted\"\t\x1b[0m \u00e9 \U0001F600 \\ end"
+	writeSourceFile(t, found, output)
+	writeSourceFile(t, copied, output)
+	writeSourceFile(t, empty, "")
+
+	stub := func(path string) string {
+		return mustJSONString(t, "<persisted-output>\nFull output saved to: "+path+"\n</persisted-output>")
+	}
+	line := `{"z" : 1, "type":"user", "k\"q":true, "k#":null, "message" : {"role":"user", "content":[ ` +
+		`{"type":"text", "text":"a\/bA"}, ` +
+		`{"type":"tool_result","tool_use_id":"t1","content":` + stub(found) + `}, ` +
+		`{"type":"tool_result","tool_use_id":"t2","content":` + stub(missing) + `}, ` +
+		`{"type":"tool_result","tool_use_id":"t3","content":[ {"type":"text","text":"inline"} ]}, ` +
+		`{"type":"tool_result","tool_use_id":"t4","content":` + stub(empty) + `}, ` +
+		`{"type":"tool_result","tool_use_id":"t5","content":` + stub(copied) + `} ]}}`
+
+	outputs := newClaudeSavedOutputs()
+	got, err := resolveClaudePersistedToolResultsContext(t.Context(), sessionPath, line, nil, outputs)
+	require.NoError(t, err)
+
+	key := mustJSONString(t, outputs.key)
+	want := `{"k\"q":true,"k#":null,"message":{"content":[` +
+		`{"type":"text","text":"a/bA"},` +
+		`{` + key + `:0,"content":` + stub(found) + `,"tool_use_id":"t1","type":"tool_result"},` +
+		`{"_persistedOutputUnresolved":true,"content":` + stub(missing) + `,"tool_use_id":"t2","type":"tool_result"},` +
+		`{"type":"tool_result","tool_use_id":"t3","content":[{"type":"text","text":"inline"}]},` +
+		`{` + key + `:1,"content":` + stub(empty) + `,"tool_use_id":"t4","type":"tool_result"},` +
+		// Equal outputs share an index, so equal blocks stay equal.
+		`{` + key + `:0,"content":` + stub(copied) + `,"tool_use_id":"t5","type":"tool_result"}` +
+		`],"role":"user"},"type":"user","z":1}`
+	require.Equal(t, want, got)
+
+	var results []ParsedToolResult
+	gjson.Get(got, "message.content").ForEach(func(_, block gjson.Result) bool {
+		if result, ok := outputs.toolResult(block); ok {
+			results = append(results, result)
+		}
+		return true
+	})
+	assert.Equal(t, []ParsedToolResult{
+		{ToolUseID: "t1", Source: "tool_result", ContentLength: len(output), ContentText: output},
+		{
+			ToolUseID: "t2", Source: "tool_result", ContentLength: len(gjson.Parse(stub(missing)).Str),
+			ContentRaw: stub(missing), PersistedOutputUnresolved: true,
+		},
+		{ToolUseID: "t3", Source: "tool_result", ContentLength: len("inline"), ContentRaw: `[{"type":"text","text":"inline"}]`},
+		{ToolUseID: "t4", Source: "tool_result", ContentRaw: `""`},
+		{ToolUseID: "t5", Source: "tool_result", ContentLength: len(output), ContentText: output},
+	}, results)
+}
+
+func TestResolveClaudePersistedToolResultsKeepsLineWhenOutputIsNotUTF8(t *testing.T) {
+	dir := t.TempDir()
+	sessionPath := filepath.Join(dir, "proj", "s.jsonl")
+	textPath := filepath.Join(dir, "proj", "s", "tool-results", "text.txt")
+	binaryPath := filepath.Join(dir, "proj", "s", "tool-results", "binary.bin")
+	writeSourceFile(t, textPath, "text output")
+	writeSourceFile(t, binaryPath, "binary \xff\xfe output")
+	stub := func(path string) string {
+		return mustJSONString(t, "<persisted-output>\nFull output saved to: "+path+"\n</persisted-output>")
+	}
+	line := `{"type":"user","message":{"content":[` +
+		`{"type":"tool_result","tool_use_id":"t1","content":` + stub(textPath) + `},` +
+		`{"type":"tool_result","tool_use_id":"t2","content":` + stub(binaryPath) + `}]}}`
+
+	outputs := newClaudeSavedOutputs()
+	got, err := resolveClaudePersistedToolResultsContext(t.Context(), sessionPath, line, nil, outputs)
+	require.NoError(t, err)
+	assert.Equal(t, line, got)
+	// The text output read before the failure is not kept for a line that
+	// does not name it, and reading it again starts from a clean table.
+	assert.Empty(t, outputs.texts)
+	outputs.add("text output")
+	assert.Equal(t, []string{"text output"}, outputs.texts)
+}
+
+// A transcript can hold a block that an earlier parse rewrote, byte for byte.
+// The key that named the earlier parse's output names nothing in a later
+// parse, so the block keeps its own content.
+func TestParseClaudeSessionIgnoresAnEarlierParsesOutputKey(t *testing.T) {
+	dir := t.TempDir()
+	sessionPath := filepath.Join(dir, "proj", "s.jsonl")
+	sidecarPath := filepath.Join(dir, "proj", "s", "tool-results", "saved.txt")
+	writeSourceFile(t, sidecarPath, "saved output")
+	const placeholder = "<persisted-output>\npreview\n</persisted-output>"
+	resolved := `{"type":"user","timestamp":"2026-01-01T00:00:02Z","uuid":"u-1","parentUuid":"a-1",` +
+		`"toolUseResult":{"persistedOutputPath":` + mustJSONString(t, sidecarPath) + `},"message":{"role":"user","content":[` +
+		`{"type":"tool_result","tool_use_id":"toolu_saved","content":` + mustJSONString(t, placeholder) + `}]}}`
+	earlier, err := resolveClaudePersistedToolResultsContext(
+		t.Context(), sessionPath, resolved, nil, newClaudeSavedOutputs(),
+	)
+	require.NoError(t, err)
+	rewrittenBlock := gjson.Get(earlier, "message.content.0").Raw
+	require.Contains(t, rewrittenBlock, persistedOutputIndexKeyPrefix)
+	writeSourceFile(t, sessionPath, strings.Join([]string{
+		`{"type":"user","timestamp":"2026-01-01T00:00:00Z","uuid":"u-0","cwd":"/tmp/p","message":{"role":"user","content":"run"}}`,
+		`{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","uuid":"a-1","parentUuid":"u-0","message":{"id":"msg-1","role":"assistant","model":"claude-sonnet-4","content":[` +
+			`{"type":"tool_use","id":"toolu_saved","name":"Bash","input":{"command":"a"}}]}}`,
+		resolved,
+		`{"type":"user","timestamp":"2026-01-01T00:00:03Z","uuid":"u-2","parentUuid":"u-1","message":{"role":"user","content":[` +
+			rewrittenBlock + `]}}`,
+	}, "\n")+"\n")
+
+	results, err := parseClaudeSession(sessionPath, "proj", "local")
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	var got []string
+	for _, message := range results[0].Messages {
+		for _, result := range message.ToolResults {
+			got = append(got, result.DecodedContent())
+		}
+	}
+	assert.Equal(t, []string{"saved output", placeholder}, got)
+}
+
+// A session that records no git branch is read twice, once for project hints
+// and once to parse. Neither read may copy a large line more than once.
+func TestClaudeProviderParseCopiesLargeToolResultLineOnce(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "proj", "large.jsonl")
+	payload := strings.Repeat("line of tool output with \"quotes\"\n", 110_000) // ~3.7 MiB
+	raw := mustJSONString(t, payload)
+	lines := []string{
+		`{"type":"user","timestamp":"2026-01-01T00:00:00Z","uuid":"u-0","cwd":"/tmp/p","message":{"role":"user","content":"run"}}`,
+		`{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","uuid":"a-1","parentUuid":"u-0","message":{"id":"msg-1","role":"assistant","model":"claude-sonnet-4","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat log"}}]}}`,
+		`{"type":"user","timestamp":"2026-01-01T00:00:02Z","uuid":"u-1","parentUuid":"a-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":` + raw + `}]}}`,
+	}
+	writeSourceFile(t, path, strings.Join(lines, "\n")+"\n")
+	provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
+	require.True(t, ok)
+	sources, err := provider.Discover(t.Context())
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+
+	var outcome ParseOutcome
+	allocated := allocatedBytes(t, func() {
+		outcome, err = provider.Parse(t.Context(), ParseRequest{Source: sources[0]})
+	})
+	require.NoError(t, err)
+	require.Len(t, outcome.Results, 1)
+	messages := outcome.Results[0].Result.Messages
+	require.Len(t, messages, 3)
+	require.Len(t, messages[2].ToolResults, 1)
+	assert.Equal(t, raw, messages[2].ToolResults[0].ContentRaw)
+	assert.Equal(t, len(payload), messages[2].ToolResults[0].ContentLength)
+	// Each read grows a line buffer to at most twice the line by doubling,
+	// and the parse keeps one compact copy of it. Before, the two reads and
+	// the tool result lookups made more than a dozen copies.
+	assert.Less(t, allocated, uint64(len(raw))*7)
+}
+
+// A parse must allocate a saved tool output once, as the string the parsed
+// result holds. It used to allocate the output three times: a buffer for the
+// file, the line with the output written into it, and the decoded string.
+func TestClaudeProviderParseReadsSavedToolResultOnce(t *testing.T) {
+	if raceEnabled {
+		t.Skip("allocation counts are unreliable under the race detector")
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "proj", "saved.jsonl")
+	sidecarPath := filepath.Join(root, "proj", "saved", "tool-results", "big.txt")
+	payload := strings.Repeat("line of tool output with \"quotes\"\n", 120_000) // ~4 MiB
+	writeSourceFile(t, sidecarPath, payload)
+	placeholder := mustJSONString(t, "<persisted-output>\nFull output saved to: "+sidecarPath+"\n</persisted-output>")
+	lines := []string{
+		`{"type":"user","timestamp":"2026-01-01T00:00:00Z","uuid":"u-0","cwd":"/tmp/p","gitBranch":"main","message":{"role":"user","content":"run"}}`,
+		`{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","uuid":"a-1","parentUuid":"u-0","message":{"id":"msg-1","role":"assistant","model":"claude-sonnet-4","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat log"}}]}}`,
+		`{"type":"user","timestamp":"2026-01-01T00:00:02Z","uuid":"u-1","parentUuid":"a-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":` + placeholder + `}]}}`,
+	}
+	writeSourceFile(t, path, strings.Join(lines, "\n")+"\n")
+	provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
+	require.True(t, ok)
+	sources, err := provider.Discover(t.Context())
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+
+	var outcome ParseOutcome
+	allocated := allocatedBytes(t, func() {
+		outcome, err = provider.Parse(t.Context(), ParseRequest{Source: sources[0]})
+	})
+	require.NoError(t, err)
+	require.Len(t, outcome.Results, 1)
+	messages := outcome.Results[0].Result.Messages
+	require.Len(t, messages, 3)
+	require.Len(t, messages[2].ToolResults, 1)
+	assert.Equal(t, payload, messages[2].ToolResults[0].DecodedContent())
+	assert.Equal(t, len(payload), messages[2].ToolResults[0].ContentLength)
+	assert.Less(t, allocated, uint64(len(payload))*3/2)
 }

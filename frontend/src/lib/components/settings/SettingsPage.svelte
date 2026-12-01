@@ -25,10 +25,12 @@
   import GithubSettings from "./GithubSettings.svelte";
   import LanguageSettings from "./LanguageSettings.svelte";
   import RemoteSettings from "./RemoteSettings.svelte";
+  import LoadError from "../shared/LoadError.svelte";
+  import LoadingState from "../shared/LoadingState.svelte";
   import { settingsPanels } from "./settingsPanels.js";
 
   let authTokenInput: string = $state("");
-  let active = $state("appearance");
+  let active = $derived(router.params.panel ?? "appearance");
   let searchQuery = $state("");
   let pageElement: HTMLElement;
   const panels = $derived(settingsPanels());
@@ -87,7 +89,7 @@
   });
 
   $effect(() => {
-    displayedActive;
+    void displayedActive;
     const scroller = pageElement?.querySelector<HTMLElement>(
       ".kit-settings__scroll",
     );
@@ -118,8 +120,24 @@
         <h2 class="settings-title">{m.settings_title()}</h2>
       </div>
 
-      {#if settings.loading || !settings.loaded}
-        <div class="settings-loading">{m.settings_loading()}</div>
+      {#if settings.error}
+        <div class="settings-error">
+          <LoadError message={settings.error} onRetry={() => void settings.load()} />
+          {#if isRemoteConnection()}
+            <button
+              class="auth-disconnect"
+              onclick={() => {
+                setAuthToken("");
+                setServerUrl("");
+                window.location.reload();
+              }}
+            >
+              {m.app_auth_disconnect_reset()}
+            </button>
+          {/if}
+        </div>
+      {:else if settings.loading || !settings.loaded}
+        <LoadingState label={m.settings_loading()} />
       {:else if settings.needsAuth}
         <div class="auth-prompt">
           <h3 class="auth-title">{m.app_auth_title()}</h3>
@@ -155,26 +173,10 @@
             {m.app_auth_disconnect_reset()}
           </button>
         </div>
-      {:else if settings.error}
-        <div class="settings-error">
-          <p>{settings.error}</p>
-          {#if isRemoteConnection()}
-            <button
-              class="auth-disconnect"
-              onclick={() => {
-                setAuthToken("");
-                setServerUrl("");
-                window.location.reload();
-              }}
-            >
-              {m.app_auth_disconnect_reset()}
-            </button>
-          {/if}
-        </div>
       {/if}
     </div>
   {:else}
-    <SettingsLayout categories={layoutCategories} bind:active title={m.settings_title()}>
+    <SettingsLayout categories={layoutCategories} bind:active={() => active, (value) => router.replaceParams({ ...router.params, panel: value })} title={m.settings_title()}>
       {#snippet sidebarHeader()}
         <SearchInput
           bind:value={searchQuery}
@@ -231,6 +233,7 @@
         {/each}
       {/snippet}
       {#snippet footer()}
+        {#if !sync.archiveOnly}
         <Button
           onclick={() => {
             if (!sync.readOnly) ui.activeModal = "resync";
@@ -247,6 +250,7 @@
             ? m.settings_resync_unavailable_hint()
             : m.settings_resync_hint()}
         </span>
+        {/if}
       {/snippet}
     </SettingsLayout>
   {/if}
@@ -285,6 +289,38 @@
     display: none;
   }
 
+  /* Reserve the scrollbar's width up front so the centered panel does not
+     shift when switching to a panel tall enough to scroll. */
+  .settings-page :global(.kit-settings__scroll) {
+    scrollbar-gutter: stable;
+  }
+
+  /* kit-ui e5a51a6 marks the current category with primary ink on a
+     neutral fill. The fork's settings page keeps the blue current item it
+     had with kit-ui ceff715. */
+  .settings-page :global(.kit-settings__nav-item--active),
+  .settings-page :global(.kit-settings__nav-item--active:hover) {
+    background: var(--bg-inset);
+    color: var(--accent-blue);
+  }
+
+  /* kit-ui e5a51a6 swaps the sidebar's and panel's native scrollbars for
+     hover-only overlay tracks. The fork keeps the app's thin native
+     scrollbars here. */
+  .settings-page :global([data-kit-overlay-scroll-viewport]) {
+    scrollbar-width: auto;
+  }
+
+  .settings-page :global([data-kit-overlay-scroll-viewport]::-webkit-scrollbar) {
+    display: block;
+    width: 6px;
+    height: 6px;
+  }
+
+  .settings-page :global(.kit-scrollbar) {
+    display: none;
+  }
+
   .settings-page.settings-no-results :global(.kit-settings__nav),
   .settings-page.settings-no-results :global(.kit-settings__panel) {
     display: none;
@@ -297,24 +333,15 @@
     font-size: var(--font-size-sm);
   }
 
-  .settings-loading,
   .settings-error {
-    font-size: 13px;
-    color: var(--text-muted);
-    padding: 40px 0;
-    text-align: center;
-  }
-
-  .settings-error {
-    color: var(--accent-red, #ef4444);
     display: flex;
     flex-direction: column;
-    align-items: center;
+    align-items: stretch;
     gap: 8px;
   }
 
-  .settings-error p {
-    margin: 0;
+  .settings-error .auth-disconnect {
+    align-self: flex-start;
   }
 
   .settings-actions-hint {

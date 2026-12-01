@@ -21,13 +21,15 @@ const SESSIONS = {
 };
 
 function getSessionItem(page: Page, project: string, count: number) {
+  // The fork's sidebar rows print the full user message count.
+  const shown = String(count);
   return page
     .locator(LOC.sessionItem)
     .filter({
       has: page.locator(`${LOC.sessionProject}:text-is("${project}")`),
     })
     .filter({
-      has: page.locator(`${LOC.sessionCount}:text-is("${count}")`),
+      has: page.locator(`${LOC.sessionCount}:text-is("${shown}")`),
     });
 }
 
@@ -82,7 +84,7 @@ async function maxVerticalGap(rows: Locator) {
       const match = style.match(/translateY\((\d+(?:\.\d+)?)px\)/);
       return {
         translateY: match ? parseFloat(match[1]!) : 0,
-        height: el.offsetHeight,
+        height: (el as HTMLElement).offsetHeight,
       };
     }),
   );
@@ -145,7 +147,7 @@ test.describe("Virtualizer measurement", () => {
     const container = await waitForLayoutSettle(page, displayRows);
 
     const sumOfHeights = await rows.evaluateAll((els) =>
-      els.reduce((sum, el) => sum + el.offsetHeight, 0),
+      els.reduce((sum, el) => sum + (el as HTMLElement).offsetHeight, 0),
     );
 
     const totalHeight = await container.evaluate((el) => el.getBoundingClientRect().height);

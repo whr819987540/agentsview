@@ -134,10 +134,7 @@ export function isRewound(node: InputTreeNode): boolean {
 // even when another session's path carries on below it.
 function isFoldable(row: InputTreeNodeRow): boolean {
   return (
-    row.lineAbove &&
-    !row.isLeaf &&
-    !row.isBranchPoint &&
-    row.node.end_session_ids.length === 0
+    row.lineAbove && !row.isLeaf && !row.isBranchPoint && row.node.end_session_ids.length === 0
   );
 }
 

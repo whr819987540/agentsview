@@ -22,6 +22,7 @@ import (
 )
 
 func TestUsageOnlyStoragePreservesUsageWithoutTranscriptContent(t *testing.T) {
+	t.Parallel()
 	codexRoot := t.TempDir()
 	sessionID := "019eb791-cf7d-75c1-8439-9ed74c1229e1"
 	path := filepath.Join(
@@ -205,12 +206,11 @@ func TestUsageOnlyStoragePreservesUsageWithoutTranscriptContent(t *testing.T) {
 		t.Context(), claudeSessionID,
 	)
 	require.NoError(t, err)
-	require.Less(t, len(usageClaudeMessages), len(fullClaudeMessages),
-		"usage-only storage must omit rows unrelated to accounting")
 	for _, message := range usageClaudeMessages {
 		assert.True(t, (message.TokenUsage != nil && message.Model != "" &&
 			message.Model != "<synthetic>") ||
-			(message.Role == "assistant" && message.Model != "<synthetic>"),
+			(message.Role == "assistant" && message.Model != "<synthetic>") ||
+			(message.Role == "user" && message.SourceType == "usage_reply_boundary" && message.Timestamp != ""),
 			"stored message %d is unrelated to usage accounting", message.Ordinal,
 		)
 		assert.Empty(t, message.Content)
@@ -220,7 +220,93 @@ func TestUsageOnlyStoragePreservesUsageWithoutTranscriptContent(t *testing.T) {
 	}
 }
 
+func TestUsageOnlyStorageClaudeContextFirstWorker(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []config.ArchiveContent{config.ArchiveContentFull, config.ArchiveContentUsage} {
+		for _, tc := range []struct {
+			name, origin, relationship string
+		}{
+			{"sdk", "sdk", "subagent"},
+			{"human", "human", ""},
+		} {
+			t.Run(string(policy)+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				root := t.TempDir()
+				path := filepath.Join(root, "project", "context-first.jsonl")
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				content := `{"type":"agent-setting","entrypoint":"sdk-cli"}` + "\n" +
+					`{"type":"user","uuid":"context","timestamp":"2026-10-01T10:00:00Z","message":{"content":"<ide_opened_file>The user opened a file.</ide_opened_file>"}}` + "\n"
+				require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+				database := dbtest.OpenTestDB(t)
+				engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{
+					AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {root}},
+					Machine:   "local", ArchiveContent: policy,
+				})
+				t.Cleanup(engine.Close)
+				require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+				stored, err := database.GetSessionFull(t.Context(), "context-first")
+				require.NoError(t, err)
+				require.NotNil(t, stored)
+				require.Zero(t, stored.UserMessageCount)
+				appends := []string{
+					`{"type":"assistant","uuid":"a1","parentUuid":"context","timestamp":"2026-10-01T10:01:00Z","message":{"id":"msg-1","model":"claude-sonnet-4-5","content":[{"type":"text","text":"Reading "}],"usage":{"input_tokens":10,"output_tokens":1}}}` + "\n",
+					`{"type":"assistant","uuid":"a1-cont","parentUuid":"a1","timestamp":"2026-10-01T10:01:01Z","message":{"id":"msg-1","model":"claude-sonnet-4-5","content":[{"type":"text","text":"context."},{"type":"tool_use","id":"call-1","name":"Read","input":{"file_path":"src/main.go"}}],"usage":{"input_tokens":10,"output_tokens":7}}}` + "\n" +
+						fmt.Sprintf(`{"type":"user","uuid":"u1","parentUuid":"a1-cont","turnOrigin":"%s","timestamp":"2026-10-01T10:02:00Z","message":{"content":"Explain this function."}}`, tc.origin) + "\n",
+					testjsonl.NewSessionBuilder().AddClaudeAssistantWithUUID("2026-10-01T10:03:00Z", "The explanation.", "a2", "u1").String(),
+					fmt.Sprintf(`{"type":"user","uuid":"u2","parentUuid":"a2","turnOrigin":"%s","timestamp":"2026-10-01T10:04:00Z","message":{"content":"Explain the next function."}}`, tc.origin) + "\n",
+				}
+				for stage, appendText := range appends {
+					content += appendText
+					require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+					engine.SyncPathsContext(t.Context(), []string{path})
+					stored, err = database.GetSessionFull(t.Context(), "context-first")
+					require.NoError(t, err)
+					require.NotNil(t, stored)
+					if stage != 1 {
+						assert.True(t, stored.LastWriteIncremental)
+					}
+					if stage > 0 {
+						assert.Equal(t, tc.relationship, stored.RelationshipType)
+						wantCount := 1
+						if stage == 3 {
+							wantCount = 2
+						}
+						assert.Equal(t, wantCount, stored.UserMessageCount)
+					}
+					if stage == 1 {
+						assert.Equal(t, 7, stored.TotalOutputTokens)
+						messages, err := database.GetMessages(t.Context(), "context-first", 0, 10, true)
+						require.NoError(t, err)
+						var assistants []db.Message
+						for _, message := range messages {
+							if message.Role == "assistant" {
+								assistants = append(assistants, message)
+							}
+						}
+						require.Len(t, assistants, 1)
+						assert.Equal(t, 7, assistants[0].OutputTokens)
+						if policy == config.ArchiveContentFull {
+							require.Len(t, messages, 3)
+							assert.Equal(t, "Reading \ncontext.\n[Read: src/main.go]", assistants[0].Content)
+							require.Len(t, assistants[0].ToolCalls, 1)
+							assert.Equal(t, "call-1", assistants[0].ToolCalls[0].ToolUseID)
+						} else {
+							require.Len(t, messages, 2)
+							assert.Equal(t, "user", messages[1].Role)
+							assert.Empty(t, messages[1].Content)
+						}
+					}
+					if policy == config.ArchiveContentUsage {
+						assert.Nil(t, stored.FirstMessage)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestUsageOnlyStorageClaudeUserAppendStaysIncremental(t *testing.T) {
+	t.Parallel()
 	claudeRoot := t.TempDir()
 	sessionID := "usage-only-incremental-claude"
 	path := filepath.Join(claudeRoot, "project", sessionID+".jsonl")
@@ -270,6 +356,7 @@ func TestUsageOnlyStorageClaudeUserAppendStaysIncremental(t *testing.T) {
 }
 
 func TestUsageOnlyStorageClaudeAITitleAppendStaysIncremental(t *testing.T) {
+	t.Parallel()
 	claudeRoot := t.TempDir()
 	sessionID := "usage-only-ai-title"
 	path := filepath.Join(claudeRoot, "project", sessionID+".jsonl")
@@ -328,6 +415,7 @@ func TestUsageOnlyStorageClaudeAITitleAppendStaysIncremental(t *testing.T) {
 }
 
 func TestUsageOnlyStorageSettlesLegacySignalBackfillOnce(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "legacy-usage.db")
 	seedDatabase, err := db.Open(t.Context(), path)
 	require.NoError(t, err)
@@ -393,6 +481,7 @@ func TestUsageOnlyStorageSettlesLegacySignalBackfillOnce(t *testing.T) {
 func TestUsageOnlyStoragePreservesNestedToolLinkedSubagentUsage(
 	t *testing.T,
 ) {
+	t.Parallel()
 	fullDB := dbtest.OpenTestDB(t)
 	usageDB := dbtest.OpenTestDB(t)
 	usageDB.SetArchiveContent(config.ArchiveContentUsage)
@@ -548,6 +637,7 @@ func joinedContent(messages []db.Message) string {
 func TestTranscriptsArchiveContentSyncKeepsTranscriptWithoutToolPayloads(
 	t *testing.T,
 ) {
+	t.Parallel()
 	claudeRoot := t.TempDir()
 	const sessionID = "transcripts-claude-session"
 	writeTranscriptsFixture(t, claudeRoot, sessionID)
@@ -601,10 +691,12 @@ func TestTranscriptsArchiveContentSyncKeepsTranscriptWithoutToolPayloads(
 // is gone, so the rebuild restores it through the orphan copy path rather than
 // the parser, and that path must apply the same projection.
 func TestResyncProjectsArchivedSessionsOntoArchiveContent(t *testing.T) {
+	t.Parallel()
 	for _, policy := range []config.ArchiveContent{
 		config.ArchiveContentTranscripts, config.ArchiveContentUsage,
 	} {
 		t.Run(string(policy), func(t *testing.T) {
+			t.Parallel()
 			claudeRoot := t.TempDir()
 			sessionID := "archived-" + string(policy)
 			sourcePath := writeTranscriptsFixture(t, claudeRoot, sessionID)
@@ -652,16 +744,21 @@ func TestResyncProjectsArchivedSessionsOntoArchiveContent(t *testing.T) {
 				require.NotNil(t, stored.FirstMessage)
 				assert.Contains(t, joinedContent(messages), "the build tool is missing")
 				require.Len(t, calls, 1)
+				assert.Nil(t, calls[0].ObservedOutcome)
 				assert.Empty(t, calls[0].InputJSON)
 				assert.Empty(t, calls[0].ResultContent)
 				assert.Equal(t, len("make: command not found"), calls[0].ResultContentLength)
 			case config.ArchiveContentUsage:
 				assert.Nil(t, stored.FirstMessage)
 				assert.Empty(t, calls)
+				require.Len(t, messages, 3)
+				assert.Equal(t, "user", messages[0].Role)
+				assert.Equal(t, "2026-08-31T10:00:00Z", messages[0].Timestamp)
+				assert.Equal(t, "assistant", messages[1].Role)
+				assert.Equal(t, "assistant", messages[2].Role)
 				billed := 0
 				for _, message := range messages {
 					assert.Empty(t, message.Content, "ordinal %d", message.Ordinal)
-					assert.Equal(t, "assistant", message.Role, "ordinal %d", message.Ordinal)
 					if len(message.TokenUsage) > 0 {
 						billed++
 					}
@@ -676,6 +773,7 @@ func TestResyncProjectsArchivedSessionsOntoArchiveContent(t *testing.T) {
 // recall entries, which resync copies from the old archive rather than
 // rebuilding from source files. Both carry transcript-derived text.
 func TestResyncCopiesDerivedTextOnlyOutsideUsagePolicy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		policy config.ArchiveContent
 		kept   bool
@@ -684,6 +782,7 @@ func TestResyncCopiesDerivedTextOnlyOutsideUsagePolicy(t *testing.T) {
 		{policy: config.ArchiveContentUsage, kept: false},
 	} {
 		t.Run(string(tc.policy), func(t *testing.T) {
+			t.Parallel()
 			claudeRoot := t.TempDir()
 			sessionID := "derived-" + string(tc.policy)
 			writeTranscriptsFixture(t, claudeRoot, sessionID)
@@ -805,5 +904,47 @@ func TestArchivePolicyCortexToolResultsDoNotChangeAutomation(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestFrictionBackfillProjectsRowsAfterPolicyTightens(t *testing.T) {
+	t.Parallel()
+	claudeRoot := t.TempDir()
+	const sessionID = "friction-policy-transition-session"
+	writeTranscriptsFixture(t, claudeRoot, sessionID)
+
+	database := dbtest.OpenTestDB(t)
+	engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{
+		AgentDirs:       map[parser.AgentType][]string{parser.AgentClaude: {claudeRoot}},
+		Machine:         "local",
+		FrictionEnabled: true,
+	})
+	t.Cleanup(engine.Close)
+	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+	_, err := engine.BackfillFriction(t.Context())
+	require.NoError(t, err)
+
+	before, err := database.SessionFrictionFindings(t.Context(), sessionID)
+	require.NoError(t, err)
+	fullFindingText := make([]string, 0, len(before))
+	for _, finding := range before {
+		fullFindingText = append(fullFindingText,
+			finding.Text, finding.Evidence, finding.Title)
+	}
+	require.Contains(t, strings.Join(fullFindingText, "\n"), "make: command not found",
+		"the full-content archive retains the tool error in its finding")
+
+	database.SetArchiveContent(config.ArchiveContentTranscripts)
+	require.NoError(t, database.UpdateSessionSignals(t.Context(), sessionID, db.SessionSignalUpdate{Friction: &db.SessionFrictionUpdate{RulesVersion: "older-rules"}}))
+	processed, err := engine.BackfillFriction(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, processed)
+
+	after, err := database.SessionFrictionFindings(t.Context(), sessionID)
+	require.NoError(t, err)
+	for _, finding := range after {
+		assert.NotContains(t, finding.Text, "make: command not found")
+		assert.NotContains(t, finding.Evidence, "make: command not found")
+		assert.NotContains(t, finding.Title, "make: command not found")
 	}
 }

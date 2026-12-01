@@ -51,8 +51,16 @@
 
 ## 不要的 upstream 功能
 
-- 摩擦日志（Friction Log）：去掉网页里的入口，包括顶栏标签和页面。后端命令和 MCP
-  工具保留，它们默认关闭，留着可以减少以后合并的冲突。
+- 摩擦日志（Friction Log）：只去掉网页里的入口，包括顶栏标签和页面。后端、
+  `agentsview friction` 命令和 MCP 工具保留，它们默认关闭，留着可以减少以后合并
+  的冲突。文档把它写成命令行和 MCP 功能，截图流程不截它的页面。
+
+## upstream 删掉、fork 保留的功能
+
+- 趋势（Trends）页面和顶栏的"趋势"标签：fork 保留。upstream 删掉它们时（例如
+  #3246），从 fork 恢复页面、路由、多语言文案、e2e 测试、截图和
+  [使用指南](../usage.md#trends)里的说明。页面读取的
+  `GET /api/v1/trends/terms` upstream 仍然保留。
 
 ## 2026-12 合并的逐项决定
 

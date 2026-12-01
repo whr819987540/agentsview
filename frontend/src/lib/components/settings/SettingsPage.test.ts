@@ -6,6 +6,7 @@ import { dismissFlash } from "@kenn-io/kit-ui";
 import SettingsPage from "./SettingsPage.svelte";
 import { SettingsService } from "../../api/generated/index";
 import { settings } from "../../stores/settings.svelte.js";
+import { sync } from "../../stores/sync.svelte.js";
 import { router } from "../../stores/router.svelte.js";
 import { initI18n, LOCALE_STORAGE_KEY, setLocale } from "../../i18n/index.js";
 
@@ -47,6 +48,7 @@ beforeEach(() => {
   settings.saveError = null;
   settings.readOnly = false;
   settings.saving = false;
+  router.params = {};
   dismissFlash();
 });
 
@@ -56,6 +58,114 @@ afterEach(() => {
 });
 
 describe("SettingsPage", () => {
+  it("writes the selected panel while preserving other parameters", async () => {
+    router.route = "settings";
+    router.params = { source: "example" };
+    settingsService.getApiV1Settings.mockResolvedValue({
+      agent_dirs: {},
+      chart_palette: "agentsview",
+      github_configured: false,
+      host: "127.0.0.1",
+      port: 8080,
+      read_only: false,
+      require_auth: false,
+      terminal: { mode: "auto" },
+    });
+    const component = mount(SettingsPage, { target: document.body });
+    try {
+      await tick();
+      await tick();
+      const nav = document.querySelector(".kit-settings__nav")!;
+      const button = [...nav.querySelectorAll("button")].find((item) =>
+        item.textContent?.includes("Tool-result images"),
+      )!;
+      button.click();
+      await tick();
+      expect(router.params).toMatchObject({ panel: "tool-result-images", source: "example" });
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("follows browser navigation between settings panels", async () => {
+    window.history.replaceState(null, "", "/settings?panel=appearance");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    settingsService.getApiV1Settings.mockResolvedValue({
+      agent_dirs: {},
+      chart_palette: "agentsview",
+      github_configured: false,
+      host: "127.0.0.1",
+      port: 8080,
+      read_only: false,
+      require_auth: false,
+      terminal: { mode: "auto" },
+    });
+    const component = mount(SettingsPage, { target: document.body });
+    try {
+      await tick();
+      await tick();
+      window.history.pushState(null, "", "/settings?panel=tool-result-images");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      await tick();
+      expect(document.querySelector(".settings-panel:not([hidden])")?.textContent).toContain(
+        "Tool-result images",
+      );
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("opens Session Providers from the requested panel", async () => {
+    router.params = { panel: "agent-directories" };
+    settingsService.getApiV1Settings.mockResolvedValue({
+      agent_dirs: {},
+      chart_palette: "agentsview",
+      github_configured: false,
+      host: "127.0.0.1",
+      port: 8080,
+      read_only: false,
+      require_auth: false,
+      terminal: { mode: "auto" },
+    });
+    const component = mount(SettingsPage, { target: document.body });
+    try {
+      await tick();
+      await tick();
+      expect(document.querySelector(".settings-panel:not([hidden])")?.textContent).toContain(
+        "Session Providers",
+      );
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("hides full resync for an archive-only database", async () => {
+    settingsService.getApiV1Settings.mockResolvedValue({
+      agent_dirs: {},
+      chart_palette: "agentsview",
+      github_configured: false,
+      host: "127.0.0.1",
+      port: 8080,
+      read_only: false,
+      require_auth: false,
+      terminal: { mode: "auto" },
+    });
+    sync.serverVersion = { archive_only: true } as NonNullable<typeof sync.serverVersion>;
+    const component = mount(SettingsPage, { target: document.body });
+    try {
+      await tick();
+      await tick();
+      expect(document.body.textContent).toContain("Settings");
+      expect(document.querySelector('button[title="Full Resync"]')).toBeNull();
+      expect(document.body.textContent).not.toContain("Full Resync");
+    } finally {
+      unmount(component);
+      sync.serverVersion = null;
+    }
+  });
+
+  // The fork keeps its Worktree mappings pointer panel, which upstream's
+  // #2767 removed.
   it("renders browser-local settings with the Data-mode worktree pointer", async () => {
     let resolveSettings!: (value: unknown) => void;
     settingsService.getApiV1Settings.mockReturnValue(
@@ -176,6 +286,14 @@ describe("SettingsPage", () => {
     expect(nav!.textContent).toContain("Session Providers");
     expect(nav!.textContent).not.toContain("Agent Directories");
 
+    // The fork's nav lists its twelve panels as text, without upstream's
+    // per-item icons (#2767).
+    const navItems = Array.from(nav!.querySelectorAll<HTMLElement>(".kit-settings__nav-item"));
+    expect(navItems).toHaveLength(12);
+    for (const item of navItems) {
+      expect(item.querySelector(".kit-settings__nav-icon"), item.textContent ?? "").toBeNull();
+    }
+
     const visiblePanel = () =>
       document.body.querySelector<HTMLElement>(".settings-panel:not([hidden])");
     expect(visiblePanel()?.textContent).toContain("Appearance");
@@ -228,14 +346,50 @@ describe("SettingsPage", () => {
     buttons[0]!.click();
     await tick();
 
-    const visiblePanel = document.body.querySelector<HTMLElement>(
-      ".settings-panel:not([hidden])",
-    );
+    const visiblePanel = document.body.querySelector<HTMLElement>(".settings-panel:not([hidden])");
     expect(visiblePanel?.textContent).toContain("Export to file");
     expect(visiblePanel?.textContent).toContain("Choose file…");
 
     unmount(component);
   });
+
+  it.each(["Reading width", "message layout"])(
+    "finds Appearance by the %s label it shows",
+    async (query) => {
+      settingsService.getApiV1Settings.mockResolvedValue({
+        agent_dirs: {},
+        chart_palette: "agentsview",
+        github_configured: false,
+        host: "127.0.0.1",
+        port: 8080,
+        read_only: false,
+        require_auth: false,
+        terminal: { mode: "auto" },
+      });
+      const component = mount(SettingsPage, { target: document.body });
+      await tick();
+      await tick();
+
+      const search = document.body.querySelector<HTMLInputElement>(
+        'input[type="search"][aria-label="Search settings"]',
+      )!;
+      search.value = query;
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      await tick();
+
+      const nav = document.body.querySelector('nav[aria-label="Settings"]')!;
+      // With no match the nav still shows the active panel (Appearance by
+      // default), so the no-results state is what tells a miss apart.
+      expect(
+        document.body.querySelector(".settings-page")?.classList.contains("settings-no-results"),
+      ).toBe(false);
+      const found = nav.querySelectorAll("button");
+      expect(found).toHaveLength(1);
+      expect(found[0]?.textContent).toContain("Appearance");
+
+      unmount(component);
+    },
+  );
 
   it("filters settings by keywords and restores the selected panel", async () => {
     settingsService.getApiV1Settings.mockResolvedValue({
@@ -306,6 +460,58 @@ describe("SettingsPage", () => {
       document.body.querySelector(".settings-page")?.classList.contains("settings-no-results"),
     ).toBe(false);
     expect(restoredNav.querySelector('[aria-current="true"]')?.textContent).toContain("Terminal");
+
+    unmount(component);
+  });
+
+  // The fork keeps its separate Archive content panel for the ingest policy;
+  // upstream folded it into Tool-result images (#2767).
+  it("keeps the image ingest policy in Archive content and the cleanup in Tool-result images", async () => {
+    settingsService.getApiV1Settings.mockResolvedValue({
+      agent_dirs: {},
+      chart_palette: "agentsview",
+      github_configured: false,
+      host: "127.0.0.1",
+      port: 8080,
+      read_only: false,
+      require_auth: false,
+      terminal: { mode: "auto" },
+      tool_result_images: "keep",
+    });
+    const component = mount(SettingsPage, { target: document.body });
+    await tick();
+    await tick();
+
+    const nav = document.body.querySelector('nav[aria-label="Settings"]')!;
+    const search = document.body.querySelector<HTMLInputElement>(
+      'input[type="search"][aria-label="Search settings"]',
+    )!;
+    search.value = "retention";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    const labels = Array.from(nav.querySelectorAll("button")).map((b) => b.textContent ?? "");
+    expect(labels.some((label) => label.includes("Archive content"))).toBe(true);
+
+    search.value = "";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    const openPanel = async (label: string) => {
+      Array.from(nav.querySelectorAll<HTMLButtonElement>("button"))
+        .find((button) => button.textContent?.includes(label))!
+        .click();
+      await tick();
+      return document.body.querySelector<HTMLElement>(".settings-panel:not([hidden])")!;
+    };
+
+    const archive = await openPanel("Archive content");
+    expect(
+      archive.querySelector('[role="radiogroup"][aria-label="Tool-result images"]'),
+    ).not.toBeNull();
+    expect(archive.querySelector(".tool-image-cleanup")).toBeNull();
+
+    const images = await openPanel("Tool-result images");
+    expect(images.querySelector(".tool-image-cleanup")).not.toBeNull();
+    expect(images.querySelector('[role="radiogroup"][aria-label="Tool-result images"]')).toBeNull();
 
     unmount(component);
   });

@@ -1,6 +1,5 @@
 import { untrack } from "svelte";
 import { sessionTiming } from "./sessionTiming.svelte.js";
-import { HIDDEN_WATCH_GRACE_MS } from "./sync.svelte.js";
 import { isPageHidden, onPageHidden, onPageVisible } from "../utils/page-visibility.js";
 import type { DbSessionTiming as SessionTiming } from "../api/generated/index.js";
 
@@ -15,11 +14,11 @@ class LiveTickStore {
   now: number = $state(Date.now());
 
   private timer: ReturnType<typeof setInterval> | null = null;
-  private hiddenAt: number | null = null;
-  // A tab hidden long enough to close its session watch (sync.svelte.ts)
-  // holds a timing snapshot that may be minutes old. Until a newer one
-  // arrives, the clock stays put, so no turn shows as running far longer
-  // than it did.
+  // A hidden tab closes its session watch (sync.svelte.ts), so a tab shown
+  // again holds the timing snapshot it had when it was hidden, which may be
+  // minutes old. Until the reopened watch sends a newer one, the clock stays
+  // put, so no turn shows as running far longer than it did.
+  private timingAtHide: SessionTiming | null | undefined = undefined;
   private staleTiming: SessionTiming | null | undefined = undefined;
   private waitTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -44,17 +43,19 @@ class LiveTickStore {
       });
     });
     onPageHidden(() => {
-      this.hiddenAt = Date.now();
+      this.timingAtHide = sessionTiming.timing;
     });
     onPageVisible(() => {
-      const hiddenFor = this.hiddenAt === null ? 0 : Date.now() - this.hiddenAt;
-      this.hiddenAt = null;
+      const atHide = this.timingAtHide;
+      this.timingAtHide = undefined;
       if (this.timer == null) return;
-      if (hiddenFor < HIDDEN_WATCH_GRACE_MS) {
+      // Newer timing may already have arrived with the reopened watch.
+      if (atHide === undefined || sessionTiming.timing !== atHide) {
         this.now = Date.now();
         return;
       }
-      this.staleTiming = sessionTiming.timing;
+      this.staleTiming = atHide;
+      if (this.waitTimer !== null) clearTimeout(this.waitTimer);
       this.waitTimer = setTimeout(() => this.release(), LIVE_TICK_TIMING_WAIT_MS);
     });
   }

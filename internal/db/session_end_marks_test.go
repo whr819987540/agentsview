@@ -443,7 +443,7 @@ func TestCopySessionMetadataFromPreservesSessionEndMarks(t *testing.T) {
 				})
 			}
 
-			require.NoError(t, dst.CopySessionMetadataFrom(srcPath))
+			require.NoError(t, dst.CopySessionMetadataFrom(t.Context(), srcPath))
 
 			marks, err := dst.ListSessionEndMarks(ctx)
 			require.NoError(t, err)

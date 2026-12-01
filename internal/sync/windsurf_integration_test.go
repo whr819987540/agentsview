@@ -18,9 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/agentsview/internal/dbtest"
 	"go.kenn.io/agentsview/internal/parser"
+	"go.kenn.io/kit/stacktest"
 )
 
 func TestReconcileWatchRootsWindsurf300MembersUsesOneExactBoundedScan(t *testing.T) {
+	t.Parallel()
 	const members = 300
 	root := filepath.Join(t.TempDir(), "Windsurf", "User")
 	workspaceDir := filepath.Join(root, "workspaceStorage", "workspace-hash")
@@ -94,6 +96,7 @@ func TestReconcileWatchRootsWindsurf300MembersUsesOneExactBoundedScan(t *testing
 }
 
 func TestReconcileWatchRootsWindsurfTombstonesDeletedVirtualMember(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "Windsurf", "User")
 	workspaceDir := filepath.Join(root, "workspaceStorage", "workspace-hash")
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
@@ -128,6 +131,7 @@ func TestReconcileWatchRootsWindsurfTombstonesDeletedVirtualMember(t *testing.T)
 }
 
 func TestSyncPathsWindsurfTombstonesRemovedVirtualMember(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "Windsurf", "User")
 	workspaceDir := filepath.Join(root, "workspaceStorage", "workspace-hash")
 	require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
@@ -239,6 +243,7 @@ func (probe *retainedOverlapProbe) waitAndRelease(t *testing.T) {
 		select {
 		case <-probe.arrived:
 		case <-time.After(30 * time.Second):
+			stacktest.Dump(t)
 			require.FailNow(t, "timed out waiting for concurrent retained members")
 		}
 	}
@@ -262,6 +267,7 @@ func atomicMaxInt64(value *atomic.Int64, candidate int64) {
 }
 
 func TestReconcileWatchRootsWindsurfDiskIndexFailuresStayIncomplete(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		inject func(context.Context, error) context.Context
@@ -270,6 +276,7 @@ func TestReconcileWatchRootsWindsurfDiskIndexFailuresStayIncomplete(t *testing.T
 		{name: "cleanup", inject: parser.WithDiscoveryDiskMapCleanupError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := filepath.Join(t.TempDir(), "Windsurf", "User")
 			workspaceDir := filepath.Join(root, "workspaceStorage", "workspace-hash")
 			require.NoError(t, os.MkdirAll(workspaceDir, 0o755))
@@ -295,6 +302,7 @@ func TestReconcileWatchRootsWindsurfDiskIndexFailuresStayIncomplete(t *testing.T
 }
 
 func TestSourceMtimeWindsurfUsesProviderFingerprint(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "Windsurf", "User")
 	workspaceDir := filepath.Join(root, "workspaceStorage", "workspace-hash")
 	manifestPath := filepath.Join(workspaceDir, "workspace.json")
@@ -335,6 +343,7 @@ func TestSourceMtimeWindsurfUsesProviderFingerprint(t *testing.T) {
 }
 
 func TestProcessFileWindsurfSameMtimeHashChangeReparses(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name      string
 		seedCache bool
@@ -344,6 +353,7 @@ func TestProcessFileWindsurfSameMtimeHashChangeReparses(t *testing.T) {
 		{name: "db freshness", freshSync: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			root := filepath.Join(t.TempDir(), "Windsurf", "User")
 			workspaceDir := filepath.Join(root, "workspaceStorage", "workspace-hash")
 			manifestPath := filepath.Join(workspaceDir, "workspace.json")

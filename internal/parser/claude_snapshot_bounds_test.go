@@ -35,7 +35,7 @@ func parseSnapshotBoundsFamily(
 		))
 	}
 	results, _, err := claudeParseFile(
-		filepath.Join(dir, id+".jsonl"), "my_app", "local",
+		t.Context(), filepath.Join(dir, id+".jsonl"), "my_app", "local",
 		claudeParseOptions{siblingLineage: true},
 	)
 	require.NoError(t, err)

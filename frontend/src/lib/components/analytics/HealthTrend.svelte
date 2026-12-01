@@ -6,7 +6,6 @@
   import { m } from "../../i18n/index.js";
   import LargeChartFrame from "../shared/LargeChartFrame.svelte";
   import ChartDataTable from "../shared/ChartDataTable.svelte";
-  import { TableHeaderCell } from "@kenn-io/kit-ui";
 
   interface Props {
     trend: SignalsTrendBucket[];
@@ -113,12 +112,12 @@
       showAriaLabel={m.analytics_chart_data_show_for({ chart: m.analytics_health_trend_title() })}
       hideAriaLabel={m.analytics_chart_data_hide_for({ chart: m.analytics_health_trend_title() })}
       bind:open={dataTableOpen}
+      columns={[
+        { key: "date", label: m.analytics_skill_trend_date() },
+        { key: "score", label: m.analytics_session_health_avg_score(), numeric: true },
+        { key: "sessions", label: m.analytics_col_sessions(), numeric: true },
+      ]}
     >
-      {#snippet header()}
-        <TableHeaderCell label={m.analytics_skill_trend_date()} />
-        <TableHeaderCell label={m.analytics_session_health_avg_score()} numeric />
-        <TableHeaderCell label={m.analytics_col_sessions()} numeric />
-      {/snippet}
       {#each trend as bucket (bucket.date)}
         <tr>
           <th scope="row">{bucket.date}</th>

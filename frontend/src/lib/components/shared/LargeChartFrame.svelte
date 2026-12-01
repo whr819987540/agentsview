@@ -11,6 +11,9 @@
     yTicks?: Ticks;
     formatX?: Formatter;
     formatY?: Formatter;
+    /** Distance in px from the plot edge to the tick labels. Roomy charts
+        raise it so the y "0" and the first x label do not meet. */
+    labelGap?: number;
   }
 
   let {
@@ -19,6 +22,7 @@
     yTicks,
     formatX,
     formatY,
+    labelGap = 4,
   }: Props = $props();
 </script>
 
@@ -29,6 +33,7 @@
     ticks={yTicks}
     format={formatY}
     tickMarks={false}
+    tickLength={labelGap}
     rule={false}
     classes={{ tickLabel: "y-label" }}
   />
@@ -37,6 +42,7 @@
     ticks={xTicks}
     format={formatX}
     tickMarks={false}
+    tickLength={labelGap}
     rule={false}
     classes={{ tickLabel: "x-label" }}
   />
@@ -49,6 +55,13 @@
     stroke-width: 0.5;
     stroke-dasharray: 2 2;
     stroke-opacity: 0.4;
+  }
+
+  /* layerchart 2.9 can let a later rule paint the grid lines in full text
+     ink; pin them to layerchart's own faint rule color, as the fork's
+     layerchart 2.4 drew them. */
+  .large-chart-frame :global(.grid-line line) {
+    stroke: color-mix(in oklab, var(--color-surface-content, currentColor) 10%, transparent);
   }
 
   .large-chart-frame :global(.y-label) {

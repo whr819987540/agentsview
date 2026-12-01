@@ -2,7 +2,8 @@
   import type { Session } from "../../api/types.js";
 import type { DbMessage as Message } from "../../api/generated/index.js";
   import type { DbCallTiming as CallTiming, DbTurnTiming as TurnTiming } from "../../api/generated/index.js";
-  import { parseContent, enrichSegments } from "../../utils/content-parser.js";
+  import { parseContent, parseSkillInvocation, enrichSegments } from "../../utils/content-parser.js";
+  import { isSkillInvocationMessage } from "../../utils/messages.js";
   import { formatTimestamp, formatTokenUsage } from "../../utils/format.js";
   import { formatDuration } from "../../utils/duration.js";
   import { copyToClipboard } from "../../utils/clipboard.js";
@@ -11,9 +12,10 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
   import { messages as messagesStore } from "../../stores/messages.svelte.js";
   import { sessionTiming } from "../../stores/sessionTiming.svelte.js";
   import { liveTick } from "../../stores/liveTick.svelte.js";
-  import { isRemoteConnection } from "../../api/runtime.js";
+  import { generatedErrorMessage, isRemoteConnection } from "../../api/runtime.js";
   import { SessionsService, type ResumeRequest, type ResumeResponse } from "../../api/generated/index";
   import ThinkingBlock from "./ThinkingBlock.svelte";
+  import DocbankMatches from "./DocbankMatches.svelte";
   import ToolBlock from "./ToolBlock.svelte";
   import ParallelGroup from "./ParallelGroup.svelte";
   import CodeBlock from "./CodeBlock.svelte";
@@ -36,18 +38,28 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
 
   interface Props {
     message: Message;
+    /** Skill expansion that preceded this user message, shown as a disclosure. */
+    skillMessage?: Message;
     session?: Session | null;
     isSubagentContext?: boolean;
     searchOrdinal?: number;
     compact?: boolean;
     allowMutations?: boolean;
+    revealed?: boolean;
   }
-  let { message, session, isSubagentContext = false, searchOrdinal, compact = false, allowMutations = true }: Props = $props();
+  let { message, skillMessage, session, isSubagentContext = false, searchOrdinal, compact = false, allowMutations = true, revealed = false }: Props = $props();
+  /** A skill row holds one opaque body, so read it from the outer envelope. */
+  function skillSegments(msg: Message) {
+    if (!isSkillInvocationMessage(msg)) return null;
+    const segment = parseSkillInvocation(msg.content);
+    return segment ? [segment] : null;
+  }
   let copied = $state(false);
   let segments = $derived(enrichSegments(
-    parseContent(message.content, message.has_tool_use, message.id, message.content_length),
+    skillSegments(message) ?? parseContent(message.content, message.has_tool_use, message.id, message.content_length),
     message.tool_calls,
   ));
+  let attachedSkill = $derived(skillMessage ? parseSkillInvocation(skillMessage.content) : null);
   // Embedded subagents have their own ordinal namespace and are never searched here.
   let activeSearchOrdinal = $derived(isSubagentContext ? undefined : searchOrdinal);
   let hasSearchQuery = $derived(activeSearchOrdinal !== undefined && inSessionSearch.isActive);
@@ -74,9 +86,12 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
     if (!s) return "user";
     const all = sessions.sessions;
     if (sessionAncestryMatches(s, all, (ancestor) => ancestor.relationship_type === "subagent")) return "subagent";
-    if (sessionAncestryMatches(s, all, (ancestor) => (ancestor.first_message ?? "").includes("<teammate-message"))) return "teammate";
+    if (sessionAncestryMatches(s, all, (ancestor) => (sessions.view(ancestor).first_message ?? "").includes("<teammate-message"))) return "teammate";
     return "user";
   });
+  // A skill expansion is stored on role "user" but nobody typed it, so it
+  // drops the user label, icon, and colors.
+  let isSkillInvocation = $derived(isSkillInvocationMessage(message));
   let roleLabel = $derived.by(() => {
     if (!isUser) return m.message_content_role_assistant();
     if (isSubagentContext || sessionKind === "subagent") return m.message_content_role_agent();
@@ -84,6 +99,7 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
     return m.message_content_role_user();
   });
   let roleIcon = $derived.by(() => {
+    if (isSkillInvocation) return "S";
     if (!isUser) return "A";
     if (isSubagentContext || sessionKind === "subagent") return "S";
     if (sessionKind === "teammate" || hasInlineTeammateMessage) return "T";
@@ -113,7 +129,9 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
       : m.message_content_code_collapsed();
   }
 
-  let showText = $derived(ui.isBlockVisible(isUser ? "user" : "assistant"));
+  // A message a ?msg= link opened shows every block the saved filters hide.
+  function blockVisible(type: BlockType): boolean { return revealed || ui.isBlockVisible(type); }
+  let showText = $derived(blockVisible(isSkillInvocation ? "system" : isUser ? "user" : "assistant"));
 
   // Prompt/answer text folds to a one-line preview so the
   // breadcrumb's bulk controls can collapse a whole transcript,
@@ -167,24 +185,15 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
     userTextCollapsed = command.target === "collapsed";
     textOverrideSeq = inSessionSearch.navigationRevision;
   });
-  let accentColor = $derived(isUser ? "var(--accent-blue)" : "var(--accent-purple)");
-  let accentForeground = $derived(isUser ? "var(--accent-blue-foreground)" : "var(--accent-purple-foreground)");
-  let roleBg = $derived(isUser ? "var(--user-bg)" : "var(--assistant-bg)");
+  // The role tokens default to the blue and purple accents; Settings >
+  // Appearance > Message colors can override them.
+  let accentColor = $derived(isSkillInvocation ? "var(--accent-teal)" : isUser ? "var(--role-user-accent)" : "var(--role-assistant-accent)");
+  let accentForeground = $derived(isSkillInvocation ? "var(--accent-teal-foreground)" : isUser ? "var(--role-user-accent-foreground)" : "var(--role-assistant-accent-foreground)");
+  let roleBg = $derived(isUser && !isSkillInvocation ? "var(--user-bg)" : "var(--assistant-bg)");
   let pinned = $derived(pins.isPinned(message.id));
   let pinFeedback = $state("");
+  let pinFailed = $state(false);
   let forkFeedback = $state("");
-  let turnByMessage = $derived.by(() => {
-    const map = new Map<number, TurnTiming>();
-    for (const turn of sessionTiming.timing?.turns ?? []) map.set(turn.message_id, turn);
-    return map;
-  });
-  let callByToolUseID = $derived.by(() => {
-    const map = new Map<string, CallTiming>();
-    for (const turn of sessionTiming.timing?.turns ?? []) {
-      for (const call of turn.calls) map.set(call.tool_use_id, call);
-    }
-    return map;
-  });
   function soloDurationLabel(
     ct: CallTiming | undefined,
     turn: TurnTiming | undefined,
@@ -200,13 +209,13 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
   }
   function isRunningTurn(msg: Message): boolean {
     if (!sessionTiming.timing?.running) return false;
-    const turn = turnByMessage.get(msg.id);
+    const turn = sessionTiming.index.turnByMessage.get(msg.id);
     return turn != null && turn.duration_ms == null;
   }
   let turnSummary = $derived.by(() => {
     if (isUser || !message.has_tool_use) return null;
     const calls = message.tool_calls?.length ?? 0;
-    const turn = turnByMessage.get(message.id);
+    const turn = sessionTiming.index.turnByMessage.get(message.id);
     if (turn?.duration_ms != null) {
       return { text: m.message_content_turn_summary({ duration: formatDuration(turn.duration_ms), count: calls }), slow: false, running: false };
     }
@@ -228,15 +237,22 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
     }
   }
   async function handleTogglePin() {
+    clearTimeout(pinTimer);
+    pinFeedback = "";
+    pinFailed = false;
     const wasPinned = pinned;
     try {
-      await pins.togglePin(message.session_id, message.id, message.ordinal);
+      if (!await pins.togglePin(message.session_id, message.id, message.ordinal)) return;
       clearTimeout(pinTimer);
       pinFeedback = wasPinned ? m.message_content_unpinned() : m.message_content_pinned();
       pinTimer = setTimeout(() => { pinFeedback = ""; }, 1500);
-    } catch { /* Preserve the existing non-blocking pin interaction. */ }
+    } catch (error) {
+      pinFailed = true;
+      pinFeedback = generatedErrorMessage(error);
+    }
   }
-  let canForkFromMessage = $derived(allowMutations && owningSession?.agent === "claude" &&
+  let canForkFromMessage = $derived(allowMutations && sync.hostSessionActionsAvailable &&
+    owningSession?.agent === "claude" &&
     !(owningSession?.id ?? "").includes("~") && !(sync.readOnly && isRemoteConnection()));
   async function handleForkFromHere() {
     if (!canForkFromMessage) return;
@@ -266,10 +282,10 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
   }
 </script>
 
-<div class="message" class:is-user={isUser} class:compact style:border-left-color={accentColor} style:background={roleBg}>
+<div class="message" class:is-user={isUser && !isSkillInvocation} class:compact style:border-left-color={accentColor} style:background={roleBg}>
   <div class="message-header">
     <span class="role-icon" style:background={accentColor} style:color={accentForeground}>{roleIcon}</span>
-    <span class="role-label" style:color={accentColor}>{roleLabel}</span>
+    {#if !isSkillInvocation}<span class="role-label" style:color={accentColor}>{roleLabel}</span>{/if}
     <CopyButton revealOnHover {copied} ariaLabel={m.message_content_copy_message()}
       copiedAriaLabel={m.message_content_copied_message()} title={m.message_content_copy_message()}
       copiedTitle={m.message_content_copied()} onclick={handleCopy} />
@@ -306,16 +322,21 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
         </span>
       </button>
     {/if}
-    {#if pinFeedback}<span class="pin-feedback">{pinFeedback}</span>{/if}
+    {#if pinFeedback}<span class="pin-feedback" role={pinFailed ? "alert" : undefined}>{pinFeedback}</span>{/if}
     {#if forkFeedback}<span class="fork-feedback">{forkFeedback}</span>{/if}
     <div class="header-meta">
       {#if tokenSummary}<span class="message-tokens">{tokenSummary}</span>{/if}
       {#if turnSummary}<span class="turn-summary" class:slow={turnSummary.slow} class:running={turnSummary.running}>{turnSummary.text}</span>{/if}
-      <span class="timestamp">{formatTimestamp(message.timestamp)}</span>
+      <span class="timestamp">{formatTimestamp(message.timestamp, ui.alwaysShowYear)}</span>
       {#if offMainModel}<span class="message-model" title={offMainModel}>{offMainModel}</span>{/if}
     </div>
   </div>
   <div class="message-body">
+    {#if attachedSkill && blockVisible("system")}
+      <div class="markdown attached-skill">
+        <SkillBlock content={attachedSkill.content} name={attachedSkill.label} />
+      </div>
+    {/if}
     {#if hasTextSegments && showText && textCollapsed && textPreview}
       <div class="text-preview">{textPreview}</div>
     {/if}
@@ -323,7 +344,7 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
       {@const searchKey = activeSearchOrdinal === undefined || segment.type === "tool"
         ? undefined : blockKey(activeSearchOrdinal, segment.type, segmentIndex)}
       {#if segment.type === "thinking"}
-        {#if ui.isBlockVisible("thinking")}
+        {#if blockVisible("thinking")}
           <ThinkingBlock content={segment.content} {searchKey} />
         {/if}
       {:else if segment.type === "tool"}
@@ -331,7 +352,7 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
       {:else if segment.type === "code"}
         {@const codeLabel = segment.label?.trim().toLowerCase()}
         {@const language = segment.label?.trim() ?? ""}
-        {#if ui.isBlockVisible("code")}
+        {#if blockVisible("code")}
           {#if codeLabel === "mermaid" && !hasSearchQuery}
             <MermaidBlock content={segment.content} />
           {:else}
@@ -371,7 +392,13 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
           </div>
         {/if}
       {:else if segment.type === "skill"}
-        {#if showText && !textCollapsed}<SkillBlock content={segment.content} name={segment.label} {searchKey} />{/if}
+        {#if showText && !textCollapsed}
+          <!-- The .markdown rules below are scoped to this component, so wrap
+               SkillBlock to give its rendered body the same prose styles. -->
+          <div class="markdown">
+            <SkillBlock content={segment.content} name={segment.label} {searchKey} />
+          </div>
+        {/if}
       {:else}
         {#if showText && !textCollapsed}
           <div class="text-content markdown" {@attach searchBlock(searchKey)}
@@ -381,25 +408,26 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
         {/if}
       {/if}
     {/each}
-    {#if ui.isBlockVisible("tool")}
-      {@const turn = turnByMessage.get(message.id)}
+    <DocbankMatches sessionId={message.session_id} ordinal={message.ordinal} />
+    {#if blockVisible("tool")}
+      {@const turn = sessionTiming.index.turnByMessage.get(message.id)}
       {@const structuredCalls = message.tool_calls ?? []}
       {#if structuredCalls.length === 1}
         {@const soloCall = structuredCalls[0]!}
-        <ToolBlock toolCall={soloCall} content="" label={displayToolName(soloCall)}
+        <ToolBlock sessionId={message.session_id} ordinal={message.ordinal} toolCall={soloCall} content="" label={displayToolName(soloCall)}
           durationLabel={soloDurationLabel(
-            callByToolUseID.get(soloCall.tool_use_id ?? ""),
+            sessionTiming.index.callByToolUseID.get(soloCall.tool_use_id ?? ""),
             turn,
             message,
           )}
           isRunning={isRunningTurn(message)}
           searchScope={activeSearchOrdinal === undefined ? undefined : { ordinal: activeSearchOrdinal, callIdx: 0 }} />
       {:else if structuredCalls.length >= 2}
-        <ParallelGroup toolCalls={structuredCalls} callTimingByID={callByToolUseID}
+        <ParallelGroup sessionId={message.session_id} ordinal={message.ordinal} toolCalls={structuredCalls} callTimingByID={sessionTiming.index.callByToolUseID}
           isRunning={isRunningTurn(message)} searchOrdinal={activeSearchOrdinal} />
       {:else}
         {#each segments.filter((s) => s.type === "tool") as seg, segIdx (`${message.id}-${segIdx}`)}
-          <ToolBlock content={seg.content} label={seg.label} toolCall={seg.toolCall}
+          <ToolBlock sessionId={message.session_id} ordinal={message.ordinal} content={seg.content} label={seg.label} toolCall={seg.toolCall}
             searchScope={activeSearchOrdinal === undefined ? undefined : { ordinal: activeSearchOrdinal, callIdx: `seg${segIdx}` }} />
         {/each}
       {/if}
@@ -425,7 +453,19 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
     padding: 2px 0;
   }
 
-  .message { border-left: 4px solid; padding: 14px 20px; border-radius: 0 var(--radius-md) var(--radius-md) 0; }
+  /* The role rail stays 4px; pattern mode (Settings > Appearance > Message
+     colors) can draw it wider and in its own line style. */
+  .message {
+    border-left: max(4px, var(--role-assistant-bar-width, 4px)) var(--role-assistant-bar-style, solid);
+    padding: 14px 20px; border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  }
+  /* :where keeps this at .message's specificity, so the compact layout's
+     2px rail still wins over it as it does over .message. */
+  .message:where(.is-user) {
+    border-left: max(4px, var(--role-user-bar-width, 4px)) var(--role-user-bar-style, solid);
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
+  }
   .message-header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
   .role-icon {
     width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center;
@@ -460,6 +500,7 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
   .pin-btn.pinned { color: var(--accent-blue); }
   .pin-btn:active { transform: var(--press-transform); }
   .pin-feedback, .fork-feedback { font-size: 11px; color: var(--text-muted); animation: fade-in-out 1.5s ease-in-out; }
+  .pin-feedback[role="alert"] { animation: none; }
   @keyframes fade-in-out { 0% { opacity: 0; } 15% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
   .text-content { font-size: 14px; line-height: 1.7; color: var(--text-primary); word-wrap: break-word; }
   .code-fence-block {
@@ -474,6 +515,7 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
   }
 
   .message-body { display: flex; flex-direction: column; gap: 8px; }
+  .attached-skill { margin-bottom: 8px; }
   .markdown :global(p) { margin: 0.5em 0; }
   .markdown :global(p:first-child) { margin-top: 0; }
   .markdown :global(p:last-child) { margin-bottom: 0; }

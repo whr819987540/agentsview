@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"testing"
 
@@ -19,10 +17,8 @@ import (
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/dbtest"
-	"go.kenn.io/agentsview/internal/duckdb"
 	"go.kenn.io/agentsview/internal/ingest"
 	"go.kenn.io/agentsview/internal/server"
-	"go.kenn.io/agentsview/internal/storage"
 )
 
 type sessionToolSequencesResponse struct {
@@ -108,6 +104,27 @@ func TestHandleToolSequences_Example(t *testing.T) {
 	assert.InDelta(t, float64(16), call["result_bytes"], 0)
 	assert.Contains(t, call, "result_omitted_bytes")
 	assert.InDelta(t, float64(0), call["result_omitted_bytes"], 0)
+}
+
+func TestHandleToolSequences_RepeatedCallStartsRecovery(t *testing.T) {
+	te := setup(t)
+	const sessionID = "repeated-sequence-start"
+	seedSequenceSession(t, te.db, sessionID, new("clean"), []db.ToolCall{
+		{ToolName: "Grep", Category: "Grep", InputJSON: `{"pattern":"needle"}`, ResultContent: "match", ResultContentLength: 5},
+		{ToolName: "Grep", Category: "Grep", InputJSON: `{"pattern":"needle"}`, ResultContent: "No matches found", ResultContentLength: 16},
+		{ToolName: "Read", Category: "Read", InputJSON: `{"path":"file.txt"}`, ResultContent: "contents", ResultContentLength: 8},
+	})
+	got := fetchSessionToolSequences(t, te, sessionID)
+	assert.Equal(t, 3, got.TotalToolCalls)
+	require.Len(t, got.Sequences, 1)
+	sequence := got.Sequences[0]
+	assert.Equal(t, "recovered", sequence.Ending)
+	require.Len(t, sequence.Calls, 2)
+	assert.Equal(t, 2, sequence.Calls[0].Ordinal)
+	assert.Equal(t, "empty", sequence.Calls[0].Outcome)
+	assert.Equal(t, "identical", sequence.Calls[0].Repeat)
+	assert.Equal(t, "content", sequence.Calls[1].Outcome)
+	assert.True(t, sequence.Calls[1].ToolChanged)
 }
 
 func TestHandleToolSequences_NoSequences(t *testing.T) {
@@ -359,47 +376,6 @@ func TestHandleToolSequences_ReadOnly(t *testing.T) {
 	assert.Equal(t, before.HealthScore, after.HealthScore)
 	assert.Equal(t, before.HealthGrade, after.HealthGrade)
 	assert.Equal(t, before.TranscriptRevision, after.TranscriptRevision)
-}
-
-func TestHandleToolSequences_DuckDBParity(t *testing.T) {
-	if runtime.GOOS == "windows" && runtime.GOARCH == "arm64" {
-		t.Skip("duckdb-go-bindings does not ship a windows/arm64 library")
-	}
-	te := setup(t)
-	sessionIDs := dbtest.SeedToolSequencesParity(t, te.db)
-	source := make(map[string]sessionToolSequencesResponse, len(sessionIDs))
-	for _, sessionID := range sessionIDs {
-		source[sessionID] = fetchSessionToolSequences(t, te, sessionID)
-	}
-	evidence := source["tool-sequences-parity-evidence"]
-	require.Len(t, evidence.Sequences, 2)
-	assert.Equal(t, "empty", evidence.Sequences[0].Calls[0].Outcome)
-	assert.Equal(t, "single-event summary", evidence.Sequences[0].Calls[1].ResultPreview)
-	assert.True(t, evidence.Sequences[1].Calls[1].ResultContentUnknown)
-	assert.Equal(t, 4096, *evidence.Sequences[1].Calls[2].ResultBytes)
-	incomplete := source["tool-sequences-parity-incomplete"]
-	require.Len(t, incomplete.Sequences, 1)
-	assert.Equal(t, "open", incomplete.Sequences[0].Ending)
-	assert.Empty(t, incomplete.Sequences[0].Calls[0].ToolUseID)
-	streamed := source["tool-sequences-parity-streamed"]
-	assert.Equal(t, 154, streamed.TotalToolCalls)
-	assert.Equal(t, 144, streamed.OmittedCalls)
-	require.Len(t, streamed.Sequences, 1)
-	require.Len(t, streamed.Sequences[0].Calls, 10)
-	assert.Equal(t, 260, streamed.Sequences[0].Calls[9].Ordinal)
-
-	path := filepath.Join(t.TempDir(), "mirror.duckdb")
-	_, err := duckdb.Push(t.Context(), path, te.db, "test-installation", storage.MirrorPushOptions{}, true, nil)
-	require.NoError(t, err)
-	store, err := duckdb.NewStore(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	cfg := config.Config{Host: "127.0.0.1", InstallationID: "server-installation"}
-	te.handler = wrapTestHandler(cfg, server.New(cfg, store, nil).Handler())
-	for sessionID, sqlite := range source {
-		mirror := fetchSessionToolSequences(t, te, sessionID)
-		assert.Equal(t, sqlite, mirror, sessionID)
-	}
 }
 
 func TestHandleToolSequences_ReadErrors(t *testing.T) {

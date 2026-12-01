@@ -48,11 +48,15 @@
   import { reportTelemetry } from "../../utils/telemetry.js";
   import ProjectTypeahead from "./ProjectTypeahead.svelte";
   import ImportModal from "../import/ImportModal.svelte";
+  import { browserSync, browserSyncPlatforms } from "../../stores/browserSync.svelte.js";
 
   const isMac = navigator.platform.toUpperCase().includes("MAC");
   const modKey = isMac ? "⌘" : "Ctrl";
 
   let showImportModal = $state(false);
+  const syncingLabel = $derived(
+    m.header_actions_import_syncing({ service: browserSyncPlatforms[browserSync.provider].service }),
+  );
   let showBlockFilter = $state(false);
   let showExportMenu = $state(false);
   let showPublishMenu = $state(false);
@@ -121,6 +125,7 @@
     tool: m.header_transcript_blocks_tool,
     code: m.header_transcript_blocks_code,
     system: m.header_transcript_blocks_system,
+    hook: m.header_transcript_blocks_hook,
   };
 
   const BLOCK_COLORS: Record<BlockType, string> = {
@@ -130,6 +135,7 @@
     tool: "var(--accent-amber)",
     code: "var(--text-muted)",
     system: "var(--text-muted)",
+    hook: "var(--text-muted)",
   };
 
   async function handleExport() {
@@ -644,6 +650,7 @@
       </div>
     {/if}
 
+    {#if !sync.archiveOnly}
     <button
       class="header-btn sync-btn"
       class:syncing={sync.syncing}
@@ -659,19 +666,28 @@
       {/if}
       <span class="sync-label" class:collapsed={navCollapsed}>{sync.readOnly ? m.header_actions_refresh() : m.header_actions_sync()}</span>
     </button>
+    {/if}
 
     <button
       class="import-btn"
       onclick={() => {
-        if (!sync.readOnly) showImportModal = true;
+        if (!sync.readOnly && !sync.archiveOnly) showImportModal = true;
       }}
-      disabled={sync.readOnly}
-      title={sync.readOnly
+      disabled={sync.readOnly || sync.archiveOnly}
+      title={sync.archiveOnly
+        ? m.header_actions_import_archive_only()
+        : sync.readOnly
         ? m.header_actions_import_unavailable()
+        : browserSync.running
+        ? syncingLabel
         : m.header_actions_import_conversations()}
-      aria-label={m.header_actions_import_conversations()}
+      aria-label={browserSync.running ? syncingLabel : m.header_actions_import_conversations()}
     >
-      <DownloadIcon size="12" strokeWidth="2" aria-hidden="true" />
+      {#if browserSync.running}
+        <span class="sync-spinner" aria-hidden="true"><Spinner size={12} /></span>
+      {:else}
+        <DownloadIcon size="12" strokeWidth="2" aria-hidden="true" />
+      {/if}
       <span class="import-label" class:collapsed={navCollapsed}>{m.header_actions_import()}</span>
     </button>
 
@@ -750,6 +766,16 @@
   .project-picker {
     display: flex;
     min-width: 0;
+  }
+
+  /* kit-ui e5a51a6 adds a 24px gap between the tabs and the search field;
+     the fork's bar keeps the plain bar gap. Doubled classes outrank the
+     scoped kit-ui rule. */
+  :global(
+      .kit-top-bar__nav.kit-top-bar__nav
+        + .kit-top-bar__search--flexible.kit-top-bar__search--flexible
+    ) {
+    margin-inline-start: 0;
   }
 
   /* FitStages' sizing contract: the host is sized by the flexible search

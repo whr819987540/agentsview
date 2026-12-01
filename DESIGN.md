@@ -59,6 +59,26 @@ control.
   configured with `["localStorage", "preferredLanguage", "baseLocale"]`
   because the frontend is an embedded SPA without localized routes.
 
+## Fork Look
+
+Screens the fork already has keep the fork's look when upstream is merged.
+Upstream's redesign (#2767, "calmer, denser visual design") and the kit-ui
+e5a51a6 restyle apply only where they do not conflict with it:
+
+- Existing screens keep the fork's colors, spacing, and number formats: full
+  counts such as `12,814` and compact token totals such as `343.1k ctx`.
+- The top bar keeps its regular tabs, without kit-ui's `compact` style.
+- Empty states on existing pages stay centered in their page or panel.
+- Existing panes keep a thin native scrollbar instead of kit-ui's overlay
+  scrollbar.
+- Screens that upstream added keep upstream's look, and the command palette
+  follows upstream's design.
+
+`frontend/src/app.css` holds the overrides that keep this look on the current
+kit-ui pin; see [Fork overrides of kit-ui](#fork-overrides-of-kit-ui). The
+maintainer's rules for merges are in
+[docs/fork/merge-preferences.md](docs/fork/merge-preferences.md).
+
 ## Current Shared Controls
 
 Most shared controls come from the `@kenn-io/kit-ui` library (imported as
@@ -96,6 +116,30 @@ App-level glue that remains local:
   Calendar) should receive `locale={getLocale()}` from the i18n facade so
   their date formatting follows the app language setting instead of the
   browser locale; the shared wrappers above do this.
+- A page or panel with nothing to show uses kit-ui `EmptyState`: nothing saved
+  yet, no rows for these filters, or a feature this server does not offer.
+  Pass `title` and an optional `description` as props, the icon as an `icon`
+  snippet, and controls such as Retry as children. On the fork's pages the
+  state stays centered in its page or panel. Upstream uses `align="top"` to
+  set it a fixed step below the header; use that only on screens that follow
+  upstream's design. Keep `StateNotice` for framed notes that sit above
+  content that still renders (read-only mode, date-filter scope).
+- Every page and panel that loads data uses one state order, built from shared
+  pieces in `frontend/src/lib/components/shared/`:
+    1. Failed with nothing loaded: `LoadError`, a kit-ui error `Notice` with the
+       failure detail and Retry. It replaces the content.
+    1. Loading with nothing loaded: `LoadingState`, a kit-ui `EmptyState` with a
+       `Spinner`. Pages with a skeleton in the loaded layout (Activity, Quality)
+       keep the skeleton.
+    1. Loaded with no rows: kit-ui `EmptyState`.
+    1. Loaded: the content. When a refresh or next page fails, keep the content
+       and put `LoadError` above it, or where the next page would go, until a
+       load succeeds. Never fall through to the empty state on a failure.
+- Stores keep the failure as a string (`error`, `loadError`, `errors.*`) and use
+  `utils/failure.ts` for the message. Dashboard panels get the same order
+  through `analytics/PanelStatus.svelte`. A failed action (restore, delete)
+  goes to the error flash banner (`showFlash` with `tone: "danger"`), not
+  `LoadError`.
 - `frontend/src/lib/components/content/SessionFindBar.svelte` wires kit-ui
   `FindBar` to the in-session search store.
 - kit-ui `SettingsLayout` owns grouped settings navigation and scroll behavior;
@@ -112,6 +156,21 @@ App-level glue that remains local:
   contract. Dependency updates must pass the zoom menu geometry coverage in
   `frontend/e2e/appearance-a11y.spec.ts`. The date picker retains its current
   scale until kit-ui can size its fixed-width panel for zoom.
+- No screen offers resizable columns; Recent edits keeps the fork's list
+  layout. A new resizable table should use kit-ui `VirtualTable` with
+  `TableHeaderCell`. kit-ui reports only the widths a person sets, through
+  `oncolumnresize`, and does not store them, so the page persists the widths
+  it cares about under stable column keys. kit-ui names a column by its
+  translated label, so map the position kit-ui reports to that key. Pass a
+  translated `resizeLabel` on every resizable header.
+
+The app also loads kit-ui's named themes (`themes.css`). They stay off unless
+kit-ui's theme store puts `data-kit-theme` on `<html>`, so the default look is
+kit-ui's default pair with the fork overrides below. Under a named theme,
+`frontend/src/app.css` keeps the app's teal, which stays apart from cyan, and,
+under quiet, the bundled Inter and JetBrains Mono faces. The app's solid
+selection colors apply only to the default look; named themes bring their own.
+`e2e/appearance-a11y.spec.ts` checks both looks.
 
 Relative date ranges follow kit-ui semantics: "Last N days" spans N calendar
 days inclusive of today. `presetRange()` (dateRangeSelector.ts) and
@@ -120,21 +179,79 @@ kit-ui's `RangePicker`, which seeds its Custom tab from the same math.
 
 ### Known kit-ui gaps (tracked upstream)
 
-These gaps ship with the current kit-ui pin and are resolved by adding props
-upstream, then bumping the commit hash in `frontend/package.json` and threading
-the new props through the app wrappers. Do not work around them with unsupported
-props or forked styles.
+No app override waits on a kit-ui pull request at the current pin. Apart from
+the [fork overrides](#fork-overrides-of-kit-ui), one override, one axe
+exception, and one accepted behavior remain:
 
-- `Modal`'s close-X `aria-label` is hardcoded English; needs a label prop.
-- `TopBar` cannot express "no active tab"; on routes that are not tabs
-  (settings), the first tab renders as current.
+- In light theme, an unclean `StatusDot` mixes the app's `--accent-orange`
+  toward primary ink (`frontend/src/app.css`). kit-ui paints the dot in plain
+  `--accent-orange`, and the app's light orange is an agent identity hue at
+  about 2.6:1 on white, below the 3:1 a status mark needs. Drop the rule only
+  if kit-ui darkens the light dot itself; `e2e/text-contrast.spec.ts` checks
+  it.
+- `StatusDot` draws its dot as a `<span>` with `aria-label` but no role, which
+  axe reports as `aria-prohibited-attr`, so screen readers may skip the
+  status. `e2e/axe-routes.spec.ts` ignores that one rule on `.kit-status-dot`
+  only. Remove the exception once kit-ui gives the dot `role="img"`.
+- With no current tab and the tabs collapsed, `TopBar`'s menu trigger reads
+  "Primary navigation: —", and the open menu shows a disabled, checked "—"
+  row. That is kit-ui's behavior, accepted as is; a kit-ui follow-up could
+  drop the check and the dash from the name.
 
-Resolved upstream (adopted at the current pin): `RefreshControl` takes a
-`formatAge` prop, `DateRangePicker`'s `weekOfLabel` substitutes a `{date}`
-placeholder, and both take a `locale` prop — the shared wrappers inject all
-three. `RefreshControl` also takes `ageWidthSamples`, which the shared wrapper
-uses to keep the label box a fixed width, and an `ageTooltip` snippet, which it
-uses for the query step list.
+Resolved upstream (adopted at the current pin):
+
+- `RefreshControl` takes `formatAge`, `ageWidthSamples`, an `ageTooltip`
+  snippet, and `size="sm"`, which page toolbars use. `DateRangePicker`'s
+  `weekOfLabel` substitutes a `{date}` placeholder, its presets sit under the
+  mode control as a lower tier, and both components take a `locale` prop. The
+  shared wrappers inject all of these.
+- `TopBar` takes `compact`, which the app leaves off, and an `active` value
+  that names no tab means no tab is current (Settings).
+- `EmptyState` takes `align="top"`.
+- `VirtualTable` keeps measured row heights by row key, refits columns nobody
+  resized when the table width changes, and reports person-set widths through
+  `oncolumnresize`. `TableHeaderCell` takes `resizeLabel` and `fill`.
+- `Modal` takes `closeLabel`, and `CodeBlock` takes `copiedLabel`.
+- kit-ui's `formatCount` takes a locale. The app keeps its own `formatCount`
+  (`utils/format.ts`), which prints the full count with the app language's
+  digit grouping instead of kit-ui's compact form.
+- kit-ui's theme defines the selected-state pill, popover surface and edge,
+  card edge, overlay backdrop and shadow, light text inks, and one icon line
+  weight. The app puts back the fork's values for several of them; see
+  [Fork overrides of kit-ui](#fork-overrides-of-kit-ui).
+- kit-ui draws a disabled menu item in muted ink at full opacity, the current
+  Settings panel in primary ink, and an unclean `StatusDot` in orange. Its
+  theme defines `--disabled-ink`, `--disabled-edge`, and a default
+  `--accent-orange`; the app sets its own `--accent-orange`, an agent identity
+  hue, which the orange dot then uses (see the light-theme rule above).
+
+### Fork overrides of kit-ui
+
+kit-ui e5a51a6 restyled shared pieces that the fork's screens use.
+`frontend/src/app.css` puts back the look those screens had on kit-ui ceff715:
+
+- Tokens: the light text inks (`--text-secondary`, `--text-muted`), the large
+  shadow, the modal backdrop, popovers on the plain surface in dark, and the
+  selected pill of tabs and segmented controls. High-contrast and named
+  themes still win.
+- Icons keep the stroke width each call site passes instead of kit-ui's fixed
+  1.2px line.
+- `EmptyState` keeps its secondary-ink title and normal wrapping. `Typeahead`
+  and `SelectDropdown` triggers do not reserve the width of their longest
+  option, and `Typeahead` keeps its stronger typed-match highlight.
+- A disabled solid button keeps its resting colors faded to
+  `opacity: var(--opacity-disabled)`, instead of kit-ui's faint fill at full
+  opacity.
+- Dialog panels keep `--shadow-md` and show the shared focus ring when a
+  keyboard shortcut opens them.
+- Table headers keep a bottom border and a vertically centered sort button.
+- Panes keep the thin native scrollbar; only the command palette keeps
+  kit-ui's overlay scrollbar.
+
+These rules select kit-ui class names such as `kit-button--solid`,
+`kit-modal-panel`, `kit-th__sort-btn`, `kit-empty-state__title`, and
+`data-kit-overlay-scroll-viewport`. Re-check them on every kit-ui upgrade, and
+compare the fork's screens before and after.
 
 ## Legacy Exceptions
 

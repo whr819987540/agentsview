@@ -5,6 +5,10 @@ import type { GetApiV1SessionsByIdMessagesDirection } from "./getApiV1SessionsBy
 
 export type GetApiV1SessionsByIdMessagesParams = {
   /**
+   * Only compact boundary messages (mutually exclusive with around and include_fork_context)
+   */
+  compact_boundary?: boolean;
+  /**
    * Maximum number of messages
    * @minimum 0
    */

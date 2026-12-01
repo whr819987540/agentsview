@@ -100,13 +100,15 @@ describe("TrendsPage", () => {
     trigger!.click();
     await tick();
 
-    const dayButton = (label: string) =>
-      document.querySelector<HTMLButtonElement>(`.kit-calendar button[aria-label="${label}"]`);
-    const fromDay = dayButton("Jan 10, 2024");
+    // kit-ui e5a51a6 labels day cells with the weekday too; data-date is
+    // the stable handle.
+    const dayButton = (date: string) =>
+      document.querySelector<HTMLButtonElement>(`.kit-calendar button[data-date="${date}"]`);
+    const fromDay = dayButton("2024-01-10");
     expect(fromDay).not.toBeNull();
     fromDay!.click();
     await tick();
-    const toDay = dayButton("Jan 25, 2024");
+    const toDay = dayButton("2024-01-25");
     expect(toDay).not.toBeNull();
     // The second click completes and commits the custom range.
     toDay!.click();

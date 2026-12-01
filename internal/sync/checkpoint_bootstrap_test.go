@@ -110,15 +110,25 @@ func TestCodexCheckpointAdoptionIsLazyForUpgradedArchive(t *testing.T) {
 	require.NoError(t, err)
 	stored, err := database.GetAllMessages(t.Context(), sessionID)
 	require.NoError(t, err)
+	expected := toDBMessages(pendingWrite{sess: parser.ParsedSession{Agent: parser.AgentCodex}, msgs: msgs}, nil)
+	session, err := database.GetSessionFull(t.Context(), sessionID)
+	require.NoError(t, err)
+	want := computeSignalsFromMessages(*session, expected).ToolObservations
+	for _, fact := range want {
+		call := stored[fact.MessageOrdinal].ToolCalls[fact.CallIndex]
+		require.Equal(t, new(fact.Outcome), call.ObservedOutcome)
+		require.Equal(t, new(fact.Repeat), call.ObservedRepeat)
+		require.Equal(t, fact.SequenceEnding, call.SequenceEnding)
+	}
 	for i := range stored {
 		stored[i].ID = 0
 		stored[i].SessionID = ""
 		for j := range stored[i].ToolCalls {
 			stored[i].ToolCalls[j].MessageID = 0
 			stored[i].ToolCalls[j].SessionID = ""
+			stored[i].ToolCalls[j].ObservedOutcome, stored[i].ToolCalls[j].ObservedRepeat, stored[i].ToolCalls[j].SequenceEnding = nil, nil, nil
 		}
 	}
-	expected := toDBMessages(pendingWrite{sess: parser.ParsedSession{Agent: parser.AgentCodex}, msgs: msgs}, nil)
 	for i := range expected {
 		for j := range expected[i].ToolCalls {
 			// Rendering is parser input to the write projection, not a stored field.
@@ -129,6 +139,7 @@ func TestCodexCheckpointAdoptionIsLazyForUpgradedArchive(t *testing.T) {
 }
 
 func TestCodexCheckpointMissingHonorsMatchingSkipEntry(t *testing.T) {
+	t.Parallel()
 	const uuid = "019eb791-cf7d-75c1-8439-9ed74c122c07"
 	root := writeCodexParityRoot(t, uuid)
 	sessionID := "codex:" + uuid
@@ -178,6 +189,7 @@ func TestCodexCheckpointMissingHonorsMatchingSkipEntry(t *testing.T) {
 }
 
 func TestCodexCheckpointDeviceChangeVerifiesContentBeforeReparsing(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name        string
 		changed     bool
@@ -188,6 +200,7 @@ func TestCodexCheckpointDeviceChangeVerifiesContentBeforeReparsing(t *testing.T)
 		{name: "changed without stored hash", changed: true, missingHash: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			const uuid = "019eb791-cf7d-75c1-8439-9ed74c122c11"
 			root := writeCodexParityRoot(t, uuid)
 			path := filepath.Join(root, "2024", "01", "01",
@@ -244,6 +257,7 @@ func TestCodexCheckpointDeviceChangeVerifiesContentBeforeReparsing(t *testing.T)
 }
 
 func TestCodexCheckpointInvalidIsDiscardedOnNextSourceChange(t *testing.T) {
+	t.Parallel()
 	const uuid = "019eb791-cf7d-75c1-8439-9ed74c122c08"
 	root := writeCodexParityRoot(t, uuid)
 	sessionID := "codex:" + uuid
@@ -296,6 +310,7 @@ func TestCodexCheckpointInvalidIsDiscardedOnNextSourceChange(t *testing.T) {
 }
 
 func TestCodexCheckpointAuditDeepVerifiesDespiteWarmGates(t *testing.T) {
+	t.Parallel()
 	const uuid = "019eb791-cf7d-75c1-8439-9ed74c122c09"
 	root := writeCodexParityRoot(t, uuid)
 
@@ -321,6 +336,7 @@ func TestCodexCheckpointAuditDeepVerifiesDespiteWarmGates(t *testing.T) {
 }
 
 func TestCodexCheckpointAuditRepairsPrefixRewriteBeforeAppend(t *testing.T) {
+	t.Parallel()
 	const uuid = "019eb791-cf7d-75c1-8439-9ed74c122c10"
 	root := t.TempDir()
 	day := filepath.Join(root, "2024", "01", "01")

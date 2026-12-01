@@ -310,6 +310,7 @@ func TestReadOnlySchemaCompatibilityRejectsMissingReadColumn(t *testing.T) {
 		{"session local modified", "sessions", "local_modified_at"},
 		{"message", "messages", "source_subtype"},
 		{"tool call", "tool_calls", "result_content"},
+		{"repository touches", "tool_calls", "repository_touches"},
 		{"tool result event", "tool_result_events", "content"},
 		{"insight", "insights", "template_id"},
 		{"pinned message", "pinned_messages", "note"},
@@ -349,7 +350,10 @@ func TestOpenReadOnlyRejectsMissingReadTable(t *testing.T) {
 		column string
 	}{
 		{"stats", "key"},
+		{"image_text_cache", "id"},
+		{"image_text_occurrences", "session_id"},
 		{"usage_events", "id"},
+		{"session_plan_usage", "session_id"},
 		{"pinned_messages", "id"},
 		{"session_project_assignments", "session_id"},
 		{"secret_findings", "id"},
@@ -458,27 +462,27 @@ func TestOpenReadOnlyCopyHelpersReturnErrReadOnly(t *testing.T) {
 	readonly := openReadOnlyTestDB(t, dstPath)
 
 	requireReadOnlyOp(t, "CopyInsightsFrom", func() error {
-		return readonly.CopyInsightsFrom(srcPath)
+		return readonly.CopyInsightsFrom(t.Context(), srcPath)
 	})
 	requireReadOnlyOp(t, "CopyOrphanedDataFrom", func() error {
-		_, err := readonly.CopyOrphanedDataFrom(srcPath)
+		_, err := readonly.CopyOrphanedDataFrom(t.Context(), srcPath)
 		return err
 	})
 	requireReadOnlyOp(t, "CopyTrashedDataFrom", func() error {
-		_, err := readonly.CopyTrashedDataFrom(srcPath)
+		_, err := readonly.CopyTrashedDataFrom(t.Context(), srcPath)
 		return err
 	})
 	requireReadOnlyOp(t, "CopySyncStateFrom", func() error {
-		return readonly.CopySyncStateFrom(srcPath)
+		return readonly.CopySyncStateFrom(t.Context(), srcPath)
 	})
 	requireReadOnlyOp(t, "CopyExcludedSessionsFrom", func() error {
-		return readonly.CopyExcludedSessionsFrom(srcPath)
+		return readonly.CopyExcludedSessionsFrom(t.Context(), srcPath)
 	})
 	requireReadOnlyOp(t, "CopySessionMetadataFrom", func() error {
-		return readonly.CopySessionMetadataFrom(srcPath)
+		return readonly.CopySessionMetadataFrom(t.Context(), srcPath)
 	})
 	requireReadOnlyOp(t, "CopyWorktreeProjectMappingsFrom", func() error {
-		return readonly.CopyWorktreeProjectMappingsFrom(srcPath)
+		return readonly.CopyWorktreeProjectMappingsFrom(t.Context(), srcPath)
 	})
 	requireReadOnlyOp(t, "AssignSessionProject", func() error {
 		_, err := readonly.AssignSessionProject(

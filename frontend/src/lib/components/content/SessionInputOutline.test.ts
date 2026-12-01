@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { mount, tick, unmount } from "svelte";
 
 const mocks = vi.hoisted(() => ({
@@ -67,9 +60,7 @@ function getSection() {
 }
 
 function getResizeHandle() {
-  return document.querySelector<HTMLElement>(
-    `[aria-label="${m.session_input_outline_resize()}"]`,
-  );
+  return document.querySelector<HTMLElement>(`[aria-label="${m.session_input_outline_resize()}"]`);
 }
 
 function pointerEvent(type: string, clientY: number) {
@@ -92,9 +83,7 @@ async function dragHandle(startY: number, endY: number) {
 }
 
 async function pressKey(key: string) {
-  getResizeHandle()!.dispatchEvent(
-    new KeyboardEvent("keydown", { bubbles: true, key }),
-  );
+  getResizeHandle()!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
   await tick();
 }
 
@@ -148,9 +137,7 @@ describe("SessionInputOutline", () => {
       "sess-1",
       expect.objectContaining({ includeForkContext: true }),
     );
-    expect(document.body.textContent).toContain(
-      m.session_input_outline_title(),
-    );
+    expect(document.body.textContent).toContain(m.session_input_outline_title());
     expect(document.body.textContent).toContain("first prompt");
     expect(document.body.textContent).toContain("npm test");
   });
@@ -165,9 +152,7 @@ describe("SessionInputOutline", () => {
       props: { sessionId: "empty" },
     });
     await flush();
-    expect(document.body.textContent).toContain(
-      m.session_input_outline_empty(),
-    );
+    expect(document.body.textContent).toContain(m.session_input_outline_empty());
     expect(getResizeHandle()).toBeNull();
 
     unmount(component);
@@ -179,9 +164,7 @@ describe("SessionInputOutline", () => {
       props: { sessionId: "error" },
     });
     await flush();
-    expect(document.body.textContent).toContain(
-      m.session_input_outline_error(),
-    );
+    expect(document.body.textContent).toContain(m.session_input_outline_error());
   });
 
   it("jumps to the selected input ordinal", async () => {
@@ -240,9 +223,7 @@ describe("SessionInputOutline", () => {
       // The current inputs stay on screen while the re-read is in flight.
       expect(mocks.fetchSessionInputOutline).toHaveBeenCalledTimes(2);
       expect(document.body.textContent).toContain("prompt 0");
-      expect(document.body.textContent).not.toContain(
-        m.session_input_outline_loading(),
-      );
+      expect(document.body.textContent).not.toContain(m.session_input_outline_loading());
 
       reread.resolve({ items: makeItems(2), count: 2 });
       await flush();
@@ -260,9 +241,7 @@ describe("SessionInputOutline", () => {
       await flush();
 
       expect(mocks.fetchSessionInputOutline).not.toHaveBeenCalled();
-      expect(document.body.textContent).toContain(
-        m.session_input_outline_loading(),
-      );
+      expect(document.body.textContent).toContain(m.session_input_outline_loading());
 
       messages.loadedRevision = "1";
       messages.loading = false;
@@ -301,9 +280,7 @@ describe("SessionInputOutline", () => {
 
       expect(mocks.fetchSessionInputOutline).toHaveBeenCalledTimes(2);
       expect(document.body.textContent).toContain("prompt 0");
-      expect(document.body.textContent).not.toContain(
-        m.session_input_outline_error(),
-      );
+      expect(document.body.textContent).not.toContain(m.session_input_outline_error());
     });
   });
 
@@ -334,9 +311,7 @@ describe("SessionInputOutline", () => {
       await mountInPanel();
 
       expect(getSection().style.maxHeight).toBe("360px");
-      expect(getResizeHandle()?.getAttribute("aria-valuenow")).toBe(
-        "360",
-      );
+      expect(getResizeHandle()?.getAttribute("aria-valuenow")).toBe("360");
     });
 
     it("grows a short outline from its rendered height when dragged down", async () => {
@@ -372,9 +347,7 @@ describe("SessionInputOutline", () => {
       // next section.
       expect(ui.sessionInputOutlineHeight).toBe(340);
       expect(getSection().style.maxHeight).toBe("340px");
-      expect(getResizeHandle()?.getAttribute("aria-valuemax")).toBe(
-        "340",
-      );
+      expect(getResizeHandle()?.getAttribute("aria-valuemax")).toBe("340");
     });
 
     it("fits a taller stored height to a short panel without forgetting it", async () => {
@@ -399,23 +372,23 @@ describe("SessionInputOutline", () => {
     // Lays items out top to bottom at ITEM_HEIGHT each inside a list that
     // shows LIST_HEIGHT pixels.
     beforeEach(() => {
-      vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(
-        function (this: HTMLElement) {
-          if (!this.classList.contains("outline-item")) return 0;
-          const items = Array.from(this.parentElement?.children ?? []);
-          return items.indexOf(this) * ITEM_HEIGHT;
-        },
-      );
-      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
-        function (this: HTMLElement) {
-          return this.classList.contains("outline-item") ? ITEM_HEIGHT : 0;
-        },
-      );
-      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
-        function (this: HTMLElement) {
-          return this.classList.contains("outline-list") ? LIST_HEIGHT : 0;
-        },
-      );
+      vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        if (!this.classList.contains("outline-item")) return 0;
+        const items = Array.from(this.parentElement?.children ?? []);
+        return items.indexOf(this) * ITEM_HEIGHT;
+      });
+      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        return this.classList.contains("outline-item") ? ITEM_HEIGHT : 0;
+      });
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        return this.classList.contains("outline-list") ? LIST_HEIGHT : 0;
+      });
       mocks.fetchSessionInputOutline.mockResolvedValue({
         items: makeItems(12),
         count: 12,
@@ -530,7 +503,9 @@ describe("SessionInputOutline in a fork", () => {
     document.body.innerHTML = "";
   });
 
-  async function mountFork(parentSessionId: string | null = "d1d1d1d1-0000-4000-8000-000000000021") {
+  async function mountFork(
+    parentSessionId: string | null = "d1d1d1d1-0000-4000-8000-000000000021",
+  ) {
     component = mount(SessionInputOutline, {
       target: document.body,
       props: { sessionId: "fork-1", parentSessionId },
@@ -544,15 +519,13 @@ describe("SessionInputOutline in a fork", () => {
   }
 
   function itemPreviews() {
-    return Array.from(
-      document.querySelectorAll<HTMLElement>(".outline-item .outline-preview"),
-    ).map((el) => el.textContent?.trim());
+    return Array.from(document.querySelectorAll<HTMLElement>(".outline-item .outline-preview")).map(
+      (el) => el.textContent?.trim(),
+    );
   }
 
   function headerCount() {
-    return document
-      .querySelector(".outline-header .outline-count")
-      ?.textContent?.trim();
+    return document.querySelector(".outline-header .outline-count")?.textContent?.trim();
   }
 
   it("keeps the inherited inputs in a collapsed group and counts only its own", async () => {
@@ -571,9 +544,7 @@ describe("SessionInputOutline in a fork", () => {
   it("names no parent when the fork's parent is unknown", async () => {
     await mountFork(null);
 
-    expect(group()!.textContent?.trim()).toContain(
-      m.session_input_outline_inherited(),
-    );
+    expect(group()!.textContent?.trim()).toContain(m.session_input_outline_inherited());
     expect(group()!.textContent).not.toContain("(");
   });
 

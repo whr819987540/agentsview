@@ -1,10 +1,5 @@
-import { describe, expect, it } from "vitest";
-import {
-  getAlignedOffsetScrollAlign,
-  getLatestDisplayIndex,
-  isAtLatestEdge,
-  isAtListStart,
-} from "./message-scroll.js";
+import { describe, expect, it } from "vite-plus/test";
+import { getLatestDisplayIndex, isAtLatestEdge, isAtListStart } from "./message-scroll.js";
 
 describe("message scroll helpers", () => {
   it("targets the last rendered row when oldest messages are first", () => {
@@ -35,10 +30,5 @@ describe("message scroll helpers", () => {
     expect(isAtListStart({ scrollTop: 0 })).toBe(true);
     expect(isAtListStart({ scrollTop: 8 })).toBe(true);
     expect(isAtListStart({ scrollTop: 9 })).toBe(false);
-  });
-
-  it("uses direct offset semantics for already-aligned offsets", () => {
-    expect(getAlignedOffsetScrollAlign("start")).toBe("start");
-    expect(getAlignedOffsetScrollAlign("end")).toBe("start");
   });
 });

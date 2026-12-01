@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { mount, tick, unmount } from "svelte";
 import type {
   DbMessage as Message,
@@ -22,12 +22,14 @@ const virtualizerMock = vi.hoisted(() => ({
   getTotalSize: vi.fn(() => 120),
   measureElement: vi.fn(),
   scrollToIndex: vi.fn(),
+  cancelScroll: vi.fn(),
   scrollToOffset: vi.fn(),
   getOffsetForIndex: vi.fn(),
   getOffsetForAlignment: vi.fn((offset: number) => offset),
 }));
 
 vi.mock("../../virtual/createVirtualizer.svelte.js", () => ({
+  cancelScrollReconcile: (v: { cancelScroll(): void } | undefined) => v?.cancelScroll(),
   createVirtualizer: (optsFn: () => { count: number }) => ({
     get instance() {
       virtualizerMock.options.count = optsFn().count;

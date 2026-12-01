@@ -99,6 +99,7 @@ describe("ProjectReclassificationEditor", () => {
 
   async function chooseTarget() {
     await fireEvent.click(screen.getByTitle("Project"));
+    // The fork labels project options "<name> (<sessions>)".
     await fireEvent.mouseDown(screen.getByRole("option", { name: "target-project (12)" }));
     await vi.advanceTimersByTimeAsync(300);
     await flush();

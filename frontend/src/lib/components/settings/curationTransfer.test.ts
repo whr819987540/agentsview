@@ -12,12 +12,36 @@ describe("parseCurationExport", () => {
   it.each([
     { name: "text that is not JSON", text: "stars: s1", reason: "not-export" },
     { name: "a JSON array", text: "[]", reason: "not-export" },
-    { name: "another document", text: '{"format":"recall","version":1,"sessions":[]}', reason: "not-export" },
-    { name: "a version that is not a number", text: '{"format":"agentsview-curation","version":"1","sessions":[]}', reason: "not-export" },
-    { name: "a newer version", text: '{"format":"agentsview-curation","version":2,"sessions":[]}', reason: "newer-version" },
-    { name: "version zero", text: '{"format":"agentsview-curation","version":0,"sessions":[]}', reason: "not-export" },
-    { name: "sessions that are not a list", text: '{"format":"agentsview-curation","version":1,"sessions":{}}', reason: "not-export" },
-    { name: "folders that are not a list", text: '{"format":"agentsview-curation","version":1,"sessions":[],"folders":"Docs"}', reason: "not-export" },
+    {
+      name: "another document",
+      text: '{"format":"recall","version":1,"sessions":[]}',
+      reason: "not-export",
+    },
+    {
+      name: "a version that is not a number",
+      text: '{"format":"agentsview-curation","version":"1","sessions":[]}',
+      reason: "not-export",
+    },
+    {
+      name: "a newer version",
+      text: '{"format":"agentsview-curation","version":2,"sessions":[]}',
+      reason: "newer-version",
+    },
+    {
+      name: "version zero",
+      text: '{"format":"agentsview-curation","version":0,"sessions":[]}',
+      reason: "not-export",
+    },
+    {
+      name: "sessions that are not a list",
+      text: '{"format":"agentsview-curation","version":1,"sessions":{}}',
+      reason: "not-export",
+    },
+    {
+      name: "folders that are not a list",
+      text: '{"format":"agentsview-curation","version":1,"sessions":[],"folders":"Docs"}',
+      reason: "not-export",
+    },
   ])("rejects $name", ({ text, reason }) => {
     expect(parseCurationExport(text)).toEqual({ ok: false, reason });
   });

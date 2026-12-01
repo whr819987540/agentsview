@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 )
 
 // ErrArtifactExportLimit identifies a deterministic session-shape violation
@@ -31,11 +32,18 @@ type ArtifactExportLoadLimits struct {
 type ArtifactExportData struct {
 	Messages    []Message
 	UsageEvents []UsageEvent
+	PlanUsage   *SessionPlanUsage // nil when the session has none
 }
 
+// Dialogue no longer than content may be encoded as ranges. Excluding it here
+// bounds loaded message bytes to twice this limit; the encoded export is still
+// checked against the exact limit before publication.
 const artifactMessageRawBytesSQL = `
 	length(CAST(role AS BLOB)) +
 	length(CAST(content AS BLOB)) +
+	length(CAST(CASE WHEN role = 'user' AND dialogue_text <> content
+		AND length(CAST(dialogue_text AS BLOB)) > length(CAST(content AS BLOB))
+		THEN dialogue_text ELSE '' END AS BLOB)) +
 	length(CAST(thinking_text AS BLOB)) +
 	length(CAST(COALESCE(timestamp, '') AS BLOB)) +
 	length(CAST(model AS BLOB)) +
@@ -56,7 +64,8 @@ const artifactToolCallRawBytesSQL = `
 	length(CAST(COALESCE(skill_name, '') AS BLOB)) +
 	length(CAST(COALESCE(result_content, '') AS BLOB)) +
 	length(CAST(COALESCE(subagent_session_id, '') AS BLOB)) +
-	length(CAST(COALESCE(file_path, '') AS BLOB))`
+	length(CAST(COALESCE(file_path, '') AS BLOB)) +
+	length(CAST(COALESCE(repository_touches, '') AS BLOB))`
 
 const artifactResultEventRawBytesSQL = `
 	length(CAST(COALESCE(tool_use_id, '') AS BLOB)) +
@@ -111,7 +120,9 @@ func (db *DB) LoadArtifactExportData(
 		SELECT %s FROM messages
 		WHERE session_id = ?
 		ORDER BY ordinal ASC
-		LIMIT ?`, selectMessageCols), sessionID, limits.Messages+1)
+		LIMIT ?`, `id, session_id, ordinal, role, content, thinking_text,
+		CASE WHEN role = 'user' THEN dialogue_text ELSE NULL END,
+		CASE WHEN role = 'user' THEN dialogue_is_content ELSE 0 END, `+selectMessageMetadataCols), sessionID, limits.Messages+1)
 	if err != nil {
 		return ArtifactExportData{}, fmt.Errorf("loading artifact export messages: %w", err)
 	}
@@ -142,11 +153,17 @@ func (db *DB) LoadArtifactExportData(
 			"session %s usage count exceeds %d", sessionID, limits.UsageEvents,
 		)
 	}
+	planUsage, err := sessionPlanUsageWithQuerier(ctx, tx, sessionID)
+	if err != nil {
+		return ArtifactExportData{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return ArtifactExportData{}, fmt.Errorf("committing artifact export snapshot: %w", err)
 	}
 	committed = true
-	return ArtifactExportData{Messages: messages, UsageEvents: usage}, nil
+	return ArtifactExportData{
+		Messages: messages, UsageEvents: usage, PlanUsage: planUsage,
+	}, nil
 }
 
 func attachArtifactNestedCollectionsTx(
@@ -174,7 +191,7 @@ func attachArtifactNestedCollectionsTx(
 		SELECT id, message_id, session_id, tool_name, category,
 			tool_use_id, input_json, skill_name,
 			result_content_length, result_content, subagent_session_id,
-			file_path, call_index
+			file_path, call_index, repository_touches
 		FROM tool_calls
 		WHERE session_id = ?
 		LIMIT ?`, sessionID, limits.SessionToolCalls+1)
@@ -188,6 +205,7 @@ func attachArtifactNestedCollectionsTx(
 		var toolUseID, inputJSON, skillName sql.NullString
 		var subagentSessionID, resultContent sql.NullString
 		var filePath sql.NullString
+		var touches sql.NullString
 		var resultLen sql.NullInt64
 		var callIndex sql.NullInt64
 		if err := rows.Scan(
@@ -195,7 +213,7 @@ func attachArtifactNestedCollectionsTx(
 			&row.call.ToolName, &row.call.Category,
 			&toolUseID, &inputJSON, &skillName,
 			&resultLen, &resultContent, &subagentSessionID,
-			&filePath, &callIndex,
+			&filePath, &callIndex, &touches,
 		); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("scanning bounded artifact tool call: %w", err)
@@ -223,6 +241,10 @@ func attachArtifactNestedCollectionsTx(
 		}
 		if callIndex.Valid {
 			row.call.CallIndex = int(callIndex.Int64)
+		}
+		if row.call.RepositoryTouches, err = decodeArtifactRepositoryTouches(touches.String); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("loading artifact repository touches: %w", err)
 		}
 		toolCalls = append(toolCalls, row)
 	}
@@ -389,13 +411,34 @@ func preflightArtifactExportTx(
 	return preflightArtifactUsageTx(ctx, tx, sessionID, limits)
 }
 
+func artifactDialogueIsSubsequence(content, dialogue string) bool {
+	pos := 0
+	for i := range len(dialogue) {
+		if pos >= len(content) || content[pos] != dialogue[i] {
+			offset := strings.IndexByte(content[pos:], dialogue[i])
+			if offset < 0 {
+				return false
+			}
+			pos += offset
+		}
+		pos++
+	}
+	return true
+}
+
 func preflightArtifactMessagesTx(
 	ctx context.Context, tx *sql.Tx, sessionID string, limits ArtifactExportLoadLimits,
 ) (int64, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, ordinal, `+artifactMessageRawBytesSQL+`
+		SELECT id, ordinal, `+artifactMessageRawBytesSQL+`,
+		CASE WHEN role = 'user' AND dialogue_text <> content
+			AND length(CAST(dialogue_text AS BLOB)) <= length(CAST(content AS BLOB))
+			AND length(CAST(content AS BLOB)) <= ? THEN content END,
+		CASE WHEN role = 'user' AND dialogue_text <> content
+			AND length(CAST(dialogue_text AS BLOB)) <= length(CAST(content AS BLOB))
+			AND length(CAST(content AS BLOB)) <= ? THEN dialogue_text END
 		FROM messages WHERE session_id = ? LIMIT ?`,
-		sessionID, limits.Messages+1,
+		limits.MessageBytes, limits.MessageBytes, sessionID, limits.Messages+1,
 	)
 	if err != nil {
 		return 0, fmt.Errorf("preflighting artifact messages: %w", err)
@@ -407,7 +450,8 @@ func preflightArtifactMessagesTx(
 		var id int64
 		var ordinal int
 		var rawBytes int64
-		if err := rows.Scan(&id, &ordinal, &rawBytes); err != nil {
+		var content, dialogue sql.NullString
+		if err := rows.Scan(&id, &ordinal, &rawBytes, &content, &dialogue); err != nil {
 			_ = rows.Close()
 			return 0, fmt.Errorf("scanning artifact message preflight: %w", err)
 		}
@@ -416,6 +460,9 @@ func preflightArtifactMessagesTx(
 			return 0, closeArtifactPreflightAtLimit(rows, artifactExportLimitf(
 				"session %s message count exceeds %d", sessionID, limits.Messages,
 			))
+		}
+		if dialogue.Valid && !artifactDialogueIsSubsequence(content.String, dialogue.String) {
+			rawBytes += int64(len(dialogue.String))
 		}
 		var exceeded bool
 		totalBytes, exceeded = addArtifactExportBytes(

@@ -4,20 +4,52 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/minio/minio-go/v7"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/agentsview/internal/parser"
 )
 
 func missingS3ObjectError() error {
-	return minio.ErrorResponse{
-		Code:    minio.NoSuchKey,
-		Message: "not found",
+	return &types.NoSuchKey{Message: new("not found")}
+}
+
+func TestIsMissingS3Object(t *testing.T) {
+	for _, tc := range []struct {
+		code    string
+		status  int
+		missing bool
+	}{
+		{"NoSuchKey", http.StatusNotFound, true},
+		{"AccessDenied", http.StatusForbidden, false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				if r.Method == http.MethodGet {
+					_, _ = io.WriteString(w, "<Error><Code>"+tc.code+"</Code></Error>")
+				}
+			}))
+			defer server.Close()
+			t.Setenv("AWS_S3_ENDPOINT", server.URL)
+			t.Setenv("AWS_REGION", "us-east-1")
+			t.Setenv("AWS_ACCESS_KEY_ID", "access-key")
+			t.Setenv("AWS_SECRET_ACCESS_KEY", "secret-key")
+
+			_, err := parser.StatS3Object("s3://bucket/sidecar.txt")
+			require.Error(t, err)
+			assert.Equal(t, tc.missing, isMissingS3Object(err), "stat")
+			_, err = parser.FetchS3Object("s3://bucket/sidecar.txt")
+			require.Error(t, err)
+			assert.Equal(t, tc.missing, isMissingS3Object(err), "fetch")
+		})
 	}
 }
 
@@ -95,7 +127,7 @@ func TestProcessS3ClaudeFetchesPersistedToolResultSidecar(t *testing.T) {
 	require.Len(t, res.results[0].Messages[2].ToolResults, 1)
 	assert.Equal(t,
 		fullOutput,
-		parser.DecodeContent(res.results[0].Messages[2].ToolResults[0].ContentRaw),
+		res.results[0].Messages[2].ToolResults[0].DecodedContent(),
 	)
 	assert.Equal(t, 1, fetched[path])
 	assert.Equal(t, 1, fetched[sidecarPath])
@@ -153,9 +185,7 @@ func TestProcessS3IcodemateFetchesPersistedToolResultSidecar(t *testing.T) {
 	require.Len(t, res.results[0].Messages[2].ToolResults, 1)
 	assert.Equal(t,
 		fullOutput,
-		parser.DecodeContent(
-			res.results[0].Messages[2].ToolResults[0].ContentRaw,
-		),
+		res.results[0].Messages[2].ToolResults[0].DecodedContent(),
 	)
 	assert.Equal(t, 1, fetched[path])
 	assert.Equal(t, 1, fetched[sidecarPath])
@@ -210,7 +240,7 @@ func TestProcessS3ClaudeMissingSidecarKeepsPersistedPreview(t *testing.T) {
 	require.Len(t, res.results[0].Messages[2].ToolResults, 1)
 	assert.Equal(t,
 		persistedContent,
-		parser.DecodeContent(res.results[0].Messages[2].ToolResults[0].ContentRaw),
+		res.results[0].Messages[2].ToolResults[0].DecodedContent(),
 	)
 	assert.Equal(t, 1, fetched[path])
 	assert.Positive(t, fetched[sidecarPath])
@@ -447,7 +477,11 @@ func TestSyncSingleSessionS3ClaudeSidecarOnlyChangeReplacesPreview(
 	assert.Equal(t, sidecarContent, msgs[1].ToolCalls[0].ResultContent)
 }
 
-func TestProcessS3ClaudeMissingSidecarReplacesStoredHydratedOutput(
+// TestProcessS3ClaudeMissingSidecarKeepsStoredHydratedOutput: a sidecar that
+// has gone from the bucket leaves only the placeholder in the re-parse, which
+// must not replace the hydrated output the archive holds (the Claude-format
+// branch of ingest.ReconcileProviderHistory, internal/ingest/history.go).
+func TestProcessS3ClaudeMissingSidecarKeepsStoredHydratedOutput(
 	t *testing.T,
 ) {
 	database := openTestDB(t)
@@ -527,7 +561,7 @@ func TestProcessS3ClaudeMissingSidecarReplacesStoredHydratedOutput(
 	require.NoError(t, err)
 	require.Len(t, msgs, 2)
 	require.Len(t, msgs[1].ToolCalls, 1)
-	assert.Equal(t, persistedContent, msgs[1].ToolCalls[0].ResultContent)
+	assert.Equal(t, sidecarContent, msgs[1].ToolCalls[0].ResultContent)
 }
 
 func TestProcessS3ClaudeFetchesSidecarFromCustomProjectsRoot(t *testing.T) {
@@ -580,7 +614,7 @@ func TestProcessS3ClaudeFetchesSidecarFromCustomProjectsRoot(t *testing.T) {
 	require.Len(t, res.results[0].Messages[2].ToolResults, 1)
 	assert.Equal(t,
 		fullOutput,
-		parser.DecodeContent(res.results[0].Messages[2].ToolResults[0].ContentRaw),
+		res.results[0].Messages[2].ToolResults[0].DecodedContent(),
 	)
 	assert.Equal(t, 1, fetched[path])
 	assert.Equal(t, 1, fetched[sidecarPath])
@@ -639,7 +673,7 @@ func TestProcessS3ClaudeFetchesCustomRootSidecarWithSubagentsInS3Prefix(
 	require.Len(t, res.results[0].Messages[2].ToolResults, 1)
 	assert.Equal(t,
 		fullOutput,
-		parser.DecodeContent(res.results[0].Messages[2].ToolResults[0].ContentRaw),
+		res.results[0].Messages[2].ToolResults[0].DecodedContent(),
 	)
 	assert.Equal(t, 1, fetched[path])
 	assert.Equal(t, 1, fetched[sidecarPath])
@@ -677,6 +711,8 @@ func TestProcessS3ClaudeFetchesSubagentLocalPersistedToolResultSidecar(
 			return io.NopCloser(strings.NewReader(content)), nil
 		case sidecarPath:
 			return io.NopCloser(strings.NewReader(fullOutput)), nil
+		case strings.TrimSuffix(path, ".jsonl") + ".meta.json":
+			return nil, missingS3ObjectError()
 		default:
 			return nil, errors.New("unexpected s3 fetch: " + got)
 		}
@@ -698,7 +734,7 @@ func TestProcessS3ClaudeFetchesSubagentLocalPersistedToolResultSidecar(
 	require.Len(t, res.results[0].Messages[2].ToolResults, 1)
 	assert.Equal(t,
 		fullOutput,
-		parser.DecodeContent(res.results[0].Messages[2].ToolResults[0].ContentRaw),
+		res.results[0].Messages[2].ToolResults[0].DecodedContent(),
 	)
 	assert.Equal(t, 1, fetched[path])
 	assert.Equal(t, 1, fetched[sidecarPath])
@@ -736,6 +772,8 @@ func TestProcessS3ClaudeFetchesParentSidecarWithUnrelatedSubagentsAncestor(
 			return io.NopCloser(strings.NewReader(content)), nil
 		case sidecarPath:
 			return io.NopCloser(strings.NewReader(fullOutput)), nil
+		case strings.TrimSuffix(path, ".jsonl") + ".meta.json":
+			return nil, missingS3ObjectError()
 		default:
 			return nil, errors.New("unexpected s3 fetch: " + got)
 		}
@@ -757,7 +795,7 @@ func TestProcessS3ClaudeFetchesParentSidecarWithUnrelatedSubagentsAncestor(
 	require.Len(t, res.results[0].Messages[2].ToolResults, 1)
 	assert.Equal(t,
 		fullOutput,
-		parser.DecodeContent(res.results[0].Messages[2].ToolResults[0].ContentRaw),
+		res.results[0].Messages[2].ToolResults[0].DecodedContent(),
 	)
 	assert.Equal(t, 1, fetched[path])
 	assert.Equal(t, 1, fetched[sidecarPath])
@@ -795,6 +833,8 @@ func TestProcessS3ClaudeFetchesNestedSubagentLocalPersistedToolResultSidecar(
 			return io.NopCloser(strings.NewReader(content)), nil
 		case sidecarPath:
 			return io.NopCloser(strings.NewReader(fullOutput)), nil
+		case strings.TrimSuffix(path, ".jsonl") + ".meta.json":
+			return nil, missingS3ObjectError()
 		default:
 			return nil, errors.New("unexpected s3 fetch: " + got)
 		}
@@ -816,7 +856,7 @@ func TestProcessS3ClaudeFetchesNestedSubagentLocalPersistedToolResultSidecar(
 	require.Len(t, res.results[0].Messages[2].ToolResults, 1)
 	assert.Equal(t,
 		fullOutput,
-		parser.DecodeContent(res.results[0].Messages[2].ToolResults[0].ContentRaw),
+		res.results[0].Messages[2].ToolResults[0].DecodedContent(),
 	)
 	assert.Equal(t, 1, fetched[path])
 	assert.Equal(t, 1, fetched[sidecarPath])
@@ -854,6 +894,8 @@ func TestProcessS3ClaudeFetchesSidecarWithUnrelatedToolResultsAncestor(
 			return io.NopCloser(strings.NewReader(content)), nil
 		case sidecarPath:
 			return io.NopCloser(strings.NewReader(fullOutput)), nil
+		case strings.TrimSuffix(path, ".jsonl") + ".meta.json":
+			return nil, missingS3ObjectError()
 		default:
 			return nil, errors.New("unexpected s3 fetch: " + got)
 		}
@@ -875,19 +917,73 @@ func TestProcessS3ClaudeFetchesSidecarWithUnrelatedToolResultsAncestor(
 	require.Len(t, res.results[0].Messages[2].ToolResults, 1)
 	assert.Equal(t,
 		fullOutput,
-		parser.DecodeContent(res.results[0].Messages[2].ToolResults[0].ContentRaw),
+		res.results[0].Messages[2].ToolResults[0].DecodedContent(),
 	)
 	assert.Equal(t, 1, fetched[path])
 	assert.Equal(t, 1, fetched[sidecarPath])
 }
 
 func TestS3ClaudeToolResultRelParsesWindowsPaths(t *testing.T) {
+	t.Parallel()
 	rel, ok := s3ClaudeToolResultRel(
 		`C:\Users\alice\.claude\projects\proj\session\tool-results\win.txt`,
 	)
 
 	require.True(t, ok)
 	assert.Equal(t, "win.txt", rel)
+}
+
+func TestHydrateS3ClaudeSubagentMeta(t *testing.T) {
+	oldFetch := fetchS3Object
+	t.Cleanup(func() { fetchS3Object = oldFetch })
+
+	t.Run("skips non-subagent transcript without fetching", func(t *testing.T) {
+		fetchS3Object = func(uri string) (io.ReadCloser, error) {
+			require.FailNowf(t, "unexpected fetch", "uri=%s", uri)
+			return nil, nil
+		}
+		require.NoError(t, hydrateS3ClaudeSubagentMeta(
+			filepath.Join(t.TempDir(), "parent-1.jsonl"),
+			"s3://bucket/box/raw/claude/proj/parent-1.jsonl",
+		))
+	})
+}
+
+func TestProcessS3ClaudeSubagentReadsMetaTitle(t *testing.T) {
+	database := openTestDB(t)
+	path := "s3://bucket/laptop/raw/claude/test-proj/parent-sess/subagents/agent-sub1.jsonl"
+	metaPath := "s3://bucket/laptop/raw/claude/test-proj/parent-sess/subagents/agent-sub1.meta.json"
+	content := strings.Join([]string{
+		`{"parentUuid":null,"isSidechain":true,"agentId":"sub1","type":"user","timestamp":"2024-01-01T00:00:00Z","uuid":"u1","sessionId":"parent-sess","cwd":"/tmp/project","message":{"role":"user","content":"Audit auth handler"}}`,
+		`{"parentUuid":"u1","isSidechain":true,"agentId":"sub1","type":"assistant","timestamp":"2024-01-01T00:00:05Z","uuid":"a1","sessionId":"parent-sess","cwd":"/tmp/project","message":{"id":"m1","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"Done."}]}}`,
+	}, "\n")
+	metaJSON := `{"agentType":"general-purpose","description":"Audit auth handler: token checks","finished":true}`
+
+	oldFetch := fetchS3Object
+	t.Cleanup(func() { fetchS3Object = oldFetch })
+	fetchS3Object = func(got string) (io.ReadCloser, error) {
+		switch got {
+		case path:
+			return io.NopCloser(strings.NewReader(content)), nil
+		case metaPath:
+			return io.NopCloser(strings.NewReader(metaJSON)), nil
+		default:
+			return nil, errors.New("unexpected s3 fetch: " + got)
+		}
+	}
+
+	e := &Engine{db: database, machine: "central"}
+	res := e.processFile(t.Context(), parser.DiscoveredFile{
+		Agent:       parser.AgentClaude,
+		Path:        path,
+		Project:     "test-proj",
+		Machine:     "laptop",
+		SourceSize:  int64(len(content) + len(metaJSON)),
+		SourceMtime: time.Date(2026, 6, 24, 12, 5, 0, 0, time.UTC).UnixNano(),
+	})
+	require.NoError(t, res.err)
+	require.Len(t, res.results, 1)
+	assert.Equal(t, "Audit auth handler: token checks", res.results[0].Session.SessionName)
 }
 
 func mustSyncJSONString(t *testing.T, value string) string {

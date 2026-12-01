@@ -189,7 +189,10 @@ describe("ThreeColumnLayout", () => {
       api_version: 1,
       data_version: 1,
       session_stats_available: false,
+      friction_available: false,
+      friction_build_allowed: false,
       insight_generation_available: false,
+      kata_available: false,
       version: "dev",
       commit: "unknown",
       build_date: "",
@@ -217,7 +220,10 @@ describe("ThreeColumnLayout", () => {
       api_version: 1,
       data_version: 1,
       session_stats_available: false,
+      friction_available: false,
+      friction_build_allowed: false,
       insight_generation_available: false,
+      kata_available: false,
       version: "dev",
       commit: "unknown",
       build_date: "",
@@ -263,6 +269,40 @@ describe("ThreeColumnLayout", () => {
     const navigate = vi.spyOn(router, "navigate").mockImplementation(() => true);
     data!.click();
     expect(navigate).toHaveBeenCalledWith("data");
+    navigate.mockRestore();
+  });
+
+  // The fork removed the Friction Log's web entry points and keeps the
+  // Trends page, so mobile nav lists Trends and never Friction.
+  it("lists Trends and no Friction Log in mobile nav", async () => {
+    sync.serverVersion = {
+      api_version: 1,
+      data_version: 1,
+      insight_generation_available: false,
+      friction_available: true,
+      friction_build_allowed: true,
+      friction_readable: true,
+      session_stats_available: false,
+      kata_available: false,
+      version: "dev",
+      commit: "unknown",
+      build_date: "",
+      read_only: false,
+    };
+    renderLayout();
+    await tick();
+
+    const navButtons = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(".mobile-nav .mobile-nav-btn"),
+    );
+    const labels = navButtons.map((button) => button.textContent?.trim());
+    expect(labels).not.toContain(m.nav_friction());
+    const trendsButton = navButtons.find((btn) => btn.textContent?.trim() === m.nav_trends());
+    expect(trendsButton).not.toBeUndefined();
+
+    const navigate = vi.spyOn(router, "navigate").mockImplementation(() => true);
+    trendsButton!.click();
+    expect(navigate).toHaveBeenCalledWith("trends");
     navigate.mockRestore();
   });
 
@@ -344,7 +384,7 @@ describe("ThreeColumnLayout", () => {
   });
 
   it("dragging clamps to the computed minimum/max using mocked layout width", async () => {
-    const layoutWidth = 760;
+    const layoutWidth = 800;
 
     setViewportWidth(1280);
     ui.setSidebarWidth(SIDEBAR_WIDTH_DEFAULT);

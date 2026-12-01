@@ -3,9 +3,12 @@ import { setLocale } from "../i18n/index.js";
 import { testMoney } from "../test/money.js";
 import {
   formatRelativeTime,
+  formatTimestamp,
   sanitizeSnippet,
+  highlightTerms,
   _resetNonceCounter,
   formatCost,
+  formatCount,
   formatTokenCount,
   formatTokenUsage,
 } from "./format.js";
@@ -38,6 +41,21 @@ describe("formatRelativeTime", () => {
     expect(formatRelativeTime("2026-06-17T12:00:00Z")).toBe("刚刚");
     expect(formatRelativeTime("2026-06-17T11:58:00Z")).toBe("2 分钟前");
     expect(formatRelativeTime("2026-06-15T12:00:00Z")).toBe("2 天前");
+  });
+});
+
+describe("date and time with the year", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("shows the year and time when requested", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-06-03T14:32:00"));
+    expect(formatRelativeTime("2026-06-03T14:30:00", true)).toBe("Jun 3, 2026, 02:30 PM");
+    expect(formatTimestamp("2024-06-01T14:30:00", true)).toBe("Jun 1, 2024, 02:30 PM");
+    expect(formatRelativeTime("2024-06-01T14:30:00")).toBe("Jun 1");
+    expect(formatTimestamp("2024-06-01T14:30:00")).toBe("Jun 1, 02:30 PM");
   });
 });
 
@@ -122,6 +140,27 @@ describe("sanitizeSnippet", () => {
   });
 });
 
+// The fork keeps full counts with digit grouping ("12,814") and the k/M
+// token form ("343.1k") instead of upstream's compact counts ("12.8K").
+describe("formatCount", () => {
+  afterEach(() => {
+    setLocale("en");
+  });
+
+  it("formats English counts in full with digit grouping", () => {
+    setLocale("en");
+    expect(formatCount(999)).toBe("999");
+    expect(formatCount(12_814)).toBe("12,814");
+  });
+
+  it("follows the active locale's digit grouping", () => {
+    setLocale("zh-CN");
+    expect(formatCount(12_814)).toBe("12,814");
+    setLocale("fr");
+    expect(formatCount(12_814)).toBe("12\u202f814");
+  });
+});
+
 describe("formatTokenCount", () => {
   it("returns '0' for zero", () => {
     expect(formatTokenCount(0)).toBe("0");
@@ -164,10 +203,108 @@ describe("formatTokenUsage", () => {
 
   it("formats both reported token metrics", () => {
     expect(formatTokenUsage(2400, true, 180, true)).toBe("2.4k ctx / 180 out");
+    expect(formatTokenUsage(145_600, true, 12_000, true)).toBe("145.6k ctx / 12k out");
   });
 
   it("renders an explicit placeholder for missing token metrics", () => {
     expect(formatTokenUsage(0, false, 180, true)).toBe("— ctx / 180 out");
     expect(formatTokenUsage(2400, true, 0, false)).toBe("2.4k ctx / — out");
+  });
+});
+
+describe("highlightTerms", () => {
+  it("flags case-insensitive matches of each query word", () => {
+    expect(highlightTerms("Goldmark v2 uses goldmark parser", "goldmark parser")).toEqual([
+      { text: "Goldmark", match: true },
+      { text: " v2 uses ", match: false },
+      { text: "goldmark", match: true },
+      { text: " ", match: false },
+      { text: "parser", match: true },
+    ]);
+  });
+
+  it("matches query punctuation literally and in full", () => {
+    expect(highlightTerms("call a.b(c) now", "a.b(c)")).toEqual([
+      { text: "call ", match: false },
+      { text: "a.b(c)", match: true },
+      { text: " now", match: false },
+    ]);
+    expect(highlightTerms("it's done", "it's")).toEqual([
+      { text: "it's", match: true },
+      { text: " done", match: false },
+    ]);
+    expect(highlightTerms("axb(c) here", "a.b(c)")).toEqual([
+      { text: "axb(c) here", match: false },
+    ]);
+  });
+
+  it("strips phrase quotes but keeps the words", () => {
+    expect(highlightTerms("the goldmark parser", '"goldmark"')).toEqual([
+      { text: "the ", match: false },
+      { text: "goldmark", match: true },
+      { text: " parser", match: false },
+    ]);
+  });
+
+  it("keeps quotes inside ordinary words and treats quoted phrases as one term", () => {
+    expect(highlightTerms('a parser" b', 'parser"')).toEqual([
+      { text: "a ", match: false },
+      { text: 'parser"', match: true },
+      { text: " b", match: false },
+    ]);
+    expect(highlightTerms("the goldmark v2 api", '"goldmark v2"')).toEqual([
+      { text: "the ", match: false },
+      { text: "goldmark v2", match: true },
+      { text: " api", match: false },
+    ]);
+  });
+
+  it("uses phrase syntax only when the query starts with a quote, like the backend", () => {
+    // Not leading: every word is literal, quotes included.
+    expect(highlightTerms('fix "bug" here; fix bug', 'fix "bug"')).toEqual([
+      { text: "fix", match: true },
+      { text: " ", match: false },
+      { text: '"bug"', match: true },
+      { text: " here; ", match: false },
+      { text: "fix", match: true },
+      { text: " bug", match: false },
+    ]);
+    // Leading: a doubled quote inside a phrase is one literal quote.
+    expect(highlightTerms('she said "hi" twice', '"said ""hi"""')).toEqual([
+      { text: "she ", match: false },
+      { text: 'said "hi"', match: true },
+      { text: " twice", match: false },
+    ]);
+  });
+
+  it("keeps non-ASCII whitespace inside a quote-led term, like the backend", () => {
+    // U+00A0 does not split terms in quote-led FTS syntax.
+    expect(highlightTerms("fix\u00a0bug, then fix the bug", '"fix"\u00a0"bug"')).toEqual([
+      { text: "fix\u00a0bug", match: true },
+      { text: ", then fix the bug", match: false },
+    ]);
+  });
+
+  it("folds Unicode case and keeps distinct spellings of one word", () => {
+    // U+212A KELVIN SIGN folds to K only under Unicode case folding.
+    expect(highlightTerms("Kelvin scale", "kelvin")).toEqual([
+      { text: "Kelvin", match: true },
+      { text: " scale", match: false },
+    ]);
+    // Dotted capital I lowercases to i plus a combining dot; both spellings
+    // in the query must stay and both must highlight.
+    const lower = "İstanbul".toLowerCase();
+    expect(highlightTerms(`İstanbul and ${lower}`, `İstanbul ${lower}`)).toEqual([
+      { text: "İstanbul", match: true },
+      { text: " and ", match: false },
+      { text: lower, match: true },
+    ]);
+  });
+
+  it("returns the whole text unflagged when no term qualifies", () => {
+    expect(highlightTerms("a short note", "a")).toEqual([{ text: "a short note", match: false }]);
+    expect(highlightTerms("nothing here", "goldmark")).toEqual([
+      { text: "nothing here", match: false },
+    ]);
   });
 });

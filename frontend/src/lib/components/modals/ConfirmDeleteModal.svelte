@@ -72,9 +72,12 @@
   </span>
 {/snippet}
 
+<!-- `closable` keeps the fork's header close button; kit-ui now hides it
+     when a footer is present. -->
 <Modal
   title={m.confirm_delete_title()}
   closeLabel={m.confirm_delete_close()}
+  closable
   tone="danger"
   width="380px"
   onclose={close}

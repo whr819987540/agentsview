@@ -1,11 +1,10 @@
 <script lang="ts">
   import { analytics } from "../../stores/analytics.svelte.js";
-  import {
-    sessions,
-    getSessionStatus,
-  } from "../../stores/sessions.svelte.js";
+  import PanelStatus from "./PanelStatus.svelte";
+  import { sessions } from "../../stores/sessions.svelte.js";
+  import { getSessionStatus } from "../../stores/sessionStatus.svelte.js";
   import { router } from "../../stores/router.svelte.js";
-  import { formatTokenCount } from "../../utils/format.js";
+  import { formatTokenCount } from "@kenn-io/kit-ui/utils/format";
   import { normalizeMessagePreview } from "../../utils/messages.js";
   import { StatusDot } from "@kenn-io/kit-ui";
   import { sessionStatusLabel } from "../../utils/sessionStatus.js";
@@ -77,11 +76,6 @@
     router.navigateToSession(id);
   }
 
-  const supportsOutputTokens = $derived(
-    analytics.summary?.total_output_tokens !== undefined &&
-      analytics.summary?.token_reporting_sessions !== undefined,
-  );
-
   const uncleanCount = $derived(
     (analytics.topSessions?.sessions ?? []).filter(
       (s) => getSessionStatus(s) === "unclean",
@@ -119,37 +113,30 @@
         >
           {m.analytics_top_sessions_by_duration()}
         </button>
-        {#if supportsOutputTokens}
-          <button
-            class="toggle-btn"
-            class:active={analytics.topMetric === "output_tokens"}
-            onclick={() => analytics.setTopMetric("output_tokens")}
-          >
-            {m.analytics_top_sessions_by_output_tokens()}
-          </button>
-        {/if}
+        <button
+          class="toggle-btn"
+          class:active={analytics.topMetric === "output_tokens"}
+          onclick={() => analytics.setTopMetric("output_tokens")}
+        >
+          {m.analytics_top_sessions_by_output_tokens()}
+        </button>
       </div>
     </div>
   </div>
 
-  {#if analytics.errors.topSessions}
-    <div class="error">
-      {analytics.errors.topSessions}
-      <button
-        class="retry-btn"
-        onclick={() => analytics.fetchTopSessions()}
-      >
-        {m.shared_retry()}
-      </button>
-    </div>
-  {:else if analytics.topSessions && analytics.topSessions.sessions.length > 0}
+  <PanelStatus
+    hasData={analytics.topSessions !== null}
+    pending={analytics.querying.topSessions}
+    error={analytics.errors.topSessions}
+    onRetry={() => analytics.fetchTopSessions()}
+  />
+  {#if analytics.topSessions && analytics.topSessions.sessions.length > 0}
     <div class="session-list">
       {#each analytics.topSessions.sessions as session, i}
         {@const label = sessionLabel(session)}
         {@const status = getSessionStatus(session)}
-        <!-- svelte-ignore a11y_click_events_have_key_events -->
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
+        <button
+          type="button"
           class="session-row"
           onclick={() => handleSessionClick(session.id)}
         >
@@ -157,12 +144,12 @@
           <span class="session-status">
             <StatusDot {status} label={sessionStatusLabel(status)} size={7} />
           </span>
-          <div class="session-info">
+          <span class="session-info">
             <span class="session-label">
               {truncate(label, 50)}
             </span>
             <span class="session-project">{session.project}</span>
-          </div>
+          </span>
           <span class="session-metric">
             {#if analytics.topMetric === "duration"}
               <span
@@ -180,10 +167,10 @@
               {session.message_count}
             {/if}
           </span>
-        </div>
+        </button>
       {/each}
     </div>
-  {:else}
+  {:else if analytics.topSessions}
     <div class="empty">{m.shared_no_sessions_in_range()}</div>
   {/if}
 </div>
@@ -279,6 +266,8 @@
 
   .session-row {
     display: flex;
+    width: 100%;
+    text-align: left;
     align-items: center;
     gap: 8px;
     padding: 4px 6px;
@@ -354,23 +343,5 @@
     font-size: 12px;
     padding: 24px;
     text-align: center;
-  }
-
-  .error {
-    color: var(--accent-red);
-    font-size: 12px;
-    padding: 12px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .retry-btn {
-    padding: 2px 8px;
-    border: 1px solid currentColor;
-    border-radius: var(--radius-sm);
-    font-size: 11px;
-    color: inherit;
-    cursor: pointer;
   }
 </style>

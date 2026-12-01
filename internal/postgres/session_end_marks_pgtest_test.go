@@ -17,7 +17,7 @@ func TestStoreSessionEndMarks(t *testing.T) {
 	pgURL := testPGURL(t)
 
 	const schema = "agentsview_end_marks_test"
-	pg, err := Open(pgURL, schema, true)
+	pg, err := Open(t.Context(), pgURL, schema, true)
 	require.NoError(t, err, "Open")
 	defer pg.Close()
 	defer func() {
@@ -46,7 +46,7 @@ func TestStoreSessionEndMarks(t *testing.T) {
 			 '2026-05-01T11:00:00Z', '2026-05-01T12:00:00Z', 2, 1)`)
 	require.NoError(t, err, "insert sessions")
 
-	store, err := NewStore(pgURL, schema, true)
+	store, err := NewStore(t.Context(), pgURL, schema, true)
 	require.NoError(t, err, "NewStore")
 	defer store.Close()
 
@@ -101,7 +101,7 @@ func TestStoreSessionEndMarksWithoutTable(t *testing.T) {
 	pgURL := testPGURL(t)
 
 	const schema = "agentsview_end_marks_missing_test"
-	pg, err := Open(pgURL, schema, true)
+	pg, err := Open(t.Context(), pgURL, schema, true)
 	require.NoError(t, err, "Open")
 	defer pg.Close()
 	defer func() {
@@ -116,7 +116,7 @@ func TestStoreSessionEndMarksWithoutTable(t *testing.T) {
 	_, err = pg.ExecContext(ctx, `DROP TABLE session_end_marks`)
 	require.NoError(t, err)
 
-	store, err := NewStore(pgURL, schema, true)
+	store, err := NewStore(t.Context(), pgURL, schema, true)
 	require.NoError(t, err, "NewStore")
 	defer store.Close()
 
@@ -132,10 +132,10 @@ func TestStoreSessionEndMarksWithoutTable(t *testing.T) {
 func openEndMarkTestSchema(t *testing.T, schema string) (*sql.DB, string) {
 	t.Helper()
 	pgURL := testPGURL(t)
-	pg, err := Open(pgURL, schema, true)
+	pg, err := Open(t.Context(), pgURL, schema, true)
 	require.NoError(t, err, "Open")
 	t.Cleanup(func() {
-		_, _ = pg.ExecContext(context.Background(), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`)
+		_, _ = pg.ExecContext(context.WithoutCancel(t.Context()), `DROP SCHEMA IF EXISTS `+schema+` CASCADE`)
 		_ = pg.Close()
 	})
 
@@ -163,7 +163,7 @@ func openEndMarkTestSchema(t *testing.T, schema string) (*sql.DB, string) {
 func TestStoreSessionEndMarkKinds(t *testing.T) {
 	const schema = "agentsview_end_mark_kinds_test"
 	pg, pgURL := openEndMarkTestSchema(t, schema)
-	store, err := NewStore(pgURL, schema, true)
+	store, err := NewStore(t.Context(), pgURL, schema, true)
 	require.NoError(t, err, "NewStore")
 	defer store.Close()
 	ctx := t.Context()
@@ -210,7 +210,7 @@ func TestStoreSessionEndMarksWithoutKindColumn(t *testing.T) {
 		VALUES ('fork', '2026-05-01T11:00:00Z')`)
 	require.NoError(t, err)
 
-	store, err := NewStore(pgURL, schema, true)
+	store, err := NewStore(t.Context(), pgURL, schema, true)
 	require.NoError(t, err, "NewStore")
 	defer store.Close()
 
@@ -227,7 +227,7 @@ func TestStoreSessionEndMarksWithoutKindColumn(t *testing.T) {
 func TestStoreSessionEndMarkStates(t *testing.T) {
 	const schema = "agentsview_end_mark_states_test"
 	pg, pgURL := openEndMarkTestSchema(t, schema)
-	store, err := NewStore(pgURL, schema, true)
+	store, err := NewStore(t.Context(), pgURL, schema, true)
 	require.NoError(t, err, "NewStore")
 	defer store.Close()
 	ctx := t.Context()
@@ -286,7 +286,7 @@ func TestStoreSessionEndMarksWithoutStateColumn(t *testing.T) {
 		       ('root', '2026-05-01T10:00:00Z', 'row')`)
 	require.NoError(t, err)
 
-	store, err := NewStore(pgURL, schema, true)
+	store, err := NewStore(t.Context(), pgURL, schema, true)
 	require.NoError(t, err, "NewStore")
 	defer store.Close()
 

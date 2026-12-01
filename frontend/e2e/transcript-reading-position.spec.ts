@@ -1,9 +1,10 @@
-import { expect, test, type Locator, type Page, type Route } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   distanceFromEnd,
   FakeTranscript,
   frames,
   holdAnimationFrames,
+  holdSessionEvents,
   laidOutHeight,
   openTranscript,
   readingPosition,
@@ -211,23 +212,21 @@ test.describe("live updates", () => {
   });
 
   test("shows a message that synced before the watch connected", async ({ page }) => {
-    // The server's watch reports changes after the moment it subscribes, so
-    // a sync that lands between the transcript read and the subscription
-    // shows only because the first connection refreshes the transcript. A
-    // reconnect refreshes too, which is why the stream here stays open.
+    // The server's watch reports changes after the moment it subscribes. The
+    // page reads the transcript once the watch is ready or after a short
+    // wait, so a sync that lands between that read and the subscription
+    // shows only because the session_ready the watch sends on connecting
+    // refreshes the transcript.
     const fake = FakeTranscript.withRows(LIVE_SESSION, 80);
     await fake.install(page);
-    const watches: Route[] = [];
-    await page.route(`**/api/v1/sessions/${LIVE_SESSION}/watch*`, (route) => {
-      watches.push(route);
-    });
+    const streams = await holdSessionEvents(page, LIVE_SESSION);
     const scroller = await openTranscript(page, `/sessions/${LIVE_SESSION}`);
-    await expect.poll(() => watches.length).toBe(1);
+    await expect.poll(() => streams.open().length).toBe(1);
 
     fake.append(1);
     const heightBefore = await laidOutHeight(scroller);
     // The real server subscribes now and sees no later change.
-    await watches[0]!.continue();
+    await (await streams.take()).continue();
     await expect
       .poll(() => laidOutHeight(scroller), { timeout: 10_000 })
       .toBeGreaterThan(heightBefore + 50);

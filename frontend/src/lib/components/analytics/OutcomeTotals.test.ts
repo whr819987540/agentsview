@@ -28,6 +28,7 @@ async function render(props: {
       githubConfigured: true,
       backendAvailable: true,
       onIncludePullRequests: () => {},
+      onRetry: () => {},
       ...props,
     },
   });
@@ -57,6 +58,8 @@ describe("OutcomeTotals", () => {
         files_changed: 127,
       },
     });
+    // The fork's dashboard shows full grouped counts, not upstream's
+    // compact form ("1.3K").
     expect(metric(target, "Repositories")).toBe("12");
     expect(metric(target, "Commits")).toBe("1,254");
     expect(metric(target, "Lines added")).toBe("54,321");

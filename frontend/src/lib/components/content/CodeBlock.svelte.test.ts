@@ -118,29 +118,18 @@ describe("CodeBlock", () => {
     await tick();
 
     expect(document.querySelector(".code-content")).toBeNull();
-    expect(document.querySelector(".code-preview")?.textContent).toBe(
-      "const answer = 42;",
-    );
+    expect(document.querySelector(".code-preview")?.textContent).toBe("const answer = 42;");
 
-    const copyButton = document.querySelector<HTMLButtonElement>(
-      "button.kit-copy-btn",
-    );
+    const copyButton = document.querySelector<HTMLButtonElement>("button.kit-copy-btn");
     expect(copyButton).not.toBeNull();
     copyButton!.click();
     await Promise.resolve();
     await tick();
     expect(copyMock).toHaveBeenCalledWith(content);
 
-    document
-      .querySelector<HTMLButtonElement>(
-        'button[aria-label="Expand code block"]',
-      )!
-      .click();
+    document.querySelector<HTMLButtonElement>('button[aria-label="Expand code block"]')!.click();
     await tick();
 
-    expect(document.querySelector(".code-content")?.textContent).toContain(
-      "const answer = 42;",
-    );
+    expect(document.querySelector(".code-content")?.textContent).toContain("const answer = 42;");
   });
-
 });

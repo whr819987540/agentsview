@@ -1,20 +1,31 @@
 <script lang="ts">
-  import {
-    usage,
-    type GroupBy,
-    type AttributionView,
-  } from "../../stores/usage.svelte.js";
+  import { usage } from "../../stores/usage.svelte.js";
+  import type { AttributionView, GroupBy } from "../../stores/usagePreferences.js";
+  import { overlayScrollbars } from "@kenn-io/kit-ui";
+  import { seriesSwatchBackground, type SeriesStyle } from "@kenn-io/kit-ui/utils/palette";
   import Treemap from "./Treemap.svelte";
   import { m } from "../../i18n/index.js";
   import { formatMoney, moneyFromMicrodollars } from "../../money.js";
   import { formatTokenCount } from "../../utils/format.js";
   import { sumSelectedTokens } from "../../stores/usageTokenTypes.js";
 
+  // The fork keeps click-to-hide: clicking a tile or row hides that item
+  // through the page's exclusion filters. Upstream's selection, its Clear
+  // selection and Open buttons, the project drill-down, and the tile scale
+  // toggle (upstream #2151, #3349) are not part of this screen.
+
   interface Props {
-    colorMap: ReadonlyMap<string, string>;
+    styleMap: ReadonlyMap<string, SeriesStyle>;
   }
 
-  let { colorMap }: Props = $props();
+  let { styleMap }: Props = $props();
+
+  const MUTED_STYLE: SeriesStyle = {
+    color: "var(--text-muted)",
+    fill: "solid",
+    dash: "solid",
+    marker: "circle",
+  };
 
   function fmtPct(v: number, total: number): string {
     if (total <= 0) return "";
@@ -29,8 +40,11 @@
     id: string;
     label: string;
     value: number;
-    color: string;
+    style: SeriesStyle;
+    swatch: string;
     pct: number;
+    // Billed only as plan usage: no tokens or cost to show.
+    planOnly: boolean;
   }
 
   const rowItems = $derived.by(() => {
@@ -41,12 +55,14 @@
       id: string;
       label: string;
       value: number;
+      planOnly?: boolean;
     }> = [];
 
     if (groupBy === "project") {
       items = s.projectTotals.map((p) => ({
         id: p.project_key,
-        label: p.project,
+        // Sessions with no resolved project still need a visible label.
+        label: p.project || m.insights_page_unassigned_project(),
         value: isTokenMode
           ? sumSelectedTokens(p, usage.selectedTokenTypes)
           : p.cost.microdollars,
@@ -58,6 +74,13 @@
         value: isTokenMode
           ? sumSelectedTokens(m, usage.selectedTokenTypes)
           : m.cost.microdollars,
+        // In cost mode a tokenless row with a reported cost keeps its cost:
+        // another agent can report only a dollar total under the same model
+        // name. Token mode has no tokens to show for that row either way.
+        planOnly:
+          (m.planOnlySessions ?? 0) > 0 &&
+          m.inputTokens + m.outputTokens + m.cacheCreationTokens + m.cacheReadTokens === 0 &&
+          (isTokenMode || m.cost.microdollars === 0),
       }));
     } else {
       items = s.agentTotals.map((a) => ({
@@ -73,6 +96,11 @@
     return items;
   });
 
+  function styleFields(style: SeriesStyle | undefined): Pick<Row, "style" | "swatch"> {
+    const resolved = style ?? MUTED_STYLE;
+    return { style: resolved, swatch: seriesSwatchBackground(resolved) };
+  }
+
   const rows = $derived.by((): Row[] => {
     const items = rowItems;
     const total = items.reduce((sum, item) => sum + item.value, 0);
@@ -81,8 +109,9 @@
       id: d.id,
       label: d.label,
       value: d.value,
-      color: colorMap.get(d.id) ?? "var(--text-muted)",
+      ...styleFields(styleMap.get(d.id)),
       pct: total > 0 ? d.value / total : 0,
+      planOnly: d.planOnly ?? false,
     }));
   });
 
@@ -91,7 +120,10 @@
       id: r.id,
       label: r.label,
       value: r.value,
-      color: r.color,
+      style: r.style,
+      // The fork's tooltip and name for a tile that a click hides.
+      title: m.usage_click_to_hide({ label: r.label }),
+      hint: m.usage_hide_from_chart({ label: r.label }),
       meta: fmtPct(r.value, rows.reduce(
         (sum, item) => sum + item.value, 0,
       )),
@@ -104,7 +136,16 @@
     } else if (groupBy === "agent") {
       usage.toggleAgent(id, { preserveTimeRange: true });
     } else {
-      usage.hideModel(id, { preserveTimeRange: true });
+      // A shown model is never excluded, so the toggle hides it (and its
+      // alias group).
+      usage.toggleModel(id, { preserveTimeRange: true });
+    }
+  }
+
+  function handleKey(event: KeyboardEvent, id: string) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      handleSelect(id);
     }
   }
 
@@ -117,7 +158,15 @@
   }
 </script>
 
-<div class="attribution-panel">
+{#snippet rowValue(row: Row)}
+  {row.planOnly
+    ? m.plan_usage_title()
+    : isTokenMode
+      ? formatTokenCount(row.value)
+      : formatMoney(moneyFromMicrodollars(row.value))}
+{/snippet}
+
+<section class="attribution-panel" aria-label={isTokenMode ? m.usage_tokens_attribution_title() : m.usage_cost_attribution_title()}>
   <div class="panel-header">
     <h3 class="chart-title">
       {isTokenMode
@@ -168,7 +217,10 @@
   </div>
 
   {#if rows.length === 0}
-    <div class="empty">{m.shared_no_data_for_period()}</div>
+    <!-- Without a current summary, the summary error or refresh status says why. -->
+    {#if usage.summary !== null && !usage.errors.summary}
+      <div class="empty">{m.shared_no_data_for_period()}</div>
+    {/if}
   {:else}
     <div class="hint">{m.usage_click_to_hide_hint()}</div>
     {#if view === "treemap"}
@@ -181,26 +233,24 @@
             formatValue={isTokenMode ? formatTokenCount : undefined}
           />
         </div>
-        <div class="side-rail">
+        <div class="side-rail" {@attach overlayScrollbars({ axis: "y" })}>
           {#each rows as row, i (row.id)}
-            <!-- svelte-ignore a11y_click_events_have_key_events -->
-            <!-- svelte-ignore a11y_no_static_element_interactions -->
             <div
               class="rail-row"
+              role="button"
+              tabindex="0"
               title={m.usage_click_to_hide({ label: row.label })}
               onclick={() => handleSelect(row.id)}
+              onkeydown={(event) => handleKey(event, row.id)}
             >
               <span class="rail-rank">{i + 1}</span>
               <span
                 class="rail-dot"
-                style="background: {row.color}"
+                class:patterned={row.style.fill !== "solid"}
+                style="background: {row.swatch}"
               ></span>
               <span class="rail-label">{row.label}</span>
-              <span class="rail-cost">
-                {isTokenMode
-                  ? formatTokenCount(row.value)
-                  : formatMoney(moneyFromMicrodollars(row.value))}
-              </span>
+              <span class="rail-cost">{@render rowValue(row)}</span>
             </div>
           {/each}
         </div>
@@ -208,42 +258,40 @@
     {:else}
       <div class="list-view">
         {#each rows as row, i (row.id)}
-          <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             class="list-row"
+            role="button"
+            tabindex="0"
             title={m.usage_click_to_hide({ label: row.label })}
             onclick={() => handleSelect(row.id)}
+            onkeydown={(event) => handleKey(event, row.id)}
           >
             <span class="list-rank">{i + 1}</span>
             <span
               class="list-dot"
-              style="background: {row.color}"
+              class:patterned={row.style.fill !== "solid"}
+              style="background: {row.swatch}"
             ></span>
             <div class="list-info">
               <span class="list-label">{row.label}</span>
               <div class="list-bar-track">
                 <div
                   class="list-bar-fill"
-                  style="width: {Math.max(row.pct * 100, 1)}%;
-                         background: {row.color};"
+                  style="width: {row.planOnly ? 0 : Math.max(row.pct * 100, 1)}%;
+                         background: {row.swatch};"
                 ></div>
               </div>
             </div>
             <span class="list-pct">
-              {(row.pct * 100).toFixed(1)}%
+              {row.planOnly ? "" : `${(row.pct * 100).toFixed(1)}%`}
             </span>
-            <span class="list-cost">
-              {isTokenMode
-                ? formatTokenCount(row.value)
-                : formatMoney(moneyFromMicrodollars(row.value))}
-            </span>
+            <span class="list-cost">{@render rowValue(row)}</span>
           </div>
         {/each}
       </div>
     {/if}
   {/if}
-</div>
+</section>
 
 <style>
   .attribution-panel {
@@ -347,6 +395,23 @@
     height: 6px;
     border-radius: 50%;
     flex-shrink: 0;
+  }
+
+  /* Patterned swatches need room to show at least one full pattern tile.
+     Negative margins keep their footprint at the plain dot's width, so
+     labels stay aligned. */
+  .rail-dot.patterned {
+    width: 10px;
+    height: 10px;
+    margin-inline: -2px;
+    border-radius: 2px;
+  }
+
+  .list-dot.patterned {
+    width: 12px;
+    height: 12px;
+    margin-inline: -2px;
+    border-radius: 2px;
   }
 
   .rail-label {

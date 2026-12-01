@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 
-// The served fixture includes measured Bash and closed-child Task execution plus unknown Read calls.
+// The served fixture includes measured Bash and closed-child Task execution plus untimed Read calls.
 
 const SHOWCASE = "test-session-duration-showcase";
 const SHOWCASE_WORKTREE =
@@ -51,7 +51,7 @@ test.describe("Session Vital Signs", () => {
     await expect(page.locator(".v-section .v-h", { hasText: "Calls" })).toBeVisible();
   });
 
-  test("shows measured execution and unknown calls with horizontal activity tracks", async ({
+  test("shows measured execution and untimed calls with horizontal activity tracks", async ({
     page,
   }, testInfo) => {
     await gotoShowcase(page);
@@ -88,6 +88,8 @@ test.describe("Session Vital Signs", () => {
     const read = page
       .locator(".calls .call")
       .filter({ has: page.locator(".cn", { hasText: "Read" }) });
+    // Fork: the fork's Calls list (V10) marks untimed calls "unknown"
+    // instead of upstream's empty duration cell.
     await expect(read.locator(".cd")).toHaveText(["unknown", "unknown", "unknown"]);
     const task = page
       .locator(".calls .call")
@@ -329,6 +331,20 @@ test.describe("Session Vital Signs", () => {
     await expect(page.locator(".filter-chip")).toHaveCount(0);
     await expect(taskRow).not.toHaveClass(/\bdimmed\b/);
     await expect(bashRow).not.toHaveClass(/\bactive\b/);
+  });
+
+  test("Time spent marks categories without timing as not measured", async ({ page }) => {
+    await gotoShowcase(page);
+
+    // Fork: the fork's Time spent section (V10) keeps a row for Read, which
+    // has only untimed calls in the showcase, and marks it "Not measured"
+    // instead of dropping it as upstream does.
+    const timeSpent = page.locator(".v-section").filter({
+      has: page.locator(".v-h", { hasText: "Time spent" }),
+    });
+    // Measured rows run longest first: Task measured 2m, Bash 20s.
+    await expect(timeSpent.locator(".agg-name")).toHaveText(["Task", "Bash", "Read"]);
+    await expect(timeSpent.locator(".agg-val").nth(2)).toHaveText("Not measured");
   });
 
   test("clicking a slow call scrolls the conversation", async ({ page }) => {

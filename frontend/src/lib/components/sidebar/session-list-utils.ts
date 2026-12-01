@@ -1,16 +1,19 @@
-import type { SessionGroup, SessionGroupInput } from "../../stores/sessions.svelte.js";
+import type { SessionGroup, SessionGroupInput } from "../../stores/sessionGroups.js";
 import { folderChildren } from "../../utils/folder-tree.js";
-import { sessionAncestryMatches } from "../../utils/session-ancestry.js";
+import { sessionAncestryMatcher } from "../../utils/session-ancestry.js";
 import { selectLiveId, selectPrimaryId } from "../../utils/session-primary.js";
 
 export const ITEM_HEIGHT = 42;
+// A row showing years carries its timestamp on a third line.
+const YEAR_ITEM_HEIGHT = 56;
 const CHILD_ITEM_HEIGHT = 34;
+const YEAR_CHILD_ITEM_HEIGHT = 50;
 const TEAM_HEADER_HEIGHT = 28;
 export const HEADER_HEIGHT = 28;
 export const FOLDER_HEADER_HEIGHT = 28;
 export const FOLDER_GAP_HEIGHT = 10;
 export const OVERSCAN = 10;
-export const STORAGE_KEY = "agentsview-group-by-agent";
+const STORAGE_KEY = "agentsview-group-by-agent";
 export const STORAGE_KEY_GROUP = "agentsview-group-mode";
 
 export type GroupMode = "none" | "agent" | "project";
@@ -108,7 +111,8 @@ export interface DisplayItem {
    *  its own star and end mark. */
   branch?: boolean;
   /** Nesting depth: 0 = root, 1 = child or sub-group header, 2 = sub-group
-   *  member or a branch row's Subagents header, 3 = a branch's subagent. */
+   *  member or a branch row's Subagents header, 3 = a branch's subagent.
+   *  A run that a listed subagent launched sits one level below it. */
   depth?: number;
   /** Tree lines to the left of a row below a group's row, one entry per
    *  level from 1 to `depth`. Below the row's own level, an entry says
@@ -195,16 +199,6 @@ function isTeammateByMessage(s: SessionGroupInput): boolean {
 }
 
 /**
- * Check if a session is a teammate, inheriting status from the
- * parent.  Continuation sessions of a teammate don't carry the
- * `<teammate-message>` tag themselves, but they belong to the
- * same teammate chain.
- */
-function isTeammate(s: SessionGroupInput, allSessions: SessionGroupInput[]): boolean {
-  return sessionAncestryMatches(s, allSessions, isTeammateByMessage);
-}
-
-/**
  * Check if a session is a subagent (has relationship_type === "subagent").
  * Continuation/fork sessions are NOT subagents.
  */
@@ -219,11 +213,53 @@ function isSubagent(s: SessionGroupInput): boolean {
  * subagent stay under the "Subagents" group header instead of
  * being miscategorised as plain continuations.
  */
-export function isSubagentDescendant(
-  s: SessionGroupInput,
+export function subagentDescendantMatcher(
   groupSessions: SessionGroupInput[],
-): boolean {
-  return sessionAncestryMatches(s, groupSessions, isSubagent);
+): (session: SessionGroupInput) => boolean {
+  return sessionAncestryMatcher(groupSessions, isSubagent);
+}
+
+/**
+ * Map each subagent's visible launcher ("" for the group root) to its
+ * children, keeping the input's sibling order. A run whose launcher
+ * this group doesn't show stays at the root, and a run that would
+ * nest under its own descendant stays at the root too.
+ */
+function subagentTree(subagents: SessionGroupInput[]): Map<string, SessionGroupInput[]> {
+  const byId = new Map<string, SessionGroupInput>();
+  for (const s of subagents) {
+    if (!byId.has(s.id)) byId.set(s.id, s);
+  }
+  const parentOf = new Map<string, string>();
+  for (const s of subagents) {
+    let parent = "";
+    const parents = s.parent_session_id ? [s.parent_session_id] : (s.parent_session_ids ?? []);
+    for (let i = parents.length - 1; i >= 0; i--) {
+      const candidate = byId.get(parents[i]!);
+      if (candidate && candidate.id !== s.id) {
+        parent = candidate.id;
+        break;
+      }
+    }
+    for (let id = parent; id; id = parentOf.get(id) ?? "") {
+      if (id === s.id) {
+        parent = "";
+        break;
+      }
+    }
+    parentOf.set(s.id, parent);
+  }
+  const childrenOf = new Map<string, SessionGroupInput[]>();
+  for (const s of subagents) {
+    const parent = parentOf.get(s.id)!;
+    let list = childrenOf.get(parent);
+    if (!list) {
+      list = [];
+      childrenOf.set(parent, list);
+    }
+    list.push(s);
+  }
+  return childrenOf;
 }
 
 /**
@@ -234,7 +270,10 @@ export function isSubagentDescendant(
 export function isBranchChild(s: SessionGroupInput, g: SessionGroup): boolean {
   if (s.id === g.primarySessionId) return false;
   const ancestryPool = g.allSessions ?? g.sessions;
-  return !isSubagentDescendant(s, ancestryPool) && !isTeammate(s, ancestryPool);
+  return (
+    !subagentDescendantMatcher(ancestryPool)(s) &&
+    !sessionAncestryMatcher(ancestryPool, isTeammateByMessage)(s)
+  );
 }
 
 interface GroupChildren {
@@ -263,19 +302,20 @@ function subagentGroupKey(groupKey: string, branchId?: string): string {
  */
 function subagentCaller(
   s: SessionGroupInput,
-  pool: SessionGroupInput[],
+  byId: ReadonlyMap<string, SessionGroupInput>,
+  isSubagentChild: (session: SessionGroupInput) => boolean,
 ): SessionGroupInput | undefined {
   const seen = new Set([s.id]);
   let current = s;
   for (;;) {
-    const parentIds = current.parent_session_id
-      ? [current.parent_session_id]
-      : (current.parent_session_ids ?? []);
-    const parents = pool.filter((candidate) => parentIds.includes(candidate.id));
+    const parentIds = new Set(
+      current.parent_session_id ? [current.parent_session_id] : (current.parent_session_ids ?? []),
+    );
+    const parents = [...parentIds].flatMap((id) => byId.get(id) ?? []);
     if (parents.length !== 1) return undefined;
     const parent = parents[0]!;
     if (seen.has(parent.id)) return undefined;
-    if (!isSubagentDescendant(parent, pool)) return parent;
+    if (!isSubagentChild(parent)) return parent;
     seen.add(parent.id);
     current = parent;
   }
@@ -291,6 +331,8 @@ function subagentCaller(
  */
 function classifyChildren(g: SessionGroup): GroupChildren {
   const ancestryPool = g.allSessions ?? g.sessions;
+  const isSubagentChild = subagentDescendantMatcher(ancestryPool);
+  const isTeammateChild = sessionAncestryMatcher(ancestryPool, isTeammateByMessage);
   const out: GroupChildren = {
     subagents: [],
     branchSubagents: new Map(),
@@ -300,18 +342,23 @@ function classifyChildren(g: SessionGroup): GroupChildren {
   const subagents: SessionGroupInput[] = [];
   for (const s of g.sessions) {
     if (s.id === g.primarySessionId) continue;
-    if (isSubagentDescendant(s, ancestryPool)) {
+    if (isSubagentChild(s)) {
       subagents.push(s);
-    } else if (isTeammate(s, ancestryPool)) {
+    } else if (isTeammateChild(s)) {
       out.teammates.push(s);
     } else {
       // Keep in step with isBranchChild.
       out.continuations.push(s);
     }
   }
+  if (subagents.length === 0) return out;
+  const byId = new Map<string, SessionGroupInput>();
+  for (const s of ancestryPool) {
+    if (!byId.has(s.id)) byId.set(s.id, s);
+  }
   const branchIds = new Set(out.continuations.map((s) => s.id));
   for (const s of subagents) {
-    const caller = subagentCaller(s, ancestryPool);
+    const caller = subagentCaller(s, byId, isSubagentChild);
     if (!caller || !branchIds.has(caller.id)) {
       out.subagents.push(s);
       continue;
@@ -354,9 +401,10 @@ export function bulkExpandKeys(g: SessionGroup): string[] {
 
 /**
  * Emit a "Subagents (N)" header at `depth` and, when its key is in
- * expandedGroups, its members one level deeper. `branchId` names the
- * branch row the header sits under; without it the header belongs to the
- * group's row.
+ * expandedGroups, its members below it. `branchId` names the branch row
+ * the header sits under; without it the header belongs to the group's
+ * row. A run that a listed subagent launched, such as `claude -p` or
+ * `codex exec`, nests under that subagent one level deeper.
  */
 function emitSubagentGroup(
   g: SessionGroup,
@@ -367,6 +415,7 @@ function emitSubagentGroup(
   expandedGroups: Set<string>,
   items: DisplayItem[],
   y: { value: number },
+  childHeight: number,
 ): void {
   const expandKey = subagentGroupKey(g.key, branchId);
   items.push({
@@ -384,22 +433,26 @@ function emitSubagentGroup(
   y.value += TEAM_HEADER_HEIGHT;
 
   if (!expandedGroups.has(expandKey)) return;
-  for (let i = 0; i < members.length; i++) {
-    const s = members[i]!;
-    items.push({
-      id: `child:${g.key}:${s.id}`,
-      type: "session",
-      label,
-      count: 0,
-      group: g,
-      session: s,
-      isChild: true,
-      depth: depth + 1,
-      height: CHILD_ITEM_HEIGHT,
-      top: y.value,
-    });
-    y.value += CHILD_ITEM_HEIGHT;
-  }
+  const childrenOf = subagentTree(members);
+  const emit = (parentId: string, level: number) => {
+    for (const s of childrenOf.get(parentId) ?? []) {
+      items.push({
+        id: `child:${g.key}:${s.id}`,
+        type: "session",
+        label,
+        count: 0,
+        group: g,
+        session: s,
+        isChild: true,
+        depth: level,
+        height: childHeight,
+        top: y.value,
+      });
+      y.value += childHeight;
+      emit(s.id, level + 1);
+    }
+  };
+  emit("", depth + 1);
 }
 
 /**
@@ -421,8 +474,11 @@ function emitGroupItems(
   expandedGroups: Set<string>,
   items: DisplayItem[],
   y: { value: number },
+  alwaysShowYear: boolean,
 ): void {
   const hasChildren = g.sessions.length > 1;
+  const itemHeight = alwaysShowYear ? YEAR_ITEM_HEIGHT : ITEM_HEIGHT;
+  const childHeight = alwaysShowYear ? YEAR_CHILD_ITEM_HEIGHT : CHILD_ITEM_HEIGHT;
   const isExpanded = hasChildren && expandedGroups.has(g.key);
 
   // Primary session (depth 0)
@@ -433,10 +489,10 @@ function emitGroupItems(
     count: 0,
     group: g,
     depth: 0,
-    height: ITEM_HEIGHT,
+    height: itemHeight,
     top: y.value,
   });
-  y.value += ITEM_HEIGHT;
+  y.value += itemHeight;
 
   if (!isExpanded) return;
 
@@ -469,20 +525,20 @@ function emitGroupItems(
       isChild: true,
       branch: true,
       depth: 1,
-      height: CHILD_ITEM_HEIGHT,
+      height: childHeight,
       top: y.value,
     });
-    y.value += CHILD_ITEM_HEIGHT;
+    y.value += childHeight;
 
     const branchMembers = branchSubagents.get(s.id);
     if (branchMembers) {
-      emitSubagentGroup(g, label, branchMembers, 2, s.id, expandedGroups, items, y);
+      emitSubagentGroup(g, label, branchMembers, 2, s.id, expandedGroups, items, y, childHeight);
     }
   }
 
   // Emit "Subagents (N)" group header + children at depth 2.
   if (subagents.length > 0) {
-    emitSubagentGroup(g, label, subagents, 1, undefined, expandedGroups, items, y);
+    emitSubagentGroup(g, label, subagents, 1, undefined, expandedGroups, items, y, childHeight);
   }
 
   // Emit "Team (N)" group header + children at depth 2.
@@ -516,10 +572,10 @@ function emitGroupItems(
           session: s,
           isChild: true,
           depth: 2,
-          height: CHILD_ITEM_HEIGHT,
+          height: childHeight,
           top: y.value,
         });
-        y.value += CHILD_ITEM_HEIGHT;
+        y.value += childHeight;
       }
     }
   }
@@ -565,17 +621,27 @@ export function buildDisplayItems(
   collapsed: Set<string>,
   expandedGroups: Set<string>,
   folders?: FolderView,
+  alwaysShowYear = false,
 ): DisplayItem[] {
   const y = { value: 0 };
 
   if (mode === "none") {
     const items: DisplayItem[] = [];
     if (folders?.project) {
-      emitFolderedGroups(groups, folders.project, "", folders, expandedGroups, items, y);
+      emitFolderedGroups(
+        groups,
+        folders.project,
+        "",
+        folders,
+        expandedGroups,
+        items,
+        y,
+        alwaysShowYear,
+      );
       return withGuides(items);
     }
     for (const g of groups) {
-      emitGroupItems(g, "", expandedGroups, items, y);
+      emitGroupItems(g, "", expandedGroups, items, y, alwaysShowYear);
     }
     return withGuides(items);
   }
@@ -603,11 +669,12 @@ export function buildDisplayItems(
           expandedGroups,
           items,
           y,
+          alwaysShowYear,
         );
         continue;
       }
       for (const g of section.groups) {
-        emitGroupItems(g, section.label, expandedGroups, items, y);
+        emitGroupItems(g, section.label, expandedGroups, items, y, alwaysShowYear);
       }
     }
   }
@@ -628,9 +695,10 @@ function emitPlacedGroupItems(
   items: DisplayItem[],
   y: { value: number },
   place: FolderPlace,
+  alwaysShowYear: boolean,
 ): void {
   const start = items.length;
-  emitGroupItems(g, label, expandedGroups, items, y);
+  emitGroupItems(g, label, expandedGroups, items, y, alwaysShowYear);
   for (let i = start; i < items.length; i++) Object.assign(items[i]!, place);
 }
 
@@ -642,6 +710,7 @@ function emitFolderedGroups(
   expandedGroups: Set<string>,
   items: DisplayItem[],
   y: { value: number },
+  alwaysShowYear: boolean,
 ): void {
   const projectFolders = view.foldersByProject.get(project) ?? [];
   const children = folderChildren(projectFolders);
@@ -709,11 +778,15 @@ function emitFolderedGroups(
     }
 
     for (const g of direct) {
-      emitPlacedGroupItems(g, label, expandedGroups, items, y, {
-        inset,
-        dropFolderId: parentId,
-        dropProject: project,
-      });
+      emitPlacedGroupItems(
+        g,
+        label,
+        expandedGroups,
+        items,
+        y,
+        { inset, dropFolderId: parentId, dropProject: project },
+        alwaysShowYear,
+      );
     }
   };
   emitLevel(null, 0);

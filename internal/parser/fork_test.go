@@ -24,6 +24,25 @@ func formatTime(ts time.Time) string {
 	return ts.Format(time.RFC3339)
 }
 
+func TestForkDetection_RepeatedUUIDKeepsSmallGapRetry(t *testing.T) {
+	// Each c record reaches d, so b has three user turns. Repeated visits
+	// to d must not inflate that count past the small-gap retry threshold.
+	content := testjsonl.NewSessionBuilder().
+		AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "start", "r", "").
+		AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "reply", "b", "r").
+		AddClaudeAssistantWithUUID("2024-01-01T10:00:02Z", "part one", "c", "b").
+		AddClaudeAssistantWithUUID("2024-01-01T10:00:03Z", "part two", "c", "b").
+		AddClaudeAssistantWithUUID("2024-01-01T10:00:04Z", "part three", "c", "b").
+		AddClaudeUserWithUUID("2024-01-01T10:00:05Z", "follow-up", "d", "c").
+		AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "retry", "z", "r").
+		String()
+
+	results := parseTestContent(t, "repeated-uuid-retry.jsonl", content, 1)
+	require.Len(t, results[0].Messages, 2)
+	assertMessage(t, results[0].Messages[0], RoleUser, "start")
+	assertMessage(t, results[0].Messages[1], RoleUser, "retry")
+}
+
 func TestForkDetection_LinearSession(t *testing.T) {
 	// Linear chain: a -> b -> c -> d, all with uuid/parentUuid.
 	// Should return 1 result with 4 messages.
@@ -40,12 +59,63 @@ func TestForkDetection_LinearSession(t *testing.T) {
 	assertMessageCount(t, len(results[0].Messages), 4)
 }
 
-func TestForkDetection_LargeGapFork(t *testing.T) {
+func TestForkDetection_SequentialForksCountOverlappingSubtrees(t *testing.T) {
+	// The fixture writes the main line first and each abandoned
+	// branch after it. Upstream keeps the first child as the main
+	// line; this fork follows the branch Claude Code shows, the one
+	// that holds the file's latest write. That is the last branch,
+	// forked at turn 15, so the main session runs u0..a15 and then
+	// that branch's 4 turns, and the original tail u16..a19 becomes
+	// a fork session like the two earlier branches.
+	path := buildForkyClaudeFile(t, 20, 3)
+	results, err := parseClaudeSession(path, "proj", "local")
+	require.NoError(t, err)
+	require.Len(t, results, 4)
+	assert.Equal(t, 20, results[0].Session.UserMessageCount)
+	main := results[0].Messages
+	require.NotEmpty(t, main)
+	assert.Equal(t, "fork 2 answer 3", main[len(main)-1].Content)
+	assert.Equal(t, 4, results[1].Session.UserMessageCount)
+	assert.Equal(t, "forky-f0u0", results[1].Session.ID)
+	assert.Equal(t, "forky-f1u0", results[2].Session.ID)
+	assert.Equal(t, "forky-u16", results[3].Session.ID)
+	assert.Equal(t, 4, results[3].Session.UserMessageCount)
+}
+
+func TestForkDetection_ParentAfterDescendants(t *testing.T) {
+	// c is written last, after the retry z. Upstream keeps the first
+	// child b as the main line and stores z as a fork. This fork
+	// follows the branch holding the latest write, which is b's
+	// subtree because c sits at the file's end, and a branch of at
+	// most forkThreshold turns is a retry: z becomes a rewound input
+	// instead of a session.
+	content := testjsonl.NewSessionBuilder().
+		AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "start", "a", "").
+		AddClaudeUserWithUUID("2024-01-01T10:00:01Z", "main1", "b", "a").
+		AddClaudeUserWithUUID("2024-01-01T10:00:03Z", "main2", "d", "c").
+		AddClaudeUserWithUUID("2024-01-01T10:00:04Z", "main3", "e", "d").
+		AddClaudeUserWithUUID("2024-01-01T10:00:05Z", "main4", "f", "e").
+		AddClaudeUserWithUUID("2024-01-01T10:00:06Z", "retry", "z", "a").
+		AddClaudeAssistantWithUUID("2024-01-01T10:00:02Z", "reply", "c", "b").
+		String()
+
+	results := parseTestContent(t, "unordered.jsonl", content, 1)
+	assert.Equal(t, 5, results[0].Session.UserMessageCount)
+	require.Len(t, results[0].Messages, 6)
+	assert.Equal(t, "main4", results[0].Messages[5].Content)
+	require.Len(t, results[0].Session.RewoundInputs, 1)
+	assert.Equal(t, "z", results[0].Session.RewoundInputs[0].SourceUUID)
+	assert.Equal(t, "retry", results[0].Session.RewoundInputs[0].Content)
+	assert.Equal(t, "a", results[0].Session.RewoundInputs[0].AfterUUID)
+}
+
+func TestForkDetection_LargeGapForkPropagatesPRLinks(t *testing.T) {
 	// A rewind (esc+esc) past a substantial branch: the user ran
 	// 4 user turns (c,e,g,k), rewound back to b, and continued
 	// with i->j. The live conversation — what Claude Code itself
 	// displays — is a,b,i,j; the abandoned branch c..l has 4 user
 	// turns (> forkThreshold) and is preserved as a fork session.
+	// A pull request link the file records belongs to every branch.
 	//
 	//   a(user) -> b(asst) -> c(user) -> d(asst) -> e(user) -> f(asst)
 	//                         -> g(user) -> h(asst) -> k(user) -> l(asst)
@@ -65,6 +135,10 @@ func TestForkDetection_LargeGapFork(t *testing.T) {
 		AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "fork q1", "i", "b").
 		AddClaudeAssistantWithUUID("2024-01-01T10:01:01Z", "fork a1", "j", "i").
 		String()
+	content = testjsonl.JoinJSONL(content,
+		`{"type":"pr-link","prNumber":7,`+
+			`"prUrl":"https://github.com/owner/repo/pull/7",`+
+			`"prRepository":"owner/repo","timestamp":"2024-01-01T10:01:02Z"}`)
 
 	results := parseTestContent(t, "fork.jsonl", content, 2)
 
@@ -89,6 +163,11 @@ func TestForkDetection_LargeGapFork(t *testing.T) {
 	assert.Equal(t, "b", *fork.Session.ForkPointUUID, "fork ForkPointUUID")
 	require.NotNil(t, main.Session.ForkPointUUID)
 	assert.Empty(t, *main.Session.ForkPointUUID, "main ForkPointUUID")
+
+	for _, r := range results {
+		require.Len(t, r.Session.PRLinks, 1, r.Session.ID)
+		assert.Equal(t, 7, r.Session.PRLinks[0].Number, r.Session.ID)
+	}
 }
 
 func TestForkDetection_SmallGapRetry(t *testing.T) {
@@ -405,7 +484,7 @@ func TestSessionBoundsStartedAtFromLeadingEvent(t *testing.T) {
 }
 
 func TestForkDetection_NestedForkCountsFullSubtree(t *testing.T) {
-	// Regression test: countUserTurns must count the entire
+	// Regression test: the user-turn count must cover the entire
 	// subtree of an abandoned branch, not just one child path.
 	// A first-child-only traversal would see 1 user turn here
 	// (c -> d -> e dead-ends) and drop the branch as retry

@@ -12,6 +12,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -74,6 +76,8 @@ type AntigravityCLIParseStatus struct {
 	// messages instead. Sync can store the fallback while leaving
 	// data_version stale so the next pass retries.
 	NeedsRetry bool
+	// summaryDigest condenses the summary values the parse read.
+	summaryDigest string
 }
 
 // parseSessionWithStatus parses one CLI session into the canonical
@@ -129,8 +133,42 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 	// stays empty for legacy .pb and sidecar-only sessions where no schema
 	// is available, so SourceVersion is never fabricated.
 	var sourceVersion string
+	brainTranscriptSteps, brainTranscriptErr := collectAntigravityBrainTranscriptSteps(
+		antigravityBrainTranscriptPath(root, id),
+	)
+	if brainTranscriptErr != nil && !os.IsNotExist(brainTranscriptErr) {
+		return nil, nil, nil, status, brainTranscriptErr
+	}
+	historyMsgs := collectAntigravityHistoryMessages(
+		filepath.Join(root, "history.jsonl"), id,
+	)
+	historyPrompts := make(map[string]struct{}, len(historyMsgs))
+	for _, msg := range historyMsgs {
+		// SQLite decoding trims outer whitespace before normalization.
+		historyPrompts[strings.TrimSpace(msg.Content)] = struct{}{}
+	}
+	brainTranscriptMsgs := make([]ParsedMessage, len(brainTranscriptSteps))
+	// brainTranscriptStepIdx holds each brain transcript message's
+	// step_index, which shares the steps table's index space, so fork
+	// lineage applies to the brain transcript as to the other decodes.
+	brainTranscriptStepIdx := make([]int, len(brainTranscriptSteps))
+	for i := range brainTranscriptSteps {
+		msg := &brainTranscriptSteps[i].msg
+		normalizeAntigravityCLIUserMessage(msg, historyPrompts)
+		brainTranscriptMsgs[i] = *msg
+		brainTranscriptStepIdx[i] = brainTranscriptSteps[i].stepIndex
+	}
+	brainTranscriptOK := hasDisplayableAntigravityCLITrajectoryMessage(
+		brainTranscriptMsgs,
+	)
+
+	var dbErr error
 	if ext == ".db" {
-		dbResult, dbErr := loadAntigravityCLIDBSteps(ctx, path, id)
+		var dbResult antigravityStepLoadResult
+		dbResult, dbErr = loadAntigravityCLIDBSteps(ctx, path, id)
+		for i := range dbResult.messages {
+			normalizeAntigravityCLIUserMessage(&dbResult.messages[i], historyPrompts)
+		}
 		sourceVersion = dbResult.sourceVersion
 		fork = dbResult.fork
 		// Without the lineage, a fork would be stored as a root holding
@@ -146,7 +184,14 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		// (unreadable DB or missing gen_metadata table) so the same
 		// generation is never counted twice.
 		usageEvents = dbResult.usageEvents
-		usageEventSteps := dbResult.usageEventSteps
+		// usageEventMaxSteps stays aligned with usageEvents: the brain
+		// metadata pass below keeps the events' order.
+		usageEventMaxSteps := dbResult.usageEventMaxSteps
+		if brainTranscriptOK && dbErr == nil {
+			brainTranscriptMsgs, usageEvents = applyAntigravityBrainStepMetadata(
+				brainTranscriptSteps, dbResult,
+			)
+		}
 		dbOK := dbErr == nil &&
 			hasDisplayableAntigravityCLITrajectoryMessage(dbResult.messages)
 
@@ -163,6 +208,9 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		tRes, tErr := parseAntigravityCLITrajectory(
 			sidecarPath, dbResult.executors,
 		)
+		for i := range tRes.messages {
+			normalizeAntigravityCLIUserMessage(&tRes.messages[i], historyPrompts)
+		}
 		if tErr == nil {
 			parentCascadeID = tRes.parentCascadeID
 		}
@@ -170,6 +218,8 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			hasDisplayableAntigravityCLITrajectoryMessage(tRes.messages)
 		sidecarCovers := dbErr != nil || dbResult.rawStepCount == 0 ||
 			tRes.rawSteps >= dbResult.rawStepCount
+		brainTranscriptCovers := dbErr == nil &&
+			antigravityBrainTranscriptCoversDB(brainTranscriptSteps, dbResult.steps)
 		// Source selection looks at the full decode, copied history
 		// included; the copy is dropped from the chosen transcript only
 		// afterwards, so a fork with no turn of its own still counts as
@@ -178,6 +228,20 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		case sidecarOK && sidecarCovers:
 			messages, forkPoint = applyAntigravityCLIStepLineage(
 				storageID, fork, tRes.messages, tRes.messageSteps,
+			)
+			hasTrajectory = true
+			transcriptFidelity = TranscriptFidelityFull
+		case brainTranscriptOK && brainTranscriptCovers:
+			// Coverage checks SQLite steps only. A prompt that neither
+			// SQLite nor the brain log has written yet is still in
+			// history.jsonl, which holds only this conversation's own
+			// prompts, so the copy is dropped before the fold.
+			var own []ParsedMessage
+			own, forkPoint = applyAntigravityCLIStepLineage(
+				storageID, fork, brainTranscriptMsgs, brainTranscriptStepIdx,
+			)
+			messages = appendMissingAntigravityHistoryMessages(
+				own, historyMsgs,
 			)
 			hasTrajectory = true
 			transcriptFidelity = TranscriptFidelityFull
@@ -190,10 +254,7 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 				storageID, fork, dbResult.messages, dbResult.messageSteps,
 			)
 			messages = mergeAntigravityDBHistoryMessages(
-				own,
-				collectAntigravityHistoryMessages(
-					filepath.Join(root, "history.jsonl"), id,
-				),
+				own, historyMsgs,
 			)
 			hasTrajectory = true
 		case sidecarOK:
@@ -202,6 +263,18 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			// pass re-parses once agy-reader catches up.
 			messages, forkPoint = applyAntigravityCLIStepLineage(
 				storageID, fork, tRes.messages, tRes.messageSteps,
+			)
+			hasTrajectory = true
+			status.NeedsRetry = true
+		case dbErr == nil && brainTranscriptOK:
+			// A partial brain log can miss user turns that history.jsonl
+			// recorded, so fold those back in.
+			var own []ParsedMessage
+			own, forkPoint = applyAntigravityCLIStepLineage(
+				storageID, fork, brainTranscriptMsgs, brainTranscriptStepIdx,
+			)
+			messages = appendMissingAntigravityHistoryMessages(
+				own, historyMsgs,
 			)
 			hasTrajectory = true
 			status.NeedsRetry = true
@@ -216,12 +289,12 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		// still applies there.
 		if len(usageEvents) == 0 && tErr == nil && sidecarCovers {
 			usageEvents = tRes.usageEvents
-			usageEventSteps = tRes.usageEventSteps
+			usageEventMaxSteps = tRes.usageEventMaxSteps
 		}
 		decodedUsage = len(usageEvents) > 0
 		// The parent already reports the generations a fork copied.
 		usageEvents = dropInheritedAntigravityUsage(
-			fork, usageEvents, usageEventSteps,
+			fork, usageEvents, usageEventMaxSteps,
 		)
 	} else {
 		// Legacy .pb: the file itself is AES-encrypted, so the sidecar is
@@ -234,6 +307,9 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		if tRes, err := parseAntigravityCLITrajectory(
 			sidecarPath, nil,
 		); err == nil {
+			for i := range tRes.messages {
+				normalizeAntigravityCLIUserMessage(&tRes.messages[i], historyPrompts)
+			}
 			parentCascadeID = tRes.parentCascadeID
 			// Usage events flow whenever the sidecar parses, even when
 			// no message is displayable, matching the message-less
@@ -256,14 +332,27 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 				transcriptFidelity = TranscriptFidelityFull
 			}
 		}
+		if !hasTrajectory && brainTranscriptOK {
+			// .pb sessions have no step rows to prove coverage, so history
+			// prompts the brain log missed are folded back in. A .pb is
+			// never a fork; this only stamps source identities.
+			own, _ := applyAntigravityCLIStepLineage(
+				storageID, antigravityCLIFork{},
+				brainTranscriptMsgs, brainTranscriptStepIdx,
+			)
+			messages = appendMissingAntigravityHistoryMessages(
+				own, historyMsgs,
+			)
+			hasTrajectory = true
+			transcriptFidelity = TranscriptFidelityFull
+		}
 	}
 
 	if !hasTrajectory {
-		messages = collectAntigravityHistoryMessages(
-			filepath.Join(root, "history.jsonl"), id,
-		)
+		messages = historyMsgs
 	}
-	messages = append(messages,
+	messages = append(
+		messages,
 		collectAntigravityBrainMessages(
 			filepath.Join(root, "brain", id),
 		)...,
@@ -276,6 +365,16 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		if extra, ok := decryptAntigravityCLITranscript(path); ok {
 			messages = append(messages, extra)
 		}
+	}
+
+	if ext == ".db" && dbErr != nil && !hasTrajectory {
+		// Fail closed when the SQLite database could not be read and no
+		// trajectory sidecar supplied the transcript. This provider
+		// force-replaces stored messages, so a brain transcript, history
+		// prompts, or an empty session would delete archived replies. The
+		// parse error keeps the stored session, and sync retries failed
+		// files.
+		return nil, nil, nil, status, dbErr
 	}
 
 	sort.SliceStable(messages, func(i, j int) bool {
@@ -381,11 +480,18 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			Mtime: mtime,
 		},
 	}
+	summaries := loadAntigravitySummaries(ctx, root)
+	status.summaryDigest = summaries.fingerprintDigest(id)
+	if parentCascadeID == "" {
+		// Without the reader sidecar, the summary store still names the
+		// conversation that started a sub-agent conversation.
+		parentCascadeID = summaries.parent(id)
+	}
 	switch {
 	case fork.ok():
 		// The conversation's own FORK reference carries the reference
 		// type and the copied step range, so it outranks the sidecar's
-		// subagent pointer.
+		// and the summary store's subagent pointer.
 		sess.ParentSessionID = antigravityCLIIDPrefix + fork.parentID
 		sess.RelationshipType = RelFork
 	case parentCascadeID != "" && !strings.EqualFold(parentCascadeID, id):
@@ -434,10 +540,36 @@ func normalizeAntigravityCLIWorkspace(workspace string) string {
 	return ""
 }
 
+// loadAntigravityCLIDBSteps loads a conversation database's steps. id is
+// the conversation's own ID, which reading /fork and /branch lineage from
+// parent_references needs; an empty id skips the lineage.
 func loadAntigravityCLIDBSteps(ctx context.Context,
 	path, id string,
 ) (antigravityStepLoadResult, error) {
-	db, err := openSQLiteReadOnly(path, sqliteReadOptions{})
+	result, err := loadAntigravityCLIDBStepsWithOptions(
+		ctx, path, id, sqliteReadOptions{},
+	)
+	if err != nil && !sqliteWALHasFrames(path+"-wal") {
+		// When a WAL database has been cleanly checkpointed and closed by
+		// agy (unlinking .db-shm) on a read-only filesystem mount, SQLite
+		// cannot create the shared-memory index in mode=ro and fails with
+		// SQLITE_CANTOPEN. When no data-bearing -wal sidecar is present,
+		// retry once with immutable=1 (stableSnapshot).
+		if retry, retryErr := loadAntigravityCLIDBStepsWithOptions(
+			ctx, path, id, sqliteReadOptions{stableSnapshot: true},
+		); retryErr == nil {
+			return retry, nil
+		}
+	}
+	return result, err
+}
+
+func loadAntigravityCLIDBStepsWithOptions(
+	ctx context.Context,
+	path, id string,
+	opts sqliteReadOptions,
+) (antigravityStepLoadResult, error) {
+	db, err := openSQLiteReadOnly(path, opts)
 	if err != nil {
 		err = fmt.Errorf("open antigravity cli db %s: %w", path, err)
 		return antigravityStepLoadResult{forkErr: err}, err
@@ -463,6 +595,89 @@ func loadAntigravityCLIDBSteps(ctx context.Context,
 	return result, nil
 }
 
+// antigravityBrainTranscriptCoversDB reports whether the brain transcript
+// accounts for every SQLite step. Each step needs a transcript line at the
+// same index. A decoded step and any user or planner step need a
+// displayable line; for other undecodable steps, an empty line shows the
+// step logged nothing. A missing line proves nothing, so it fails coverage.
+func antigravityBrainTranscriptCoversDB(
+	brainSteps []antigravityBrainTranscriptStep,
+	dbSteps []antigravityLoadedStep,
+) bool {
+	displayable := make(map[int]bool, len(brainSteps))
+	for _, bs := range brainSteps {
+		displayable[bs.stepIndex] = displayable[bs.stepIndex] ||
+			hasDisplayableAntigravityCLITrajectoryMessage(
+				[]ParsedMessage{bs.msg},
+			)
+	}
+	for _, step := range dbSteps {
+		hasContent, logged := displayable[step.idx]
+		if !logged {
+			return false
+		}
+		needsContent := step.decoded ||
+			step.kind == antigravityStepKindUserInput ||
+			step.kind == antigravityStepKindPlannerResponse
+		if needsContent && !hasContent {
+			return false
+		}
+	}
+	return true
+}
+
+func applyAntigravityBrainStepMetadata(
+	brainSteps []antigravityBrainTranscriptStep,
+	dbResult antigravityStepLoadResult,
+) ([]ParsedMessage, []ParsedUsageEvent) {
+	dbStepByIdx := make(map[int]ParsedMessage,
+		len(dbResult.steps)+len(dbResult.metadataSteps))
+	for _, s := range slices.Concat(dbResult.steps, dbResult.metadataSteps) {
+		dbStepByIdx[s.idx] = s.msg
+	}
+	// Generation metadata describes model output, so only the model's own
+	// entries take its model, tokens, and timestamp.
+	brainTimeByIdx := make(map[int]time.Time, len(brainSteps))
+	msgs := make([]ParsedMessage, len(brainSteps))
+	for i, bs := range brainSteps {
+		msg := bs.msg
+		msgs[i] = msg
+		if msg.Role != RoleAssistant {
+			continue
+		}
+		if !msg.Timestamp.IsZero() {
+			brainTimeByIdx[bs.stepIndex] = msg.Timestamp
+		}
+		if dbMsg, ok := dbStepByIdx[bs.stepIndex]; ok {
+			if msg.Model == "" && dbMsg.Model != "" {
+				msg.Model = dbMsg.Model
+			}
+			if msg.ReasoningEffort == "" && dbMsg.ReasoningEffort != "" {
+				msg.ReasoningEffort = dbMsg.ReasoningEffort
+			}
+			if !msg.HasContextTokens && dbMsg.HasContextTokens {
+				msg.ContextTokens = dbMsg.ContextTokens
+				msg.HasContextTokens = true
+			}
+			if !msg.HasOutputTokens && dbMsg.HasOutputTokens {
+				msg.OutputTokens = dbMsg.OutputTokens
+				msg.HasOutputTokens = true
+			}
+		}
+		msgs[i] = msg
+	}
+	usageEvents := slices.Clone(dbResult.usageEvents)
+	for i := range usageEvents {
+		if usageEvents[i].OccurredAt != "" || i >= len(dbResult.usageEventStepIndices) {
+			continue
+		}
+		if ts, ok := brainTimeByIdx[dbResult.usageEventStepIndices[i]]; ok && !ts.IsZero() {
+			usageEvents[i].OccurredAt = ts.Format(time.RFC3339Nano)
+		}
+	}
+	return msgs, usageEvents
+}
+
 func mergeAntigravityDBHistoryMessages(
 	dbMessages []ParsedMessage, history []ParsedMessage,
 ) []ParsedMessage {
@@ -476,12 +691,17 @@ func mergeAntigravityDBHistoryMessages(
 		return history
 	}
 	userCount := 0
+	unmatchedTypedPrompt := false
 	for _, msg := range dbMessages {
 		if msg.Role == RoleUser {
+			if msg.antigravityTypedPrompt && userCount < len(history) && normalizedAntigravityPrompt(msg.Content) != normalizedAntigravityPrompt(history[userCount].Content) {
+				unmatchedTypedPrompt = true
+			}
 			userCount++
 		}
 	}
-	if userCount != len(history) {
+	// Positional overwrite would replace a typed prompt missing from history.
+	if userCount != len(history) || unmatchedTypedPrompt {
 		return appendMissingAntigravityHistoryMessages(
 			dbMessages, history,
 		)
@@ -496,8 +716,10 @@ func mergeAntigravityDBHistoryMessages(
 				dbMessages, history,
 			)
 		}
-		dbMessages[i].Content = history[historyIdx].Content
-		dbMessages[i].ContentLength = len(history[historyIdx].Content)
+		if !dbMessages[i].antigravityTypedPrompt {
+			dbMessages[i].Content = history[historyIdx].Content
+			dbMessages[i].ContentLength = len(history[historyIdx].Content)
+		}
 		if !history[historyIdx].Timestamp.IsZero() {
 			dbMessages[i].Timestamp = history[historyIdx].Timestamp
 		}
@@ -506,35 +728,106 @@ func mergeAntigravityDBHistoryMessages(
 	return dbMessages
 }
 
+// appendMissingAntigravityHistoryMessages appends history prompts that no
+// existing user turn accounts for. Repeated prompts are matched one to one:
+// first by exact timestamp, then by the same second (for sources that record
+// whole seconds), then by text alone, so each history row keeps its own turn.
 func appendMissingAntigravityHistoryMessages(
 	dbMessages []ParsedMessage, history []ParsedMessage,
 ) []ParsedMessage {
-	seen := make(map[string]struct{})
-	for _, msg := range dbMessages {
-		if msg.Role != RoleUser {
-			continue
-		}
-		if key := normalizedAntigravityPrompt(msg.Content); key != "" {
-			seen[key] = struct{}{}
+	type existingUserTurn struct {
+		key  string
+		ts   time.Time
+		used bool
+		idx  int
+	}
+	var existing []existingUserTurn
+	for idx, msg := range dbMessages {
+		if msg.Role == RoleUser {
+			if key := normalizedAntigravityPrompt(msg.Content); key != "" {
+				existing = append(existing, existingUserTurn{key: key, ts: msg.Timestamp, idx: idx})
+			}
 		}
 	}
-	out := dbMessages
-	for _, msg := range history {
-		key := normalizedAntigravityPrompt(msg.Content)
-		if key == "" {
-			continue
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		out = append(out, msg)
-		seen[key] = struct{}{}
+	matchers := []func(existing, want time.Time) bool{
+		func(existing, want time.Time) bool {
+			return !existing.IsZero() && !want.IsZero() && existing.Equal(want)
+		},
+		func(existing, want time.Time) bool {
+			return !existing.IsZero() && !want.IsZero() &&
+				existing.Unix() == want.Unix()
+		},
+		func(time.Time, time.Time) bool { return true },
 	}
-	return out
+	keys := make([]string, len(history))
+	matched := make([]bool, len(history))
+	for hIdx, msg := range history {
+		keys[hIdx] = normalizedAntigravityPrompt(msg.Content)
+		matched[hIdx] = keys[hIdx] == ""
+	}
+	for _, sameTurn := range matchers {
+		for hIdx, msg := range history {
+			if matched[hIdx] {
+				continue
+			}
+			for i := range existing {
+				if !existing[i].used && existing[i].key == keys[hIdx] &&
+					sameTurn(existing[i].ts, msg.Timestamp) {
+					existing[i].used = true
+					matched[hIdx] = true
+					if dbMessages[existing[i].idx].Timestamp.IsZero() && !slices.ContainsFunc(dbMessages[existing[i].idx+1:], func(m ParsedMessage) bool { return m.Timestamp.IsZero() }) {
+						dbMessages[existing[i].idx].Timestamp = msg.Timestamp
+					}
+					break
+				}
+			}
+		}
+	}
+	for hIdx, msg := range history {
+		if !matched[hIdx] {
+			dbMessages = append(dbMessages, msg)
+		}
+	}
+	return dbMessages
 }
 
 func normalizedAntigravityPrompt(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+func normalizeAntigravityCLIUserMessage(msg *ParsedMessage, history map[string]struct{}) {
+	if msg.Role != RoleUser || msg.IsSystem {
+		return
+	}
+	if _, authored := history[strings.TrimSpace(msg.Content)]; authored {
+		return
+	}
+	msg.Content = extractAntigravityCLIUserRequest(msg.Content)
+	msg.ContentLength = len(msg.Content)
+}
+
+var antigravityCLIUserRequestRegex = regexp.MustCompile(
+	`(?s)^<USER_REQUEST>(.*)</USER_REQUEST>\s*<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>\s*(?:<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>\s*)?$`,
+)
+
+// extractAntigravityCLIUserRequest recognizes the complete injected metadata tail.
+// Literal tags, incomplete envelopes, and empty requests retain their source text.
+func extractAntigravityCLIUserRequest(s string) string {
+	if match := antigravityCLIUserRequestRegex.FindStringSubmatch(strings.TrimSpace(s)); match != nil {
+		// Remove only the envelope's framing newlines, preserving prompt spacing.
+		request, ok := strings.CutPrefix(match[1], "\r\n")
+		if !ok {
+			request = strings.TrimPrefix(request, "\n")
+		}
+		request, ok = strings.CutSuffix(request, "\r\n")
+		if !ok {
+			request = strings.TrimSuffix(request, "\n")
+		}
+		if strings.TrimSpace(request) != "" {
+			return request
+		}
+	}
+	return s
 }
 
 func nonEmptyAntigravityHistoryMessages(
@@ -574,6 +867,14 @@ func buildAntigravityCLIProjectMap(root string) map[string]string {
 	maps.Copy(out, antigravityProjectMapFromLastConversations(
 		filepath.Join(root, "cache", "last_conversations.json"),
 	))
+	// The cache keeps only each folder's latest conversation and current
+	// history rows carry no conversation ID, so the summary store fills the
+	// conversations they leave unmapped.
+	for id, summary := range loadAntigravitySummaries(context.Background(), root).byID {
+		if _, ok := out[id]; !ok && summary.workspace != "" {
+			out[id] = summary.workspace
+		}
+	}
 	return out
 }
 
@@ -884,18 +1185,20 @@ func antigravityCLICompanionPaths(path string) []string {
 	root := filepath.Dir(filepath.Dir(path))
 	historyPath := filepath.Join(root, "history.jsonl")
 	if base, ok := strings.CutSuffix(path, ".db"); ok {
-		// The trajectory sidecar is a transcript source for .db sessions
-		// too, so an agy-reader sync must change the fingerprint even when
-		// the database files themselves are untouched. The -shm index is
-		// left out because the parse's own read-only open rewrites it; see
-		// sqliteDBJournalSuffixes.
+		id := filepath.Base(base)
+		// The trajectory sidecar and brain transcript are transcript sources
+		// for .db sessions too, so their updates must change the fingerprint
+		// even when the database files themselves are untouched. The -shm
+		// index is left out because the parse's own read-only open rewrites
+		// it; see sqliteDBJournalSuffixes.
 		companions := []string{
 			historyPath,
 			path + "-wal",
 			base + ".trajectory.json",
+			antigravityBrainTranscriptPath(root, id),
 		}
 		return append(companions, antigravityBrainCompanions(
-			filepath.Join(root, "brain", filepath.Base(base)),
+			filepath.Join(root, "brain", id),
 		)...)
 	}
 
@@ -903,6 +1206,7 @@ func antigravityCLICompanionPaths(path string) []string {
 	companions := []string{
 		historyPath,
 		strings.TrimSuffix(path, ".pb") + ".trajectory.json",
+		antigravityBrainTranscriptPath(root, id),
 	}
 	return append(companions, antigravityBrainCompanions(
 		filepath.Join(root, "brain", id),
@@ -958,7 +1262,7 @@ func antigravityCLICombinedFileInfo(
 // antigravityCompanionCounts drops a frame-less WAL companion: reading the
 // database creates and deletes one, which must not look like a change.
 func antigravityCompanionCounts(path string, info os.FileInfo) bool {
-	return !strings.HasSuffix(path, "-wal") || sqliteWALInfoHasFrames(info)
+	return !strings.HasSuffix(path, "-wal") || SQLiteWALInfoHasFrames(info)
 }
 
 func antigravityCompositeHash(path string, companions ...string) (string, error) {
@@ -1012,8 +1316,8 @@ func antigravityCompositeHashWithExtra(
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func antigravityCLICompositeHash(path, id, workspace string) (string, error) {
-	return antigravityCompositeHashWithExtra(
+func antigravityCLICompositeHash(ctx context.Context, path, id, workspace string) (string, error) {
+	hash, err := antigravityCompositeHashWithExtra(
 		path,
 		antigravityCLIProviderCompanionPaths(path),
 		func(h interface{ Write([]byte) (int, error) }) error {
@@ -1037,6 +1341,11 @@ func antigravityCLICompositeHash(path, id, workspace string) (string, error) {
 			return err
 		},
 	)
+	if err != nil {
+		return "", err
+	}
+	summaries := loadAntigravitySummaries(ctx, filepath.Dir(filepath.Dir(path)))
+	return antigravityHashWithSummary(hash, summaries.fingerprintDigest(strings.TrimPrefix(id, antigravityImplicitTag))), nil
 }
 
 func antigravityCLIProviderCompanionPaths(path string) []string {
@@ -1490,10 +1799,10 @@ type agyTrajectoryParseResult struct {
 	messageSteps []int
 	rawSteps     int
 	usageEvents  []ParsedUsageEvent
-	// usageEventSteps holds, for each entry of usageEvents, the highest
+	// usageEventMaxSteps holds, for each entry of usageEvents, the highest
 	// step index its generation covered, or -1 when unknown.
-	usageEventSteps []int
-	parentCascadeID string
+	usageEventMaxSteps []int
+	parentCascadeID    string
 }
 
 func parseAgyReaderParentCascadeID(raw jsontext.Value) string {
@@ -1581,7 +1890,7 @@ func parseAntigravityCLITrajectory(
 		}
 		// NOTE: We emit a synthetic User message with empty content containing these tool results.
 		// This relies on the sync engine's internal contract (specifically pairToolResults and
-		// pairAndFilter in engine.go) which matches tool results to tool calls by ToolUseID,
+		// pairAndFilter in engine_session_convert.go) which matches tool results to tool calls by ToolUseID,
 		// and then filters out empty-content synthetic User messages from final display.
 		// Future maintainers: do not "clean up" this empty message behavior as it is critical
 		// for correct UI rendering.
@@ -1774,16 +2083,16 @@ func parseAntigravityCLITrajectory(
 	}
 
 	flushPendingResults()
-	usageEvents, usageEventSteps := extractAgyGeneratorUsage(
+	usageEvents, usageEventMaxSteps := extractAgyGeneratorUsage(
 		traj, plannerMsgIdx, msgs, executors,
 	)
 	return agyTrajectoryParseResult{
-		messages:        msgs,
-		messageSteps:    msgSteps,
-		rawSteps:        len(traj.Steps),
-		usageEvents:     usageEvents,
-		usageEventSteps: usageEventSteps,
-		parentCascadeID: parseAgyReaderParentCascadeID(traj.AgyReader),
+		messages:           msgs,
+		messageSteps:       msgSteps,
+		rawSteps:           len(traj.Steps),
+		usageEvents:        usageEvents,
+		usageEventMaxSteps: usageEventMaxSteps,
+		parentCascadeID:    parseAgyReaderParentCascadeID(traj.AgyReader),
 	}, nil
 }
 
@@ -1844,7 +2153,8 @@ func extractAgyGeneratorUsage(
 			executorModel = executorModelForStep(executors, stepIndex)
 			generationStep = stepIndex
 		}
-		model = resolveAntigravityModelName(model, executorModel, false)
+		var effort string
+		model, effort = resolveAntigravityModel("", model, executorModel)
 
 		// Find the planner message this generation produced.
 		var targetMsg *ParsedMessage
@@ -1885,6 +2195,9 @@ func extractAgyGeneratorUsage(
 			!targetMsg.HasOutputTokens {
 			if model != "" {
 				targetMsg.Model = model
+			}
+			if effort != "" {
+				targetMsg.ReasoningEffort = effort
 			}
 			targetMsg.ContextTokens = input + cacheRead
 			targetMsg.OutputTokens = output

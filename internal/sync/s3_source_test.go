@@ -646,6 +646,7 @@ func TestSyncAllSinceReparsesCursorS3ToolResultsFromVersion101(t *testing.T) {
 }
 
 func TestFilterFilesByMtimeKeepsS3ChangedFingerprint(t *testing.T) {
+	t.Parallel()
 	database := openTestDB(t)
 	path := "s3://bucket/laptop/raw/claude/test-proj/fingerprint.jsonl"
 	mtime := time.Date(2026, 6, 24, 12, 0, 0, 0, time.UTC).UnixNano()
@@ -679,6 +680,7 @@ func TestFilterFilesByMtimeKeepsS3ChangedFingerprint(t *testing.T) {
 }
 
 func TestFilterFilesByMtimeKeepsS3ChangedSize(t *testing.T) {
+	t.Parallel()
 	database := openTestDB(t)
 	path := "s3://bucket/laptop/raw/claude/test-proj/size.jsonl"
 	mtime := time.Date(2026, 6, 24, 12, 0, 0, 0, time.UTC).UnixNano()
@@ -1075,6 +1077,7 @@ func TestFilterFilesByMtimeSkipsS3CodexAbsentIndexSignals(t *testing.T) {
 }
 
 func TestPickPreferredCodexDiscoveredFileUsesS3MachinePrefix(t *testing.T) {
+	t.Parallel()
 	database := openTestDB(t)
 	const uuid = "11111111-1111-4111-8111-111111111111"
 	root := "s3://bucket/laptop/raw/codex"
@@ -1156,6 +1159,7 @@ func TestProcessFileS3CodexReparsesStaleProjectBeforeSkip(t *testing.T) {
 		SourceSize:  int64(len(content)),
 		SourceMtime: mtime,
 	})
+	t.Cleanup(res.releaseStaged)
 
 	require.NoError(t, res.err)
 	require.False(t, res.skip)
@@ -1323,6 +1327,7 @@ func TestProcessFileS3FetchErrorDoesNotCacheSkip(t *testing.T) {
 }
 
 func TestDedupeClaudeS3IncludesSourceMachine(t *testing.T) {
+	t.Parallel()
 	e := &Engine{db: openTestDB(t)}
 	files := []parser.DiscoveredFile{
 		{
@@ -1347,6 +1352,7 @@ func TestDedupeClaudeS3IncludesSourceMachine(t *testing.T) {
 }
 
 func TestDedupeCodexS3IncludesSourceMachine(t *testing.T) {
+	t.Parallel()
 	const uuid = "11111111-1111-4111-8111-111111111111"
 	files := []parser.DiscoveredFile{
 		{
@@ -1372,7 +1378,77 @@ func TestDedupeCodexS3IncludesSourceMachine(t *testing.T) {
 	})
 }
 
+func TestSyncAllCodexS3DuplicatePreferenceAcrossRoots(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		olderRoot  string
+		compressed bool
+	}{
+		{name: "plain before compressed", olderRoot: "s3://bucket/a/laptop/raw/codex", compressed: true},
+		{name: "lexical path breaks ties", olderRoot: "s3://bucket/z/laptop/raw/codex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const newerRoot = "s3://bucket/m/laptop/raw/codex"
+			olderPath := tc.olderRoot + "/2026/09/01/" + compressedRolloutPlain
+			newerPath := newerRoot + "/2026/09/01/" + compressedRolloutPlain
+			one := codexUserEntryJSON("2026-09-01T10:00:01Z", "one")
+			two := codexAssistantEntryJSON("2026-09-01T10:00:02Z", "new answer")
+			older := compressedRolloutContent(one)
+			if tc.compressed {
+				olderPath += ".zst"
+				older = string(zstdCompressString(t, older))
+			}
+			objects := map[string]string{
+				olderPath: older,
+				newerPath: compressedRolloutContent(one, two),
+			}
+			oldFetch, oldStat := fetchS3Object, statS3Object
+			t.Cleanup(func() { fetchS3Object, statS3Object = oldFetch, oldStat })
+			fetchS3Object = func(uri string) (io.ReadCloser, error) {
+				content, ok := objects[uri]
+				if !ok {
+					return nil, missingS3ObjectError()
+				}
+				return io.NopCloser(strings.NewReader(content)), nil
+			}
+			statS3Object = func(string) (parser.S3Object, error) {
+				return parser.S3Object{}, missingS3ObjectError()
+			}
+			def, ok := parser.AgentByType(parser.AgentCodex)
+			require.True(t, ok)
+			provider := &processFixtureProvider{Def: def, Caps: parser.Capabilities{
+				Source: parser.SourceCapabilities{DiscoverSources: parser.CapabilitySupported},
+			}}
+			// Stub remote listing and transport; selection, parsing and writes are real.
+			for i, uri := range []string{olderPath, newerPath} {
+				provider.discovered = append(provider.discovered, parser.SourceRef{
+					Provider: parser.AgentCodex, Key: uri, DisplayPath: uri,
+					ConfiguredRoot: []string{tc.olderRoot, newerRoot}[i], FingerprintKey: uri,
+					Opaque: parser.S3DiscoveredSource{
+						URI: uri, Machine: "laptop", Size: int64(len(objects[uri])),
+						MtimeNS: time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC).UnixNano(),
+					},
+				})
+			}
+			database := openTestDB(t)
+			engine := NewEngine(t.Context(), database, EngineConfig{
+				AgentDirs: map[parser.AgentType][]string{parser.AgentCodex: {tc.olderRoot, newerRoot}},
+				Machine:   "local", DisableFilesystemProjectDiscovery: true,
+				ProviderFactories: []parser.ProviderFactory{processFixtureFactory{provider: provider}},
+			})
+			t.Cleanup(engine.Close)
+			stats := engine.SyncAll(t.Context(), nil)
+			require.Zero(t, stats.Failed)
+			require.Equal(t, 1, stats.Synced)
+			const sessionID = "laptop~" + compressedRolloutSession
+			assert.Equal(t, []string{"one", "new answer"}, compressedRolloutTexts(t, database, sessionID))
+			assert.Equal(t, newerPath, database.GetSessionFilePath(t.Context(), sessionID))
+		})
+	}
+}
+
 func TestSyncS3MachineFromRootUsesRawAgentLayout(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t,
 		"laptop",
 		s3MachineFromRoot("s3://bucket/archive/raw/laptop/raw/claude"),
@@ -1385,6 +1461,7 @@ func TestSyncS3MachineFromRootUsesRawAgentLayout(t *testing.T) {
 }
 
 func TestS3DiscoveredSessionIDUsesProvider(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name string
 		file parser.DiscoveredFile
@@ -1421,12 +1498,14 @@ func TestS3DiscoveredSessionIDUsesProvider(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			assert.Equal(t, tt.want, s3DiscoveredSessionID(tt.file))
 		})
 	}
 }
 
 func TestSafeS3TempRelPathUsesProvider(t *testing.T) {
+	t.Parallel()
 	cursorProvider, ok := parser.S3ProviderFor(parser.AgentCursor)
 	require.True(t, ok)
 	got, err := safeS3TempRelPath(parser.DiscoveredFile{
@@ -1447,6 +1526,7 @@ func TestSafeS3TempRelPathUsesProvider(t *testing.T) {
 }
 
 func TestIsS3AgentRootSegmentUsesCapability(t *testing.T) {
+	t.Parallel()
 	assert.True(t, isS3AgentRootSegment("claude"))
 	assert.True(t, isS3AgentRootSegment("codex"))
 	assert.True(t, isS3AgentRootSegment("cursor"))
@@ -1455,6 +1535,7 @@ func TestIsS3AgentRootSegmentUsesCapability(t *testing.T) {
 }
 
 func TestHydrateS3DiscoveredFileDerivesCursorProject(t *testing.T) {
+	t.Parallel()
 	e := withTestSources(&Engine{
 		db: openTestDB(t),
 	}, &engineSources{
@@ -1787,6 +1868,7 @@ func TestSourceMtimeS3IcodemateUsesSidecarMetadata(t *testing.T) {
 }
 
 func TestPickPreferredClaudeDiscoveredFileUsesS3Metadata(t *testing.T) {
+	t.Parallel()
 	database := openTestDB(t)
 	oldFile := parser.DiscoveredFile{
 		Agent:           parser.AgentClaude,
@@ -1816,6 +1898,7 @@ func TestPickPreferredClaudeDiscoveredFileUsesS3Metadata(t *testing.T) {
 }
 
 func TestClaudeSourceMatchesStoredUsesS3Metadata(t *testing.T) {
+	t.Parallel()
 	database := openTestDB(t)
 	path := "s3://bucket/claude/test-proj/session.jsonl"
 	mtime := time.Date(2026, 6, 24, 13, 5, 0, 0, time.UTC).UnixNano()
@@ -1849,6 +1932,7 @@ func TestClaudeSourceMatchesStoredUsesS3Metadata(t *testing.T) {
 // ID; the caller needs that ID to drop a previously-archived row on resync, so
 // an empty Results slice must not short-circuit the exclusion through.
 func TestParseMaterializedS3SourcePreservesExclusionsWithoutResults(t *testing.T) {
+	t.Parallel()
 	database := openTestDB(t)
 	e := &Engine{db: database, machine: "laptop"}
 
@@ -1868,7 +1952,7 @@ func TestParseMaterializedS3SourcePreservesExclusionsWithoutResults(t *testing.T
 		Machine: "laptop",
 	}
 	res, err := e.parseMaterializedS3Source(
-		t.Context(), file, dir, tempPath,
+		t.Context(), file, dir, tempPath, int64(len(content)),
 	)
 	require.NoError(t, err)
 	assert.Empty(t, res.results, "a /usage probe yields no live sessions")
@@ -1883,6 +1967,7 @@ func TestParseMaterializedS3SourcePreservesExclusionsWithoutResults(t *testing.T
 // s3:// short-circuit in discoveredFileEffectiveMtime that error makes
 // filterFilesByMtime keep every old object, defeating the cutoff.
 func TestFilterFilesByMtimeAppliesCutoffToProviderDiscoveredClaudeS3(t *testing.T) {
+	t.Parallel()
 	database := openTestDB(t)
 	path := "s3://bucket/laptop/raw/claude/test-proj/old.jsonl"
 	mtime := time.Date(2026, 6, 24, 12, 0, 0, 0, time.UTC).UnixNano()

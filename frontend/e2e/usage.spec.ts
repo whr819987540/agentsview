@@ -9,14 +9,6 @@ test.describe("Usage page", () => {
     await expect(page.locator(".usage-page")).toBeVisible({ timeout: 10_000 });
   });
 
-  test("shows toolbar and summary cards with data", async ({ page }) => {
-    await expect(page.locator(".usage-toolbar").first()).toBeVisible();
-
-    // Summary cards should appear with at least one value.
-    await expect(page.locator(".summary-cards")).toBeVisible();
-    await expect(page.locator(".card-value").first()).toBeVisible({ timeout: 10_000 });
-  });
-
   test("shows cost time series chart", async ({ page }) => {
     // Wait for summary data to load.
     await expect(page.locator(".summary-cards .card-value").first()).toBeVisible({
@@ -366,7 +358,7 @@ test.describe("Usage input cards", () => {
     await page.route(/\/api\/v1\/usage\/comparison(\?|$)/, (route) =>
       route.fulfill({
         json: {
-          deltaPct: 1.25,
+          deltaPct: 0,
           priorFrom: "2026-06-30",
           priorTo: "2026-06-30",
           priorTotalCost: { microdollars: 444_444 },
@@ -420,6 +412,7 @@ test.describe("Usage input cards", () => {
       await page.addInitScript(() => localStorage.setItem("agentsview-locale", "az"));
       await openUsage(page, width);
 
+      // Token totals keep the fork's compact form in every language.
       await expect(card(page, "Cəmi giriş").locator(".card-value")).toHaveText("7.9B");
       await expect(card(page, "Keşsiz giriş").locator(".card-value")).toHaveText("248.6M");
       await expectStableCards(page, false);

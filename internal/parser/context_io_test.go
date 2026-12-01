@@ -101,12 +101,29 @@ func TestClaudeDAGPostProcessingStopsAfterContextCancellation(t *testing.T) {
 		resolved[i] = entries[i].parentUuid
 	}
 
-	_, err := parseDAG(
+	_, _, err := parseDAG(
 		ctx, entries, resolved, "session", "project", "machine", "", "",
-		FileInfo{}, nil, time.Time{}, time.Time{}, claudeSessionMeta{},
+		FileInfo{}, nil, time.Time{}, time.Time{}, claudeSessionMeta{}, false,
 	)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestClaudeSubtreeUserTurnsStopsAfterContextCancellation(t *testing.T) {
+	entries := make([]dagEntry, 1024)
+	children := make(map[string][]int, len(entries))
+	for i := range entries {
+		entries[i] = dagEntry{uuid: fmt.Sprintf("entry-%d", i), entryType: "assistant"}
+		if i > 0 {
+			children[entries[i-1].uuid] = []int{i}
+		}
+	}
+	// Four checks traverse the tree; the fifth cancels during counting.
+	// The fork's branch selection follows the live branch, so the count
+	// carries no separate channel weight.
+	turns, err := subtreeBranchWeightsContext(newCancelOnErrCheckContext(t, 5), entries, children, []int{0})
 
 	require.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, turns, "counting must stop before returning completed counts")
 }
 
 func TestCodexPostReadUsageAccumulationStopsAfterContextCancellation(t *testing.T) {

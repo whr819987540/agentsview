@@ -121,6 +121,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(sessions, "loadAgents").mockResolvedValue();
   api.getApiV1UsageSummary.mockImplementation(async (params) => summary(params.exclude_model));
+  usage.selectedProjectKey = "";
+  usage.selectedModel = "";
+  usage.attributionSummary = null;
   usage.excludedModels = "";
   usage.toggles.attribution.groupBy = "model";
   usage.toggles.attribution.view = "treemap";
@@ -132,6 +135,9 @@ afterEach(async () => {
   await unmount(component);
   usage.cancelInFlightReads();
   usage.summary = null;
+  usage.selectedProjectKey = "";
+  usage.selectedModel = "";
+  usage.attributionSummary = null;
   usage.excludedModels = "";
   usage.toggles.attribution.groupBy = "project";
   router.route = "sessions";
@@ -164,6 +170,7 @@ describe("Usage model visibility", () => {
         const params = api.getApiV1UsageSummary.mock.lastCall?.[0];
         expect(params.exclude_model).toBe("model-bravo");
         expect(params.model).toBeUndefined();
+        // The fork's tiles keep their "Click to hide" tooltip.
         expect(
           Array.from(document.querySelectorAll(".tile title"), (tile) => tile.textContent),
         ).toEqual(["Click to hide model-alpha", "Click to hide model-charlie"]);
@@ -172,11 +179,14 @@ describe("Usage model visibility", () => {
     },
   );
 
+  // The fork keeps click-to-hide on the attribution treemap, so a tile click
+  // hides the model instead of selecting it (upstream #2151).
   it("keeps chart hiding, picker restoring, and bulk visibility in sync", async () => {
     component = mount(UsagePage, { target: document.body });
     await tick();
     document.querySelector(".tile")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     await vi.waitFor(() => expect(document.querySelectorAll(".tile")).toHaveLength(2));
+    expect(usage.selectedModel).toBe("");
     expect(modelPicker().textContent).not.toContain("All");
 
     modelPicker().click();

@@ -5,11 +5,59 @@ import { setLocale } from "../../i18n/index.js";
 // @ts-ignore
 import RefreshControl from "./RefreshControl.svelte";
 import { LiveQuery } from "../../utils/liveQuery.svelte.js";
-import { VISIBLE_CATCH_UP_DELAY_MS } from "../../utils/page-visibility.js";
 
 // The wrapper's whole job is injecting the app's localized age formatter
 // into kit-ui's RefreshControl (whose built-in default is English).
 describe("RefreshControl", () => {
+  it("forwards refresh reasons, defers hidden work, and stops on teardown", async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const onRefresh = vi.fn();
+    const component = mount(RefreshControl, {
+      target: document.body,
+      props: { lastUpdatedAt: null, onRefresh },
+    });
+    try {
+      await tick();
+      await vi.advanceTimersByTimeAsync(120_000);
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(onRefresh).not.toHaveBeenCalled();
+
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(900_000);
+      expect(onRefresh).not.toHaveBeenCalled();
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(onRefresh).toHaveBeenCalledTimes(2);
+      expect(onRefresh).toHaveBeenNthCalledWith(1, "auto");
+      document.body.querySelector<HTMLButtonElement>("button")!.click();
+      await tick();
+      expect(onRefresh).toHaveBeenNthCalledWith(3, "manual");
+
+      hidden.mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(300_000);
+    } finally {
+      await unmount(component);
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(600_000);
+      hidden.mockRestore();
+      vi.useRealTimers();
+      document.body.innerHTML = "";
+    }
+    expect(onRefresh).toHaveBeenCalledTimes(3);
+  });
+
   it("localizes the never-updated label through the app formatter", async () => {
     setLocale("zh-CN");
     const component = mount(RefreshControl, {
@@ -215,44 +263,6 @@ describe("RefreshControl", () => {
 
     unmount(component);
     document.body.innerHTML = "";
-  });
-
-  it("holds timed refreshes while the tab is hidden and runs one when shown", async () => {
-    const setVisibility = (state: DocumentVisibilityState) => {
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
-      document.dispatchEvent(new Event("visibilitychange"));
-    };
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const onRefresh = vi.fn();
-      const component = mount(RefreshControl, {
-        target: document.body,
-        props: { lastUpdatedAt: Date.now(), onRefresh, intervalMs: 1000 },
-      });
-      await tick();
-      vi.advanceTimersByTime(1000);
-      expect(onRefresh).toHaveBeenCalledTimes(1);
-
-      setVisibility("hidden");
-      vi.advanceTimersByTime(5000);
-      expect(onRefresh).toHaveBeenCalledTimes(1);
-
-      setVisibility("visible");
-      vi.advanceTimersByTime(VISIBLE_CATCH_UP_DELAY_MS);
-      expect(onRefresh).toHaveBeenCalledTimes(2);
-
-      // A refresh held for a page that has gone away is dropped.
-      setVisibility("hidden");
-      vi.advanceTimersByTime(1000);
-      unmount(component);
-      setVisibility("visible");
-      vi.advanceTimersByTime(VISIBLE_CATCH_UP_DELAY_MS);
-      expect(onRefresh).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-      setVisibility("visible");
-      document.body.innerHTML = "";
-    }
   });
 
   it("counts a running query up and grows its running steps", async () => {

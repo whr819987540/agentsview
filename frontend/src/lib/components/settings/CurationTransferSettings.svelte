@@ -286,6 +286,7 @@
 
       <Table
         ariaLabel={m.settings_curation_table_label()}
+        unsorted
         stickyHeader={false}
         zebra={false}
         class="curation-table"

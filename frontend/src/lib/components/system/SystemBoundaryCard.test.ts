@@ -40,7 +40,8 @@ describe("SystemBoundaryCard", () => {
       target: document.body,
       props: {
         subtype: "task_notification",
-        content: "<task-notification>\n<fork-source>\nThis session began as a fork.\n</fork-source>\n</task-notification>",
+        content:
+          "<task-notification>\n<fork-source>\nThis session began as a fork.\n</fork-source>\n</task-notification>",
         timestamp: "2026-04-18T12:00:00Z",
       },
     });

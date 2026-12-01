@@ -13,13 +13,15 @@
     isRemoteConnection,
   } from "../../api/runtime.js";
   import { MetadataService } from "../../api/generated/index.js";
+  import { LIVE_SESSION_API_VERSION, supportsLiveSessionUpdates } from "../../api/remoteVersion.js";
   import { LatestRead } from "../../utils/latest-read.js";
+  import RestartAction from "./RestartAction.svelte";
 
   let serverUrl: string = $state(getServerUrl());
   let tokenInput: string = $state(getAuthToken());
   let testing: boolean = $state(false);
-  let testResult: { ok: boolean; message: string } | null = $state(null);
   let saving: boolean = $state(false);
+  let testResults: { tone: "success" | "warning" | "error"; message: string }[] = $state([]);
   let saveMsg: string | null = $state(null);
   let remoteToggling: boolean = $state(false);
   let pendingRequireAuth: boolean = $state(settings.requireAuth);
@@ -36,7 +38,7 @@
     if (!serverUrl.trim()) return;
     testing = true;
     const signal = versionRead.begin();
-    testResult = null;
+    testResults = [];
     try {
       const base = serverUrl.replace(/\/+$/, "");
       const headers: Record<string, string> = {};
@@ -45,18 +47,27 @@
       }
       const data = await MetadataService.getApiV1Version({ baseUrl: base, headers, signal });
       if (!versionRead.isCurrent(signal)) return;
-      testResult = {
-        ok: true,
+      testResults = [{
+        tone: "success",
         message: m.settings_remote_connected_version({ version: data.version || m.settings_remote_unknown() }),
-      };
+      }];
+      if (!supportsLiveSessionUpdates(data.api_version)) {
+        testResults.push({
+          tone: "warning",
+          message: m.settings_remote_live_updates_unavailable({
+            apiVersion: String(data.api_version ?? m.settings_remote_unknown()),
+            requiredVersion: String(LIVE_SESSION_API_VERSION),
+          }),
+        });
+      }
     } catch (e) {
       if (signal.aborted || !versionRead.isCurrent(signal)) return;
-      testResult = {
-        ok: false,
+      testResults = [{
+        tone: "error",
         message: e instanceof ApiError
           ? m.settings_remote_server_returned({ status: e.status })
           : e instanceof Error ? e.message : m.settings_remote_connection_failed(),
-      };
+      }];
     } finally {
       if (versionRead.finish(signal)) testing = false;
     }
@@ -119,9 +130,9 @@
         </Toggle>
       </div>
 
-      <p class="restart-note">
-        {m.settings_remote_restart_note()}
-      </p>
+      <!-- Auth applies on save, so a server that can't restart itself
+           needs no restart steps here. -->
+      <RestartAction notice={m.settings_remote_restart_note()} manual={false} />
 
       {#if settings.requireAuth && settings.authToken}
         <div class="security-warning">
@@ -213,11 +224,11 @@
         </button>
       </div>
 
-      {#if testResult}
-        <p class="msg" class:success={testResult.ok} class:error={!testResult.ok}>
-          {testResult.message}
+      {#each testResults as result (result.tone)}
+        <p class="msg {result.tone}">
+          {result.message}
         </p>
-      {/if}
+      {/each}
 
       {#if saveMsg}
         <p class="msg success">{saveMsg}</p>
@@ -372,11 +383,8 @@
     color: var(--accent-green, #22c55e);
   }
 
-  .restart-note {
-    font-size: 11px;
-    color: var(--text-muted);
-    margin: 0;
-    font-style: italic;
+  .msg.warning {
+    color: var(--accent-amber, #f59e0b);
   }
 
   .security-warning {

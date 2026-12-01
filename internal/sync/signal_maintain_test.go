@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -58,7 +59,14 @@ func (f *fakeSignalQuery) ToolCallsByPosition(
 	_ context.Context, positions []db.ToolCallPosition,
 ) ([]db.ToolCallSignalFact, error) {
 	f.requestedPositions = append([]db.ToolCallPosition(nil), positions...)
-	return f.callFacts, nil
+	// Like the real query, return only the stored facts at requested positions.
+	var facts []db.ToolCallSignalFact
+	for _, fact := range f.callFacts {
+		if slices.Contains(positions, db.ToolCallPosition{MessageOrdinal: fact.MessageOrdinal, CallIndex: fact.CallIndex}) {
+			facts = append(facts, fact)
+		}
+	}
+	return facts, nil
 }
 
 func (f *fakeSignalQuery) CallResultEvents(
@@ -172,6 +180,7 @@ func TestIncrementalMaintainerDeclinesStaleVersions(t *testing.T) {
 // with a current transcript revision, current quality version, and current
 // secrets rules version, the maintainer must produce a delta.
 func TestIncrementalMaintainerProceedsCurrentVersions(t *testing.T) {
+	t.Parallel()
 	m := newTestMaintainer("rev", secrets.DefiniteRulesVersion(), nil)
 	q := &fakeSignalQuery{
 		sess: &db.Session{
@@ -272,6 +281,7 @@ func TestIncrementalMaintainerScansOnlyInsertedResultEvents(t *testing.T) {
 }
 
 func TestIncrementalMaintainerTargetsDuplicateCallIDOccurrence(t *testing.T) {
+	t.Parallel()
 	first := db.ToolCallPosition{MessageOrdinal: 0, CallIndex: 0}
 	second := db.ToolCallPosition{MessageOrdinal: 1, CallIndex: 0}
 	state := signals.SeedIncrementalState(
@@ -437,8 +447,10 @@ func TestIncrementalMaintainerCompactionExplicitBoundaryParity(t *testing.T) {
 // measurement as newer and corrupt compaction detection. The maintainer
 // must decline (nil, nil) so the caller falls back to a full recompute.
 func TestIncrementalMaintainerDeclinesOutOfOrderLateUsage(t *testing.T) {
+	t.Parallel()
 	for _, tokens := range []int{0, 1000} {
 		t.Run(strconv.Itoa(tokens), func(t *testing.T) {
+			t.Parallel()
 			state := signals.SeedIncrementalState(
 				nil, nil, "", "", nil, nil, 0, tokens, 5,
 			)
@@ -476,6 +488,7 @@ func TestIncrementalMaintainerDeclinesOutOfOrderLateUsage(t *testing.T) {
 // recorded last measurement folds normally and advances both the token
 // value and its ordinal in the persisted compact state.
 func TestIncrementalMaintainerAppliesInOrderLateUsage(t *testing.T) {
+	t.Parallel()
 	state := signals.SeedIncrementalState(
 		nil, nil, "", "", nil, nil, 0, 1000, 3,
 	)
@@ -517,6 +530,7 @@ func TestIncrementalMaintainerAppliesInOrderLateUsage(t *testing.T) {
 // maxima: both paths must feed sess.PeakContextTokens into
 // ComputeContextPressure and land the same ContextPressureMax.
 func TestIncrementalMaintainerContextPressureSessionPeakParity(t *testing.T) {
+	t.Parallel()
 	const model = "claude-sonnet-4-5"
 	sess := db.Session{
 		PeakContextTokens:    200_000,
@@ -684,7 +698,9 @@ func TestIncrementalSignalMaintainerParityWithFullResync(t *testing.T) {
 	scanBytesBefore := SecretScanBytes()
 	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
 
-	// Delta gates: the maintained append must not load session history,
+	engine.FlushSignals()
+
+	// Delta gates: the maintained append must not load unbounded session history,
 	// and the secret scan must stay within the delta's own content.
 	assert.Equal(t, loadsBefore, database.MessagesLoadCount(),
 		"maintained delta must not call GetAllMessages")
@@ -709,7 +725,20 @@ func TestIncrementalSignalMaintainerParityWithFullResync(t *testing.T) {
 
 	assert.Equal(t, 1, sess.ToolFailureSignalCount, "failure detection reads the deduplicated event content")
 	incrementalSignals := snapshotSessionSignals(sess)
-
+	observations := func() []db.ToolObservation {
+		messages, err := database.GetAllMessages(t.Context(), sessionID)
+		require.NoError(t, err)
+		var facts []db.ToolObservation
+		for _, message := range messages {
+			for _, call := range message.ToolCalls {
+				require.NotNil(t, call.ObservedOutcome)
+				require.NotNil(t, call.ObservedRepeat)
+				facts = append(facts, db.ToolObservation{MessageOrdinal: message.Ordinal, CallIndex: call.CallIndex, Outcome: *call.ObservedOutcome, Repeat: *call.ObservedRepeat, SequenceEnding: call.SequenceEnding})
+			}
+		}
+		return facts
+	}
+	incrementalObservations := observations()
 	// Authoritative rebuild: rewrite the file in place (same size),
 	// drop the checkpoint, and bump the mtime so the engine takes the
 	// full-parse replacement path.
@@ -757,6 +786,7 @@ func TestIncrementalSignalMaintainerParityWithFullResync(t *testing.T) {
 		"incremental findings must match the authoritative full resync")
 	assert.Equal(t, incrementalSignals, snapshotSessionSignals(sess),
 		"incremental signals must match the authoritative full resync")
+	assert.Equal(t, incrementalObservations, observations(), "per-call observations must match full resync")
 
 	// The full resync reseeds the state; a follow-up append must fold
 	// again without a decline.
@@ -783,6 +813,7 @@ func TestIncrementalSignalMaintainerParityWithFullResync(t *testing.T) {
 // committed before the checkpoint, so maintenance must fold its token-derived
 // state without loading the historical transcript.
 func TestIncrementalSignalMaintainerHandlesCommittedUsageUpdate(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	day := filepath.Join(root, "2024", "01", "01")
 	require.NoError(t, os.MkdirAll(day, 0o755))
@@ -895,6 +926,7 @@ func TestIncrementalSignalMaintainerHandlesCommittedUsageUpdate(t *testing.T) {
 // debounced full recompute runs (loading history) and keeps signals
 // current.
 func TestIncrementalSignalMaintainerDeclinesForUserMessage(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	day := filepath.Join(root, "2024", "01", "01")
 	require.NoError(t, os.MkdirAll(day, 0o755))
@@ -943,6 +975,7 @@ func TestIncrementalSignalMaintainerDeclinesForUserMessage(t *testing.T) {
 }
 
 func TestFullSignalRecomputeRetriesWhenTranscriptRevisionChanges(t *testing.T) {
+	t.Parallel()
 	const uuid = "019eb791-cf7d-75c1-8439-9ed74c122d77"
 	root := t.TempDir()
 	day := filepath.Join(root, "2024", "01", "01")
@@ -1014,6 +1047,7 @@ func TestFullSignalRecomputeRetriesWhenTranscriptRevisionChanges(t *testing.T) {
 }
 
 func TestFullSignalRecomputeRetriesWhenMetadataChanges(t *testing.T) {
+	t.Parallel()
 	const uuid = "019eb791-cf7d-75c1-8439-9ed74c122d88"
 	root := t.TempDir()
 	day := filepath.Join(root, "2024", "01", "01")
@@ -1099,6 +1133,7 @@ func TestFullSignalRecomputeRetriesWhenMetadataChanges(t *testing.T) {
 }
 
 func TestCloneCountsNilReturnsWritableMap(t *testing.T) {
+	t.Parallel()
 	counts := cloneCounts(nil)
 	require.NotNil(t, counts)
 	counts["gpt-test"] = 1
@@ -1106,6 +1141,7 @@ func TestCloneCountsNilReturnsWritableMap(t *testing.T) {
 }
 
 func TestIncrementalMaintainerIgnoresToolResultFinalRole(t *testing.T) {
+	t.Parallel()
 	m := newTestMaintainer("rev", secrets.DefiniteRulesVersion(), []db.Message{
 		{SessionID: "s1", Ordinal: 0, Role: "assistant", Content: "Done."},
 		{SessionID: "s1", Ordinal: 1, Role: "user", SourceSubtype: string(parser.SourceSubtypeToolResult)},
@@ -1119,4 +1155,36 @@ func TestIncrementalMaintainerIgnoresToolResultFinalRole(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, delta)
 	assert.Equal(t, "assistant", delta.Update.EndedWithRole)
+}
+
+func TestIncrementalMaintainerSequenceMetadataAndUnknown(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{"Read", "Grep", "Glob"} {
+		t.Run(tool, func(t *testing.T) {
+			t.Parallel()
+			calls := []signals.ToolCallRow{{MessageOrdinal: 0, ToolName: "Grep", Category: "Grep", ResultContent: "No matches found"}, {MessageOrdinal: 1, ToolName: tool, Category: tool, ResultContent: "[image]", ResultContentUnknown: true}}
+			state := signals.SeedIncrementalState(calls, nil, "", "", nil, nil, 0, 0, 0)
+			blob, err := state.MarshalBinary()
+			require.NoError(t, err)
+			q := &fakeSignalQuery{sess: &db.Session{QualitySignalVersion: db.CurrentQualitySignalVersion, TerminationStatus: new("clean")}, state: db.SessionSignalState{State: blob, TranscriptRevision: "rev", SignalVersion: db.CurrentQualitySignalVersion}, hasState: true, revision: "rev"}
+			m := newTestMaintainer("rev", secrets.DefiniteRulesVersion(), nil)
+			delta, err := m.MaintainTx(t.Context(), q)
+			require.NoError(t, err)
+			require.NotNil(t, delta)
+			require.Len(t, delta.ToolObservations, 2)
+			assert.Equal(t, "unknown", *delta.ToolObservations[0].SequenceEnding)
+			assert.Equal(t, "unknown", *delta.ToolObservations[1].Outcome)
+			q.callFacts = []db.ToolCallSignalFact{{MessageOrdinal: 1, ToolName: tool, Category: tool, ResultContentLength: 7, EventStatus: "completed", ToolUseID: "late-call"}}
+			m.resultUpdates = []db.ToolCallResultUpdate{{ToolUseID: "late-call", Position: db.ToolCallPosition{MessageOrdinal: 1}}}
+			delta, err = m.MaintainTx(t.Context(), q)
+			require.NoError(t, err)
+			require.NotNil(t, delta)
+			assert.Equal(t, []db.ToolCallPosition{{MessageOrdinal: 1}}, q.requestedPositions)
+			assert.Equal(t, "unknown", *delta.ToolObservations[1].Outcome)
+			assert.Equal(t, "unknown", *delta.ToolObservations[0].SequenceEnding)
+			full, _ := computeSignalsAndSecrets(*q.sess, []db.Message{{Ordinal: 0, ToolCalls: []db.ToolCall{{ToolName: "Grep", Category: "Grep", ResultContent: "No matches found"}}}, {Ordinal: 1, ToolCalls: []db.ToolCall{{ToolName: tool, Category: tool, ResultContentLength: 7, ResultEvents: []db.ToolResultEvent{{Status: "completed", ContentLength: 7}}}}}})
+			assert.Equal(t, full.ToolObservations[1].Outcome, *delta.ToolObservations[1].Outcome)
+			assert.Equal(t, full.ToolObservations[0].SequenceEnding, delta.ToolObservations[0].SequenceEnding)
+		})
+	}
 }

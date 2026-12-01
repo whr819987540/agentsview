@@ -14,9 +14,11 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/parser"
 )
 
 type artifactPublicationStreamer interface {
@@ -512,6 +514,7 @@ func exportLoadedSessionToStore(
 	sess *db.Session,
 	messages []db.Message,
 	usageEvents []db.UsageEvent,
+	planUsage *db.SessionPlanUsage,
 	limits artifactLimits,
 ) (string, bool, error) {
 	if sess.ID == "" || strings.Contains(sess.ID, "~") {
@@ -532,6 +535,13 @@ func exportLoadedSessionToStore(
 			sess.ID, len(usageEvents), limits.manifestUsageEvents,
 		)
 	}
+	wirePlanUsage, wireCoverage := manifestPlanUsageFromDB(planUsage)
+	if wirePlanUsage != nil && len(wirePlanUsage.Groups) > limits.planUsageGroups {
+		return "", false, rejectArtifactExportf(
+			"manifest plan usage group limit exceeded for %s: got %d, limit %d",
+			sess.ID, len(wirePlanUsage.Groups), limits.planUsageGroups,
+		)
+	}
 	if err := validateExportNestedCollections(messages, limits); err != nil {
 		return "", false, fmt.Errorf("validating nested collections for %s: %w", sess.ID, err)
 	}
@@ -543,17 +553,34 @@ func exportLoadedSessionToStore(
 		return "", false, err
 	}
 
+	var codexCloudAccount string
+	if sess.Agent == string(parser.AgentCodexCloud) && sess.FilePath != nil {
+		codexCloudAccount = parser.CodexCloudAccountFromPath(*sess.FilePath)
+	}
 	wireSession := manifestSessionFromDB(*sess)
 	wireSession.Machine = origin
 	normalizeManifestSessionLocalState(&wireSession)
+	version := 5
+	if len(wireSession.PRLinks) > 0 {
+		version = manifestPRLinksVersion
+	}
+	if wirePlanUsage != nil || wireCoverage != nil {
+		version = manifestPlanUsageVersion
+	}
+	if codexCloudAccount != "" {
+		version = manifestFormatVersion
+	}
 	m := manifest{
-		Version: manifestFormatVersion, Origin: origin, NativeSessionID: sess.ID,
+		Version: version, Origin: origin, NativeSessionID: sess.ID,
 		Session: wireSession, SessionName: sess.SessionName,
 		Segments: segmentHashes, UsageEvents: canonicalUsageEvents(usageEvents),
 		DataVersion: sess.DataVersion, Generation: 1,
 		SessionHasToolCalls:   sess.HasToolCalls,
 		SessionHasContextData: sess.HasContextData,
 		SessionQualitySignals: manifestQualitySignalsFromDB(sess.StoredQualitySignals()),
+		PlanUsage:             wirePlanUsage,
+		CaptureCoverage:       wireCoverage,
+		CodexCloudAccount:     codexCloudAccount,
 	}
 	data, err := canonicalJSON(m)
 	if err != nil {
@@ -603,9 +630,16 @@ func exportClaimedSessionToStore(
 		)
 	}
 	return exportLoadedSessionToStore(
-		ctx, store, origin, sess, data.Messages, data.UsageEvents, limits,
+		ctx, store, origin, sess, data.Messages, data.UsageEvents,
+		data.PlanUsage, limits,
 	)
 }
+
+// preDialogueVersionSuffix ends every message record the streaming exporter
+// encodes. The version digit sits just before the closing brace.
+var preDialogueVersionSuffix = []byte(
+	`,"v":` + strconv.Itoa(messageSegmentPreDialogueVersion) + "}\n",
+)
 
 func exportMessageSegmentsToStore(
 	ctx context.Context,
@@ -621,6 +655,10 @@ func exportMessageSegmentsToStore(
 	var spool *os.File
 	var hasher hash.Hash
 	var segmentBytes int64
+	// versionOffsets locates each record's version digit in the spool so a
+	// segment can move to the version required by any record in it.
+	var versionOffsets []int64
+	segmentVersion := messageSegmentPreDialogueVersion
 	segmentMessages := 0
 	segmentNested := nestedCollectionCounts{}
 	defer func() {
@@ -640,6 +678,8 @@ func exportMessageSegmentsToStore(
 		}
 		hasher = sha256.New()
 		segmentBytes = 0
+		versionOffsets = versionOffsets[:0]
+		segmentVersion = messageSegmentPreDialogueVersion
 		segmentMessages = 0
 		segmentNested = nestedCollectionCounts{}
 		return nil
@@ -649,6 +689,21 @@ func exportMessageSegmentsToStore(
 			return rejectArtifactExportf(
 				"manifest segment reference limit exceeded for %s: limit %d",
 				sessionID, limits.manifestSegments)
+		}
+		if segmentVersion > messageSegmentPreDialogueVersion {
+			version := []byte(strconv.Itoa(segmentVersion))
+			for _, offset := range versionOffsets {
+				if _, err := spool.WriteAt(version, offset); err != nil {
+					return fmt.Errorf("setting artifact segment version: %w", err)
+				}
+			}
+			if _, err := spool.Seek(0, io.SeekStart); err != nil {
+				return fmt.Errorf("rewinding artifact segment spool: %w", err)
+			}
+			hasher.Reset()
+			if _, err := io.Copy(hasher, spool); err != nil {
+				return fmt.Errorf("hashing artifact segment spool: %w", err)
+			}
 		}
 		digest := hex.EncodeToString(hasher.Sum(nil))
 		if _, duplicate := seen[digest]; duplicate {
@@ -693,7 +748,9 @@ func exportMessageSegmentsToStore(
 		if err := validateMessageFitsSegment(message.Ordinal, messageNested, limits); err != nil {
 			return nil, err
 		}
-		data, err := canonicalJSON(segmentMessageFromDB(message))
+		record := segmentMessageFromDB(message)
+		record.Version = messageSegmentPreDialogueVersion
+		data, err := canonicalJSON(record)
 		if err != nil {
 			return nil, fmt.Errorf(
 				"%w: encoding message segment at ordinal %d: %w",
@@ -723,6 +780,21 @@ func exportMessageSegmentsToStore(
 			return nil, rejectArtifactExportf(
 				"session decoded byte limit exceeded for %s: limit %d",
 				sessionID, limits.sessionDecodedBytes)
+		}
+		// "v" sorts after every other record key, so canonical JSON ends
+		// each record with the version.
+		if !bytes.HasSuffix(data, preDialogueVersionSuffix) {
+			return nil, fmt.Errorf(
+				"message record at ordinal %d does not end with its segment version",
+				message.Ordinal,
+			)
+		}
+		versionOffsets = append(versionOffsets, segmentBytes+int64(len(data)-len("}\n")-1))
+		if message.DialogueText != nil {
+			segmentVersion = max(segmentVersion, messageSegmentDialogueVersion)
+		}
+		if messageHasRepositoryTouch(message) {
+			segmentVersion = messageSegmentFormatVersion
 		}
 		if _, err := io.MultiWriter(spool, hasher).Write(data); err != nil {
 			return nil, fmt.Errorf("writing artifact segment spool: %w", err)

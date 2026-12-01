@@ -45,6 +45,48 @@ afterEach(() => {
 });
 
 describe("AgentDirSettings", () => {
+  // The fork keeps its provider rows from before upstream's #2767 redesign:
+  // the full path in one code span and the switch with its visible state.
+  it("shows full provider paths", async () => {
+    settings.sessionProviders = [
+      {
+        id: "cowork",
+        display_name: "Claude Cowork",
+        dirs: ["/Users/me/Library/Application Support/Claude/sessions"],
+        homes_supported: false,
+        homes: [],
+      },
+    ];
+    const component = mount(AgentDirSettings, { target: document.body });
+    await tick();
+
+    const path = document.body.querySelector("code.provider-path");
+    expect(path?.textContent).toBe("/Users/me/Library/Application Support/Claude/sessions");
+    unmount(component);
+  });
+
+  it("names each switch for its provider and shows its state", async () => {
+    const component = mount(AgentDirSettings, { target: document.body });
+    await tick();
+
+    const rows = [...document.body.querySelectorAll<HTMLElement>(".provider-row")];
+    expect(
+      rows.map((row) => ({
+        name: row.querySelector(".provider-name")?.textContent,
+        switchLabel: row.querySelector('input[role="switch"]')?.getAttribute("aria-label"),
+        switchText: row.querySelector(".kit-toggle")?.textContent?.trim(),
+      })),
+    ).toEqual([
+      {
+        name: "Claude Code",
+        switchLabel: "Enable Claude Code session sync",
+        switchText: "Enabled",
+      },
+      { name: "Gemini", switchLabel: "Enable Gemini session sync", switchText: "Disabled" },
+    ]);
+    await unmount(component);
+  });
+
   it("enables a disabled provider and confirms the change was applied", async () => {
     const save = vi.spyOn(settings, "save").mockImplementation(async (patch) => {
       settings.disabledAgents = patch.disabled_agents ?? [];
@@ -61,7 +103,9 @@ describe("AgentDirSettings", () => {
 
     expect(save).toHaveBeenCalledWith({ disabled_agents: [] });
     expect(providerSwitch("Enable Gemini session sync").checked).toBe(true);
-    expect(document.body.querySelector('[role="status"]')?.textContent).toContain("applied these changes");
+    expect(document.body.querySelector('[role="status"]')?.textContent).toContain(
+      "applied these changes",
+    );
     await unmount(component);
   });
 
@@ -167,7 +211,9 @@ describe("AgentDirSettings", () => {
     });
     const homes = [...document.body.querySelectorAll("code")].map((el) => el.textContent);
     expect(homes).toContain(second);
-    expect(document.body.querySelector('[role="status"]')?.textContent).toContain("applied these changes");
+    expect(document.body.querySelector('[role="status"]')?.textContent).toContain(
+      "applied these changes",
+    );
     const remove = document.body.querySelector<HTMLButtonElement>(
       `button[aria-label="Remove ${name} home ${second}"]`,
     );

@@ -1,5 +1,6 @@
-import { expect, test, type Route } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import type { DbMessage as Message } from "../src/lib/api/generated/index.js";
+import { waitForStableValue } from "./helpers/virtual-list-helpers";
 
 // Chromium shares about six HTTP/1.1 connections per host among all tabs of a
 // profile, and the daemon serves plain HTTP. Long-lived streams count against
@@ -13,10 +14,10 @@ test.describe("several open tabs", () => {
     const ids = body.sessions.filter((s) => s.message_count > 0).map((s) => s.id);
     expect(ids.length).toBeGreaterThanOrEqual(3);
 
-    // Each tab keeps its session's watch stream open. Before tabs shared one
-    // events stream, two session tabs held four of the six connections and
-    // the third tab's own streams took the rest, so its transcript request
-    // never got a connection.
+    // Before tabs shared one live stream (api/liveHub.ts), each session tab
+    // held an events stream and a watch stream: two session tabs took four
+    // of the six connections and the third tab's own streams took the rest,
+    // so its transcript request never got a connection.
     for (const id of ids.slice(0, 3)) {
       const page = await context.newPage();
       await page.goto(`/sessions/${encodeURIComponent(id)}`);
@@ -25,7 +26,7 @@ test.describe("several open tabs", () => {
     }
   });
 
-  test("a hidden tab holds live updates and catches up once when shown", async ({ page }) => {
+  test("a hidden tab closes its live stream and catches up when shown", async ({ page }) => {
     const SESSION_ID = "test-session-xlarge-5500";
     const message = (ordinal: number, text: string): Message => ({
       id: 990000 + ordinal,
@@ -46,10 +47,13 @@ test.describe("several open tabs", () => {
       is_system: false,
     });
     const all = Array.from({ length: 12 }, (_, i) => message(i, `Message ${i}`));
-    const watches: Route[] = [];
+    let sessionStreams = 0;
     let messageReads = 0;
 
     await page.addInitScript(() => {
+      // The in-page fallback opens the shared stream from the page, where
+      // page.route sees it.
+      Object.defineProperty(window, "SharedWorker", { value: undefined });
       let hidden = false;
       Object.defineProperty(document, "visibilityState", {
         configurable: true,
@@ -61,8 +65,17 @@ test.describe("several open tabs", () => {
         document.dispatchEvent(new Event("visibilitychange"));
       };
     });
-    await page.route(`**/api/v1/sessions/${SESSION_ID}/watch*`, (route) => {
-      watches.push(route);
+    await page.route("**/api/v1/events*", async (route) => {
+      if (!new URL(route.request().url()).searchParams.getAll("session").includes(SESSION_ID)) {
+        await route.continue();
+        return;
+      }
+      sessionStreams++;
+      await route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body: `retry: 60000\n\nevent: session_ready\ndata: ${SESSION_ID}\n\nevent: events_ready\ndata: {}\n\n`,
+      });
     });
     await page.route(`**/api/v1/sessions/${SESSION_ID}`, async (route) => {
       const response = await route.fetch();
@@ -80,7 +93,11 @@ test.describe("several open tabs", () => {
 
     await page.goto(`/sessions/${SESSION_ID}`);
     await expect(page.locator(".message-list-scroll")).toHaveAttribute("data-loaded", "true");
-    await expect.poll(() => watches.length).toBeGreaterThan(0);
+    await expect.poll(() => sessionStreams).toBeGreaterThan(0);
+    // The page reopens its stream once the settings read stores the local
+    // auth token, and each stream's session_ready refreshes the session. Let
+    // those refreshes finish before the tab hides.
+    await waitForStableValue(() => `${sessionStreams}:${messageReads}`, 1000, 100, 10_000);
     const setHidden = (hidden: boolean) =>
       page.evaluate(
         (h) => (window as unknown as { setTabHidden: (h: boolean) => void }).setTabHidden(h),
@@ -88,22 +105,19 @@ test.describe("several open tabs", () => {
       );
 
     await setHidden(true);
+    const streamsBefore = sessionStreams;
     const readsBefore = messageReads;
     all.push(message(all.length, "Written while the tab was hidden"));
-    await watches.shift()!.fulfill({
-      status: 200,
-      headers: { "content-type": "text/event-stream" },
-      body: "retry: 50\nevent: session_updated\ndata: {}\n\n",
-    });
-    // The stream reconnects after the update; the update itself waits.
-    await expect.poll(() => watches.length).toBeGreaterThan(0);
+    // A hidden tab neither streams nor reads.
     await page.waitForTimeout(500);
+    expect(sessionStreams).toBe(streamsBefore);
     expect(messageReads).toBe(readsBefore);
     await expect(page.getByText("Written while the tab was hidden")).toHaveCount(0);
 
+    // Showing the tab reopens the stream, and its session_ready refreshes the
+    // session with what changed meanwhile.
     await setHidden(false);
+    await expect.poll(() => sessionStreams).toBeGreaterThan(streamsBefore);
     await expect(page.getByText("Written while the tab was hidden")).toBeVisible();
-    await page.waitForTimeout(500);
-    expect(messageReads).toBe(readsBefore + 1);
   });
 });

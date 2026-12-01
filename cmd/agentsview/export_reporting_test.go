@@ -181,7 +181,10 @@ func TestExportDigestRejects32DateRangeBeforeOpen(t *testing.T) {
 }
 
 func TestExportReportingSchemaVersions(t *testing.T) {
-	seedExportReportingArchive(t)
+	dir := testDataDir(t)
+	database := dbtest.OpenTestDBAt(t, filepath.Join(dir, "sessions.db"))
+	require.NoError(t, database.ConfigureArtifactLocalMachine(t.Context(), "0123456789abcdef0123456789abcdef"))
+	require.NoError(t, database.Close())
 	now := time.Date(2026, 7, 29, 14, 37, 0, 0, time.UTC)
 	tests := []struct {
 		name   string
@@ -222,6 +225,11 @@ func TestExportReportingSchemaVersions(t *testing.T) {
 			assert.Empty(t, currentErrOut)
 			assert.Equal(t, defaultOut, currentOut)
 			assert.Contains(t, currentOut, `"schema_version":3`)
+			touchArgs := append(append([]string(nil), tt.common...), "--schema-version", "8", "--by-machine")
+			touchOut, touchErrOut, err := executeExportSessionsCommand(newExportReportingTestRoot(now), touchArgs...)
+			require.NoError(t, err)
+			assert.Empty(t, touchErrOut)
+			assert.Contains(t, touchOut, `"schema_version":8`)
 		})
 	}
 }
@@ -233,7 +241,7 @@ func TestExportReportingSchemaVersionRejectsBeforeOpen(t *testing.T) {
 		{"export", "day", "2026-07-28"},
 		{"export", "digest", "--from", "2026-07-28", "--to", "2026-07-28"},
 	} {
-		for _, version := range []int{1, 2, 99} {
+		for _, version := range []int{1, 2, 4, 99} {
 			t.Run(args[1]+"/"+strconv.Itoa(version), func(t *testing.T) {
 				opened := false
 				deps := exportReportingDeps{

@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { formatCount } from "./countFormat.js";
   import { Chart, Layer, Rect, Text } from "layerchart";
   import { analytics } from "../../stores/analytics.svelte.js";
+  import PanelStatus from "./PanelStatus.svelte";
   import type { HeatmapMetric } from "../../stores/analytics.svelte.js";
   import { formatDateTime, getLocale, m } from "../../i18n/index.js";
 
@@ -60,6 +62,18 @@
   } | null>(null);
   let chartAreaWidth = $state(0);
 
+  function dayLabel(date: string): string {
+    return formatDateTime(`${date}T00:00:00`, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  }
+
+  function cellLabel(cell: DayCell): string {
+    return `${dayLabel(cell.date)}: ${formatCount(cell.value)} ${metricLabel(analytics.metric)}`;
+  }
+
   function handleCellHover(
     e: MouseEvent,
     cell: DayCell,
@@ -67,15 +81,10 @@
     const rect = (
       e.currentTarget as SVGElement
     ).getBoundingClientRect();
-    const label = formatDateTime(`${cell.date}T00:00:00`, {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    });
     tooltip = {
       x: rect.left + rect.width / 2,
       y: rect.top - 4,
-      text: `${label}: ${cell.value.toLocaleString(getLocale())} ${metricLabel(analytics.metric)}`,
+      text: cellLabel(cell),
     };
   }
 
@@ -151,10 +160,6 @@
   const svgHeight = $derived(
     7 * cellStep + HEADER_HEIGHT + 4,
   );
-  const supportsOutputTokens = $derived(
-    analytics.summary?.total_output_tokens !== undefined &&
-      analytics.summary?.token_reporting_sessions !== undefined,
-  );
 </script>
 
 <div class="heatmap-container">
@@ -175,29 +180,23 @@
       >
         {m.analytics_metric_sessions()}
       </button>
-      {#if supportsOutputTokens}
-        <button
-          class="toggle-btn"
-          class:active={analytics.metric === "output_tokens"}
-          onclick={() => analytics.setMetric("output_tokens")}
-        >
-          {m.analytics_metric_output_tokens()}
-        </button>
-      {/if}
+      <button
+        class="toggle-btn"
+        class:active={analytics.metric === "output_tokens"}
+        onclick={() => analytics.setMetric("output_tokens")}
+      >
+        {m.analytics_metric_output_tokens()}
+      </button>
     </div>
   </div>
 
-  {#if analytics.errors.heatmap}
-    <div class="error">
-      {analytics.errors.heatmap}
-      <button
-        class="retry-btn"
-        onclick={() => analytics.fetchHeatmap()}
-      >
-        {m.shared_retry()}
-      </button>
-    </div>
-  {:else if grid.cols.length > 0}
+  <PanelStatus
+    hasData={analytics.heatmap !== null}
+    pending={analytics.querying.heatmap}
+    error={analytics.errors.heatmap}
+    onRetry={() => analytics.fetchHeatmap()}
+  />
+  {#if grid.cols.length > 0}
     {#if analytics.heatmap?.entries_from && analytics.heatmap.entries_from > analytics.from}
       <div class="clamp-note">{m.analytics_heatmap_showing_recent_year()}</div>
     {/if}
@@ -240,6 +239,7 @@
                 fill={levelColor(cell.level)}
                 class={`heatmap-cell${cell.value > 0 || analytics.selectedDate === cell.date ? " clickable" : ""}${analytics.selectedDate === cell.date ? " selected" : ""}`}
                 role="button"
+                aria-label={cellLabel(cell)}
                 tabindex={-1}
                 onmouseenter={(event) => handleCellHover(event, cell)}
                 onmouseleave={handleCellLeave}
@@ -266,7 +266,7 @@
         <span>{tooltip.text}</span>
       </div>
     {/if}
-  {:else}
+  {:else if analytics.heatmap}
     <div class="empty">{m.shared_no_data_for_period()}</div>
   {/if}
 </div>
@@ -377,23 +377,5 @@
     font-size: 12px;
     padding: 24px;
     text-align: center;
-  }
-
-  .error {
-    color: var(--accent-red);
-    font-size: 12px;
-    padding: 12px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .retry-btn {
-    padding: 2px 8px;
-    border: 1px solid currentColor;
-    border-radius: var(--radius-sm);
-    font-size: 11px;
-    color: inherit;
-    cursor: pointer;
   }
 </style>

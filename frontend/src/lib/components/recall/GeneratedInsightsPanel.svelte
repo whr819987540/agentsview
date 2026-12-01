@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { formatCount } from "../../utils/format.js";
+  import { errorTelemetry } from "../../utils/error-telemetry.js";
   import { onDestroy, onMount } from "svelte";
   import {
     Button,
@@ -8,7 +10,7 @@
     Typeahead,
   } from "@kenn-io/kit-ui";
   import { downloadInsightExport } from "../../api/client.js";
-  import { AGENT_NAMES } from "../../api/types/insights.js";
+  import { AGENT_NAMES, parseToolEffectivenessReport } from "../../api/types/insights.js";
   import type {
     AgentName,
     AutomatedScope,
@@ -17,6 +19,7 @@
   import { m } from "../../i18n/index.js";
   import { router, getBasePath } from "../../stores/router.svelte.js";
   import { insights } from "../../stores/insights.svelte.js";
+  import LoadError from "../shared/LoadError.svelte";
   import { sessions } from "../../stores/sessions.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
   import { ui } from "../../stores/ui.svelte.js";
@@ -25,6 +28,7 @@
   import { loadAssetImages, renderMarkdown } from "../../utils/markdown.js";
   import ProjectTypeahead from "../layout/ProjectTypeahead.svelte";
   import RangePicker from "../shared/RangePicker.svelte";
+  import ToolEffectivenessReport from "./ToolEffectivenessReport.svelte";
   import {
     resolveRange,
     selectionFromRange,
@@ -34,6 +38,9 @@
   let copiedInsightLinkId: number | null = $state(null);
   let copiedInsightLinkTimer: ReturnType<typeof setTimeout> | undefined;
 
+  const selectedToolReport = $derived(
+    insights.selectedItem ? parseToolEffectivenessReport(insights.selectedItem) : null,
+  );
   const earliestSession = $derived(sync.stats?.earliest_session ?? null);
   const rangeSelection = $derived(
     selectionFromRange(
@@ -49,6 +56,15 @@
   const generationUnavailable = $derived(
     sync.serverVersion === null || !insightGenerationAvailable,
   );
+  // Why Generate is disabled once the backend has said; nothing while its
+  // version is still loading. The fork layout keeps the reason in the
+  // button's tooltip rather than a line beside it.
+  const generationReason = $derived.by((): string | null => {
+    if (sync.serverVersion === null || insightGenerationAvailable) return null;
+    return sync.serverVersion.read_only === true
+      ? m.recall_generated_read_only_reason()
+      : m.insights_page_generate_disabled();
+  });
 
   const generationAgentOptions = AGENT_NAMES.map((name) => ({
     name,
@@ -229,6 +245,8 @@
         return m.insights_page_template_model_cost();
       case "instruction_opportunity_review":
         return m.insights_page_template_instruction_opportunities();
+      case "friction_review":
+        return m.insights_page_template_friction_review();
       default:
         return m.insights_page_generated_recommendation();
     }
@@ -240,6 +258,7 @@
   ): string {
     if (type === "llm_canned") return cannedKindLabel(kind);
     if (type === "agent_analysis") return m.insights_page_agent_analysis();
+    if (type === "tool_effectiveness") return m.insights_page_tool_effectiveness();
     return m.insights_page_activity();
   }
 
@@ -250,8 +269,7 @@
   }
 
   onMount(() => {
-    void sessions.loadProjects();
-    void sessions.loadAgents();
+    sessions.refreshFilterOptions();
     void insights.load();
   });
 
@@ -360,15 +378,18 @@
         class="generate-action"
         label={m.insights_page_generate()}
         disabled={generationUnavailable}
-        title={sync.serverVersion !== null && !insightGenerationAvailable
-          ? m.insights_page_generate_disabled()
-          : m.insights_page_generate_title()}
+        title={generationReason ?? m.insights_page_generate_title()}
         onclick={handleGenerate}
       />
     </div>
   </Card>
 
-  {#if insights.loading}
+  {#if insights.error}
+    <LoadError message={insights.error} onRetry={() => void insights.load()} telemetry="insight" />
+  {/if}
+  {#if insights.error && insights.items.length === 0 && insights.tasks.length === 0}
+    <!-- Nothing loaded to show under the error. -->
+  {:else if insights.loading && insights.items.length === 0 && insights.tasks.length === 0}
     <Card level="default" class="archive-state">
       {m.insights_page_loading_archive()}
     </Card>
@@ -415,7 +436,7 @@
                   : m.insights_page_generating()}
               </span>
               {#if insights.selectedTask.status === "error"}
-                <div class="generated-actions">
+                <div class="generated-actions" {@attach errorTelemetry("insight", insights.selectedTaskId)}>
                   <Button
                     size="sm"
                     label={m.insights_page_retry()}
@@ -443,6 +464,14 @@
                     insights.selectedItem.kind,
                   )}
                 </span>
+                {#if selectedToolReport}
+                  <span class="generated-meta-chip">
+                    {m.tool_effectiveness_calls_judged({
+                      count: selectedToolReport.call_count,
+                      countLabel: formatCount(selectedToolReport.call_count),
+                    })}
+                  </span>
+                {/if}
                 {#if insights.selectedItem.type === "llm_canned"}
                   {#if cacheStatusLabel(insights.selectedItem.cache_status)}
                     <span class="generated-meta-chip">
@@ -496,11 +525,15 @@
                 >×</IconButton>
               </div>
             </div>
-            <div class="markdown-body" use:loadAssetImages={insights.selectedItem.content}>
-              {@html renderMarkdown(insights.selectedItem.content, {
-                renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted,
-              })}
-            </div>
+            {#if insights.selectedItem.type === "tool_effectiveness"}
+              <ToolEffectivenessReport insight={insights.selectedItem} />
+            {:else}
+              <div class="markdown-body" use:loadAssetImages={insights.selectedItem.content}>
+                {@html renderMarkdown(insights.selectedItem.content, {
+                  renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted,
+                })}
+              </div>
+            {/if}
           {:else}
             <p>{m.insights_page_select_to_read()}</p>
           {/if}

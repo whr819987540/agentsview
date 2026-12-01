@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, type Route } from "@playwright/test";
+import { expect, type Locator, type Page, type Request, type Route } from "@playwright/test";
 import type { DbMessage as Message } from "../../src/lib/api/generated/index.js";
 import { waitForStableValue } from "./virtual-list-helpers";
 
@@ -156,22 +156,86 @@ export class FakeTranscript {
 }
 
 /**
- * Hold the session's watch streams so the test decides when the server
- * reports a change, the way `session-find-live-updates.spec.ts` does.
+ * Make the page hold its own live event stream instead of sharing one through
+ * a SharedWorker, so `page.route` sees the stream that carries the selected
+ * session. Call before the page navigates.
+ */
+export async function withoutSharedWorker(page: Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "SharedWorker", { value: undefined });
+  });
+}
+
+/**
+ * Route the live event streams that watch `sessionId`; every other event
+ * stream goes to the server. The app multiplexes the selected session into
+ * `/api/v1/events?session=<id>`.
+ */
+export async function routeSessionEvents(
+  page: Page,
+  sessionId: string,
+  handle: (route: Route) => void | Promise<void>,
+) {
+  await withoutSharedWorker(page);
+  await page.route("**/api/v1/events*", async (route) => {
+    if (!new URL(route.request().url()).searchParams.getAll("session").includes(sessionId)) {
+      await route.continue();
+      return;
+    }
+    await handle(route);
+  });
+}
+
+/** The event stream a session watch receives when the session changed. */
+export function sessionUpdatedStream(sessionId: string): string {
+  return (
+    `retry: 50\n\nevent: session_ready\ndata: ${sessionId}\n\n` +
+    `event: events_ready\ndata: {}\n\nevent: session_updated\ndata: ${sessionId}\n\n`
+  );
+}
+
+/**
+ * Hold the live event streams that watch `sessionId` without answering them.
+ * The page replaces its stream when its credentials change, as they do once
+ * the settings read stores the local auth token during startup, so an older
+ * held stream may already be closed; `open()` lists only the ones the page
+ * still waits on. Call before the page navigates.
+ */
+export async function holdSessionEvents(page: Page, sessionId: string) {
+  const held: Route[] = [];
+  const closed = new WeakSet<Request>();
+  page.on("requestfailed", (request) => closed.add(request));
+  await routeSessionEvents(page, sessionId, (route) => {
+    held.push(route);
+  });
+  const open = () => held.filter((route) => !closed.has(route.request()));
+  return {
+    open,
+    /** Wait for the stream the page holds now and stop holding it. */
+    async take(): Promise<Route> {
+      await expect.poll(() => open().length).toBeGreaterThan(0);
+      const route = open().at(-1)!;
+      held.splice(0, held.indexOf(route) + 1);
+      return route;
+    },
+  };
+}
+
+/**
+ * Hold the session's live event streams so the test decides when the server
+ * reports a change, the way `session-find-live-updates.spec.ts` does. Call
+ * before the page navigates.
  */
 export async function routeSessionWatch(page: Page, sessionId: string) {
-  const streams: Route[] = [];
-  await page.route(`**/api/v1/sessions/${sessionId}/watch*`, (route) => {
-    streams.push(route);
-  });
+  const streams = await holdSessionEvents(page, sessionId);
   return {
     /** Tell the open watch that the session changed. */
     async notifyUpdated() {
-      await expect.poll(() => streams.length).toBeGreaterThan(0);
-      await streams.shift()!.fulfill({
+      const route = await streams.take();
+      await route.fulfill({
         status: 200,
         headers: { "content-type": "text/event-stream" },
-        body: "retry: 50\nevent: session_updated\ndata: {}\n\n",
+        body: sessionUpdatedStream(sessionId),
       });
     },
   };

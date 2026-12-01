@@ -1,12 +1,45 @@
 name: CI
 
 # Run the workflow from this revision so its steps match the code under test.
-# Linux AMD64 and Windows jobs run on Namespace, including fork PRs.
 on:
   pull_request:
+    # Fork only: a pull request that changes only Markdown starts no CI.
+    # GitHub matches these patterns against every file the pull request
+    # changes, not only the latest push, so a documentation commit pushed to
+    # a pull request that also changes code still runs CI. Later patterns
+    # override earlier ones. Some Markdown is code input and still runs CI:
+    # testdata/ holds parser input, plugins/ ships its Markdown, the binary
+    # embeds the top-level guides in docs/ for MCP docs search, and a parser
+    # test reads session-format-sources.md. See
+    # docs/fork/upstream-merge.md.
+    paths:
+      - "**"
+      - "!**.md"
+      - "**/testdata/**"
+      - "plugins/**"
+      - "docs/*.md"
+      - "!docs/README.md"
+      - "!docs/changelog.md"
+      - "!docs/contributing.md"
+      - "docs/internal/session-format-sources.md"
+  merge_group:
+    types: [checks_requested]
 
 permissions: read-all
 
 jobs:
   run:
+    cache-mode: read
     uses: ./.github/workflows/ci.yml
+
+  gate:
+    name: CI gate
+    needs: run
+    if: always()
+    # Namespace profiles exist only upstream; the fork uses a GitHub-hosted
+    # runner. See docs/fork/upstream-merge.md.
+    runs-on: ${{ github.repository == 'kenn-io/agentsview' && 'namespace-profile-linux-1cpu' || 'ubuntu-latest' }}
+    steps:
+      - name: Require successful CI
+        if: needs.run.result != 'success'
+        run: exit 1

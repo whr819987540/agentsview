@@ -3,13 +3,17 @@ import { SessionsPage } from "./pages/sessions-page";
 import { waitForStableValue, waitForRowCountStable } from "./helpers/virtual-list-helpers";
 import { frames } from "./helpers/transcript-fixture";
 
-test.describe("Message loading", () => {
-  test("clicking session shows messages", async ({ page }) => {
-    const sp = new SessionsPage(page);
-    await sp.goto();
-    await sp.selectFirstSession();
-  });
+// The follow-latest test replaces requestAnimationFrame in the page and parks
+// the held callbacks here so later evaluate calls can inspect and release them.
+type FollowRafWindow = Window & {
+  __followRaf?: {
+    pending: () => number;
+    flush: () => void;
+    restore: () => void;
+  };
+};
 
+test.describe("Message loading", () => {
   test("no request spam on session click", async ({ page }) => {
     const messageRequests: string[] = [];
     page.on("request", (req) => {
@@ -157,6 +161,58 @@ test.describe("Message loading", () => {
     });
 
     await expect(follow).toHaveAttribute("aria-pressed", "false");
+  });
+
+  // fork keeps its own layout (docs/fork/merge-preferences.md): the fork's
+  // transcript keeps native scrollbars, so there is no overlay thumb to drag.
+  test.skip("follow latest exits and keeps position when dragging the overlay scrollbar thumb", async ({
+    page,
+  }) => {
+    const sp = new SessionsPage(page);
+    await sp.goto();
+    await sp.selectFirstSession();
+    await waitForRowCountStable(sp);
+
+    const follow = page.getByLabel("Follow latest messages");
+    await follow.click();
+    await expect(follow).toHaveAttribute("aria-pressed", "true");
+    await expect
+      .poll(() => sp.scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop), {
+        timeout: 2_000,
+      })
+      .toBeLessThanOrEqual(8);
+
+    const thumb = page.locator(
+      '.find-viewport > [data-kit-scrollbar="y"] [data-kit-scrollbar-thumb="y"]',
+    );
+    await sp.scroller.hover();
+    await expect(page.locator('.find-viewport > [data-kit-scrollbar="y"]')).toHaveAttribute(
+      "data-visible",
+      "true",
+    );
+
+    const box = await thumb.boundingBox();
+    expect(box).not.toBeNull();
+    const startX = box!.x + box!.width / 2;
+    const startY = box!.y + box!.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX, Math.max(80, startY - 220), { steps: 8 });
+    await page.mouse.up();
+
+    await expect(follow).toHaveAttribute("aria-pressed", "false");
+    const distanceAfterDrag = await sp.scroller.evaluate(
+      (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+    );
+    expect(distanceAfterDrag).toBeGreaterThan(200);
+
+    // Wait past several 100ms follow-settle ticks to confirm the transcript
+    // does not snap back to the latest edge.
+    await page.waitForTimeout(350);
+    const distanceAfterSettle = await sp.scroller.evaluate(
+      (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+    );
+    expect(distanceAfterSettle).toBeGreaterThan(200);
   });
 
   test("follow latest exits on global keyboard message navigation", async ({ page }) => {
@@ -356,14 +412,7 @@ test.describe("Message loading", () => {
       .toBeLessThanOrEqual(8);
 
     await page.evaluate(() => {
-      type HeldRaf = {
-        pending: () => number;
-        flush: () => void;
-        restore: () => void;
-      };
-      const win = window as Window & {
-        __followRaf?: HeldRaf;
-      };
+      const win = window as FollowRafWindow;
       const originalRequest = window.requestAnimationFrame.bind(window);
       const originalCancel = window.cancelAnimationFrame.bind(window);
       let nextId = 1;
@@ -396,33 +445,18 @@ test.describe("Message loading", () => {
 
     await follow.click();
     await expect
-      .poll(
-        () =>
-          page.evaluate(() =>
-            (
-              window as Window & {
-                __followRaf: { pending: () => number };
-              }
-            ).__followRaf.pending(),
-          ),
-        { timeout: 2_000 },
-      )
+      .poll(() => page.evaluate(() => (window as FollowRafWindow).__followRaf!.pending()), {
+        timeout: 2_000,
+      })
       .toBeGreaterThan(0);
 
     await follow.click();
     await expect(follow).toHaveAttribute("aria-pressed", "false");
 
     await page.evaluate(() => {
-      (
-        window as Window & {
-          __followRaf: { flush: () => void; restore: () => void };
-        }
-      ).__followRaf.flush();
-      (
-        window as Window & {
-          __followRaf: { flush: () => void; restore: () => void };
-        }
-      ).__followRaf.restore();
+      const raf = (window as FollowRafWindow).__followRaf!;
+      raf.flush();
+      raf.restore();
     });
 
     // Scrolling to the top loads older history above the first row, and the

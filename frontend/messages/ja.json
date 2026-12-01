@@ -23,9 +23,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "記録されたフォルダー {countNumber} 件",
         "countPlural=other": "記録されたフォルダー {countNumber} 件"
@@ -37,6 +35,7 @@
   "app_auth_placeholder": "認証トークンを貼り付けます",
   "app_auth_authenticate": "認証する",
   "app_auth_disconnect_reset": "切断してリセットする",
+  "session_delete_failed": "ゴミ箱に移動できませんでした: {reason}",
   "app_undo_session_deleted": "セッションが削除されました",
   "app_undo_undo": "元に戻す",
   "nav_toggle_sidebar": "サイドバーの切り替え",
@@ -68,12 +67,26 @@
   "header_transcript_filter_label": "フィルターブロックタイプ",
   "header_transcript_visibility": "ブロックの可視性",
   "header_transcript_show_all": "すべて表示",
+  "header_view_trigger": "表示: {layout}",
+  "header_view_trigger_focused": "表示: {layout} · プロンプトと回答",
+  "header_view_trigger_label": "トランスクリプト表示: {layout}",
+  "header_view_trigger_label_focused": "トランスクリプト表示: {layout}、プロンプトと回答",
+  "header_view_menu_label": "トランスクリプト表示",
+  "header_view_layout_heading": "レイアウト",
+  "header_view_layout_default_description": "展開したメッセージ",
+  "header_view_layout_compact_description": "同じ内容を詰めた間隔で表示",
+  "header_view_layout_stream_description": "話者ラベルなしのチャット",
+  "header_view_layout_skim_description": "メッセージとツール呼び出しを1行ずつ表示",
+  "header_view_mode_heading": "内容",
+  "header_view_mode_normal": "すべてのメッセージとツール呼び出し",
+  "header_view_mode_focused": "自分のプロンプトと最終回答のみ",
   "header_transcript_blocks_user": "ユーザーメッセージ",
   "header_transcript_blocks_assistant": "アシスタントテキスト",
   "header_transcript_blocks_thinking": "思考ブロック",
   "header_transcript_blocks_tool": "ツール呼び出し",
   "header_transcript_blocks_code": "コードブロック",
   "header_transcript_blocks_system": "システム境界",
+  "header_transcript_blocks_hook": "フック",
   "header_actions_follow_latest": "最新のメッセージをフォローする",
   "header_actions_toggle_sort": "並べ替え順序を切り換える (o)",
   "header_actions_cycle_layout": "サイクルレイアウト: {layout} (l)",
@@ -97,22 +110,24 @@
   "header_actions_refresh": "リフレッシュ",
   "header_actions_sync": "同期",
   "header_actions_import_unavailable": "読み取り専用モードではインポートできません",
+  "header_actions_import_archive_only": "アーカイブ専用モードではインポートできません",
   "header_actions_import_conversations": "会話をインポートする",
   "header_actions_import": "インポート",
+  "header_actions_import_syncing": "{service} の同期を実行中です。インポートを開くと、進行状況の確認や停止ができます。",
   "header_actions_toggle_theme": "テーマの切り替え",
   "header_actions_settings": "設定",
   "header_actions_keyboard_shortcuts": "キーボードショートカット",
   "header_actions_keyboard_shortcuts_shortcut": "キーボードショートカット(?)",
+  "status_bar_archive_stale": "アーカイブの結果が古い可能性があります。",
+  "status_bar_upgrade_pending": "パーサーの更新後、一部のセッション結果が古い可能性があります。",
+  "status_bar_writes_paused": "アーカイブの変更は一時停止中です。",
+  "status_bar_archive_rebuilding": "アーカイブの結果が古い可能性があります。再構築が完了するまで変更は一時停止されています。",
+  "status_bar_archive_stale_rebuild": "アーカイブの結果が古い可能性があります。クリックして再構築します。",
+  "status_bar_sync_failed": "同期に失敗しました",
   "status_bar_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} セッション",
         "countPlural=other": "{countLabel} セッション"
@@ -121,14 +136,8 @@
   ],
   "status_bar_messages": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} メッセージ",
         "countPlural=other": "{countLabel} 個のメッセージ"
@@ -137,14 +146,8 @@
   ],
   "status_bar_projects": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} プロジェクト",
         "countPlural=other": "{countLabel} プロジェクト"
@@ -156,6 +159,7 @@
   "status_bar_remote_unreachable_title": "リモートサーバーにアクセスできません。設定を開いて、URL、トークンを確認するか、切断します。",
   "status_bar_remote_unreachable": "リモートサーバーに到達できません",
   "status_bar_sync_not_ready": "同期の準備ができていません",
+  "status_bar_status_unavailable": "ステータスを取得できません",
   "status_bar_zoom_out": "ズームアウト ({shortcut} -)",
   "status_bar_reset_zoom": "ズームをリセット ({shortcut} 0)",
   "status_bar_zoom_in": "ズームイン ({shortcut} +)",
@@ -169,6 +173,7 @@
   "status_bar_synced_ago": "{time}を同期しました",
   "status_bar_build": "ビルド: {commit}",
   "command_palette_placeholder": "セッションとメッセージを検索...",
+  "command_palette_clear_search": "検索をクリア",
   "command_palette_search_mode_label": "検索モード",
   "command_palette_mode_fulltext": "全文",
   "command_palette_mode_semantic": "セマンティック",
@@ -176,8 +181,10 @@
   "command_palette_search_error": "検索は利用できません",
   "command_palette_search_failed": "検索に失敗しました。もう一度試してください。",
   "command_palette_semantic_setup_title": "セマンティック検索が設定されていません",
-  "command_palette_semantic_setup_config_step": "1. [vector] セクションを config.toml に追加し、埋め込みサーバーのモデルとエンドポイントを調整します (Ollama など、OpenAI 互換のエンドポイントであればどれでも機能します)。",
-  "command_palette_semantic_setup_build_step": "2. デーモンを再起動し、インデックスを構築します。",
+  "command_palette_semantic_setup_config_step": "1. config.toml に次を追加します：",
+  "command_palette_semantic_setup_local": "Ollama で Nomic を使用中ですか？共有ローカルサーバーへの切り替え時にインデックスを維持するには、設定例をすべて適用してください。",
+  "command_palette_semantic_setup_local_link": "サーバー設定",
+  "command_palette_semantic_setup_build_step": "2. デーモンを再起動してインデックスを作成します。初回ダウンロード前に CLI が確認します：",
   "command_palette_semantic_copy_config": "設定スニペットをコピーする",
   "command_palette_semantic_copy_command": "コピーコマンド",
   "command_palette_semantic_copied": "コピーしました！",
@@ -194,9 +201,14 @@
   "command_palette_search_timeout_detail": "もう一度やり直してください。最初のセマンティック検索またはハイブリッド検索は、埋め込みモデルがウォームアップしている間は遅くなる可能性があります。",
   "command_palette_relevance": "関連性",
   "command_palette_recency": "最新性",
+  "command_palette_include_subagents": "サブエージェントを含める",
   "command_palette_searching": "検索中...",
   "command_palette_no_results": "結果はありません",
   "command_palette_copy_session_id": "セッションIDをコピーする",
+  "command_palette_copy_session_id_value": "セッションID {id} をコピーする",
+  "command_palette_dialog_label": "セッションを検索",
+  "command_palette_input_label": "セッションとメッセージを検索",
+  "command_palette_search_results": "検索結果",
   "command_palette_recent_sessions": "最近のセッション",
   "command_palette_session_id_matches": "セッションIDの一致",
   "command_palette_content_matches": "内容の一致",
@@ -211,21 +223,14 @@
   "session_breadcrumb_copy_command": "コピーコマンド",
   "session_breadcrumb_copy_directory_path": "ディレクトリパスをコピーする",
   "session_breadcrumb_open_in": "で開く",
-  "session_breadcrumb_copy_session_id": "セッションIDをコピーする",
   "session_breadcrumb_copy_session_id_value": "セッション ID をコピー: {id}",
   "session_breadcrumb_copied": "コピーしました！",
   "session_breadcrumb_estimated_session_cost": "推定セッション費用",
   "session_breadcrumb_total_cost": "合計",
   "session_breadcrumb_total_cost_title": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} サブエージェントを含む合計コスト",
         "countPlural=other": "{countLabel} サブエージェントを含む総コスト"
@@ -236,14 +241,8 @@
   "session_breadcrumb_usage_breakdown_loading": "使用量の内訳を読み込み中...",
   "session_breadcrumb_usage_breakdown_steps": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} ステップ",
         "countPlural=other": "{countLabel} ステップ"
@@ -271,31 +270,21 @@
   "session_breadcrumb_summary_mode_tooltip": "このトランスクリプトには、ツールの結果、考え方、差分が含まれていません。完全な忠実度を実現するには、agy-reader サイドカーが必要です。インストールするか、インストールされている場合は追いつきます。クリックして方法を確認してください。",
   "session_breadcrumb_malformed_lines": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
-        "countPlural=one": "{count} 行が不正です",
-        "countPlural=other": "{count} 行の不正な行"
+        "countPlural=one": "{countLabel} 行が不正です",
+        "countPlural=other": "{countLabel} 行の不正な行"
       }
     }
   ],
   "session_breadcrumb_malformed_lines_tooltip": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
-        "countPlural=one": "ソースファイルの {count} 行を解析できませんでした",
-        "countPlural=other": "ソース ファイル内の {count} 行を解析できませんでした"
+        "countPlural=one": "ソースファイルの {countLabel} 行を解析できませんでした",
+        "countPlural=other": "ソース ファイル内の {countLabel} 行を解析できませんでした"
       }
     }
   ],
@@ -337,6 +326,7 @@
   "message_content_role_teammate": "チームメイト",
   "message_content_role_user": "ユーザー",
   "message_content_copy_message": "メッセージをコピーする",
+  "message_content_copy_link": "メッセージへのリンクをコピー",
   "message_content_copied_message": "コピーされたメッセージ",
   "message_content_copied": "コピーしました！",
   "message_content_code_collapsed_with_language": "コードブロック（折りたたみ済み） · {language} · 展開",
@@ -352,14 +342,8 @@
   "message_content_running_duration": "実行中 {duration}+",
   "message_content_turn_summary": [
     {
-      "declarations": [
-        "input count",
-        "input duration",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input duration", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{duration} · {count} 回の呼び出しを行う",
         "countPlural=other": "{duration} · {count} 回の呼び出しを開始します"
@@ -368,14 +352,8 @@
   ],
   "message_content_running_turn_summary": [
     {
-      "declarations": [
-        "input count",
-        "input duration",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input duration", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{duration}+ · {count} 件の呼び出しを実行中",
         "countPlural=other": "{duration}+ · {count} 回の呼び出しを実行中"
@@ -384,13 +362,8 @@
   ],
   "tool_call_group_call_count": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{count} 個のツール呼び出し",
         "countPlural=other": "{count} 個のツール呼び出し"
@@ -404,13 +377,8 @@
   "parallel_group_label": "平行",
   "parallel_group_call_count": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{count} 回の呼び出し",
         "countPlural=other": "{count} 回の呼び出し"
@@ -421,13 +389,8 @@
   "subagent_inline_label": "サブエージェントセッション",
   "subagent_inline_message_count": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{count} 個のメッセージ",
         "countPlural=other": "{count} 件のメッセージ"
@@ -458,38 +421,40 @@
   "tool_block_show_less": "あまり見せない",
   "tool_block_show_all_lines": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "すべての {count} 行を表示",
         "countPlural=other": "すべての {count} 行を表示"
       }
     }
   ],
+  "tool_block_image_alt": "ツール出力の画像",
+  "tool_block_image_open": "画像を原寸で表示",
+  "tool_block_image_close": "原寸の画像を閉じる",
   "thinking_block_label": "考え",
   "thinking_block_collapse": "Collapse thinking block",
   "thinking_block_expand": "Expand thinking block",
   "compact_boundary_title": "この時点でコンテキスト ウィンドウが圧縮されました",
   "compact_boundary_label": "圧縮されたコンテキスト",
+  "transcript_empty_messages": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=other": "空のメッセージ {count} 件"
+      }
+    }
+  ],
+  "transcript_empty_messages_title": "これらのメッセージにはテキスト、思考、ツール呼び出しがありません",
   "compact_boundary_show_full_summary": "完全な概要を表示",
   "fork_boundary_title": "Fork starts at this point",
   "fork_boundary_label": "Fork starts",
   "fork_boundary_note": "Messages above are inherited context from the parent session.",
   "fork_boundary_show_inherited": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "継承した {countLabel} 件のメッセージを表示"
       }
@@ -501,14 +466,8 @@
   "branch_leave_continuation": "{title} のターン {turn} の後から継続",
   "branch_leave_skipped": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "そのセッションの後続 {countLabel} ターンはこのセッションに含まれません。"
       }
@@ -518,14 +477,8 @@
   "branch_leave_handoff": "バックグラウンドに移り、ターン {turn} の後から継続",
   "branch_leave_handoff_rewound": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "バックグラウンドに移る前の後続 {countLabel} ターンは巻き戻されました。"
       }
@@ -542,9 +495,7 @@
         "input title",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "ここから {title} で継続。下の後続 {countLabel} ターンは含まれません。"
       }
@@ -559,9 +510,7 @@
         "input title",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "ここでバックグラウンドに移り、{title} で継続。下の後続 {countLabel} ターンは巻き戻されました。"
       }
@@ -569,14 +518,8 @@
   ],
   "branch_marker_rewind": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "ここで巻き戻し: {countLabel} 件の入力を破棄"
       }
@@ -584,14 +527,8 @@
   ],
   "branch_marker_turns": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "{countLabel} ターン"
       }
@@ -603,14 +540,8 @@
   "session_tree_after_turn": "ターン {turn} の後",
   "session_tree_turns_not_carried": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "後続 {countLabel} ターンは引き継がれていません"
       }
@@ -619,14 +550,8 @@
   "session_tree_no_turns": "ターンなし",
   "sidebar_session_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} セッション",
         "countPlural=other": "{countLabel} セッション"
@@ -703,10 +628,18 @@
   "sidebar_filters_no_match": "一致しません",
   "sidebar_filters_no_agents": "エージェントなし",
   "sidebar_filters_machine": "マシン",
+  "sidebar_filters_machine_loading": "マシンを読み込み中...",
+  "sidebar_filters_machine_update_failed": "マシンのフィルターを更新できませんでした。もう一度お試しください。",
   "sidebar_filters_search_machines": "マシンを検索...",
   "sidebar_filters_no_machines": "マシンはありません",
   "sidebar_filters_min_prompts": "最小プロンプト",
   "sidebar_filters_clear_filters": "フィルターをクリアする",
+  "sidebar_filters_labels": "ラベル",
+  "sidebar_filters_label_input": "ラベルで絞り込む",
+  "sidebar_filters_label_placeholder": "ラベルを追加（例: ticket=example）",
+  "sidebar_filters_pull_request": "プルリクエスト",
+  "sidebar_filters_pull_request_input": "プルリクエストで絞り込む",
+  "sidebar_filters_pull_request_placeholder": "owner/repo#123",
   "sidebar_row_expand": "展開する",
   "sidebar_row_collapse": "折りたたむ",
   "sidebar_row_select_session": "セッションの選択",
@@ -714,6 +647,13 @@
   "sidebar_row_star_session": "スターセッション",
   "sidebar_row_unstar_session": "セッションのスターを外す",
   "sidebar_row_rename": "名前の変更",
+  "sidebar_row_user_message_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": { "countPlural=other": "ユーザーメッセージ {countLabel} 件" }
+    }
+  ],
   "sidebar_row_open_in_new_tab": "新しいタブで開く",
   "sidebar_row_delete": "消去",
   "sidebar_row_change_project": "プロジェクトを変更…",
@@ -726,6 +666,7 @@
   "session_later_mark_mark": "後でやるにする",
   "session_later_mark_unmark": "後でやるを解除",
   "session_later_mark_failed": "後でやるマークを更新できませんでした",
+  "sidebar_row_actions": "セッション操作",
   "shared_all_projects": "すべてのプロジェクト",
   "shared_project_filter_placeholder": "プロジェクトをフィルタリング...",
   "shared_select_project": "プロジェクトの選択",
@@ -746,6 +687,8 @@
   "shared_active_filters_clear_automated": "自動フィルターをクリアする",
   "shared_active_filters_automated_included": "自動化が含まれる",
   "shared_active_filters_remove_model": "{model} モデル フィルタを削除します",
+  "shared_active_filters_remove_label": "ラベル {label} のフィルターを削除",
+  "shared_active_filters_clear_pull_request": "プルリクエストのフィルターをクリア",
   "shared_active_filters_clear_all": "すべてのフィルターをクリア",
   "shared_active_filters_clear_all_label": "すべてクリア",
   "shared_range_select_date_range": "日付範囲を選択してください",
@@ -774,13 +717,8 @@
   "shared_range_custom_range": "カスタム範囲",
   "shared_range_last_days": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "過去 {count} 日",
         "countPlural=other": "過去 {count} 日間"
@@ -808,6 +746,9 @@
   "shared_refresh_step_skills": "スキル",
   "shared_refresh_step_top_sessions": "トップセッション",
   "shared_refresh_step_context_summary": "期間全体の概要",
+  "shared_refresh_step_attribution_summary": "コストの帰属",
+  "shared_refresh_step_reference_summary": "期間全体のコストの帰属",
+  "shared_refresh_step_zoom": "プロジェクトのグループ",
   "shared_refresh_step_signals": "シグナル",
   "shared_refresh_step_comparison": "比較",
   "shared_refresh_step_pairwise": "ペア比較",
@@ -856,6 +797,7 @@
   "analytics_session_health_projects_show_fewer": "表示を減らす",
   "analytics_activity_by_day_hour": "日別および時間別の活動",
   "analytics_summary_sessions": "セッション",
+  "analytics_summary_sessions_scope": "{range} · サブエージェントを含む",
   "analytics_summary_messages": "メッセージ",
   "analytics_summary_projects": "プロジェクト",
   "analytics_summary_active_days": "アクティブな日",
@@ -889,14 +831,8 @@
   "analytics_tool_usage_title": "ツール使用状況",
   "analytics_tool_usage_call_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} 呼び出し",
         "countPlural=other": "{countLabel} の呼び出し"
@@ -909,14 +845,8 @@
   "analytics_tool_usage_top_tools": "トップツール",
   "analytics_tool_usage_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} セッション",
         "countPlural=other": "{countLabel} セッション"
@@ -938,14 +868,8 @@
   "analytics_projects_title": "プロジェクト",
   "analytics_project_messages": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} メッセージ",
         "countPlural=other": "{countLabel} 個のメッセージ"
@@ -954,14 +878,8 @@
   ],
   "analytics_project_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} セッション",
         "countPlural=other": "{countLabel} セッション"
@@ -984,6 +902,12 @@
   "analytics_activity_empty": "活動データがありません",
   "analytics_activity_title": "活動",
   "analytics_heatmap_showing_recent_year": "最新の年を表示しています",
+  "analytics_hour_of_week_day_label": "曜日",
+  "analytics_hour_of_week_all_days": "すべての曜日",
+  "analytics_hour_of_week_hour_label": "時間帯",
+  "analytics_hour_of_week_all_hours": "すべての時間帯",
+  "analytics_hour_of_week_no_matching_days": "一致する曜日がありません",
+  "analytics_hour_of_week_no_matching_hours": "一致する時間帯がありません",
   "analytics_hour_of_week_tooltip": [
     {
       "declarations": [
@@ -993,9 +917,7 @@
         "input countLabel",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{day} {hour}:00 - {countLabel} メッセージ",
         "countPlural=other": "{day} {hour}:00 - {countLabel} 件のメッセージ"
@@ -1007,14 +929,8 @@
   "analytics_session_shape_autonomy": "自律性",
   "analytics_session_shape_session_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} セッション",
         "countPlural=other": "{countLabel} セッション"
@@ -1058,9 +974,7 @@
         "input pct",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{skill}: {countLabel} 呼び出し ({pct}%)",
         "countPlural=other": "{skill}: {countLabel} コール ({pct}%)"
@@ -1077,10 +991,7 @@
         "local callsPlural = calls: plural",
         "local skillsPlural = skills: plural"
       ],
-      "selectors": [
-        "callsPlural",
-        "skillsPlural"
-      ],
+      "selectors": ["callsPlural", "skillsPlural"],
       "match": {
         "callsPlural=one, skillsPlural=one": "{callsLabel} コール · {skillsLabel} スキル",
         "callsPlural=one, skillsPlural=other": "{callsLabel} コール · {skillsLabel} スキル",
@@ -1092,6 +1003,12 @@
   "analytics_top_skills_agent_breakdown": "エージェントの内訳",
   "analytics_top_skills_agents": "エージェント",
   "analytics_top_skills_projects": "プロジェクト: {projects}",
+  "analytics_top_skills_col_skill": "スキル",
+  "analytics_top_skills_col_share": "割合",
+  "analytics_top_skills_col_calls": "呼び出し",
+  "analytics_top_skills_col_sessions": "セッション",
+  "analytics_top_skills_col_last_used": "最終使用",
+  "analytics_top_skills_projects_label": "プロジェクト",
   "analytics_top_skills_empty": "スキル使用データがありません",
   "analytics_skill_trend_title": "時間の経過に伴うスキルの使用状況",
   "analytics_skill_trend_other": "他の",
@@ -1139,14 +1056,8 @@
   "usage_filter_deselect_all": "すべての選択を解除します",
   "usage_filter_all_items": [
     {
-      "declarations": [
-        "input label",
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input label", "input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "すべての {label}",
         "countPlural=other": "すべての {label}"
@@ -1159,6 +1070,10 @@
   "usage_tokens_attribution_title": "トークンの帰属",
   "usage_attribution_treemap": "ツリーマップ",
   "usage_attribution_list": "リスト",
+  "usage_tile_scale_title": "タイルサイズの尺度",
+  "usage_tile_scale_linear": "線形",
+  "usage_tile_scale_sqrt": "平方根",
+  "usage_tile_scale_log": "対数",
   "usage_chart_style": "グラフの表示",
   "usage_chart_style_smooth": "なめらか",
   "usage_chart_style_lines": "折れ線",
@@ -1188,7 +1103,7 @@
   "settings_search_empty": "一致する設定がありません",
   "settings_search_clear": "検索をクリア",
   "settings_search_result": "{category}を表示中",
-  "settings_search_keywords_appearance": "テーマのコントラスト レイアウト テキスト フォント ブロック ズーム zoom",
+  "settings_search_keywords_appearance": "テーマのコントラスト レイアウト テキスト フォント ブロック ズーム zoom 色 色覚 color 幅 width",
   "settings_search_keywords_language": "言語ロケールの翻訳",
   "settings_search_keywords_date_ranges": "リンクされたページの日付範囲",
   "settings_search_keywords_terminal": "ターミナル再開バイナリ引数クリップボードの起動",
@@ -1233,9 +1148,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} プロジェクト",
         "countPlural=other": "{countNumber} 件のプロジェクト"
@@ -1249,9 +1162,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} セッション",
         "countPlural=other": "{countNumber} セッション"
@@ -1265,9 +1176,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} 台のマシン",
         "countPlural=other": "{countNumber} 台のマシン"
@@ -1281,9 +1190,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} 件のフォルダー候補",
         "countPlural=other": "{countNumber} 件のフォルダー候補"
@@ -1297,9 +1204,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} セッションはルールによって管理されます",
         "countPlural=other": "ルールによって管理される {countNumber} セッション"
@@ -1314,9 +1219,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "{countNumber} 件のプロジェクトを選択中"
       }
@@ -1331,9 +1234,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "{countNumber} 件のプロジェクトを選択中"
       }
@@ -1353,9 +1254,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "{countNumber} 個のフォルダー"
       }
@@ -1370,9 +1269,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=other": "{countNumber} 件の修正を保存"
       }
@@ -1396,9 +1293,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} 件の有効なルールがこのプロジェクトに適用されています",
         "countPlural=other": "{countNumber} 個の有効なルールがこのプロジェクトをターゲットにしています"
@@ -1432,9 +1327,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} セッション",
         "countPlural=other": "{countNumber} セッション"
@@ -1456,9 +1349,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} セッションが一致しました",
         "countPlural=other": "{countNumber} 個のセッションが一致しました"
@@ -1472,9 +1363,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} セッションが変更されます",
         "countPlural=other": "{countNumber} セッションが変更されます"
@@ -1488,9 +1377,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} プロジェクト",
         "countPlural=other": "{countNumber} 件のプロジェクト"
@@ -1506,9 +1393,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} セッション",
         "countPlural=other": "{countNumber} セッション"
@@ -1522,9 +1407,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} 件のセッションプレビュー",
         "countPlural=other": "{countNumber} 件のセッションプレビュー"
@@ -1597,6 +1480,11 @@
   "recent_edits_refresh": "リフレッシュ",
   "recent_edits_search_placeholder": "ファイルパスでフィルタリングする",
   "recent_edits_clear_search": "ファイルパス検索のクリア",
+  "recent_edits_col_project": "プロジェクト",
+  "recent_edits_col_file": "ファイル",
+  "recent_edits_col_edits": "編集",
+  "recent_edits_col_last_edit": "最終編集",
+  "recent_edits_resize_column": "{column}列の幅を変更",
   "activity_insight_waiting_server": "サーバーのバージョンを待っています",
   "activity_insight_generate_insight": "分析を生成",
   "activity_insight_generation_failed": "生成に失敗しました",
@@ -1633,14 +1521,8 @@
   "activity_no_sessions_selected_range": "選択した時間範囲にはアクティブなセッションがありません。",
   "activity_output_tokens_value": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} 出力トークン",
         "countPlural=other": "{countLabel} 個の出力トークン"
@@ -1687,9 +1569,7 @@
         "input automated",
         "local subagentPlural = subagents: plural"
       ],
-      "selectors": [
-        "subagentPlural"
-      ],
+      "selectors": ["subagentPlural"],
       "match": {
         "subagentPlural=one": "{interactive} インタラクティブ / {subagentsLabel} サブエージェント / {automated} 自動化",
         "subagentPlural=other": "{interactive} インタラクティブ / {subagentsLabel} サブエージェント / {automated} 自動化"
@@ -1827,14 +1707,8 @@
   "call_group_parallel_label": "平行",
   "call_group_parallel_call_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} 呼び出し",
         "countPlural=other": "{countLabel} の呼び出し"
@@ -1851,10 +1725,7 @@
         "input running",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural",
-        "running"
-      ],
+      "selectors": ["countPlural", "running"],
       "match": {
         "countPlural=one,running=true": "{countLabel} の呼び出し · {duration}+ 実行中",
         "countPlural=other,running=true": "{countLabel} の呼び出し · {duration}+ の実行中",
@@ -1866,14 +1737,8 @@
   "activity_lane_activity": "活動",
   "activity_lane_message_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} メッセージ",
         "countPlural=other": "{countLabel} 個のメッセージ"
@@ -1904,6 +1769,9 @@
   "recall_generated_publish": "公開",
   "recall_generated_publish_secret": "秘密",
   "recall_page_subtitle": "抽出されたエントリと抽出範囲を参照します。",
+  "recall_generated_group_sessions": "セッション",
+  "recall_generated_group_report": "レポート",
+  "recall_generated_read_only_reason": "このアーカイブは読み取り専用のため、ここでは新しいレポートを生成できません。",
   "recall_page_search_placeholder": "リコールエントリを検索…",
   "recall_page_clear_search": "リコール検索をクリアする",
   "recall_page_type_filter": "エントリータイプ",
@@ -1995,6 +1863,10 @@
   "session_vitals_repository_copied": "リポジトリがコピーされました",
   "session_vitals_copy_worktree": "ワークツリーをコピーする",
   "session_vitals_worktree_copied": "ワークツリーがコピーされました",
+  "session_vitals_pull_requests": "プルリクエスト",
+  "session_vitals_open_pull_request": "{pr} を新しいタブで開く",
+  "session_vitals_labels": "ラベル",
+  "session_vitals_filter_by_label": "ラベル {label} の付いたセッションを表示",
   "session_vitals_running": "走っている",
   "session_vitals_running_duration": "実行中 {duration}+",
   "session_vitals_tool_calls": "ツール呼び出し",
@@ -2025,10 +1897,7 @@
         "local countPlural = count: plural",
         "local runningPlural = runningCount: plural"
       ],
-      "selectors": [
-        "countPlural",
-        "runningPlural"
-      ],
+      "selectors": ["countPlural", "runningPlural"],
       "match": {
         "countPlural=one,runningPlural=one": "{countLabel} 呼び出し · {runningCount} 実行中",
         "countPlural=other,runningPlural=one": "{countLabel} 呼び出し · {runningCount} 実行中",
@@ -2048,14 +1917,8 @@
   "session_tree_relationship_continuation": "continued",
   "session_tree_message_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} message",
         "countPlural=other": "{countLabel} messages"
@@ -2070,14 +1933,8 @@
   "session_input_tree_empty": "ユーザー入力はありません",
   "session_input_tree_hidden": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} 件の入力を非表示",
         "countPlural=other": "{countLabel} 件の入力を非表示"
@@ -2095,14 +1952,8 @@
   "session_input_graph_close": "閉じる",
   "session_input_graph_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} 件のセッション",
         "countPlural=other": "{countLabel} 件のセッション"
@@ -2111,14 +1962,8 @@
   ],
   "session_input_graph_inputs": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} 件の入力",
         "countPlural=other": "{countLabel} 件の入力"
@@ -2127,14 +1972,8 @@
   ],
   "session_input_graph_branches": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} 本の分岐",
         "countPlural=other": "{countLabel} 本の分岐"
@@ -2176,6 +2015,29 @@
   "signal_panel_no_penalties": "罰則なし",
   "signal_panel_penalties": "罰則:",
   "signal_panel_penalty_title": "{label} はスコアから {value} を減算しました",
+  "grade_outcome_completed": "完了",
+  "grade_outcome_abandoned": "放棄",
+  "grade_outcome_errored": "エラー",
+  "grade_outcome_unknown": "結果不明",
+  "grade_basis_outcome": "結果",
+  "grade_basis_tool_health": "ツールの健全性",
+  "grade_basis_context_pressure": "コンテキスト圧迫",
+  "grade_basis_prompt_quality": "プロンプトの品質",
+  "grade_basis_context_quality": "コンテキストの品質",
+  "grade_basis_workflow_quality": "ワークフローの品質",
+  "grade_penalty_outcome_errored": "結果（エラー）",
+  "grade_penalty_outcome_abandoned": "結果（放棄）",
+  "grade_penalty_tool_failure_signals": "ツールの失敗",
+  "grade_penalty_tool_retries": "リトライ",
+  "grade_penalty_edit_churn": "編集のやり直し",
+  "grade_penalty_consecutive_failures": "連続失敗",
+  "grade_penalty_compactions": "圧縮",
+  "grade_penalty_mid_task_compactions": "タスク中の圧縮",
+  "grade_penalty_context_pressure_high": "コンテキスト圧迫",
+  "grade_penalty_repeated_failing_tool_cycles": "失敗を繰り返すツールサイクル",
+  "grade_penalty_constraintless_first_prompt": "構造のないタスク開始",
+  "grade_penalty_missing_success_criteria": "成功基準の欠如",
+  "grade_penalty_stuck_repeated_prompts": "行き詰まった繰り返しプロンプト",
   "subagent_inline_subagent_session": "サブエージェントセッション",
   "thinking_block_thinking": "考え",
   "perf_aria_label": "パフォーマンスのデバッグ",
@@ -2217,6 +2079,14 @@
   "insights_page_template_tool_reliability": "ツールの信頼性",
   "insights_page_template_model_cost": "モデルとコスト",
   "insights_page_template_instruction_opportunities": "指導の機会",
+  "insights_page_template_friction_review": "フリクションレビュー",
+  "friction_review_summary_title": "モデルが作成した要約",
+  "friction_review_summary_notice": "このダイジェストの概要、パターン名、グループ化された診断の発信元とメッセージからモデルが作成した要約です。検出結果、ダイジェスト、課題は変更しません。",
+  "friction_review_summary_empty": "このダイジェストの要約はまだありません。",
+  "friction_review_summary_generate": "要約を生成",
+  "friction_review_summary_regenerate": "再生成",
+  "friction_review_summary_generating": "生成中: {phase}",
+  "friction_review_summary_unavailable": "このアーカイブでは要約を生成できません。",
   "insights_page_scope_no_automated": "自動化なし",
   "insights_page_scope_both": "両方",
   "insights_page_scope_only_automated": "自動化のみ",
@@ -2234,6 +2104,10 @@
   "insights_page_calibration_no_affected": "影響を受けるセッションはありません",
   "insights_page_calibration_incomplete_rate": "{rate}% が不完全",
   "insights_page_calibration_incomplete_lift": "{lift}x が不完全",
+  "insights_page_column_signal": "シグナル",
+  "insights_page_column_count": "件数",
+  "insights_page_column_sessions": "セッション",
+  "insights_page_column_outcome": "結果",
   "insights_page_signal_examples": "信号例",
   "insights_page_grade_badge": "グレード {grade}",
   "insights_page_unscored": "得点なし",
@@ -2278,16 +2152,15 @@
   "insights_pattern_recommendation_rationale": [
     {
       "declarations": [
-        "input affected",
+        "input affectedLabel",
         "input total",
+        "input totalLabel",
         "local totalPlural = total: plural"
       ],
-      "selectors": [
-        "totalPlural"
-      ],
+      "selectors": ["totalPlural"],
       "match": {
-        "totalPlural=one": "{total} セッションの {affected} には、この決定的なパターンがあります。",
-        "totalPlural=other": "{total} セッション中 {affected} にこの決定的なパターンがあります。"
+        "totalPlural=one": "{totalLabel} セッションの {affectedLabel} には、この決定的なパターンがあります。",
+        "totalPlural=other": "{totalLabel} セッション中 {affectedLabel} にこの決定的なパターンがあります。"
       }
     }
   ],
@@ -2339,29 +2212,22 @@
     {
       "declarations": [
         "input count",
+        "input countLabel",
         "input completedRate",
         "input failureSignals",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
-        "countPlural=one": "{count} セッション、{completedRate}% 完了、平均失敗数 {failureSignals}",
-        "countPlural=other": "{count} セッション、{completedRate}% 完了、平均失敗数 {failureSignals}"
+        "countPlural=one": "{countLabel} セッション、{completedRate}% 完了、平均失敗数 {failureSignals}",
+        "countPlural=other": "{countLabel} セッション、{completedRate}% 完了、平均失敗数 {failureSignals}"
       }
     }
   ],
   "insights_page_driver_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} セッション",
         "countPlural=other": "{countLabel} セッション"
@@ -2483,6 +2349,10 @@
   "resync_retry": "リトライ",
   "resync_error_read_only": "完全再同期は読み取り専用バックエンドでは使用できません。",
   "resync_error_in_progress": "同期はすでに進行中です。",
+  "shortcuts_group_navigation": "ナビゲーション",
+  "shortcuts_group_messages": "メッセージ",
+  "shortcuts_group_sessions": "セッション",
+  "shortcuts_group_actions": "アクション",
   "shortcuts_open_command_palette": "コマンドパレットを開く",
   "shortcuts_find_in_session": "セッション中に検索",
   "shortcuts_close_palette": "パレットを閉じる/モーダル/検索",
@@ -2536,7 +2406,7 @@
   "settings_session_providers_save_failed": "セッションプロバイダーを更新できませんでした。以前の選択はまだ有効です。",
   "settings_session_providers_homes_title": "代替ホームディレクトリ",
   "settings_session_providers_homes_hint": "カスタムの {envVar} などのエージェントホームディレクトリを追加します。AgentsView がセッションディレクトリを自動的に導出します。",
-  "settings_session_providers_homes_placeholder": "~/.{agent}-work",
+  "settings_session_providers_homes_placeholder": "例: ~/.{agent}-work",
   "settings_session_providers_homes_add": "ホームを追加",
   "settings_session_providers_homes_input_aria": "新しい {provider} ホームディレクトリ",
   "settings_session_providers_homes_remove_aria": "{provider} のホーム {home} を削除",
@@ -2552,12 +2422,20 @@
   "appearance_title": "外観",
   "appearance_description": "テーマ、レイアウト、グラフの色、ブロックの表示設定。",
   "appearance_theme": "テーマ",
+  "appearance_match_device": "デバイスに合わせる",
   "appearance_light": "ライト",
   "appearance_dark": "ダーク",
   "appearance_chart_palette": "グラフの色",
   "appearance_chart_palette_agentsview": "エージェントビュー",
   "appearance_chart_palette_matplotlib": "Matplotlib",
+  "appearance_chart_palette_colorblind": "色覚サポート",
   "appearance_message_layout": "メッセージのレイアウト",
+  "appearance_always_show_year": "常に年を表示",
+  "appearance_reading_width": "本文の幅",
+  "appearance_reading_width_default": "デフォルト",
+  "appearance_reading_width_wider": "広め",
+  "appearance_reading_width_full": "全幅",
+  "appearance_reading_width_narrow": "狭め",
   "appearance_block_visibility": "ブロックの表示",
   "settings_github_token_saved": "GitHub トークンが保存されました。",
   "settings_github_save_failed": "トークンの保存に失敗しました",
@@ -2589,9 +2467,7 @@
         "input totalLabel",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{doneLabel} / {totalLabel} チャンク",
         "countPlural=other": "{doneLabel} / {totalLabel} チャンク"
@@ -2600,17 +2476,11 @@
   ],
   "settings_embeddings_rate": [
     {
-      "declarations": [
-        "input count",
-        "input rateLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input rateLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
-        "countPlural=one": "{rateLabel} チャンク/秒",
-        "countPlural=other": "{rateLabel} チャンク/秒"
+        "countPlural=one": "{rateLabel} テキスト区間/秒",
+        "countPlural=other": "{rateLabel} テキスト区間/秒"
       }
     }
   ],
@@ -2625,7 +2495,7 @@
   "settings_embeddings_last_build_failed": "失敗した",
   "settings_embeddings_last_build_activated": "新しい世代を有効化しました",
   "settings_embeddings_last_build_documents": "埋め込まれたドキュメント",
-  "settings_embeddings_last_build_chunks": "埋め込まれたチャンク",
+  "settings_embeddings_last_build_chunks": "索引済みテキスト区間",
   "settings_embeddings_generations_title": "世代",
   "settings_embeddings_generations_empty": "埋め込み世代はまだ存在しません。",
   "settings_embeddings_state_active": "アクティブ",
@@ -2633,6 +2503,7 @@
   "settings_embeddings_state_retired": "廃止済み",
   "settings_embeddings_coverage": "{embeddedLabel} が埋め込まれています · {missingLabel} が見つかりません",
   "settings_embeddings_progress_aria": "埋め込みの進行状況",
+  "settings_remote_live_updates_unavailable": "セッションはライブ更新されません。このサーバーは API {apiVersion} です。API {requiredVersion} にアップグレードするか、再読み込みして新しいメッセージを表示してください。",
   "settings_remote_connected_version": "接続済み (v{version})",
   "settings_remote_server_returned": "サーバーが {status} を返しました",
   "settings_remote_connection_failed": "接続に失敗しました",
@@ -2643,7 +2514,7 @@
   "settings_remote_require_auth": "認証トークンが必要",
   "settings_remote_enabled": "有効",
   "settings_remote_disabled": "無効",
-  "settings_remote_restart_note": "注: 認証の切り替えを有効にするには、サーバーを再起動する必要があります。",
+  "settings_remote_restart_note": "認証の変更はすぐに反映されます。",
   "settings_remote_security_warning": "警告: リモート接続では、暗号化されていない HTTP が使用されます。安全なトンネル (Tailscale、SSH トンネル、または TLS を備えたリバース プロキシ) を使用して、転送中のデータを保護します。",
   "settings_remote_auth_token": "認証トークン",
   "settings_remote_copied": "コピーされました",
@@ -2659,6 +2530,20 @@
   "settings_remote_testing": "テスト中...",
   "settings_remote_test_connection": "テスト接続",
   "settings_remote_connect": "接続する",
+  "settings_restart_now": "今すぐ再起動",
+  "settings_restart_restarting": "再起動中…",
+  "settings_restart_consequence": "再起動すると、このページが一時的に中断され、進行中の同期は停止します。",
+  "settings_restart_sign_in": "再度サインインが必要になる場合があります。",
+  "settings_restart_manual": "AgentsView を起動したときと同じ方法で再起動し、このページを再読み込みしてください。",
+  "settings_restart_reconnect_failed": "AgentsView に再接続できません。まだ起動中の可能性があります。",
+  "settings_restart_check_connection": "接続を確認",
+  "settings_restart_request_uncertain": "再起動要求が AgentsView に届かなかった可能性があります。",
+  "settings_restart_address": "{command} を実行し、表示されたアドレスを開いてください。",
+  "settings_restart_if_stopped": "サーバーが停止したか再起動しなかった場合は、起動時と同じ方法で AgentsView を再起動し、このページを再読み込みしてください。",
+  "settings_restart_identify_failed": "実行中のサーバーを特定できませんでした",
+  "settings_restart_status_missing": "設定は保存されましたが、サーバーから再起動が必要かどうか通知されませんでした。設定を適用するには、AgentsView を更新して再起動してください。",
+  "settings_restart_refused": "このページから AgentsView を再起動できませんでした。",
+  "settings_restart_reason": "理由: {error}。",
   "settings_terminal_mode_auto": "自動検出",
   "settings_terminal_mode_custom": "カスタム",
   "settings_terminal_mode_clipboard": "クリップボードのみ",
@@ -2699,6 +2584,8 @@
   "worktree_saving": "保存中...",
   "worktree_add_mapping": "マッピングの追加",
   "worktree_save_mapping": "マッピングの保存",
+  "worktree_form_new_title": "新しいマッピング",
+  "worktree_form_edit_title": "マッピングの編集",
   "worktree_cancel": "キャンセル",
   "worktree_applying": "適用中...",
   "worktree_apply_mappings": "マッピングを適用する",
@@ -2715,6 +2602,9 @@
   "system_boundary_interrupted": "リクエストが中断されました",
   "system_boundary_task_notification": "タスク通知",
   "system_boundary_stop_hook": "フックフィードバックを停止する",
+  "system_boundary_hook_success": "フック出力",
+  "system_boundary_stop_hook_summary": "停止フックの概要",
+  "system_boundary_hook_cancelled": "フックのキャンセル",
   "system_boundary_peer_message": "別のセッションからのメッセージ",
   "system_boundary_title": "システム境界: {subtype}",
   "system_boundary_show_content": "コンテンツを表示",
@@ -2726,14 +2616,8 @@
   "trash_empty_trash": "ゴミ箱を空にする",
   "trash_msgs": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} メッセージ",
         "countPlural=other": "{countLabel} メッセージ"
@@ -2854,10 +2738,10 @@
   "settings_tool_result_images_drop": "破棄",
   "settings_tool_result_images_offload": "外部保存",
   "settings_tool_result_images_hint": "保存済みの結果は書き込み時のポリシーを保ち、保持に戻しても削除済みのデータは復元できません。既存の行は agentsview db migrate --images で処理してください。",
-  "settings_tool_result_images_restart_notice": "この変更を新しく取り込むセッションに適用するには、AgentsView デーモンを再起動してください。",
+  "settings_tool_result_images_restart_notice": "AgentsView の再起動後、新しいセッションにこの設定が適用されます。",
   "settings_tool_images_title": "ツール結果の画像",
   "settings_tool_images_description": "ツール結果内に保存されたインライン画像。",
-  "settings_search_keywords_tool_images": "画像 ツール結果 削除 クリーンアップ ペイロード バイト ストレージ",
+  "settings_search_keywords_tool_images": "画像 ツール結果 削除 クリーンアップ ペイロード バイト ストレージ アーカイブ 内容 保持 プレースホルダー archive content images retention tool results placeholders storage",
   "settings_curation_title": "スターとフォルダーの移行",
   "settings_curation_description": "スター、終了済みマーク、サイドバーのフォルダーを別のマシンへ移します。",
   "settings_search_keywords_curation": "エクスポート インポート 移行 移動 マシン バックアップ スター 終了済み マーク フォルダー export import move migrate transfer machine backup stars ended folders",
@@ -2917,14 +2801,8 @@
   "settings_image_cleanup_empty": "この選択内の保存済みツール結果にはインライン画像ペイロードが含まれていません。",
   "settings_image_cleanup_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} セッション選択済み",
         "countPlural=other": "{countLabel} セッション選択済み"
@@ -2933,14 +2811,8 @@
   ],
   "settings_image_cleanup_payloads": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "画像ペイロード {countLabel} 件",
         "countPlural=other": "画像ペイロード {countLabel} 件"
@@ -2966,14 +2838,8 @@
   "settings_image_cleanup_applied": "画像の削除が完了しました。",
   "settings_image_cleanup_changed": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} セッションが変更されました",
         "countPlural=other": "{countLabel} セッションが変更されました"
@@ -3018,7 +2884,16 @@
   "tool_sequences_unavailable": "このアーカイブはトランスクリプトのバージョンを記録しないため、ツールシーケンスは利用できません。",
   "tool_sequences_none_recorded": "このセッションにはツール呼び出しが記録されていません。",
   "tool_sequences_no_sequences": "エラーまたは空の結果を返したツール呼び出しはありません。",
-  "tool_sequences_sequence_count": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"{countLabel} 件のシーケンス","countPlural=other":"{countLabel} 件のシーケンス"}}],
+  "tool_sequences_sequence_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 件のシーケンス",
+        "countPlural=other": "{countLabel} 件のシーケンス"
+      }
+    }
+  ],
   "tool_sequences_ending_recovered": "回復",
   "tool_sequences_ending_abandoned": "終了",
   "tool_sequences_ending_open": "未完了",
@@ -3037,10 +2912,28 @@
   "tool_sequences_missing_identity": "ツール呼び出し ID なし",
   "tool_sequences_input": "入力",
   "tool_sequences_no_input": "入力は記録されていません。",
-  "tool_sequences_byte_count": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"{countLabel} バイト","countPlural=other":"{countLabel} バイト"}}],
+  "tool_sequences_byte_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} バイト",
+        "countPlural=other": "{countLabel} バイト"
+      }
+    }
+  ],
   "tool_sequences_result": "結果",
   "tool_sequences_result_unknown": "この結果はテキストではないため、結果は不明です。",
-  "tool_sequences_result_unavailable": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"保持された {countLabel} バイトの結果テキストはここでは利用できません。","countPlural=other":"保持された {countLabel} バイトの結果テキストはここでは利用できません。"}}],
+  "tool_sequences_result_unavailable": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "保持された {countLabel} バイトの結果テキストはここでは利用できません。",
+        "countPlural=other": "保持された {countLabel} バイトの結果テキストはここでは利用できません。"
+      }
+    }
+  ],
   "tool_sequences_result_empty": "ツールは何も返しませんでした。",
   "tool_sequences_result_size_unknown": "結果サイズ不明。",
   "tool_sequences_not_measured": "未測定",
@@ -3049,19 +2942,685 @@
   "tool_sequences_flag_identical": "同じ入力の繰り返し",
   "tool_sequences_flag_near_identical": "形式違いの繰り返し",
   "tool_sequences_flag_tool_switch": "ツール切り替え",
-  "tool_sequences_sequence_calls": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"シーケンス内の呼び出し {countLabel} 回","countPlural=other":"シーケンス内の呼び出し {countLabel} 回"}}],
-  "tool_sequences_session_calls": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"セッション内のツール呼び出し {countLabel} 回","countPlural=other":"セッション内のツール呼び出し {countLabel} 回"}}],
+  "tool_sequences_sequence_calls": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "シーケンス内の呼び出し {countLabel} 回",
+        "countPlural=other": "シーケンス内の呼び出し {countLabel} 回"
+      }
+    }
+  ],
+  "tool_sequences_session_calls": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "セッション内のツール呼び出し {countLabel} 回",
+        "countPlural=other": "セッション内のツール呼び出し {countLabel} 回"
+      }
+    }
+  ],
   "tool_sequences_legend": "結果の色",
   "tool_sequences_message": "メッセージ {ordinal}",
   "tool_sequences_messages_range": "メッセージ {first}–{last}",
   "tool_sequences_jump_label": "メッセージ {ordinal}: トランスクリプトで {tool} の呼び出しを開く",
-  "tool_sequences_more_calls": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"+{countLabel} 件","countPlural=other":"+{countLabel} 件"}}],
-  "tool_sequences_calls_hidden_between": [{"declarations":["input count","input countLabel","input from","input to","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"メッセージ {from} と {to} の間の呼び出し {countLabel} 回は表示されていません。","countPlural=other":"メッセージ {from} と {to} の間の呼び出し {countLabel} 回は表示されていません。"}}],
-  "tool_sequences_calls_in_row": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"{countLabel} 回連続の呼び出し。","countPlural=other":"{countLabel} 回連続の呼び出し。"}}],
-  "tool_sequences_showing_sequences": [{"declarations":["input count","input countLabel","input shownLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"{countLabel} 件中 {shownLabel} 件のシーケンスを表示しています。残りはセッションの後半にあります。","countPlural=other":"{countLabel} 件中 {shownLabel} 件のシーケンスを表示しています。残りはセッションの後半にあります。"}}],
-  "tool_sequences_calls_not_shown": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"この表示ではシーケンス内の呼び出し {countLabel} 回が表示されていません。","countPlural=other":"この表示ではシーケンス内の呼び出し {countLabel} 回が表示されていません。"}}],
-  "tool_sequences_preview_shows": [{"declarations":["input count","input countLabel","input shownLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"プレビューは {countLabel} バイト中 {shownLabel} バイトを表示しています。","countPlural=other":"プレビューは {countLabel} バイト中 {shownLabel} バイトを表示しています。"}}],
+  "tool_sequences_more_calls": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": { "countPlural=one": "+{countLabel} 件", "countPlural=other": "+{countLabel} 件" }
+    }
+  ],
+  "tool_sequences_calls_hidden_between": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input from",
+        "input to",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "メッセージ {from} と {to} の間の呼び出し {countLabel} 回は表示されていません。",
+        "countPlural=other": "メッセージ {from} と {to} の間の呼び出し {countLabel} 回は表示されていません。"
+      }
+    }
+  ],
+  "tool_sequences_calls_in_row": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 回連続の呼び出し。",
+        "countPlural=other": "{countLabel} 回連続の呼び出し。"
+      }
+    }
+  ],
+  "tool_sequences_showing_sequences": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input shownLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 件中 {shownLabel} 件のシーケンスを表示しています。残りはセッションの後半にあります。",
+        "countPlural=other": "{countLabel} 件中 {shownLabel} 件のシーケンスを表示しています。残りはセッションの後半にあります。"
+      }
+    }
+  ],
+  "tool_sequences_calls_not_shown": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "この表示ではシーケンス内の呼び出し {countLabel} 回が表示されていません。",
+        "countPlural=other": "この表示ではシーケンス内の呼び出し {countLabel} 回が表示されていません。"
+      }
+    }
+  ],
+  "tool_sequences_preview_shows": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input shownLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "プレビューは {countLabel} バイト中 {shownLabel} バイトを表示しています。",
+        "countPlural=other": "プレビューは {countLabel} バイト中 {shownLabel} バイトを表示しています。"
+      }
+    }
+  ],
   "tool_sequences_full_input_in_message": "完全な入力はメッセージ {ordinal} にあります。",
   "tool_sequences_full_result_in_message": "完全な結果はメッセージ {ordinal} にあります。",
-  "tool_sequences_retry": "再試行"
+  "tool_sequences_retry": "再試行",
+  "import_sync_connect": "サインイン",
+  "import_sync_running": "Chrome の同期はすでに実行中です。",
+  "import_sync": "同期",
+  "import_sync_chrome_title": "Chrome",
+  "import_claude_desktop_title": "アカウント",
+  "import_sync_status_disconnected": "未接続",
+  "import_sync_status_connected": "接続済み",
+  "import_sync_status_signed_out": "未ログイン",
+  "import_sync_status_update": "更新が必要",
+  "import_sync_stop": "停止",
+  "import_sync_terminal": "ターミナル",
+  "import_sync_copy_command": "コマンドをコピー",
+  "import_sync_setup_load": "次に AgentsView を再起動し、{url} を開き、デベロッパー モードをオンにして「パッケージ化されていない拡張機能を読み込む」を選び、表示されたフォルダーを選択してください。",
+  "import_sync_open_chrome": "AgentsView 拡張機能を有効にした状態で Chrome を開いてください。AgentsView の起動後にセットアップを実行した場合は、AgentsView を再起動してください。",
+  "import_sync_tab_note": "{site} のタブが開いていない場合、同期時にバックグラウンドでタブを開きます。同期後もタブは開いたままになります。",
+  "import_sync_signed_out": "AgentsView 拡張機能が入っている Chrome プロフィールで {site} にログインしてください。拡張機能は 1 つの Chrome プロフィールでのみ有効にしてください。同期は最初に接続したプロフィールを使用します。",
+  "import_sync_reload_extension": "次に {url} で拡張機能を再読み込みしてください。",
+  "import_sync_update_app": "AgentsView をアップグレードした場合は再起動してください。",
+  "import_sync_syncing": "同期中...",
+  "import_sync_background": "このダイアログを閉じても同期は続きます。",
+  "import_sync_failed": "同期に失敗しました",
+  "import_sync_sign_in_failed": "ログインに失敗しました",
+  "import_claude_desktop_note": "ログインにはメールで届くコードを使います。Google アカウントの場合は Chrome のウェブ UI から同期してください。",
+  "usage_click_project": "クリックして {label} に絞り込み、ダブルクリックでグループとセッションを開く",
+  "usage_click_project_hint": "プロジェクトを選択するとページを絞り込み、開くとグループとセッションを表示します。",
+  "usage_click_to_focus": "クリックして {label} に絞り込む",
+  "usage_click_to_focus_hint": "クリックして絞り込み、再クリックで解除",
+  "session_breadcrumb_tool_effectiveness": "ツールの有効性を分析",
+  "insights_page_tool_effectiveness": "ツールの有効性",
+  "tool_effectiveness_model_assessment": "モデルの評価",
+  "tool_effectiveness_no_omissions": "モデルへの入力から省略された内容はありません。",
+  "tool_effectiveness_assessment_helped": "役立った",
+  "tool_effectiveness_assessment_did_not_help": "役立たなかった",
+  "tool_effectiveness_assessment_unknown": "不明確",
+  "tool_effectiveness_omission_budget_input": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input keptLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 件の呼び出し入力を最大 {keptLabel} バイトに切り詰め",
+        "countPlural=other": "{countLabel} 件の呼び出し入力を最大 {keptLabel} バイトに切り詰め"
+      }
+    }
+  ],
+  "tool_effectiveness_omission_budget_result": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input keptLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 件の呼び出し結果を最大 {keptLabel} バイトに切り詰め",
+        "countPlural=other": "{countLabel} 件の呼び出し結果を最大 {keptLabel} バイトに切り詰め"
+      }
+    }
+  ],
+  "tool_effectiveness_omission_unretained": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 件の呼び出し結果は保持されていません",
+        "countPlural=other": "{countLabel} 件の呼び出し結果は保持されていません"
+      }
+    }
+  ],
+  "tool_effectiveness_omission_no_result": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "結果が記録されていない呼び出し {countLabel} 件",
+        "countPlural=other": "結果が記録されていない呼び出し {countLabel} 件"
+      }
+    }
+  ],
+  "tool_effectiveness_omission_previews": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input charsLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 件のメッセージを {charsLabel} 文字のプレビューで表示",
+        "countPlural=other": "{countLabel} 件のメッセージを {charsLabel} 文字のプレビューで表示"
+      }
+    }
+  ],
+  "tool_effectiveness_details_unavailable": "レポートの詳細を利用できないため、保存されたテキストを表示しています。",
+  "tool_effectiveness_session_changed": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input currentLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "このレポートの後にセッションが変更されました：モデルは {countLabel} 件の呼び出しを評価し、現在のセッションには {currentLabel} 件あります。",
+        "countPlural=other": "このレポートの後にセッションが変更されました：モデルは {countLabel} 件の呼び出しを評価し、現在のセッションには {currentLabel} 件あります。"
+      }
+    }
+  ],
+  "tool_effectiveness_session_revised": "このレポートの生成後にセッションが変更されたため、以下の事実はモデルが評価した内容と異なる場合があります。",
+  "tool_sequences_message_call": "メッセージ {ordinal}、呼び出し {callNumber}",
+  "tool_sequences_jump_call_label": "メッセージ {ordinal}、呼び出し {callNumber}: トランスクリプトで {tool} の呼び出しを開く",
+  "tool_effectiveness_calls_judged": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 件の呼び出しを評価",
+        "countPlural=other": "{countLabel} 件の呼び出しを評価"
+      }
+    }
+  ],
+  "tool_effectiveness_conclusion_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 件の結論",
+        "countPlural=other": "{countLabel} 件の結論"
+      }
+    }
+  ],
+  "tool_effectiveness_count_helped": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "役立った {countLabel}",
+        "countPlural=other": "役立った {countLabel}"
+      }
+    }
+  ],
+  "tool_effectiveness_count_did_not_help": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "役立たなかった {countLabel}",
+        "countPlural=other": "役立たなかった {countLabel}"
+      }
+    }
+  ],
+  "tool_effectiveness_count_unknown": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "不明確 {countLabel}",
+        "countPlural=other": "不明確 {countLabel}"
+      }
+    }
+  ],
+  "tool_effectiveness_calls_cited": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input citedLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 件中 {citedLabel} 件の呼び出しを引用",
+        "countPlural=other": "{countLabel} 件中 {citedLabel} 件の呼び出しを引用"
+      }
+    }
+  ],
+  "tool_effectiveness_select_citation": "引用を選ぶと呼び出しが表示されます",
+  "tool_effectiveness_citation_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 件の引用",
+        "countPlural=other": "{countLabel} 件の引用"
+      }
+    }
+  ],
+  "tool_effectiveness_message_label": "メッセージ",
+  "tool_effectiveness_message_no_call": "メッセージ本文、ツール呼び出しなし",
+  "tool_effectiveness_left_out": "モデルへの入力から省略",
+  "tool_effectiveness_model_saw": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "モデルが見たのは {countLabel} バイト",
+        "countPlural=other": "モデルが見たのは {countLabel} バイト"
+      }
+    }
+  ],
+  "tool_effectiveness_open_session": "セッションを開く",
+  "tool_effectiveness_message_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} 件のメッセージ",
+        "countPlural=other": "{countLabel} 件のメッセージ"
+      }
+    }
+  ],
+  "analytics_tool_empty_rate": "空の結果率",
+  "analytics_tool_repeat_rate": "繰り返し率",
+  "analytics_tool_recovery_rate": "回復率",
+  "analytics_tool_name": "ツール",
+  "analytics_tool_coverage": "分析済み",
+  "analytics_tool_sessions": "セッション",
+  "analytics_tool_share": "割合",
+  "analytics_tool_unavailable": "利用不可",
+  "analytics_tool_show_all": "すべて表示",
+  "analytics_tool_show_less": "表示を減らす",
+  "analytics_tool_more_sessions": "さらに表示",
+  "analytics_tool_empty_explanation": "既知の結果のうち空の結果は {count}/{total}。",
+  "analytics_tool_repeat_explanation": "分析済み呼び出しのうち同一またはほぼ同一の後続呼び出しは {count}/{total}。",
+  "analytics_tool_recovery_explanation": "回復したシーケンスは {count}/{total}。継続中: {open}。不明: {unknown}。",
+  "analytics_tool_coverage_explanation": "分析済み呼び出し / 全呼び出し。再計算待ちや未計算の古いセッションは集計対象外です。",
+  "analytics_tool_recovery_note": "回復は後続の呼び出しが内容を返したことを意味します。回復率はシーケンスを開始したツールに属します。",
+  "analytics_tool_evidence_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} セッション",
+        "countPlural=other": "{countLabel} セッション"
+      }
+    }
+  ],
+  "analytics_tool_history_note": "再計算中のセッションや、ツール結果を保存していないセッションの呼び出しは率に含まれません。",
+  "analytics_tool_rate_button_label": "{tool} {rate}: {value}",
+  "analytics_tool_latest_matching_call": "最後に一致した呼び出し: {date}",
+  "analytics_tool_matching_calls": "該当する呼び出し: {count}",
+  "usage_all_projects": "すべてのプロジェクト",
+  "usage_clear_selection": "選択をクリア",
+  "usage_open_project": "開く",
+  "usage_loading": "読み込み中...",
+  "plan_usage_title": "プラン使用量",
+  "plan_usage_trigger_weekly": "プラン使用量: 週 {percent}%",
+  "plan_usage_as_of": "プラン使用量 ({time} 時点)",
+  "plan_usage_not_checked": "プラン使用量: 未確認",
+  "plan_usage_still_updating": "プラン使用量: 更新中 ({time} 時点)",
+  "plan_usage_not_reported_yet": "プラン使用量: 未報告 ({time} 時点)",
+  "plan_usage_partial": "一部のプラン使用量 ({time} 時点)",
+  "plan_usage_not_reported": "OpenAI から報告されていません",
+  "plan_usage_too_many_subagents": "サブエージェントのチャットが多すぎて OpenAI の使用量レポートに含められません",
+  "plan_usage_could_not_check": "AgentsView はプラン使用量を確認できませんでした",
+  "plan_usage_account_unavailable": "このアカウントでは使用量を利用できません",
+  "plan_usage_counted_under": "チャット {title} に含めて集計",
+  "plan_usage_stale": "その後: {reason} ({time})。これらの数値は古い可能性があります。",
+  "plan_usage_left_out_later": "OpenAI の使用量レポートにこのチャットが含まれていません",
+  "plan_usage_weekly_share": "Codex の週間上限の {percent}%",
+  "plan_usage_five_hour_share": "Codex の 5 時間上限の {percent}%",
+  "plan_usage_credits": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=other": "{countLabel} クレジット"
+      }
+    }
+  ],
+  "plan_usage_credits_note": "クレジットは OpenAI の使用量レポートが示すとおりに表示します。",
+  "plan_usage_col_split": "モデル、推論強度、速度",
+  "plan_usage_col_weekly": "週間",
+  "plan_usage_col_five_hour": "5 時間",
+  "plan_usage_col_credits": "クレジット",
+  "capture_tokens_live": "トークンをライブで取得 ({time} 時点)",
+  "capture_turns_not_captured": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=other": "{countLabel} ターンが未取得"
+      }
+    }
+  ],
+  "capture_turns_not_captured_covered": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input time",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=other": "{countLabel} ターンが未取得。{time} より前のターンはプラン使用量に含まれます"
+      }
+    }
+  ],
+  "status_bar_codex_cloud_waiting": "Codex Cloud: 初回同期を待機中",
+  "status_bar_codex_cloud_importing_found": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=other": "Codex Cloud: インポート中、これまでに {countLabel} 件のチャットを検出"
+      }
+    }
+  ],
+  "status_bar_codex_cloud_importing_progress": "Codex Cloud: {total} 件のチャット中 {imported} 件をインポート中",
+  "status_bar_codex_cloud_up_to_date": "Codex Cloud: {time} 時点で最新",
+  "status_bar_codex_cloud_retrying": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=other": "Codex Cloud: {countLabel} 件のチャットをインポートできませんでした"
+      }
+    }
+  ],
+  "status_bar_codex_cloud_error": "Codex Cloud: エラー",
+  "status_bar_codex_cloud_off": "Codex Cloud: オフ",
+  "status_bar_codex_cloud_config_error": "Codex Cloud: 設定エラー",
+  "status_bar_codex_cloud_live_attention": "Codex Cloud: ライブトークンの確認が必要です",
+  "status_bar_codex_cloud_oldest_failure": "最も古い失敗: {time}",
+  "status_bar_codex_cloud_last_success": "最後に成功した同期: {time}",
+  "status_bar_codex_cloud_homes": "Codex ホーム: {homes}",
+  "appearance_message_colors": "メッセージの色",
+  "appearance_message_colors_description": "メッセージの種類ごとに色を設定します。色覚サポートのプリセットは、一般的な色覚特性でも区別しやすい色合いを使い、線のパターンも加えるため、種類を色だけでなく形でも見分けられます。",
+  "appearance_message_colors_preset": "メッセージの色のプリセット",
+  "appearance_message_colors_preset_default": "テーマの既定",
+  "appearance_message_colors_preset_colorblind": "色覚サポート",
+  "appearance_message_colors_preset_custom": "カスタム",
+  "appearance_message_colors_patterns": "色に加えて線のパターンでメッセージの種類を示す",
+  "appearance_message_colors_reset_all": "既定に戻す",
+  "appearance_message_colors_reset_role": "リセット",
+  "appearance_message_colors_reset_role_label": "{role}の色をリセット",
+  "appearance_message_colors_role_label": "{role}の色",
+  "appearance_message_colors_picker": "カラーピッカーを開く",
+  "appearance_message_colors_hex": "16 進カラー",
+  "appearance_message_colors_warning_text": "{modes}では文字が読みにくい可能性があります（{ratio}:1、必要 {required}:1）。",
+  "appearance_message_colors_warning_marker": "{modes}では色のマーカーが見えにくい可能性があります（{ratio}:1、必要 {required}:1）。",
+  "appearance_message_colors_mode_light": "ライトモード",
+  "appearance_message_colors_mode_dark": "ダークモード",
+  "appearance_message_colors_mode_high_contrast_light": "ハイコントラストのライトモード",
+  "appearance_message_colors_mode_high_contrast_dark": "ハイコントラストのダークモード",
+  "appearance_message_colors_swatch_blue": "青",
+  "appearance_message_colors_swatch_vermillion": "朱色",
+  "appearance_message_colors_swatch_bluish_green": "青緑",
+  "appearance_message_colors_swatch_reddish_purple": "赤紫",
+  "appearance_message_colors_swatch_dark_yellow": "暗い黄色",
+  "appearance_message_colors_swatch_gray": "グレー",
+  "appearance_message_colors_preview": "プレビュー",
+  "appearance_message_colors_preview_user": "日付のテストはなぜ失敗するのですか？",
+  "appearance_message_colors_preview_assistant": "フィクスチャが UTC を前提にしていたので更新しました。",
+  "nav_friction": "フリクションログ",
+  "friction_page_help_docs": "フリクションログの仕組み",
+  "friction_page_refresh": "フリクションログを更新",
+  "friction_date_label": "ダイジェストの日付",
+  "friction_date_previous": "前のダイジェスト",
+  "friction_date_next": "次のダイジェスト",
+  "friction_date_no_match": "一致する日付がありません",
+  "friction_build_now": "今すぐ作成",
+  "friction_build_title": "ダイジェストがまだない完了済みの日すべてについてダイジェストを作成します",
+  "friction_build_done": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": { "countPlural=other": "{countNumber} 件のダイジェストを作成しました" }
+    }
+  ],
+  "friction_build_nothing": "完了済みの日にはすべてダイジェストがあります。",
+  "friction_build_failed": "作成に失敗しました: {error}",
+  "friction_empty_title": "フリクションダイジェストはまだありません",
+  "friction_empty_hint": "ダイジェストはローカルの各日が終わると自動で作成され、作成されなかった日は毎時のジョブが補います。「今すぐ作成」で不足している日をすぐに作成できます。",
+  "friction_empty_hint_remote": "ダイジェストはローカルの各日が終わると自動で作成され、作成されなかった日は毎時のジョブが補います。不足している日をすぐに作成するには、AgentsView を実行しているマシンでこのページを開くか、サーバーで require_auth を有効にしてください。",
+  "friction_load_error": "フリクションログを読み込めませんでした",
+  "friction_retry": "再試行",
+  "friction_issue_open": "Kata で {issue} を開く",
+  "friction_issue_file": "Kata に登録",
+  "friction_issue_file_title": "このパターンを Kata に登録するか、Kata に既にある課題をリンクします",
+  "friction_issue_link": "課題をリンク",
+  "friction_issue_link_label": "Kata の課題",
+  "friction_issue_link_placeholder": "agentsview#f001",
+  "friction_issue_link_submit": "リンク",
+  "friction_issue_cancel": "キャンセル",
+  "friction_issue_unlink": "リンク解除",
+  "friction_issue_unlink_title": "リンクを削除します。Kata の課題はそのまま残ります",
+  "friction_filing_retry": "登録に失敗しました。再試行します",
+  "friction_filing_needs_person": "登録を停止しました",
+  "friction_filing_paused": "自動登録を一時停止中",
+  "friction_filing_paused_title": "リンクが削除されたため、自動登録はこのパターンをスキップします。登録またはリンクすると再開します。",
+  "friction_digest_heading": "フリクションログ — {date}",
+  "friction_digest_built": "{when} に作成（{timezone}）",
+  "friction_p0_failed": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=other": "{countNumber} 件のセッションで失敗"
+      }
+    }
+  ],
+  "friction_clean_title": "フリクションは見つかりませんでした",
+  "friction_clean_hint": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=other": "スキャンした {countNumber} 件のセッションで検出された項目はありません。"
+      }
+    }
+  ],
+  "friction_clean_no_sessions": "この日にアクティブなセッションはありませんでした。",
+  "friction_deferral_said": "作業を後回し：「{phrase}」",
+  "friction_pattern_retry_loop": "再試行ループ",
+  "friction_pattern_runaway_loop": "暴走したツールループ",
+  "friction_pattern_edit_churn": "繰り返しの編集",
+  "friction_pattern_mid_task_compaction": "タスク途中のコンテキスト圧縮",
+  "friction_pattern_context_pressure": "コンテキストの逼迫",
+  "friction_pattern_iteration_runaway": "ユーザー入力のない長時間実行",
+  "friction_digest_missing": "{date} のダイジェストはありません。",
+  "friction_scanned": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": { "countPlural=other": "{countNumber} 件のセッションをスキャン" }
+    }
+  ],
+  "friction_headline_title": "要確認",
+  "friction_p0_title": "複数のセッションで失敗したツール",
+  "friction_patterns_new": "新しいパターン",
+  "friction_patterns_recurring": "繰り返し発生しているパターン",
+  "friction_pattern_occurrences": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": { "countPlural=other": "{countNumber} 回発生" }
+    }
+  ],
+  "friction_pattern_sessions": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": { "countPlural=other": "{countNumber} 件のセッション" }
+    }
+  ],
+  "friction_pattern_first_seen": "初回検出 {date}",
+  "friction_section_corrections": "修正指示",
+  "friction_section_errors": "エラー",
+  "friction_section_workarounds": "回避策",
+  "friction_section_deferrals": "先送り",
+  "friction_section_patterns": "パターン",
+  "friction_section_frustration": "苛立ち",
+  "friction_section_interruptions": "中断",
+  "friction_section_diagnostics": "診断",
+  "friction_diagnostic_count": "{count}回",
+  "friction_interruption_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": { "countPlural=other": "{countNumber} 回の中断" }
+    }
+  ],
+  "friction_kind_correction": "修正指示",
+  "friction_kind_error": "エラー",
+  "friction_kind_workaround": "回避策",
+  "friction_kind_deferral": "先送り",
+  "friction_kind_pattern": "パターン",
+  "friction_kind_frustration": "苛立ち",
+  "friction_kind_interruption": "中断",
+  "friction_kind_diagnostic": "診断",
+  "friction_disabled_title": "このサーバーではフリクションログがオフです",
+  "friction_disabled_hint": "このサーバーはダイジェストを作成しません。config.toml で [friction] enabled = true を設定し、デーモンを再起動してください。読み取り専用のアーカイブではダイジェストを作成できません。",
+  "friction_markdown_title": "Markdown",
+  "friction_markdown_show": "Markdown を表示",
+  "friction_markdown_copy": "Markdown をコピー",
+  "friction_markdown_copied": "Markdown をコピーしました",
+  "friction_markdown_download": "Markdown をダウンロード",
+  "friction_markdown_loading": "Markdown を読み込み中…",
+  "friction_markdown_error": "Markdown ダイジェストを読み込めませんでした。",
+  "friction_open_session": "{session} をメッセージ {ordinal} で開く",
+  "friction_open_session_start": "{session} を開く",
+  "friction_quality_card_title": "フリクションログ",
+  "friction_quality_card_body": "セッションで見つかった修正指示、ツールエラー、回避策、先送り、繰り返し発生するパターンの日次ダイジェスト。",
+  "friction_quality_card_open": "フリクションログを開く",
+  "friction_session_title": "フリクションの検出結果",
+  "friction_session_loading": "フリクションの検出結果を読み込み中…",
+  "friction_session_error": "フリクションの検出結果を利用できません。",
+  "friction_session_empty": "このセッションにフリクションの検出結果はありません。",
+  "friction_session_jump": "メッセージ {ordinal}",
+  "friction_session_jump_title": "メッセージ {ordinal} へ移動",
+  "docbank_subagent_open_session": "セッションとして開くと、ファイルの一致が表示されます。",
+  "docbank_checking": "Docbank を確認中…",
+  "docbank_current": "現在のバージョン",
+  "docbank_prior": "以前のバージョン",
+  "docbank_trash": "ゴミ箱",
+  "docbank_not_found": "Docbank にありません",
+  "docbank_read_unavailable": "セッションのファイルを読み込めません",
+  "docbank_unavailable": "Docbank を利用できません",
+  "docbank_limit_exceeded": "Docbank の検索上限に達しました",
+  "docbank_bytes_not_kept": "画像のバイトは保持されていません",
+  "docbank_file": "ファイル {n} · {mediaType} · {size}",
+  "docbank_file_without_size": "ファイル {n} · {mediaType}",
+  "docbank_more": "Docbank にあと {count} 件",
+  "meaning_name": "意味で検索",
+  "meaning_off": "オフ",
+  "meaning_on": "オン",
+  "meaning_uses_ollama": "有効にすると Ollama を使用します",
+  "meaning_ollama": "オン · Ollama",
+  "meaning_turning_on": "有効化中",
+  "meaning_turn_on": "有効にする",
+  "meaning_download": "{size} を一度ダウンロードし、すべての Kenn アプリで共有します",
+  "meaning_downloaded": "このコンピューターに保存済み",
+  "meaning_configured": "設定済みのサーバーを使用",
+  "meaning_downloading": "{total} 中 {done} をダウンロード中",
+  "meaning_indexing": "{total} {items} 中 {done} をインデックス中",
+  "meaning_time_left": "残り {time}",
+  "meaning_meanwhile": "キーワード検索は引き続き利用できます",
+  "meaning_under_minute": "1分未満",
+  "meaning_about_time": "約 {time}",
+  "meaning_progress": "意味検索の設定",
+  "meaning_hint": "意味検索はオフです",
+  "meaning_chunks": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": { "countPlural=one": "テキスト区間", "countPlural=other": "テキスト区間" }
+    }
+  ],
+  "empty_archive_title": "まだセッションがありません",
+  "empty_archive_desc": "AgentsView はこれらのフォルダーからセッションを読み取ります。エージェントがいずれかに書き込むと、ここに表示されます。",
+  "empty_archive_choose_folders": "フォルダーを選択",
+  "usage_tooltip_no_usage": "使用なし",
+  "usage_tooltip_total": "合計",
+  "session_toc_toggle": "プロンプトへ移動",
+  "session_toc_toggle_shortcut": "プロンプトへ移動 (T)",
+  "session_toc_empty": "このセッションにはプロンプトがありません",
+  "session_toc_loading": "プロンプトを読み込み中…",
+  "session_toc_more": "{total} 件中、新しい {shown} 件を表示。入力して絞り込めます。",
+  "session_toc_load_failed": "プロンプトを読み込めませんでした",
+  "session_toc_empty_prompt": "空のプロンプト",
+  "session_toc_search": "プロンプトを検索",
+  "session_toc_no_match": "一致するプロンプトはありません",
+  "shortcuts_toggle_session_toc": "プロンプトへ移動",
+  "session_diagnostics_hide": "診断を非表示"
 }

@@ -9,6 +9,7 @@
   import { sync } from "../../stores/sync.svelte.js";
   import GeneratedInsightsPanel from "./GeneratedInsightsPanel.svelte";
   import RecallCorpusPanel from "./RecallCorpusPanel.svelte";
+  import LoadError from "../shared/LoadError.svelte";
 
   type RecallTab = "corpus" | "generated";
 
@@ -62,7 +63,11 @@
     {/if}
   </header>
 
-  {#if !backendKnown}
+  {#if !backendKnown && settings.error}
+    <div class="workspace-state">
+      <LoadError message={settings.error} onRetry={() => void settings.load()} />
+    </div>
+  {:else if !backendKnown}
     <p class="workspace-loading">{m.recall_page_loading()}</p>
   {:else if selectedTab === "corpus"}
     <RecallCorpusPanel />
@@ -101,6 +106,10 @@
     padding: 1.5rem;
     color: var(--text-secondary);
     font-size: 0.82rem;
+  }
+
+  .workspace-state {
+    padding: 1.5rem 1.5rem 0;
   }
 
   @media (max-width: 760px) {

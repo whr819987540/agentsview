@@ -111,7 +111,7 @@ func TestCopyOrphanedDataKeepsRewoundInputs(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, destination.Close()) })
 			destination.SetArchiveContent(tt.policy)
 
-			copied, err := destination.CopyOrphanedDataFrom(sourcePath)
+			copied, err := destination.CopyOrphanedDataFrom(t.Context(), sourcePath)
 			require.NoError(t, err)
 			require.Equal(t, 1, copied)
 

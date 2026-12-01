@@ -3,9 +3,11 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import type { DbToolCall as ToolCall } from "../../api/generated/index.js";
+  import DocbankMatches from "./DocbankMatches.svelte";
   import SubagentInline from "./SubagentInline.svelte";
-  import { extractToolParamMeta, type MetaTag } from "../../utils/tool-params.js";
-  import { parseToolInput, resolveToolInput } from "../../search/tool-input.js";
+  import ToolResultImages from "./ToolResultImages.svelte";
+  import { toolCopyText } from "../../utils/tool-params.js";
+  import { parseToolInput, resolveToolInput, toolMetaTags } from "../../search/tool-input.js";
   import { searchBlock } from "../../search/session-block.svelte.js";
   import { searchCollapsed, toolSearchKey, type ToolSearchScope } from "../../search/component-state.js";
   import { inSessionSearch } from "../../stores/inSessionSearch.svelte.js";
@@ -20,10 +22,14 @@
   import {
     displayFormattedToolResult,
     displayToolResult,
+    displayToolResultPreview,
+    toolResultImageSources,
   } from "../../utils/toolDisplay.js";
   import { ui } from "../../stores/ui.svelte.js";
 
   interface Props {
+    sessionId?: string;
+    ordinal?: number;
     content: string;
     label?: string;
     toolCall?: ToolCall;
@@ -36,66 +42,9 @@
     inGroup?: boolean;
   }
 
-  type Params = Record<string, unknown>;
-  const INTERNAL_COPY_PARAMS = new Set(["agent__intent", "_i"]);
-
-  function stringifyCopyValue(value: unknown): string {
-    return typeof value === "string" ? value : JSON.stringify(value);
-  }
-
-  function copyParamLines(params: Params, excluded = new Set<string>()): string[] {
-    const lines: string[] = [];
-    for (const [key, value] of Object.entries(params)) {
-      if (INTERNAL_COPY_PARAMS.has(key) || excluded.has(key)) continue;
-      if (value == null || value === "") continue;
-      lines.push(`${key}: ${stringifyCopyValue(value)}`);
-    }
-    return lines;
-  }
-
-  function generateInputCopyContent(toolName: string, params: Params): string | null {
-    if (toolName === "Task" || toolName === "Agent") return null;
-    if (toolName === "Bash" || toolName === "run_command") {
-      const cmd = params.command ?? params.cmd;
-      if (cmd != null) {
-        const lines: string[] = [];
-        if (params.description) lines.push(`description: ${String(params.description)}`);
-        lines.push(`command: ${String(cmd)}`);
-        lines.push(...copyParamLines(params, new Set(["description", "command", "cmd"])));
-        return lines.join("\n");
-      }
-    }
-    const isEdit = toolName === "Edit" || params.command === "strReplace";
-    if (isEdit) {
-      const oldStr = params.old_string ?? params.old_str ?? params.oldString ?? params.oldStr;
-      const newStr = params.new_string ?? params.new_str ?? params.newString ?? params.newStr;
-      const diffText = params.diff;
-      if (typeof diffText === "string" && diffText) return diffText;
-      const patchText = params.patch ?? params.patch_text ?? params.patchText;
-      if (typeof patchText === "string" && patchText) return patchText;
-      if (oldStr != null || newStr != null) {
-        const oldLines = String(oldStr ?? "").split("\n");
-        const newLines = String(newStr ?? "").split("\n");
-        const lines = [`@@ -1,${oldLines.length} +1,${newLines.length} @@`];
-        for (const line of oldLines) lines.push(`-${line}`);
-        for (const line of newLines) lines.push(`+${line}`);
-        return lines.join("\n");
-      }
-    }
-    if (toolName === "Write" || (toolName === "write" && params.command === "create")) {
-      if (params.content != null) {
-        const text = String(params.content);
-        if (!text) return "(empty file)";
-        const lines = text.split("\n");
-        return `@@ -0,0 +1,${lines.length} @@\n${lines.map(line => `+${line}`).join("\n")}`;
-      }
-    }
-    const lines = copyParamLines(params);
-    return lines.length ? lines.join("\n") : null;
-  }
-
-  let { content, label, toolCall, searchScope, durationLabel,
-    isSlow = false, isRunning = false, inGroup = false }: Props = $props();
+  let { sessionId = "", ordinal = 0, content, label, toolCall, searchScope, durationLabel,
+    isSlow = false, isRunning = false,
+    inGroup = false }: Props = $props();
   let userCollapsed = $state(true);
   let userOutputCollapsed = $state(true);
   let userHistoryCollapsed = $state(true);
@@ -108,13 +57,16 @@
   let outputCopied = $state(false);
   let outputMode: "raw" | "formatted" = $state("raw");
   // The index uses source text. Temporarily expose that same representation
-  // during find without overwriting the user's formatted-output preference.
-  let rawOutputForSearch = $derived(searchScope !== undefined && inSessionSearch.isActive);
+  // during find without overwriting the user's formatted-output preference,
+  // and show shortened field values in full.
+  let sourceTextForSearch = $derived(searchScope !== undefined && inSessionSearch.isActive);
   let inputCopyTimer: ReturnType<typeof setTimeout> | undefined;
   let outputCopyTimer: ReturnType<typeof setTimeout> | undefined;
 
   let inputKey = $derived(toolSearchKey(searchScope, "tool-input"));
   let outputKey = $derived(toolSearchKey(searchScope, "tool-output"));
+  let metaTags = $derived(toolMetaTags(toolCall));
+  let metaKeys = $derived((metaTags ?? []).map((_, index) => toolSearchKey(searchScope, "tool-meta", index)));
   // Empty timing marks only carry timestamps; keep each event's raw index so search keys still match.
   let resultEvents = $derived((toolCall?.result_events ?? [])
     .map((event, rawIndex) => ({ ...event, content: displayToolResult(event.content), rawIndex }))
@@ -124,9 +76,12 @@
   let currentOutput = $derived(inSessionSearch.isCurrentBlock(outputKey));
   let currentHistory = $derived(historyKeys.some((key) => inSessionSearch.isCurrentBlock(key)));
   let historyCount = $derived(historyKeys.reduce((count, key) => count + inSessionSearch.countForBlock(key), 0));
-  let matchCount = $derived(inSessionSearch.countForBlock(inputKey) + inSessionSearch.countForBlock(outputKey) + historyCount);
+  let currentMeta = $derived(metaKeys.some((key) => inSessionSearch.isCurrentBlock(key)));
+  let metaCount = $derived(metaKeys.reduce((count, key) => count + inSessionSearch.countForBlock(key), 0));
+  let matchCount = $derived(inSessionSearch.countForBlock(inputKey) + inSessionSearch.countForBlock(outputKey)
+    + historyCount + metaCount);
   let collapsed = $derived(searchCollapsed(userCollapsed,
-    currentInput || currentOutput || currentHistory, inSessionSearch.navigationRevision, overrideSeq));
+    currentMeta || currentInput || currentOutput || currentHistory, inSessionSearch.navigationRevision, overrideSeq));
 
   // A bulk collapse/expand command from the breadcrumb controls acts
   // like a manual toggle on every visible block of this kind: it wins
@@ -166,17 +121,28 @@
     displayFormattedToolResult(toolCall?.result_content ?? ""),
   );
 
+  let imageSources = $derived(toolResultImageSources(toolCall?.result_content ?? ""));
+  // A generated image is the call's whole point, so it stays in view while
+  // the block is collapsed; other tools show their images when expanded.
+  let showImages = $derived(imageSources.length > 0
+    && (!collapsed || toolCall?.tool_name === "image_generation"));
   let outputPreviewLine = $derived.by(() => {
-    const rc = outputContent;
+    const rc = displayToolResultPreview(toolCall?.result_content ?? "");
     if (!rc) return "";
     const nl = rc.indexOf("\n");
     return (nl === -1 ? rc : rc.slice(0, nl)).slice(0, 100);
   });
   let historyPreviewLine = $derived.by(() => {
     const last = resultEvents[resultEvents.length - 1];
-    return last ? `${last.status}: ${last.content.split("\n")[0]}`.slice(0, 100) : "";
+    if (!last) return "";
+    const stored = toolCall?.result_events?.[last.rawIndex]?.content ?? "";
+    return `${last.status}: ${displayToolResultPreview(stored).split("\n")[0]}`.slice(0, 100);
   });
   let inputParams = $derived(parseToolInput(toolCall?.input_json).params);
+  let imageAlt = $derived.by(() => {
+    const prompt = inputParams?.revisedPrompt ?? inputParams?.revised_prompt;
+    return typeof prompt === "string" && prompt.trim() ? prompt : m.tool_block_image_alt();
+  });
   let structuredSummary = $derived(toolCall ? summarizeToolCall(toolCall) : null);
   let structuredSummaryTitle = $derived(toolCall ? summarizeToolCallPath(toolCall) : null);
   const outputModeOptions = $derived<SegmentedControlOption[]>([
@@ -185,46 +151,14 @@
   ]);
   let legacyPreview = $derived(content.split("\n")[0]?.slice(0, 100) ?? "");
 
-  let taskMeta = $derived.by(() => {
-    if (!isTask || !inputParams) return null;
-    const meta: { label: string; value: string }[] = [];
-    if (inputParams.subagent_type) meta.push({ label: "type", value: String(inputParams.subagent_type) });
-    if (inputParams.description) meta.push({ label: "description", value: String(inputParams.description) });
-    return meta.length ? meta : null;
-  });
-  let taskCreateMeta = $derived.by(() => {
-    if (toolCall?.tool_name !== "TaskCreate" || !inputParams) return null;
-    const meta: { label: string; value: string }[] = [];
-    if (inputParams.subject) meta.push({ label: "subject", value: String(inputParams.subject) });
-    if (inputParams.description) meta.push({ label: "description", value: String(inputParams.description) });
-    return meta.length ? meta : null;
-  });
-  let taskUpdateMeta = $derived.by(() => {
-    if (toolCall?.tool_name !== "TaskUpdate" || !inputParams) return null;
-    const meta: { label: string; value: string }[] = [];
-    if (inputParams.taskId) meta.push({ label: "task", value: `#${inputParams.taskId}` });
-    if (inputParams.status) meta.push({ label: "status", value: String(inputParams.status) });
-    if (inputParams.subject) meta.push({ label: "subject", value: String(inputParams.subject) });
-    return meta.length ? meta : null;
-  });
-  let toolParamMeta = $derived.by(() => {
-    if (!inputParams || !toolCall) return null;
-    return extractToolParamMeta(toolCall.tool_name, inputParams, toolCall.category);
-  });
-  let metaTags = $derived<MetaTag[] | null>(taskMeta ?? taskCreateMeta ?? taskUpdateMeta ?? toolParamMeta ?? null);
-
   // Display and search share this source; copy retains the complete payload.
   let resolvedInput = $derived(resolveToolInput(toolCall, content));
   let fallbackContent = $derived(resolvedInput.fallbackContent);
   let isTask = $derived(resolvedInput.isTask);
   let taskPrompt = $derived(resolvedInput.taskPrompt);
-  let inputCopyFallback = $derived.by(() => {
-    if (content || !inputParams || !toolCall) return null;
-    const cat = toolCall.category || null;
-    const result = cat ? generateInputCopyContent(cat, inputParams) : null;
-    return result ?? generateInputCopyContent(toolCall.tool_name, inputParams);
-  });
-  let inputCopySource = $derived(taskPrompt ?? inputCopyFallback ?? resolvedInput.text);
+  let inputCopyPayload = $derived(inputParams && toolCall
+    ? toolCopyText(toolCall.tool_name, toolCall.category, inputParams) : null);
+  let inputCopySource = $derived(taskPrompt ?? inputCopyPayload ?? resolvedInput.text);
   let subagentSessionId = $derived(isTask ? toolCall?.subagent_session_id ?? null : null);
   const CONTENT_PREVIEW_LINES = 20;
   let displayContent = $derived.by(() => {
@@ -239,7 +173,6 @@
     ? m.tool_block_show_all_lines({ count: displayContent.totalLines ?? 0 }) : "");
   let isDiff = $derived(resolvedInput.text.startsWith("--- a/") || resolvedInput.text.startsWith("@@"));
   let diffLines = $derived(isDiff ? resolvedInput.text.split("\n") : []);
-
   async function handleInputCopy(event: MouseEvent) {
     event.stopPropagation();
     if (!inputCopySource) return;
@@ -290,13 +223,14 @@
         title={m.tool_block_copy_input()} copiedTitle={m.tool_block_copied_input()} onclick={handleInputCopy} />
     {/if}
   </div>
+  {#if showImages}<ToolResultImages sources={imageSources} alt={imageAlt} />{/if}
   {#if !collapsed}
     {#if metaTags}
       <div class="tool-meta">
-        {#each metaTags as { label: metaLabel, value, displayValue }}
+        {#each metaTags as { label: metaLabel, value, displayValue }, tagIndex}
           <span class="meta-tag"><span class="meta-label">{metaLabel}:</span>
-            {#if displayValue}<span class="meta-value" title={value}>{displayValue}<span class="kit-sr-only">{value}</span></span>
-            {:else}<span>{value}</span>{/if}
+            {#if displayValue && !sourceTextForSearch}<span class="meta-value" title={value}>{displayValue}<span class="kit-sr-only">{value}</span></span>
+            {:else}<span {@attach searchBlock(metaKeys[tagIndex])}>{value}</span>{/if}
           </span>
         {/each}
       </div>
@@ -329,7 +263,7 @@
           <SearchMatchCount searchKey={outputKey} />
           {#if outputCollapsed && outputPreviewLine}<span class="tool-preview">{outputPreviewLine}</span>{/if}
         </button>
-        {#if !outputCollapsed && rawOutputForSearch}
+        {#if !outputCollapsed && sourceTextForSearch}
           <span class="search-output-hint">{m.session_find_raw_output()}</span>
         {:else if !outputCollapsed}
           <SegmentedControl class="output-mode" options={outputModeOptions} value={outputMode}
@@ -340,7 +274,7 @@
           title={m.tool_block_copy_output()} copiedTitle={m.tool_block_copied_output()} onclick={handleOutputCopy} />
       </div>
       {#if !outputCollapsed}
-        {#if outputMode === "formatted" && !rawOutputForSearch}
+        {#if outputMode === "formatted" && !sourceTextForSearch}
           <div class="tool-content output-content formatted-output"
             {@attach searchBlock(outputKey)} use:highlightCodeFences={{ content: formattedOutputContent }}
             use:loadAssetImages={formattedOutputContent}>
@@ -351,6 +285,7 @@
         {/if}
       {/if}
     {/if}
+    {#if toolCall}<DocbankMatches {sessionId} {ordinal} toolUseId={toolCall.tool_use_id ?? ""} callIndex={toolCall.call_index ?? 0} />{/if}
     {#if resultEvents.length > 0}
       <button class="history-header" aria-expanded={!historyCollapsed} onclick={(e) => {
         e.stopPropagation();
@@ -374,6 +309,7 @@
                 {#if event.agent_id}<span class="meta-tag"><span class="meta-label">{m.tool_block_agent_label()}</span>{event.agent_id}</span>{/if}
               </div>
               <pre class="tool-content output-content history-content" {@attach searchBlock(historyKeys[eventIndex])}>{event.content}</pre>
+              {#if toolCall}<DocbankMatches {sessionId} {ordinal} toolUseId={toolCall.tool_use_id ?? ""} callIndex={toolCall.call_index ?? 0} eventIndex={event.event_index} />{/if}
             </div>
           {/each}
         </div>
@@ -386,7 +322,7 @@
 <style>
   .search-output-hint { color: var(--text-muted); font-size: 10px; margin-inline-start: auto; }
   .tool-block {
-    border-left: 2px solid var(--accent-amber);
+    border-left: var(--role-tool-bar-width, 2px) var(--role-tool-bar-style, solid) var(--role-tool-accent, var(--accent-amber));
     background: var(--tool-bg);
     border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
     margin: 0;
@@ -403,7 +339,7 @@
   .tool-header:hover { background: var(--bg-surface-hover); color: var(--text-primary); }
   .tool-chevron { display: inline-flex; align-items: center; transition: transform 0.15s; flex-shrink: 0; color: var(--text-muted); }
   .tool-chevron.open { transform: rotate(90deg); }
-  .tool-label { font-family: var(--font-mono); font-weight: 500; font-size: 11px; color: var(--accent-amber); white-space: nowrap; flex-shrink: 0; }
+  .tool-label { font-family: var(--font-mono); font-weight: 500; font-size: 11px; color: var(--role-tool-accent, var(--accent-amber)); white-space: nowrap; flex-shrink: 0; }
   .tool-preview { font-family: var(--font-mono); font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .tool-duration {
     font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); padding: 2px 7px;

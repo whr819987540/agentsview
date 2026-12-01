@@ -310,7 +310,7 @@ func TestCopySessionMetadataFromPreservesSessionFolders(t *testing.T) {
 			t.Cleanup(func() { assert.NoError(t, dst.Close()) })
 			insertSession(t, dst, "kept", "alpha")
 
-			require.NoError(t, dst.CopySessionMetadataFrom(srcPath))
+			require.NoError(t, dst.CopySessionMetadataFrom(t.Context(), srcPath))
 
 			assert.Equal(t, map[string][]string{
 				"alpha/Docs":  {"kept"},

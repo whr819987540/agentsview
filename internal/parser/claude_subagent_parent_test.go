@@ -236,10 +236,10 @@ func TestClaudeSubagentUnderTwoParentsJoinsOneSession(t *testing.T) {
 
 	// No id is renamed: each transcript still parses to the sub-agent's own id,
 	// which is what the parents' links to it spell.
-	first, _, err := claudeParseWithExclusions(firstPath, "example-project", "local")
+	first, _, err := claudeParseWithExclusions(t.Context(), firstPath, "example-project", "local")
 	require.NoError(t, err)
 	require.Len(t, first, 1)
-	second, _, err := claudeParseWithExclusions(secondPath, "example-project", "local")
+	second, _, err := claudeParseWithExclusions(t.Context(), secondPath, "example-project", "local")
 	require.NoError(t, err)
 	require.Len(t, second, 1)
 	assert.Equal(t, subagentAgentID, first[0].Session.ID,
@@ -461,7 +461,7 @@ func TestClaudeSubagentSiblingTranscriptsStayWithinTheirProject(t *testing.T) {
 		"review two", "done two",
 		"2026-08-05T03:47:55.807Z", "2026-08-05T03:48:07.294Z")
 
-	siblings, err := claudeSubagentSiblingTranscripts(firstPath)
+	siblings, err := NewLazyClaudeSubagentIndex().siblingTranscripts(firstPath)
 	require.NoError(t, err)
 	assert.Empty(t, siblings,
 		"a run in another project directory is not a companion")

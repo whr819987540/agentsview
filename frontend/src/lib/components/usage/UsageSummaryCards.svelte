@@ -1,13 +1,17 @@
 <script lang="ts">
+  import LoadError from "../shared/LoadError.svelte";
   import { Card } from "@kenn-io/kit-ui";
   import { usage } from "../../stores/usage.svelte.js";
   import { m } from "../../i18n/index.js";
+  import { formatCount } from "../../utils/format.js";
   import { ZERO_MONEY, compareMoney, divideMoney, formatMoney } from "../../money.js";
   import {
     ALL_TOKEN_TYPES,
     sumSelectedTokens,
   } from "../../stores/usageTokenTypes.js";
 
+  // Token totals keep the fork's compact form ("7.9B", "343.1M"), floored to
+  // one decimal; plain counts use formatCount.
   function fmtTokens(v: number): string {
     if (v >= 1_000_000_000) {
       const g = Math.floor(v / 100_000_000) / 10;
@@ -155,11 +159,15 @@
   });
 
   const vsPrior = $derived.by(() => {
-    const c = usage.summary?.comparison;
-    if (!c) return null;
-    const sign = c.deltaPct >= 0 ? "+" : "";
+    const summary = usage.summary;
+    const c = summary?.comparison;
+    if (!summary || !c) return null;
+    const current = summary.totals.totalCost.microdollars;
+    const prior = c.priorTotalCost.microdollars;
+    const deltaPct = prior > 0 ? (current - prior) / prior : 0;
+    const sign = deltaPct >= 0 ? "+" : "";
     return m.usage_summary_vs_prior({
-      value: `${sign}${(c.deltaPct * 100).toFixed(0)}%`,
+      value: `${sign}${(deltaPct * 100).toFixed(0)}%`,
     });
   });
 
@@ -217,17 +225,15 @@
         {
           label: () => m.analytics_summary_projects(),
           value: () =>
-            String(
-              usage.summary?.projectTotals.length ?? 0,
-            ),
+            formatCount(usage.summary?.projectTotals.length ?? 0),
         },
         {
           label: () => m.usage_models(),
-          value: () => String(usage.summary?.modelTotals.length ?? 0),
+          value: () => formatCount(usage.summary?.modelTotals.length ?? 0),
         },
         {
           label: () => m.analytics_summary_active_days(),
-          value: () => String(activeDays),
+          value: () => formatCount(activeDays),
         },
       ] satisfies Card[];
     }
@@ -239,7 +245,7 @@
         sub: () => vsPrior ?? "",
         featured: true,
       },
-      ...(usage.timeSeriesSummary?.totals.copilotAICredits
+      ...(usage.colorSummary?.totals.copilotAICredits
         ? [
             {
               label: () => m.usage_summary_copilot_ai_credits(),
@@ -283,18 +289,16 @@
       {
         label: () => m.analytics_summary_projects(),
         value: () =>
-          String(
-            usage.summary?.projectTotals.length ?? 0,
-          ),
+          formatCount(usage.summary?.projectTotals.length ?? 0),
       },
       {
         label: () => m.usage_models(),
         value: () =>
-          String(usage.summary?.modelTotals.length ?? 0),
+          formatCount(usage.summary?.modelTotals.length ?? 0),
       },
       {
         label: () => m.analytics_summary_active_days(),
-        value: () => String(activeDays),
+        value: () => formatCount(activeDays),
       },
     ];
     return baseCards;
@@ -326,15 +330,11 @@
 </div>
 
 {#if usage.errors.summary}
-  <div class="error-bar">
-    <span>{usage.errors.summary}</span>
-    <button
-      class="retry-btn"
-      onclick={() => usage.fetchSummary()}
-    >
-      {m.shared_retry()}
-    </button>
-  </div>
+  <LoadError
+    message={usage.errors.summary}
+    onRetry={() => void usage.fetchAll({ preserveTimeRange: true })}
+    telemetry="analytics"
+  />
 {/if}
 
 <style>
@@ -384,31 +384,5 @@
     font-size: 10px;
     color: var(--text-muted);
     margin-top: 2px;
-  }
-
-  .error-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    background: var(--bg-surface);
-    border: 1px solid var(--accent-red);
-    border-radius: var(--radius-sm);
-    font-size: 11px;
-    color: var(--accent-red);
-  }
-
-  .retry-btn {
-    padding: 2px 8px;
-    border: 1px solid var(--accent-red);
-    border-radius: var(--radius-sm);
-    font-size: 11px;
-    color: var(--accent-red);
-    cursor: pointer;
-  }
-
-  .retry-btn:hover {
-    background: var(--accent-red);
-    color: var(--accent-red-foreground);
   }
 </style>

@@ -99,6 +99,7 @@
   {:else}
     <!-- svelte-ignore a11y_click_events_have_key_events -->
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <!-- kit-ui-check-ignore: the fork's branch-point marker keeps its native disclosure so the transcript looks as it did. -->
     <details class="branch-inputs" onclick={(event) => event.stopPropagation()}>
       <summary>{label}</summary>
       <ol>
@@ -120,6 +121,8 @@
     padding: 4px 10px;
     border-left: 2px dashed
       color-mix(in srgb, var(--accent-blue) 55%, transparent);
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
     color: var(--text-muted);
     font-size: 12px;
   }

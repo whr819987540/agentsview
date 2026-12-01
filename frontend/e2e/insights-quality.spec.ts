@@ -194,10 +194,11 @@ test.describe("Generated insights", () => {
     const generate = page
       .getByRole("region", { name: "Generated insights" })
       .getByRole("button", { name: "Generate" });
-    await expect(generate).toHaveAttribute(
-      "title",
-      "Insight generation is unavailable for this archive",
-    );
+    // Fork: the fork's panel keeps the reason in the button's tooltip, not
+    // in upstream's line beside the button.
+    const reason = "This archive is read-only, so new reports can't be generated here.";
+    await expect(generate).toHaveAttribute("title", reason);
+    await expect(generate).toHaveAccessibleDescription(reason);
     await expect(generate).toBeDisabled();
   });
 

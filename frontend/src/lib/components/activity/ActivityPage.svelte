@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatCount } from "../../utils/format.js";
   import { formatDateTime, m } from "../../i18n/index.js";
   import { onMount, untrack } from "svelte";
   import {
@@ -17,7 +18,8 @@
     type PanelDateState,
   } from "../../stores/yokedDates.svelte.js";
   import ProjectTypeahead from "../layout/ProjectTypeahead.svelte";
-  import { Card, Typeahead, type TypeaheadOption } from "@kenn-io/kit-ui";
+  import { Card, overlayScrollbars, Typeahead, type TypeaheadOption } from "@kenn-io/kit-ui";
+  import LoadError from "../shared/LoadError.svelte";
   import RefreshControl from "../shared/RefreshControl.svelte";
   import {
     addDays,
@@ -34,6 +36,7 @@
   import ConcurrencyTimeline from "./ConcurrencyTimeline.svelte";
   import SessionsTable from "./SessionsTable.svelte";
   import Breakdowns from "./Breakdowns.svelte";
+  import { shortenId } from "../../utils/shortId.js";
   import ActivityInsight from "./ActivityInsight.svelte";
 
   // Date-only (local) bounds for the inline insight panel, derived from the
@@ -179,7 +182,7 @@
     },
     ...activity.agents.map((agent) => ({
       name: agent.name,
-      label: `${agent.name} (${agent.session_count})`,
+      label: `${agent.name} (${formatCount(agent.session_count)})`,
       displayLabel: agent.name,
       count: agent.session_count,
     })),
@@ -187,13 +190,6 @@
   // Machines sharing a friendly label get a short ID fragment so they stay
   // distinguishable. Full IDs are non-shrinking meta and would squeeze the
   // label to zero width in the compact menu, so unique labels get no meta.
-  function shortMachineId(machine: string, peers: string[]): string {
-    const head = machine.slice(0, 8);
-    if (peers.every((peer) => peer === machine || peer.slice(0, 8) !== head)) return head;
-    const tail = machine.slice(-8);
-    if (peers.every((peer) => peer === machine || peer.slice(-8) !== tail)) return `…${tail}`;
-    return machine;
-  }
   const machineOptions = $derived.by((): TypeaheadOption[] => {
     const byLabel = new Map<string, string[]>();
     for (const machine of activity.machines) {
@@ -209,7 +205,7 @@
       ...activity.machines.map((machine) => {
         const label = sessions.machineLabel(machine);
         const peers = byLabel.get(label) ?? [];
-        const shortId = peers.length > 1 ? shortMachineId(machine, peers) : undefined;
+        const shortId = peers.length > 1 ? shortenId(machine, peers) : undefined;
         return {
           name: machine,
           label,
@@ -372,6 +368,7 @@
 
   function onMachineChange(value: string) {
     activity.setMachine(value);
+    if (!activity.machines.length) activity.loadFilterOptions();
     activity.load();
   }
 
@@ -426,6 +423,7 @@
       onSelect={applyRange}
     />
 
+    <!-- The fork's toolbar selectors, not upstream's FilterChip chips. -->
     <ProjectTypeahead
       projects={activity.projects}
       value={activity.project}
@@ -448,7 +446,7 @@
       <Typeahead
         options={machineOptions}
         value={activity.machine}
-        fallbackLabel={m.activity_all_machines()}
+        fallbackLabel={activity.machine || m.activity_all_machines()}
         placeholder={m.activity_filter_machines_placeholder()}
         title={m.activity_filter_by_machine()}
         emptyLabel={m.activity_no_matching_machines()}
@@ -489,13 +487,22 @@
     {/if}
   </div>
 
-  <div class="activity-content">
+  <div class="activity-content" {@attach overlayScrollbars({ axis: "y" })}>
     <!-- Report-first ordering: once a report is loaded it stays mounted through
          every background refresh, so a periodic/SSE-driven reload updates props
          in place instead of swapping in the full-screen "Loading" state and
          remounting the charts (which read as a blank flash). The loading and
-         error states only show before the first report exists. -->
+         error states only show before the first report exists; a failed
+         refresh shows its error above the report it kept. -->
     {#if activity.report}
+      {#if activity.error}
+        <!-- A background retry keeps the report if it fails again. -->
+        <LoadError
+          message={activity.error}
+          onRetry={() => activity.load({ background: true })}
+          telemetry="analytics"
+        />
+      {/if}
       <SummaryCards report={activity.report} />
       <Card level="default" padding="none" class="chart-panel">
         <ConcurrencyTimeline
@@ -524,14 +531,9 @@
         <Breakdowns report={activity.report} />
       </Card>
     {:else if activity.loading}
-      <div class="status">{m.activity_loading_report()}</div>
+      <div class="status" role="status">{m.activity_loading_report()}</div>
     {:else if activity.error}
-      <div class="status error">
-        <span>{activity.error}</span>
-        <button class="retry-btn" onclick={() => activity.load()}>
-          {m.shared_retry()}
-        </button>
-      </div>
+      <LoadError message={activity.error} onRetry={() => activity.load()} telemetry="analytics" />
     {:else}
       <div class="status">{m.shared_no_data_for_period()}</div>
     {/if}
@@ -620,27 +622,5 @@
     font-size: 12px;
     padding: 24px;
     text-align: center;
-  }
-
-  .status.error {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    color: var(--accent-red);
-  }
-
-  .retry-btn {
-    padding: 2px 8px;
-    border: 1px solid var(--accent-red);
-    border-radius: var(--radius-sm);
-    font-size: 11px;
-    color: var(--accent-red);
-    cursor: pointer;
-  }
-
-  .retry-btn:hover {
-    background: var(--accent-red);
-    color: var(--accent-red-foreground);
   }
 </style>

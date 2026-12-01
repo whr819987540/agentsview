@@ -223,18 +223,6 @@ func identifyInstalledBuild(ctx context.Context,
 	return b
 }
 
-func sameFile(a, b string) bool {
-	ai, err := os.Stat(a)
-	if err != nil {
-		return false
-	}
-	bi, err := os.Stat(b)
-	if err != nil {
-		return false
-	}
-	return os.SameFile(ai, bi)
-}
-
 // switchPlan is everything a switch will do, decided before it changes
 // anything.
 type switchPlan struct {

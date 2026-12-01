@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { SearchService, SessionsService } from "../api/generated/index.js";
-import { ApiError } from "../api/runtime.js";
+import { ApiError, setServerUrl } from "../api/runtime.js";
 import type {
   DbSession,
   ResolveSessionIDsResponse,
@@ -8,9 +8,9 @@ import type {
 } from "../api/generated/index.js";
 import type { DbContentMatch, ServiceContentSearchResult } from "../api/generated/index.js";
 import { SEARCH_MODE_STORAGE_KEY, createSearchStore, type SearchMode } from "./search.svelte.js";
-import { reportTelemetry } from "../utils/telemetry.js";
+import { reportErrorShown, reportTelemetry } from "../utils/telemetry.js";
 
-vi.mock("../utils/telemetry.js", () => ({ reportTelemetry: vi.fn() }));
+vi.mock("../utils/telemetry.js", () => ({ reportTelemetry: vi.fn(), reportErrorShown: vi.fn() }));
 
 vi.mock("../api/generated/index.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/generated/index.js")>();
@@ -34,6 +34,7 @@ const DEBOUNCE_MS = 300;
 function contentResult(matches: DbContentMatch[]): ServiceContentSearchResult {
   return {
     matches,
+    active_filter_applied: false,
     revision_bound: false,
     coverage: {
       status: "ready",
@@ -83,6 +84,7 @@ function contentMatch(sessionId: string, ordinal: number, score: number): DbCont
     ordinal_range: [ordinal, ordinal],
     timestamp: `2026-06-${String(ordinal).padStart(2, "0")}T10:00:00Z`,
     snippet: `semantic snippet ${ordinal}`,
+    matched_words: 0,
     score,
   };
 }
@@ -149,6 +151,13 @@ describe("SearchStore", () => {
     expect(store.mode).toBe("semantic");
   });
 
+  it("shows search as pending before its debounce finishes", () => {
+    const store = createSearchStore(memoryStorage());
+    store.search("needle");
+    expect(store.isSearching).toBe(true);
+    store.clear();
+  });
+
   it("persists mode and clear preserves mode and sort", () => {
     const storage = memoryStorage();
     const store = createSearchStore(storage);
@@ -160,6 +169,60 @@ describe("SearchStore", () => {
     expect(storage.setItem).toHaveBeenCalledWith(SEARCH_MODE_STORAGE_KEY, "hybrid");
     expect(store.mode).toBe("hybrid");
     expect(store.sort).toBe("recency");
+  });
+
+  it("retains the search for one later open without another request", async () => {
+    const store = createSearchStore(memoryStorage());
+    searchService.getApiV1Search.mockResolvedValueOnce(fullTextResponse("needle", 3));
+    store.setSort("recency");
+    store.setRange({ mode: "relative", days: 7 });
+    store.search("needle", "alpha");
+    await runDebounce();
+    await flushMicrotasks();
+    const results = store.results;
+
+    store.retain({ query: "needle", project: "alpha", selectedIndex: 2 });
+
+    expect(store.restore()).toEqual({ query: "needle", project: "alpha", selectedIndex: 2 });
+    expect(store.query).toBe("needle");
+    expect(store.project).toBe("alpha");
+    expect(store.sort).toBe("recency");
+    expect(store.range).toEqual({ mode: "relative", days: 7 });
+    expect(store.results).toEqual(results);
+    expect(store.restore()).toBeNull();
+    expect(searchService.getApiV1Search).toHaveBeenCalledOnce();
+  });
+
+  it("restores a search retained mid-debounce by running it from the top", async () => {
+    const store = createSearchStore(memoryStorage());
+    searchService.getApiV1Search.mockResolvedValueOnce(fullTextResponse("needle", 2));
+    searchService.getApiV1Search.mockResolvedValueOnce(fullTextResponse("needles", 1));
+    store.search("needle", "alpha");
+    await runDebounce();
+    await flushMicrotasks();
+    store.search("needles", "alpha");
+
+    store.retain({ query: "needles", project: "alpha", selectedIndex: 1 });
+    await runDebounce();
+    expect(searchService.getApiV1Search).toHaveBeenCalledOnce();
+
+    expect(store.restore()).toEqual({ query: "needles", project: "alpha", selectedIndex: 0 });
+    await flushMicrotasks();
+    expect(searchService.getApiV1Search).toHaveBeenLastCalledWith(
+      expect.objectContaining({ q: "needles", project: "alpha" }),
+      expect.anything(),
+    );
+    expect(store.results).toHaveLength(1);
+  });
+
+  it("clear discards a retained search", () => {
+    const store = createSearchStore(memoryStorage());
+    store.retain({ query: "ab", project: "", selectedIndex: 1 });
+
+    store.clear();
+
+    expect(store.restore()).toBeNull();
+    expect(store.query).toBe("");
   });
 
   it("calls full-text search with the exact request and normalizes its result", async () => {
@@ -175,6 +238,7 @@ describe("SearchStore", () => {
         project: "alpha",
         limit: 30,
         sort: "relevance",
+        exclude_subagents: true,
       },
       expect.objectContaining({ signal: expect.anything() }),
     );
@@ -192,6 +256,103 @@ describe("SearchStore", () => {
         snippetFormat: "highlighted-html",
       },
     ]);
+  });
+
+  it.each([
+    [503, true],
+    [504, true],
+    [503, false],
+  ])("retries HTTP %i, recovery=%s", async (status, recovers) => {
+    const store = createSearchStore(memoryStorage());
+    const second = deferred<SearchResponse>();
+    searchService.getApiV1Search
+      .mockRejectedValueOnce(new ApiError(status, "request timed out"))
+      .mockReturnValueOnce(second.promise);
+    store.search("needle", "alpha");
+    await runDebounce();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(searchService.getApiV1Search).toHaveBeenCalledTimes(2);
+    expect(store.isSearching).toBe(true);
+    expect(store.error).toBeNull();
+    expect(reportErrorShown).not.toHaveBeenCalled();
+    expect(searchService.getApiV1Search.mock.calls[1]![1]?.signal).toBe(
+      searchService.getApiV1Search.mock.calls[0]![1]?.signal,
+    );
+    if (recovers) second.resolve(fullTextResponse("needle"));
+    else second.reject(new ApiError(500, "second"));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(searchService.getApiV1Search).toHaveBeenCalledTimes(2);
+    if (recovers) expect(store.results[0]?.session_id).toBe("full-0");
+    else {
+      expect(store.error).toEqual({ detail: "second", kind: "generic" });
+      expect(reportErrorShown).toHaveBeenCalledTimes(1);
+    }
+    expect(store.isSearching).toBe(false);
+  });
+
+  it("recovers a search after its response body is interrupted", async () => {
+    const actual = await vi.importActual<typeof import("../api/generated/index.js")>(
+      "../api/generated/index.js",
+    );
+    searchService.getApiV1Search.mockImplementation(actual.SearchService.getApiV1Search);
+    const broken = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(
+            new TypeError("Content-Length header of network response exceeds response Body."),
+          );
+        },
+      }),
+      { headers: { "Content-Type": "application/json" } },
+    );
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(broken)
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(fullTextResponse("needle")), {
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const store = createSearchStore(memoryStorage());
+      store.search("needle", "alpha");
+      await runDebounce();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(store.results[0]?.session_id).toBe("full-0");
+      expect(store.error).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([400, 501])("does not retry HTTP %i", async (status) => {
+    const store = createSearchStore(memoryStorage());
+    searchService.getApiV1Search.mockRejectedValueOnce(generatedApiError(status, "unavailable"));
+    store.search("needle");
+    await runDebounce();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(searchService.getApiV1Search).toHaveBeenCalledTimes(1);
+    expect(store.error).toEqual({ detail: "unavailable", kind: "generic" });
+  });
+
+  it("does not send a retry to a server selected in another tab", async () => {
+    searchService.getApiV1Search.mockRejectedValueOnce(new ApiError(503, "unavailable"));
+    setServerUrl("https://first.example");
+    try {
+      const store = createSearchStore(memoryStorage());
+      store.search("needle");
+      await runDebounce();
+      localStorage.setItem("agentsview-server-url", "https://second.example");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(searchService.getApiV1Search).toHaveBeenCalledOnce();
+      expect(store.results).toEqual([]);
+      expect(store.error).toEqual({ detail: "unavailable", kind: "generic" });
+    } finally {
+      setServerUrl("");
+    }
   });
 
   it.each(["semantic", "hybrid"] as const)(
@@ -214,6 +375,7 @@ describe("SearchStore", () => {
           limit: 120,
           include_one_shot: true,
           include_automated: true,
+          exclude_subagents: true,
         },
         expect.objectContaining({
           signal: expect.anything(),
@@ -272,6 +434,63 @@ describe("SearchStore", () => {
       expect(request).toHaveBeenCalledTimes(3);
     },
   );
+
+  it.each(["fulltext", "semantic", "hybrid"] as const)(
+    "leaves subagents out of %s results by default and includes them when the toggle is on",
+    async (mode) => {
+      const store = createSearchStore(memoryStorage());
+      store.setMode(mode);
+      searchService.getApiV1Search.mockResolvedValue(fullTextResponse("needle"));
+      searchService.getApiV1SearchContent.mockResolvedValue(contentResult([]));
+      const request =
+        mode === "fulltext" ? searchService.getApiV1Search : searchService.getApiV1SearchContent;
+      expect(store.includeSubagents).toBe(false);
+
+      store.search("needle", "alpha");
+      await runDebounce();
+      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls[0]![0]).toHaveProperty("exclude_subagents", true);
+
+      store.setIncludeSubagents(true);
+      await flushMicrotasks();
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls[1]![0]).not.toHaveProperty("exclude_subagents");
+      expect(request.mock.calls[1]![0]).toEqual(
+        expect.objectContaining(mode === "fulltext" ? { q: "needle" } : { pattern: "needle" }),
+      );
+
+      store.setIncludeSubagents(false);
+      await flushMicrotasks();
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(request.mock.calls[2]![0]).toHaveProperty("exclude_subagents", true);
+    },
+  );
+
+  it("changes the subagent choice without a request when there is no query", async () => {
+    const store = createSearchStore(memoryStorage());
+
+    store.setIncludeSubagents(true);
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS + 10);
+
+    expect(store.includeSubagents).toBe(true);
+    expect(searchService.getApiV1Search).not.toHaveBeenCalled();
+    expect(searchService.getApiV1SearchContent).not.toHaveBeenCalled();
+  });
+
+  it("keeps the subagent choice for a retained search and resets it on request", async () => {
+    const store = createSearchStore(memoryStorage());
+    searchService.getApiV1Search.mockResolvedValue(fullTextResponse("needle"));
+    store.setIncludeSubagents(true);
+    store.search("needle");
+    await runDebounce();
+
+    store.retain({ query: "needle", project: "", selectedIndex: 0 });
+    expect(store.restore()).not.toBeNull();
+    expect(store.includeSubagents).toBe(true);
+
+    store.resetIncludeSubagents();
+    expect(store.includeSubagents).toBe(false);
+  });
 
   it("cancels the previous range request and keeps the range across retries and mode changes", async () => {
     const store = createSearchStore(memoryStorage());
@@ -334,7 +553,7 @@ describe("SearchStore", () => {
   it.each([
     [
       501,
-      "Semantic search is unavailable: run agentsview embeddings build",
+      "Semantic search is unavailable: run agentsview index embeddings build",
       "semantic-unavailable",
     ],
     [503, "Embedding provider is temporarily unavailable; retry shortly", "generic"],
@@ -346,18 +565,13 @@ describe("SearchStore", () => {
     await runDebounce();
 
     expect(store.error).toEqual({ detail, kind });
+    expect(reportErrorShown).toHaveBeenCalledExactlyOnceWith("search");
     expect(store.results).toEqual([]);
     expect(store.isSearching).toBe(false);
-  });
-
-  it("keeps a full-text 501 generic: setup guidance only applies to semantic modes", async () => {
-    const store = createSearchStore(memoryStorage());
-    searchService.getApiV1Search.mockRejectedValueOnce(generatedApiError(501, "not implemented"));
-
-    store.search("fulltext failure");
-    await runDebounce();
-
-    expect(store.error).toEqual({ detail: "not implemented", kind: "generic" });
+    searchService.getApiV1SearchContent.mockRejectedValueOnce(generatedApiError(status, detail));
+    store.retry();
+    await flushMicrotasks();
+    expect(vi.mocked(reportErrorShown).mock.calls).toEqual([["search"], ["search"]]);
   });
 
   it("clears an earlier error when a new request starts and on clear", async () => {
@@ -402,6 +616,7 @@ describe("SearchStore", () => {
         limit: 120,
         include_one_shot: true,
         include_automated: true,
+        exclude_subagents: true,
       },
       expect.objectContaining({
         signal: expect.anything(),
@@ -434,6 +649,7 @@ describe("SearchStore", () => {
         limit: 120,
         include_one_shot: true,
         include_automated: true,
+        exclude_subagents: true,
       },
       expect.objectContaining({
         signal: expect.anything(),
@@ -472,7 +688,7 @@ describe("SearchStore", () => {
     expect(store.isSearching).toBe(false);
   });
 
-  it("stale requests cannot overwrite newer results, loading, or error", async () => {
+  it.each(["empty", "error"])("ignores stale %s responses", async (outcome) => {
     const store = createSearchStore(memoryStorage());
     const stale = deferred<SearchResponse>();
     searchService.getApiV1Search.mockReturnValueOnce(stale.promise as never);
@@ -485,9 +701,13 @@ describe("SearchStore", () => {
     store.setMode("semantic");
     await flushMicrotasks();
 
-    stale.reject(new Error("late stale failure"));
+    if (outcome === "empty") stale.resolve(fullTextResponse("stale", 0));
+    else stale.reject(new Error("late stale failure"));
     await flushMicrotasks();
 
+    store.endSession();
+    expect(reportTelemetry).not.toHaveBeenCalledWith("search_empty");
+    expect(reportErrorShown).not.toHaveBeenCalled();
     expect(store.results.map((result) => result.session_id)).toEqual(["newer"]);
     expect(store.error).toBeNull();
     expect(store.isSearching).toBe(false);
@@ -514,8 +734,8 @@ describe("SearchStore", () => {
 
     store.search("cancel me");
     await runDebounce();
-    store.clear();
     completeRequest(fullTextResponse("cancel me", 2));
+    store.clear();
     await flushMicrotasks();
 
     expect(wasCancelled).toBe(true);
@@ -529,8 +749,43 @@ describe("SearchStore telemetry", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.mocked(reportTelemetry).mockClear();
+    vi.mocked(reportErrorShown).mockClear();
     searchService.getApiV1Search.mockResolvedValue(fullTextResponse("needle"));
-    searchService.getApiV1SearchContent.mockResolvedValue(contentResult([]));
+    searchService.getApiV1SearchContent.mockResolvedValue(
+      contentResult([contentMatch("match", 1, 1)]),
+    );
+  });
+
+  it("counts a palette open once when it ends on an accepted empty result", async () => {
+    const store = createSearchStore(null);
+    const emptyCount = () =>
+      vi.mocked(reportTelemetry).mock.calls.filter(([event]) => event === "search_empty").length;
+    const run = async (query: string, results: number) => {
+      searchService.getApiV1Search.mockResolvedValue(fullTextResponse(query, results));
+      store.search(query);
+      await runDebounce();
+    };
+
+    await run("missing", 0);
+    await run("missing more", 0);
+    expect(emptyCount()).toBe(0);
+    store.endSession();
+    expect(emptyCount()).toBe(1);
+
+    await run("missing", 0);
+    await run("found", 1);
+    store.endSession();
+    await run("missing", 0);
+    store.search("still typing");
+    store.endSession();
+    await run("missing", 0);
+    store.clear();
+    store.endSession();
+    searchService.getApiV1Search.mockRejectedValueOnce(new Error("failed"));
+    store.search("failure");
+    await runDebounce();
+    store.endSession();
+    expect(emptyCount()).toBe(1);
   });
 
   afterEach(() => {
@@ -557,7 +812,7 @@ describe("SearchStore telemetry", () => {
       ["search_run", { query_type: "hybrid" }],
     ]);
 
-    store.reportedModes.clear();
+    store.endSession();
     store.search("needle");
     await runDebounce();
     expect(reportTelemetry).toHaveBeenLastCalledWith("search_run", { query_type: "semantic" });
@@ -751,6 +1006,41 @@ describe("SearchStore session ID lookup", () => {
 
     expect(sessionsService.getApiV1Sessions).not.toHaveBeenCalled();
     expect(store.idMatches).toEqual([]);
+  });
+
+  it("drops the previous query's ID matches as soon as the query changes", async () => {
+    const store = createSearchStore(memoryStorage());
+    sessionsService.getApiV1SessionIdsResolve.mockResolvedValueOnce({ ids: [UUID] });
+    sessionsService.getApiV1Sessions.mockResolvedValueOnce({
+      total: 1,
+      sessions: [idSession(UUID, "proj-b")],
+    });
+    store.search("7f1c2a90");
+    await runDebounce();
+    await flushMicrotasks();
+    expect(store.idMatches).toHaveLength(1);
+
+    // Before the debounce runs the new lookup, the old matches are gone.
+    store.search("7f1c2a91");
+
+    expect(store.idMatches).toEqual([]);
+  });
+
+  it("keeps ID matches when only the search mode changes", async () => {
+    const store = createSearchStore(memoryStorage());
+    sessionsService.getApiV1SessionIdsResolve.mockResolvedValue({ ids: [UUID] });
+    sessionsService.getApiV1Sessions.mockResolvedValue({
+      total: 1,
+      sessions: [idSession(UUID, "proj-b")],
+    });
+    searchService.getApiV1SearchContent.mockResolvedValue(contentResult([]));
+    store.search("7f1c2a90");
+    await runDebounce();
+    await flushMicrotasks();
+
+    store.setMode("semantic");
+
+    expect(store.idMatches.map((session) => session.id)).toEqual([UUID]);
   });
 
   it("clear empties ID matches", async () => {

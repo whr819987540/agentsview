@@ -1,6 +1,13 @@
 <script lang="ts">
-  import { Button, Table } from "@kenn-io/kit-ui";
+  import { Button, Table, TableHeaderCell } from "@kenn-io/kit-ui";
   import type { Snippet } from "svelte";
+
+  export interface ChartDataColumn {
+    /** Keys the column across re-renders, such as a series key. */
+    key: string;
+    label: string;
+    numeric?: boolean;
+  }
 
   interface Props {
     /** Id of the table region. While the table is open, the chart points
@@ -17,8 +24,8 @@
     /** Whether the table is shown. Bind it so the chart is described by
      *  the table only while the table exists. */
     open?: boolean;
-    /** Header cells: <TableHeaderCell> or <th> elements. */
-    header: Snippet;
+    /** Column headers, in order. The table does not sort. */
+    columns: ChartDataColumn[];
     /** Body rows: <tr> elements. */
     children: Snippet;
   }
@@ -31,7 +38,7 @@
     showAriaLabel,
     hideAriaLabel,
     open = $bindable(false),
-    header,
+    columns,
     children,
   }: Props = $props();
 </script>
@@ -50,7 +57,12 @@
   </Button>
   {#if open}
     <div {id} class="chart-data-table">
-      <Table ariaLabel={label} {header}>
+      <Table ariaLabel={label} unsorted>
+        {#snippet header()}
+          {#each columns as column (column.key)}
+            <TableHeaderCell label={column.label} numeric={column.numeric ?? false} />
+          {/each}
+        {/snippet}
         {@render children()}
       </Table>
     </div>

@@ -1,4 +1,8 @@
-import { SESSION_FILTER_KEYS } from "./sessionRouteParams.js";
+import {
+  SESSION_FILTER_KEYS,
+  routeParamsFromSearch,
+  searchFromRouteParams,
+} from "./sessionRouteParams.js";
 
 export type Route =
   | "sessions"
@@ -8,6 +12,10 @@ export type Route =
   | "trends"
   | "recall"
   | "quality"
+  // Still a route name for upstream's Friction Log code, which this fork
+  // keeps but does not serve: VALID_ROUTES leaves it out, so /friction
+  // opens the sessions page.
+  | "friction"
   | "pinned"
   | "trash"
   | "recent-edits"
@@ -75,7 +83,7 @@ export function parsePath(): {
     sessionId = segments.slice(1, 3).map(decodePathSegment).join(":");
   }
 
-  const params = Object.fromEntries(new URLSearchParams(window.location.search));
+  const params = routeParamsFromSearch(new URLSearchParams(window.location.search));
 
   return { route, sessionId, params, isRootPath };
 }
@@ -143,7 +151,7 @@ export class RouterStore {
   #buildUrl(path: string, params: Record<string, string> = {}): string {
     const basePath = getBasePath();
     const merged = { ...this.#stickyParams, ...params };
-    const qs = new URLSearchParams(merged).toString();
+    const qs = searchFromRouteParams(merged).toString();
     const full = basePath + path;
     return qs ? `${full}?${qs}` : full;
   }
@@ -169,7 +177,7 @@ export class RouterStore {
     }
     return {
       ...current,
-      ...(params ?? {}),
+      ...params,
     };
   }
 
@@ -181,6 +189,10 @@ export class RouterStore {
   /** Build an href for a session link (includes sticky params). */
   buildSessionHref(id: string, params?: Record<string, string>): string {
     return this.#buildUrl(sessionPath(id), this.#sessionEntryParams(params));
+  }
+
+  buildMessageHref(id: string, ordinal: number): string {
+    return `${getBasePath()}${sessionPath(id)}?msg=${ordinal}`;
   }
 
   navigate(route: Route, params: Record<string, string> = {}): boolean {
@@ -241,7 +253,9 @@ export class RouterStore {
 
   /** Update query params without creating a history entry. */
   replaceParams(params: Record<string, string>) {
-    const path = this.sessionId ? sessionPath(this.sessionId) : `/${this.route}`;
+    const path = this.sessionId
+      ? window.location.pathname.slice(getBasePath().length)
+      : `/${this.route}`;
     const url = this.#buildUrl(path, params);
     this.#updateSticky(params);
     this.params = { ...this.#stickyParams, ...params };

@@ -18,6 +18,8 @@
     { key: "k / \u2191", action: m.shortcuts_prev_message() },
     { key: "Shift J", action: m.shortcuts_next_user_prompt() },
     { key: "Shift K", action: m.shortcuts_prev_user_prompt() },
+    // Upstream's prompt picker shortcut, kept in the fork's flat list.
+    { key: "t", action: m.shortcuts_toggle_session_toc() },
     { key: "]", action: m.shortcuts_next_session() },
     { key: "[", action: m.shortcuts_prev_session() },
     { key: "o", action: m.shortcuts_toggle_sort() },

@@ -3,21 +3,41 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/ingest"
 	"go.kenn.io/agentsview/internal/parser"
+	"go.kenn.io/agentsview/internal/pricing/catalog"
 	"go.kenn.io/agentsview/internal/rawderive"
 	"go.kenn.io/agentsview/internal/server"
 )
+
+func TestPGRawReparseRequiresNonemptyRunID(t *testing.T) {
+	for _, args := range [][]string{{"--run-id", ""}, {"--run-id", " "}, {"--repair=false"}} {
+		t.Run(fmt.Sprint(args), func(t *testing.T) {
+			cmd := newPGRawReparseCommand()
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs(args)
+			require.EqualError(t, cmd.ExecuteContext(t.Context()), "raw-reparse requires --run-id")
+		})
+	}
+}
 
 func TestPGRawRuntimeChild(t *testing.T) {
 	if os.Getenv("RAW_RUNTIME_CHILD") != "1" {
@@ -79,18 +99,116 @@ func TestMain(m *testing.M) {
 	}
 	// Match the default daemon fixtures; replacement tests set their own versions.
 	version = "test"
-	os.Exit(m.Run())
+	if os.Getenv("AGENTSVIEW_TEST_REAL_CLI") == "1" {
+		disableExternalNetworkForRealCLITest()
+		if os.Getenv("AGENTSVIEW_TEST_FIXED_PRICING") == "1" {
+			// Restart fixtures exercise real syncs, which share a lock with
+			// pricing refresh. Serve fixed catalogs so a slow external fetch
+			// cannot hold that lock past the fixture's HTTP deadline.
+			catalog.Transport = pricingCatalogTransport{}
+		}
+		main()
+		return
+	}
+	os.Exit(runWithTestRuntimeRoot(m))
+}
+
+func disableExternalNetworkForRealCLITest() {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return
+	}
+	transport := base.Clone()
+	transport.Proxy = nil
+	dial := transport.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("external network disabled in test: %w", err)
+		}
+		if !isLoopbackTestHost(host) {
+			return nil, fmt.Errorf("external network disabled in test: %s", host)
+		}
+		return dial(ctx, network, addr)
+	}
+	http.DefaultTransport = transport
+}
+
+func isLoopbackTestHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
+}
+
+// testRuntimeRootEnv returns the runtime root variables for a helper child
+// whose environment a test builds by hand.
+func testRuntimeRootEnv() []string {
+	return []string{
+		testRuntimeRootVar + "=" + os.Getenv(testRuntimeRootVar),
+		"XDG_RUNTIME_DIR=" + os.Getenv("XDG_RUNTIME_DIR"),
+	}
+}
+
+// Some helpers strip AGENTSVIEW_* from child environments.
+const testRuntimeRootVar = "AVTEST_RUNTIME_ROOT"
+
+// runWithTestRuntimeRoot points XDG_RUNTIME_DIR at one short private directory
+// shared with helper child processes, which inherit the environment. Serve
+// tests with long t.TempDir data dirs put the Chrome host socket there, and
+// removing it at exit cleans up after children that tests kill.
+func runWithTestRuntimeRoot(m *testing.M) int {
+	if os.Getenv(testRuntimeRootVar) != "" {
+		return m.Run()
+	}
+	root, err := os.MkdirTemp("", "av")
+	if err != nil {
+		panic(err)
+	}
+	defer func() {
+		if err := os.RemoveAll(root); err != nil {
+			panic(err)
+		}
+	}()
+	for key, value := range map[string]string{testRuntimeRootVar: root, "XDG_RUNTIME_DIR": root} {
+		if err := os.Setenv(key, value); err != nil {
+			panic(err)
+		}
+	}
+	return m.Run()
 }
 
 func TestPGRawRuntimeReadinessFailureCleansBeforeReturn(t *testing.T) {
-	var cleaned, started atomic.Bool
-	cfg := config.Config{DataDir: t.TempDir(), Host: "invalid host", Port: 12345, NoBrowser: true}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	startup := replicaServeStartup{cfg: cfg, ctx: ctx, srv: server.New(cfg, nil, nil), rtOpts: serveRuntimeOptions{Mode: "pg-serve", RequestedPort: cfg.Port}, cleanup: func() { cleaned.Store(true) }, startWorker: func() { started.Store(true) }}
-	require.Error(t, runPreparedReplicaServe("pg", startup))
-	assert.True(t, cleaned.Load())
-	assert.False(t, started.Load())
+	for _, watch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("watch=%t", watch), func(t *testing.T) {
+			var cleaned, started atomic.Bool
+			dir := t.TempDir()
+			cfg := config.Config{DataDir: dir, DBPath: filepath.Join(dir, "sessions.db"), Host: "invalid host", Port: 12345, NoBrowser: true, PG: config.PGConfig{URL: "postgres://user@127.0.0.1:1/archive", AllowInsecure: true}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			startup := replicaServeStartup{cfg: cfg, ctx: ctx, srv: server.New(cfg, nil, nil), rtOpts: serveRuntimeOptions{Mode: "pg-serve", RequestedPort: cfg.Port}, cleanup: func() { cleaned.Store(true) }}
+			if watch {
+				require.NoError(t, attachReplicaServeWatch(&startup, cancel, pgReplica{}, nil, &ReplicaPushConfig{}))
+			}
+			startup.startWorker = func() { started.Store(true) }
+			require.Error(t, runPreparedReplicaServe("pg", startup))
+			assert.True(t, cleaned.Load())
+			assert.False(t, started.Load())
+			if watch {
+				for _, name := range []string{"db.write.lock", "pg-watch.lock"} {
+					lock := flock.New(filepath.Join(cfg.DataDir, name))
+					locked, err := lock.TryLock()
+					require.NoError(t, err)
+					require.True(t, locked)
+					require.NoError(t, lock.Unlock())
+				}
+			}
+		})
+	}
 }
 
 func TestHostedProjectionConfiguredContentPolicies(t *testing.T) {
@@ -141,9 +259,10 @@ func TestHostedProjectionConfiguredContentPolicies(t *testing.T) {
 
 func TestHostedRawDerivationRejectsImageOffloadBeforeOpeningDatabase(t *testing.T) {
 	_, err := prepareHostedPGServe(
+		t.Context(),
 		config.Config{RequireAuth: true, ToolResultImages: config.ToolResultImagesOffload},
 		config.PGConfig{RawTenant: "tenant", Schema: "hosted", RawDerivation: true, URL: "://invalid"},
-		"",
+		"", false,
 	)
 	require.ErrorContains(t, err, "tool_result_images = offload is not supported for hosted raw derivation")
 }

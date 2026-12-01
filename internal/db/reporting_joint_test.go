@@ -17,7 +17,7 @@ func TestReportingJointCellsPreserveTimeAndDimensions(t *testing.T) {
 	seedJointReporting(t, d)
 	opts := ReportingExportOptions{
 		Date: time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC),
-		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: 4,
+		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: export.ReportingJointSchemaVersion,
 	}
 	day, err := d.ExportReportingDay(t.Context(), opts)
 	require.NoError(t, err)
@@ -82,11 +82,13 @@ func TestReportingJointSubagentsTakePrecedenceOverAutomation(t *testing.T) {
 	for _, session := range []struct {
 		id                  string
 		subagent, automated bool
+		parentlessHeadless  bool
 	}{
-		{"root", false, false},
-		{"child", true, false},
-		{"automated-child", true, true},
-		{"automated", false, true},
+		{"root", false, false, false},
+		{"child", true, false, false},
+		{"automated-child", true, true, false},
+		{"automated-worker", true, true, true},
+		{"automated", false, true, false},
 	} {
 		insertSession(t, d, session.id, "project-a", func(s *Session) {
 			s.Agent = "agent-a"
@@ -94,6 +96,10 @@ func TestReportingJointSubagentsTakePrecedenceOverAutomation(t *testing.T) {
 			s.IsAutomated = session.automated
 			if session.subagent {
 				s.ParentSessionID = new("root")
+				if session.parentlessHeadless {
+					s.ParentSessionID = nil
+					s.Entrypoint = "sdk-cli"
+				}
 				s.RelationshipType = "subagent"
 			}
 		})
@@ -107,7 +113,7 @@ func TestReportingJointSubagentsTakePrecedenceOverAutomation(t *testing.T) {
 	}
 	day, err := d.ExportReportingDay(t.Context(), ReportingExportOptions{
 		Date: time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC),
-		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: 4,
+		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: export.ReportingJointSchemaVersion,
 	})
 	require.NoError(t, err)
 	hour := day.Hours[12]
@@ -119,7 +125,7 @@ func TestReportingJointSubagentsTakePrecedenceOverAutomation(t *testing.T) {
 		peak     int
 		tokens   int64
 	}{
-		{"automated", 1, 1, 10},
+		{"automated", 2, 2, 20},
 		{"interactive", 1, 1, 10},
 		{"subagent", 2, 2, 20},
 	} {
@@ -133,9 +139,11 @@ func TestReportingJointSubagentsTakePrecedenceOverAutomation(t *testing.T) {
 	}
 	assert.InDelta(t, 1.0, hour.Activity.Totals.InteractiveAgentMinutes, 0)
 	assert.InDelta(t, 2.0, hour.Activity.Totals.SubagentAgentMinutes, 0)
-	assert.InDelta(t, 1.0, hour.Activity.Totals.AutomatedAgentMinutes, 0)
+	assert.InDelta(t, 2.0, hour.Activity.Totals.AutomatedAgentMinutes, 0)
 	assert.Equal(t, 2, hour.Activity.Buckets[0].MaxSubagentAgents)
+	assert.Equal(t, 2, hour.Activity.Buckets[0].MaxAutomatedAgents)
 	assert.Equal(t, money.Money{Microdollars: 20}, hour.Activity.Totals.SubagentCost)
+	assert.Equal(t, money.Money{Microdollars: 20}, hour.Activity.Totals.AutomatedCost)
 }
 
 func TestReportingJointUsageOnlySubagentRetainsClassification(t *testing.T) {
@@ -152,6 +160,7 @@ func TestReportingJointUsageOnlySubagentRetainsClassification(t *testing.T) {
 				s.Agent = "agent-a"
 				s.StartedAt, s.EndedAt = new("2026-07-27T08:00:00Z"), new("2026-07-27T08:01:00Z")
 				s.RelationshipType = "subagent"
+				s.ParentSessionID = new("parent")
 				s.IsAutomated = tc.automated
 			})
 			cost := money.MustParseDollars("0.003")
@@ -162,7 +171,7 @@ func TestReportingJointUsageOnlySubagentRetainsClassification(t *testing.T) {
 			}}))
 			day, err := d.ExportReportingDay(t.Context(), ReportingExportOptions{
 				Date: time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC),
-				Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: 4,
+				Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: export.ReportingJointSchemaVersion,
 			})
 			require.NoError(t, err)
 			hour := day.Hours[9]
@@ -184,7 +193,7 @@ func TestReportingJointCorrectionsReplaceCellsWithinSnapshot(t *testing.T) {
 	seedJointReporting(t, d)
 	opts := ReportingExportOptions{
 		Date: time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC),
-		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: 4,
+		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: export.ReportingJointSchemaVersion,
 	}
 	before, err := d.ExportReportingDay(t.Context(), opts)
 	require.NoError(t, err)
@@ -244,7 +253,7 @@ func TestReportingJointProjectScopeRequiresNewVersion(t *testing.T) {
 		Now:           time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC),
 		SchemaVersion: export.ReportingSchemaVersion, ProjectKeys: []string{"project-key"},
 	})
-	assert.ErrorContains(t, err, "project scope requires reporting schema 4")
+	assert.ErrorContains(t, err, "project scope requires reporting schema 5")
 }
 
 func TestReportingJointScopeDoesNotRechargeDuplicateUsage(t *testing.T) {
@@ -268,7 +277,7 @@ func TestReportingJointScopeDoesNotRechargeDuplicateUsage(t *testing.T) {
 	)
 	opts := ReportingExportOptions{
 		Date: time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC),
-		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: 4,
+		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: export.ReportingJointSchemaVersion,
 	}
 	all, err := d.ExportReportingDay(t.Context(), opts)
 	require.NoError(t, err)
@@ -308,7 +317,7 @@ func TestReportingJointUnpricedTokensRetainKnownSearchFees(t *testing.T) {
 	})
 	day, err := d.ExportReportingDay(t.Context(), ReportingExportOptions{
 		Date: time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC),
-		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: 4,
+		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: export.ReportingJointSchemaVersion,
 	})
 	require.NoError(t, err)
 	require.Len(t, day.Hours[12].Joint.Cells, 1)
@@ -333,7 +342,7 @@ func TestReportingJointStandaloneUsageDoesNotInheritEmptyLabelProject(t *testing
 	}}))
 	opts := ReportingExportOptions{
 		Date: time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC),
-		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: 4,
+		Now:  time.Date(2026, 7, 29, 0, 0, 0, 0, time.UTC), SchemaVersion: export.ReportingJointSchemaVersion,
 	}
 	all, err := d.ExportReportingDay(t.Context(), opts)
 	require.NoError(t, err)

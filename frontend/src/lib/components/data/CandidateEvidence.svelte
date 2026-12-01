@@ -7,6 +7,7 @@
 </script>
 
 {#if paths.length > 0}
+  <!-- kit-ui-check-ignore: fork look keeps the native disclosure marker instead of kit-ui Disclosure -->
   <details>
     <summary>{m.data_candidate_observed_paths({ count: candidate.distinct_cwds })}</summary>
     <ul>

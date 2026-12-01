@@ -15,6 +15,7 @@ const LAST_INDEX = DEEP_SESSIONS - 1;
 const DEEP_SCROLL_HEIGHT = DEEP_SESSIONS * ITEM_HEIGHT;
 
 /** Expected header text after all deep sessions load (en-US). */
+// The fork's header shows the full count, not upstream's compact "2.0K".
 const DEEP_COUNT_TEXT = `${DEEP_SESSIONS.toLocaleString("en-US")} sessions`;
 
 const sessions = createMockSessions(TOTAL_SESSIONS, "session", (i) =>
@@ -107,7 +108,7 @@ test.describe("Virtual list behavior", () => {
     await scrollListTo(sp.sessionListScroll, "middle");
 
     await expect(
-      sp.page.getByRole("button", {
+      sp.page.getByRole("link", {
         name: new RegExp(`Hello from deep-session ${MIDDLE_INDEX}`, "i"),
       }),
     ).toBeVisible({ timeout: 10_000 });
@@ -122,7 +123,7 @@ test.describe("Virtual list behavior", () => {
     await scrollListTo(sp.sessionListScroll, "bottom");
 
     await expect(
-      sp.page.getByRole("button", {
+      sp.page.getByRole("link", {
         name: new RegExp(`Hello from deep-session ${LAST_INDEX}`, "i"),
       }),
     ).toBeVisible({ timeout: 10_000 });

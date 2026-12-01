@@ -420,6 +420,7 @@ describe("ProjectWorkspace", () => {
     });
 
     await fireEvent.click(screen.getByTitle(m.data_session_assignment_target()));
+    // The fork labels project options "<name> (<sessions>)".
     await fireEvent.mouseDown(screen.getByRole("option", { name: "target-project (12)" }));
     await flush();
     await fireEvent.click(screen.getByRole("button", { name: m.data_session_assignment_save() }));

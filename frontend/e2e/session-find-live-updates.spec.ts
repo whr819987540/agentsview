@@ -1,8 +1,9 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import type { DbMessage as Message } from "../src/lib/api/generated/index.js";
+import { routeSessionWatch } from "./helpers/transcript-fixture";
 
-// Reuse the existing backend session; only its message window and watch
-// stream are controlled.
+// Reuse the existing backend session; only its message window and the live
+// event stream that watches it are controlled.
 const SESSION_ID = "test-session-xlarge-5500";
 
 function message(ordinal: number, needle: boolean): Message {
@@ -33,13 +34,10 @@ function message(ordinal: number, needle: boolean): Message {
 /** Open a 60-message transcript whose watch stream the test drives. */
 async function openLiveSession(page: Page, newestFirst: boolean) {
   const all = Array.from({ length: 60 }, (_, ordinal) => message(ordinal, ordinal === 30));
-  const watches: Route[] = [];
   await page.addInitScript(() => {
     localStorage.setItem("agentsview-transcript-mode", "normal");
   });
-  await page.route(`**/api/v1/sessions/${SESSION_ID}/watch*`, (route) => {
-    watches.push(route);
-  });
+  const watch = await routeSessionWatch(page, SESSION_ID);
   await page.route(`**/api/v1/sessions/${SESSION_ID}`, async (route) => {
     const response = await route.fetch();
     const session = await response.json();
@@ -63,12 +61,7 @@ async function openLiveSession(page: Page, newestFirst: boolean) {
   /** The session gains a message containing the query, as a running agent's would. */
   async function appendLiveMatch() {
     all.push(message(all.length, true));
-    await expect.poll(() => watches.length).toBeGreaterThan(0);
-    await watches.shift()!.fulfill({
-      status: 200,
-      headers: { "content-type": "text/event-stream" },
-      body: "retry: 50\nevent: session_updated\ndata: {}\n\n",
-    });
+    await watch.notifyUpdated();
   }
   return { transcript, appendLiveMatch };
 }

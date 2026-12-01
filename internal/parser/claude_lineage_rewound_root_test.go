@@ -174,7 +174,7 @@ func TestClaudeReplayOfRewoundRootLinksToSource(t *testing.T) {
 				pointers: tt.pointers, writerIDs: true,
 			})
 			results, excluded, err := claudeParseFile(
-				paths[tt.id], "my_app", "local",
+				t.Context(), paths[tt.id], "my_app", "local",
 				claudeParseOptions{siblingLineage: true},
 			)
 			require.NoError(t, err)
@@ -200,7 +200,7 @@ func TestClaudeReplayOfRewoundRootWithoutWriterFailsOpen(t *testing.T) {
 	t.Parallel()
 	paths := rrFamily(t, rrFamilyOpts{pointers: true})
 	results, _, err := claudeParseFile(
-		paths[rrContID], "my_app", "local",
+		t.Context(), paths[rrContID], "my_app", "local",
 		claudeParseOptions{siblingLineage: true},
 	)
 	require.NoError(t, err)
@@ -277,7 +277,7 @@ func TestClaudeCopySourceWithoutSharedRecordsFailsOpen(t *testing.T) {
 	require.Equal(t, prev, source)
 
 	results, _, err := claudeParseFile(
-		path, "my_app", "local", claudeParseOptions{siblingLineage: true},
+		t.Context(), path, "my_app", "local", claudeParseOptions{siblingLineage: true},
 	)
 	require.NoError(t, err)
 	require.Len(t, results, 1)

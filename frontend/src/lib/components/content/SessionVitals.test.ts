@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { reportErrorShown } from "../../utils/telemetry.js";
+vi.mock("../../utils/telemetry.js", () => ({ reportErrorShown: vi.fn() }));
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { mount, tick, unmount } from "svelte";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
@@ -75,16 +77,18 @@ import { sessionTiming } from "../../stores/sessionTiming.svelte.js";
 import { m } from "../../i18n/index.js";
 // @ts-ignore
 import SessionVitals from "./SessionVitals.svelte";
+import { requestUrl } from "../../test-support/request-url.js";
 
 describe("SessionVitals", () => {
   let component: ReturnType<typeof mount> | undefined;
 
   beforeEach(() => {
+    vi.mocked(reportErrorShown).mockClear();
     mocks.fetchSessionTiming.mockReset().mockResolvedValue(mocks.timing);
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
+        const url = requestUrl(input);
         if (url.includes("/api/v1/recall/entries?")) {
           return new Response(JSON.stringify({ entries: [], trusted_only: false }), {
             status: 200,
@@ -114,6 +118,60 @@ describe("SessionVitals", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps a 0ms reading in Time spent with its category filter", async () => {
+    const timing = timingWithCall();
+    timing.tool_duration_ms = 0;
+    timing.turns[0]!.calls[0]!.duration_ms = 0;
+    timing.by_category = [{ category: "Bash", duration_ms: 0, call_count: 1 }];
+    mocks.fetchSessionTiming.mockResolvedValue(timing);
+    component = mount(SessionVitals, {
+      target: document.body,
+      props: { sessionId: "sess-1", session: traceSession },
+    });
+    await tick();
+    await tick();
+
+    expect(document.querySelectorAll(".stat-grid .val")[1]?.textContent?.trim()).toBe("0ms");
+    const category = [...document.querySelectorAll<HTMLButtonElement>(".agg-row")].find(
+      (row) => row.querySelector(".agg-name")?.textContent?.trim() === "Bash",
+    );
+    expect(category?.querySelector(".agg-val")?.textContent).toContain("0ms");
+    category!.click();
+    await tick();
+    expect(document.querySelector(".filter-chip")?.textContent).toContain("Bash");
+  });
+
+  it("clears the category filter when the panel switches sessions", async () => {
+    const timed = timingWithCall();
+    timed.by_category = [{ category: "Bash", duration_ms: 400, call_count: 1 }];
+    const untimed = timingWithCall();
+    untimed.session_id = "sess-2";
+    untimed.tool_duration_ms = 0;
+    untimed.turns[0]!.calls[0]!.duration_ms = null;
+    untimed.turns[0]!.calls[0]!.category = "Read";
+    untimed.by_category = [{ category: "Read", duration_ms: 0, call_count: 1 }];
+    mocks.fetchSessionTiming.mockImplementation(async ({ id }: { id: string }) =>
+      id === "sess-2" ? untimed : timed,
+    );
+    const view = render(SessionVitals, { sessionId: "sess-1", session: traceSession });
+    await vi.waitFor(() => expect(document.querySelector(".agg-row")).not.toBeNull());
+    const bash = [...document.querySelectorAll<HTMLButtonElement>(".agg-row")].find(
+      (row) => row.querySelector(".agg-name")?.textContent?.trim() === "Bash",
+    );
+    await fireEvent.click(bash!);
+    expect(document.querySelector(".filter-chip")?.textContent).toContain("Bash");
+
+    await view.rerender({ sessionId: "sess-2", session: { ...traceSession, id: "sess-2" } });
+    await vi.waitFor(() =>
+      expect(document.querySelector(".calls .call .cn")?.textContent).toBe("Read"),
+    );
+    expect(document.querySelector(".filter-chip")).toBeNull();
+    expect(document.querySelectorAll(".calls .call.dimmed")).toHaveLength(0);
+  });
+
+  // The fork's panel keeps every category in Time spent, with "Not
+  // measured" for one without timing, and keeps the call timing columns
+  // (upstream hides both when nothing was timed).
   it.each([
     { duration: null, label: "Not measured" },
     { duration: 0, label: "0ms" },
@@ -348,6 +406,48 @@ describe("SessionVitals", () => {
     expect(document.querySelector('[title="agentsview"]')).not.toBeNull();
   });
 
+  it("links pull requests in a new tab", async () => {
+    const session: Session = {
+      ...traceSession,
+      pr_links: [
+        {
+          url: "https://github.com/acme/widgets/pull/42",
+          host: "github.com",
+          repository: "acme/widgets",
+          number: 42,
+        },
+      ],
+    };
+    component = mount(SessionVitals, {
+      target: document.body,
+      props: { sessionId: session.id, session },
+    });
+    await tick();
+
+    const link = screen.getByRole("link", { name: "acme/widgets#42" });
+    expect(link.getAttribute("href")).toBe("https://github.com/acme/widgets/pull/42");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it.each([true, false])("renders labels with a filter handler %s", async (interactive) => {
+    const onFilterLabel = interactive ? vi.fn() : undefined;
+    const session: Session = { ...traceSession, labels: ["ticket=example"] };
+    component = mount(SessionVitals, {
+      target: document.body,
+      props: { sessionId: session.id, session, onFilterLabel },
+    });
+    await tick();
+
+    expect(document.body.textContent).toContain("ticket=example");
+    if (onFilterLabel) {
+      await fireEvent.click(screen.getByRole("button", { name: "ticket=example" }));
+      expect(onFilterLabel).toHaveBeenCalledWith("ticket=example");
+    } else {
+      expect(screen.queryByRole("button", { name: "ticket=example" })).toBeNull();
+    }
+  });
+
   it("reveals the full worktree path in a tooltip", async () => {
     component = mount(SessionVitals, {
       target: document.body,
@@ -380,6 +480,7 @@ describe("SessionVitals", () => {
     expect(document.body.textContent).toContain(traceSession.project);
     expect(document.body.textContent).toContain(traceSession.cwd);
     expect(document.body.textContent).toContain("timing unavailable");
+    expect(reportErrorShown).toHaveBeenCalledExactlyOnceWith("session");
   });
 
   it("copies repository and worktree values from hover controls", async () => {
@@ -528,12 +629,21 @@ describe("SessionVitals", () => {
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain("Outdated transcript claim");
     });
-    expect(document.body.textContent).toContain("Provenance revoked");
+    expect(document.body.textContent).toContain("Source messages could not be verified");
     expect(document.body.textContent).toContain("Messages 21–23");
     const evidenceButton = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.includes("21–23"),
     );
     expect(evidenceButton).toBeUndefined();
+  });
+
+  it("reports the session kind when distilled recall fails", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("Recall failed")));
+    component = mount(SessionVitals, {
+      target: document.body,
+      props: { sessionId: traceSession.id, session: traceSession },
+    });
+    await vi.waitFor(() => expect(reportErrorShown).toHaveBeenCalledExactlyOnceWith("session"));
   });
 
   it("shows an empty Recall state for a session without distilled entries", async () => {

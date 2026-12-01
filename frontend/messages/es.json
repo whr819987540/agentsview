@@ -23,9 +23,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} carpeta observada",
         "countPlural=other": "{countNumber} carpetas observadas"
@@ -37,6 +35,7 @@
   "app_auth_placeholder": "Pega el token de autenticación",
   "app_auth_authenticate": "Autenticar",
   "app_auth_disconnect_reset": "Desconectar y restablecer",
+  "session_delete_failed": "No se pudo mover a la papelera: {reason}",
   "app_undo_session_deleted": "Sesión eliminada",
   "app_undo_undo": "Deshacer",
   "nav_toggle_sidebar": "Mostrar u ocultar la barra lateral",
@@ -68,12 +67,26 @@
   "header_transcript_filter_label": "Filtrar tipos de bloque",
   "header_transcript_visibility": "Visibilidad de bloques",
   "header_transcript_show_all": "Mostrar todo",
+  "header_view_trigger": "Vista: {layout}",
+  "header_view_trigger_focused": "Vista: {layout} · Solicitudes y respuestas",
+  "header_view_trigger_label": "Vista de la transcripción: {layout}",
+  "header_view_trigger_label_focused": "Vista de la transcripción: {layout}, solicitudes y respuestas",
+  "header_view_menu_label": "Vista de la transcripción",
+  "header_view_layout_heading": "Diseño",
+  "header_view_layout_default_description": "Mensajes expandidos",
+  "header_view_layout_compact_description": "El mismo contenido con menos espacio",
+  "header_view_layout_stream_description": "Chat sin etiquetas de interlocutor",
+  "header_view_layout_skim_description": "Una línea por mensaje y por llamada a herramienta",
+  "header_view_mode_heading": "Contenido",
+  "header_view_mode_normal": "Todos los mensajes y llamadas a herramientas",
+  "header_view_mode_focused": "Solo tus solicitudes y respuestas finales",
   "header_transcript_blocks_user": "Mensajes del usuario",
   "header_transcript_blocks_assistant": "Texto del asistente",
   "header_transcript_blocks_thinking": "Bloques de razonamiento",
   "header_transcript_blocks_tool": "Llamadas a herramientas",
   "header_transcript_blocks_code": "Bloques de código",
   "header_transcript_blocks_system": "Límites del sistema",
+  "header_transcript_blocks_hook": "Hooks",
   "header_actions_follow_latest": "Seguir los últimos mensajes",
   "header_actions_toggle_sort": "Invertir el orden (o)",
   "header_actions_cycle_layout": "Cambiar la disposición: {layout} (l)",
@@ -97,22 +110,24 @@
   "header_actions_refresh": "Actualizar",
   "header_actions_sync": "Sincronizar",
   "header_actions_import_unavailable": "Importación no disponible en modo de solo lectura",
+  "header_actions_import_archive_only": "Importación no disponible en modo de solo archivo",
   "header_actions_import_conversations": "Importar conversaciones",
   "header_actions_import": "Importar",
+  "header_actions_import_syncing": "La sincronización de {service} está en curso. Abre Importar para ver el progreso o detenerla.",
   "header_actions_toggle_theme": "Cambiar el tema",
   "header_actions_settings": "Configuración",
   "header_actions_keyboard_shortcuts": "Atajos de teclado",
   "header_actions_keyboard_shortcuts_shortcut": "Atajos de teclado (?)",
+  "status_bar_archive_stale": "Los resultados del archivo pueden estar desactualizados.",
+  "status_bar_upgrade_pending": "Algunos resultados de sesión pueden estar desactualizados tras una actualización del analizador.",
+  "status_bar_writes_paused": "Los cambios en el archivo están en pausa.",
+  "status_bar_archive_rebuilding": "Los resultados del archivo pueden estar desactualizados. Los cambios están pausados hasta que termine la reconstrucción.",
+  "status_bar_archive_stale_rebuild": "Los resultados del archivo pueden estar desactualizados. Haz clic para reconstruir.",
+  "status_bar_sync_failed": "La sincronización falló",
   "status_bar_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} sesión",
         "countPlural=other": "{countLabel} sesiones"
@@ -121,14 +136,8 @@
   ],
   "status_bar_messages": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} mensaje",
         "countPlural=other": "{countLabel} mensajes"
@@ -137,14 +146,8 @@
   ],
   "status_bar_projects": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} proyecto",
         "countPlural=other": "{countLabel} proyectos"
@@ -156,6 +159,7 @@
   "status_bar_remote_unreachable_title": "No se puede conectar con el servidor remoto. Abre la configuración para revisar la URL o el token, o para desconectarte.",
   "status_bar_remote_unreachable": "servidor remoto inaccesible",
   "status_bar_sync_not_ready": "sincronización no lista",
+  "status_bar_status_unavailable": "estado no disponible",
   "status_bar_zoom_out": "Alejar ({shortcut} -)",
   "status_bar_reset_zoom": "Restablecer el zoom ({shortcut} 0)",
   "status_bar_zoom_in": "Acercar ({shortcut} +)",
@@ -169,6 +173,7 @@
   "status_bar_synced_ago": "sincronizado {time}",
   "status_bar_build": "Build: {commit}",
   "command_palette_placeholder": "Buscar sesiones y mensajes...",
+  "command_palette_clear_search": "Borrar búsqueda",
   "command_palette_search_mode_label": "Modo de búsqueda",
   "command_palette_mode_fulltext": "Texto completo",
   "command_palette_mode_semantic": "Semántica",
@@ -176,8 +181,10 @@
   "command_palette_search_error": "Búsqueda no disponible",
   "command_palette_search_failed": "La búsqueda falló. Inténtalo de nuevo.",
   "command_palette_semantic_setup_title": "La búsqueda semántica no está configurada",
-  "command_palette_semantic_setup_config_step": "1. Agrega una sección [vector] a config.toml, ajustando el modelo y el endpoint a tu servidor de embeddings (sirve cualquier endpoint compatible con OpenAI, p. ej. Ollama):",
-  "command_palette_semantic_setup_build_step": "2. Reinicia el daemon y luego construye el índice:",
+  "command_palette_semantic_setup_config_step": "1. Añade esto a config.toml:",
+  "command_palette_semantic_setup_local": "¿Ya usas Nomic con Ollama? Sigue la configuración completa para conservar tu índice al cambiar al servidor local compartido.",
+  "command_palette_semantic_setup_local_link": "Configuración del servidor",
+  "command_palette_semantic_setup_build_step": "2. Reinicia el daemon y crea el índice. La CLI pide permiso antes de la primera descarga:",
   "command_palette_semantic_copy_config": "Copiar el fragmento de configuración",
   "command_palette_semantic_copy_command": "Copiar el comando",
   "command_palette_semantic_copied": "¡Copiado!",
@@ -194,9 +201,14 @@
   "command_palette_search_timeout_detail": "Inténtalo de nuevo. La primera búsqueda semántica o híbrida puede ser más lenta mientras el modelo de embeddings se prepara.",
   "command_palette_relevance": "Relevancia",
   "command_palette_recency": "Recientes",
+  "command_palette_include_subagents": "Incluir subagentes",
   "command_palette_searching": "Buscando...",
   "command_palette_no_results": "Sin resultados",
   "command_palette_copy_session_id": "Copiar el ID de la sesión",
+  "command_palette_copy_session_id_value": "Copiar el ID de la sesión {id}",
+  "command_palette_dialog_label": "Buscar sesiones",
+  "command_palette_input_label": "Buscar sesiones y mensajes",
+  "command_palette_search_results": "Resultados de búsqueda",
   "command_palette_recent_sessions": "Sesiones recientes",
   "command_palette_session_id_matches": "Coincidencias de ID de sesión",
   "command_palette_content_matches": "Coincidencias en el contenido",
@@ -211,21 +223,14 @@
   "session_breadcrumb_copy_command": "Copiar el comando",
   "session_breadcrumb_copy_directory_path": "Copiar la ruta del directorio",
   "session_breadcrumb_open_in": "Abrir en",
-  "session_breadcrumb_copy_session_id": "Copiar el ID de la sesión",
   "session_breadcrumb_copy_session_id_value": "Copiar el ID de la sesión: {id}",
   "session_breadcrumb_copied": "¡Copiado!",
   "session_breadcrumb_estimated_session_cost": "Costo estimado de la sesión",
   "session_breadcrumb_total_cost": "Total",
   "session_breadcrumb_total_cost_title": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "Costo total incluyendo {countLabel} subagente",
         "countPlural=other": "Costo total incluyendo {countLabel} subagentes"
@@ -236,14 +241,8 @@
   "session_breadcrumb_usage_breakdown_loading": "Cargando el uso...",
   "session_breadcrumb_usage_breakdown_steps": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} paso",
         "countPlural=other": "{countLabel} pasos"
@@ -271,31 +270,21 @@
   "session_breadcrumb_summary_mode_tooltip": "En esta transcripción faltan los resultados de herramienta, el razonamiento y los diffs. La fidelidad completa requiere el sidecar agy-reader: instálalo o, si ya está instalado, deja que se ponga al día. Haz clic para saber cómo.",
   "session_breadcrumb_malformed_lines": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
-        "countPlural=one": "{count} línea mal formada",
-        "countPlural=other": "{count} líneas mal formadas"
+        "countPlural=one": "{countLabel} línea mal formada",
+        "countPlural=other": "{countLabel} líneas mal formadas"
       }
     }
   ],
   "session_breadcrumb_malformed_lines_tooltip": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
-        "countPlural=one": "No se pudo analizar {count} línea del archivo de origen",
-        "countPlural=other": "No se pudieron analizar {count} líneas del archivo de origen"
+        "countPlural=one": "No se pudo analizar {countLabel} línea del archivo de origen",
+        "countPlural=other": "No se pudieron analizar {countLabel} líneas del archivo de origen"
       }
     }
   ],
@@ -337,6 +326,7 @@
   "message_content_role_teammate": "Compañero de equipo",
   "message_content_role_user": "Usuario",
   "message_content_copy_message": "Copiar mensaje",
+  "message_content_copy_link": "Copiar enlace al mensaje",
   "message_content_copied_message": "Mensaje copiado",
   "message_content_copied": "¡Copiado!",
   "message_content_code_collapsed_with_language": "Bloque de código contraído · {language} · Expandir",
@@ -352,14 +342,8 @@
   "message_content_running_duration": "en ejecución {duration}+",
   "message_content_turn_summary": [
     {
-      "declarations": [
-        "input count",
-        "input duration",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input duration", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "turno {duration} · {count} llamada",
         "countPlural=other": "turno {duration} · {count} llamadas"
@@ -368,14 +352,8 @@
   ],
   "message_content_running_turn_summary": [
     {
-      "declarations": [
-        "input count",
-        "input duration",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input duration", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "en ejecución {duration}+ · {count} llamada",
         "countPlural=other": "en ejecución {duration}+ · {count} llamadas"
@@ -384,13 +362,8 @@
   ],
   "tool_call_group_call_count": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{count} llamada a herramienta",
         "countPlural=other": "{count} llamadas a herramienta"
@@ -404,13 +377,8 @@
   "parallel_group_label": "en paralelo",
   "parallel_group_call_count": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{count} llamada",
         "countPlural=other": "{count} llamadas"
@@ -421,13 +389,8 @@
   "subagent_inline_label": "Sesión de subagente",
   "subagent_inline_message_count": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{count} mensaje",
         "countPlural=other": "{count} mensajes"
@@ -458,38 +421,41 @@
   "tool_block_show_less": "mostrar menos",
   "tool_block_show_all_lines": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "mostrar la línea ({count})",
         "countPlural=other": "mostrar las {count} líneas"
       }
     }
   ],
+  "tool_block_image_alt": "Imagen de la salida de la herramienta",
+  "tool_block_image_open": "Ver la imagen a tamaño completo",
+  "tool_block_image_close": "Cerrar la imagen a tamaño completo",
   "thinking_block_label": "Razonamiento",
   "thinking_block_collapse": "Collapse thinking block",
   "thinking_block_expand": "Expand thinking block",
   "compact_boundary_title": "Ventana de contexto compactada en este punto",
   "compact_boundary_label": "Contexto compactado",
+  "transcript_empty_messages": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{count} mensaje vacío",
+        "countPlural=other": "{count} mensajes vacíos"
+      }
+    }
+  ],
+  "transcript_empty_messages_title": "Estos mensajes no tienen texto, razonamiento ni llamadas a herramientas",
   "compact_boundary_show_full_summary": "Mostrar resumen completo",
   "fork_boundary_title": "Fork starts at this point",
   "fork_boundary_label": "Fork starts",
   "fork_boundary_note": "Messages above are inherited context from the parent session.",
   "fork_boundary_show_inherited": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "Mostrar {countLabel} mensaje heredado",
         "countPlural=other": "Mostrar {countLabel} mensajes heredados"
@@ -502,14 +468,8 @@
   "branch_leave_continuation": "Continúa {title} después del turno {turn}",
   "branch_leave_skipped": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} turno posterior de esa sesión no forma parte de esta.",
         "countPlural=other": "{countLabel} turnos posteriores de esa sesión no forman parte de esta."
@@ -520,14 +480,8 @@
   "branch_leave_handoff": "Pasada a segundo plano, continúa después del turno {turn}",
   "branch_leave_handoff_rewound": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} turno posterior de antes del paso a segundo plano se descartó con un retroceso.",
         "countPlural=other": "{countLabel} turnos posteriores de antes del paso a segundo plano se descartaron con un retroceso."
@@ -545,9 +499,7 @@
         "input title",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "Continuada en {title} desde aquí. {countLabel} turno posterior de abajo no forma parte de ella.",
         "countPlural=other": "Continuada en {title} desde aquí. {countLabel} turnos posteriores de abajo no forman parte de ella."
@@ -563,9 +515,7 @@
         "input title",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "Pasada a segundo plano aquí, continuada en {title}. {countLabel} turno posterior de abajo se descartó con un retroceso.",
         "countPlural=other": "Pasada a segundo plano aquí, continuada en {title}. {countLabel} turnos posteriores de abajo se descartaron con un retroceso."
@@ -574,14 +524,8 @@
   ],
   "branch_marker_rewind": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "Retroceso aquí: {countLabel} entrada descartada",
         "countPlural=other": "Retroceso aquí: {countLabel} entradas descartadas"
@@ -590,14 +534,8 @@
   ],
   "branch_marker_turns": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} turno",
         "countPlural=other": "{countLabel} turnos"
@@ -610,14 +548,8 @@
   "session_tree_after_turn": "después del turno {turn}",
   "session_tree_turns_not_carried": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} turno posterior no incluido",
         "countPlural=other": "{countLabel} turnos posteriores no incluidos"
@@ -627,14 +559,8 @@
   "session_tree_no_turns": "sin turnos",
   "sidebar_session_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} sesión",
         "countPlural=other": "{countLabel} sesiones"
@@ -711,10 +637,18 @@
   "sidebar_filters_no_match": "Sin coincidencias",
   "sidebar_filters_no_agents": "Sin agentes",
   "sidebar_filters_machine": "Máquina",
+  "sidebar_filters_machine_loading": "Cargando máquinas...",
+  "sidebar_filters_machine_update_failed": "No se pudo actualizar el filtro de máquinas. Inténtalo de nuevo.",
   "sidebar_filters_search_machines": "Buscar máquinas...",
   "sidebar_filters_no_machines": "Sin máquinas",
   "sidebar_filters_min_prompts": "Prompts mín.",
   "sidebar_filters_clear_filters": "Borrar filtros",
+  "sidebar_filters_labels": "Etiquetas",
+  "sidebar_filters_label_input": "Filtrar por etiqueta",
+  "sidebar_filters_label_placeholder": "Añadir etiqueta, p. ej. ticket=example",
+  "sidebar_filters_pull_request": "Pull request",
+  "sidebar_filters_pull_request_input": "Filtrar por pull request",
+  "sidebar_filters_pull_request_placeholder": "owner/repo#123",
   "sidebar_row_expand": "Expandir",
   "sidebar_row_collapse": "Contraer",
   "sidebar_row_select_session": "Seleccionar sesión",
@@ -722,6 +656,17 @@
   "sidebar_row_star_session": "Destacar sesión",
   "sidebar_row_unstar_session": "Quitar sesión de destacadas",
   "sidebar_row_rename": "Renombrar",
+  "sidebar_row_user_message_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} mensaje del usuario",
+        "countPlural=other": "{countLabel} mensajes del usuario",
+        "countPlural=many": "{countLabel} mensajes del usuario"
+      }
+    }
+  ],
   "sidebar_row_open_in_new_tab": "Abrir en una pestaña nueva",
   "sidebar_row_delete": "Eliminar",
   "sidebar_row_change_project": "Cambiar de proyecto…",
@@ -734,6 +679,7 @@
   "session_later_mark_mark": "Marcar para retomar más tarde",
   "session_later_mark_unmark": "Quitar marca de más tarde",
   "session_later_mark_failed": "No se pudo actualizar la marca de más tarde",
+  "sidebar_row_actions": "Acciones de la sesión",
   "shared_all_projects": "Todos los proyectos",
   "shared_project_filter_placeholder": "Filtrar proyectos...",
   "shared_select_project": "Seleccionar proyecto",
@@ -754,6 +700,8 @@
   "shared_active_filters_clear_automated": "Borrar el filtro de sesiones automatizadas",
   "shared_active_filters_automated_included": "Automatizadas incluidas",
   "shared_active_filters_remove_model": "Quitar el filtro de modelo {model}",
+  "shared_active_filters_remove_label": "Quitar el filtro de etiqueta {label}",
+  "shared_active_filters_clear_pull_request": "Borrar el filtro de pull request",
   "shared_active_filters_clear_all": "Borrar todos los filtros",
   "shared_active_filters_clear_all_label": "Borrar todo",
   "shared_range_select_date_range": "Seleccionar rango de fechas",
@@ -782,13 +730,8 @@
   "shared_range_custom_range": "Rango personalizado",
   "shared_range_last_days": [
     {
-      "declarations": [
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "Último {count} día",
         "countPlural=other": "Últimos {count} días"
@@ -816,6 +759,9 @@
   "shared_refresh_step_skills": "Habilidades",
   "shared_refresh_step_top_sessions": "Sesiones principales",
   "shared_refresh_step_context_summary": "Resumen del periodo",
+  "shared_refresh_step_attribution_summary": "Atribución de costos",
+  "shared_refresh_step_reference_summary": "Atribución de costos del periodo",
+  "shared_refresh_step_zoom": "Grupos del proyecto",
   "shared_refresh_step_signals": "Señales",
   "shared_refresh_step_comparison": "Comparación",
   "shared_refresh_step_pairwise": "Comparación por pares",
@@ -864,6 +810,7 @@
   "analytics_session_health_projects_show_fewer": "Mostrar menos",
   "analytics_activity_by_day_hour": "Actividad por día y hora",
   "analytics_summary_sessions": "Sesiones",
+  "analytics_summary_sessions_scope": "{range} · incl. subagentes",
   "analytics_summary_messages": "Mensajes",
   "analytics_summary_projects": "Proyectos",
   "analytics_summary_active_days": "Días activos",
@@ -897,14 +844,8 @@
   "analytics_tool_usage_title": "Uso de herramientas",
   "analytics_tool_usage_call_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} llamada",
         "countPlural=other": "{countLabel} llamadas"
@@ -917,14 +858,8 @@
   "analytics_tool_usage_top_tools": "Herramientas principales",
   "analytics_tool_usage_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} sesión",
         "countPlural=other": "{countLabel} sesiones"
@@ -946,14 +881,8 @@
   "analytics_projects_title": "Proyectos",
   "analytics_project_messages": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} mensaje",
         "countPlural=other": "{countLabel} mensajes"
@@ -962,14 +891,8 @@
   ],
   "analytics_project_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} sesión",
         "countPlural=other": "{countLabel} sesiones"
@@ -992,6 +915,12 @@
   "analytics_activity_empty": "Sin datos de actividad",
   "analytics_activity_title": "Actividad",
   "analytics_heatmap_showing_recent_year": "Mostrando el año más reciente",
+  "analytics_hour_of_week_day_label": "Día de la semana",
+  "analytics_hour_of_week_all_days": "Todos los días",
+  "analytics_hour_of_week_hour_label": "Hora del día",
+  "analytics_hour_of_week_all_hours": "Todas las horas",
+  "analytics_hour_of_week_no_matching_days": "No hay días coincidentes",
+  "analytics_hour_of_week_no_matching_hours": "No hay horas coincidentes",
   "analytics_hour_of_week_tooltip": [
     {
       "declarations": [
@@ -1001,9 +930,7 @@
         "input countLabel",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{day} {hour}:00 - {countLabel} mensaje",
         "countPlural=other": "{day} {hour}:00 - {countLabel} mensajes"
@@ -1015,14 +942,8 @@
   "analytics_session_shape_autonomy": "Autonomía",
   "analytics_session_shape_session_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} sesión",
         "countPlural=other": "{countLabel} sesiones"
@@ -1066,9 +987,7 @@
         "input pct",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{skill}: {countLabel} llamada ({pct}%)",
         "countPlural=other": "{skill}: {countLabel} llamadas ({pct}%)"
@@ -1085,10 +1004,7 @@
         "local callsPlural = calls: plural",
         "local skillsPlural = skills: plural"
       ],
-      "selectors": [
-        "callsPlural",
-        "skillsPlural"
-      ],
+      "selectors": ["callsPlural", "skillsPlural"],
       "match": {
         "callsPlural=one, skillsPlural=one": "{callsLabel} llamada · {skillsLabel} skill",
         "callsPlural=one, skillsPlural=other": "{callsLabel} llamada · {skillsLabel} skills",
@@ -1100,6 +1016,12 @@
   "analytics_top_skills_agent_breakdown": "Desglose por agente",
   "analytics_top_skills_agents": "Agentes",
   "analytics_top_skills_projects": "Proyectos: {projects}",
+  "analytics_top_skills_col_skill": "Skill",
+  "analytics_top_skills_col_share": "Proporción",
+  "analytics_top_skills_col_calls": "Llamadas",
+  "analytics_top_skills_col_sessions": "Sesiones",
+  "analytics_top_skills_col_last_used": "Último uso",
+  "analytics_top_skills_projects_label": "Proyectos",
   "analytics_top_skills_empty": "Sin datos de uso de skills",
   "analytics_skill_trend_title": "Uso de skills a lo largo del tiempo",
   "analytics_skill_trend_other": "Otros",
@@ -1147,14 +1069,8 @@
   "usage_filter_deselect_all": "Deseleccionar todo",
   "usage_filter_all_items": [
     {
-      "declarations": [
-        "input label",
-        "input count",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input label", "input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "Todos: {label}",
         "countPlural=other": "Todos: {label}"
@@ -1167,6 +1083,10 @@
   "usage_tokens_attribution_title": "Atribución de tokens",
   "usage_attribution_treemap": "Treemap",
   "usage_attribution_list": "Lista",
+  "usage_tile_scale_title": "Escala del tamaño de los bloques",
+  "usage_tile_scale_linear": "Lineal",
+  "usage_tile_scale_sqrt": "Raíz",
+  "usage_tile_scale_log": "Log",
   "usage_chart_style": "Estilo del gráfico",
   "usage_chart_style_smooth": "Suave",
   "usage_chart_style_lines": "Líneas",
@@ -1196,7 +1116,7 @@
   "settings_search_empty": "Ninguna configuración coincide",
   "settings_search_clear": "Borrar búsqueda",
   "settings_search_result": "Mostrando {category}",
-  "settings_search_keywords_appearance": "tema contraste diseño texto fuente bloques zoom theme contrast layout text font blocks",
+  "settings_search_keywords_appearance": "tema contraste diseño texto fuente bloques zoom theme contrast layout text font blocks color daltonismo ancho width",
   "settings_search_keywords_language": "idioma región traducción language locale translation",
   "settings_search_keywords_date_ranges": "fecha rango páginas vinculadas date range linked pages",
   "settings_search_keywords_terminal": "terminal reanudar lanzar binario argumentos portapapeles resume launch binary arguments clipboard",
@@ -1241,9 +1161,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} proyecto",
         "countPlural=other": "{countNumber} proyectos"
@@ -1257,9 +1175,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} sesión",
         "countPlural=other": "{countNumber} sesiones"
@@ -1273,9 +1189,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} máquina",
         "countPlural=other": "{countNumber} máquinas"
@@ -1289,9 +1203,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} sugerencia de carpeta",
         "countPlural=other": "{countNumber} sugerencias de carpeta"
@@ -1305,9 +1217,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} sesión regida por reglas",
         "countPlural=other": "{countNumber} sesiones regidas por reglas"
@@ -1322,9 +1232,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} proyecto seleccionado",
         "countPlural=other": "{countNumber} proyectos seleccionados"
@@ -1340,9 +1248,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} proyecto seleccionado",
         "countPlural=other": "{countNumber} proyectos seleccionados"
@@ -1363,9 +1269,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} carpeta",
         "countPlural=other": "{countNumber} carpetas"
@@ -1381,9 +1285,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "Guardar {countNumber} corrección",
         "countPlural=other": "Guardar {countNumber} correcciones"
@@ -1408,9 +1310,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} regla activada apunta a este proyecto",
         "countPlural=other": "{countNumber} reglas activadas apuntan a este proyecto"
@@ -1444,9 +1344,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} sesión",
         "countPlural=other": "{countNumber} sesiones"
@@ -1468,9 +1366,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} sesión coincide",
         "countPlural=other": "{countNumber} sesiones coinciden"
@@ -1484,9 +1380,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} sesión cambiará",
         "countPlural=other": "{countNumber} sesiones cambiarán"
@@ -1500,9 +1394,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} proyecto",
         "countPlural=other": "{countNumber} proyectos"
@@ -1518,9 +1410,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} sesión",
         "countPlural=other": "{countNumber} sesiones"
@@ -1534,9 +1424,7 @@
         "local countPlural = count: plural",
         "local countNumber = count: number"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countNumber} vista previa de sesión",
         "countPlural=other": "{countNumber} vistas previas de sesión"
@@ -1603,12 +1491,31 @@
   "recent_edits_title": "Ediciones recientes",
   "recent_edits_empty": "Aún no se encontraron ediciones de archivos.",
   "recent_edits_loading": "Cargando ediciones recientes...",
-  "recent_edits_count": "{count} ediciones",
+  "recent_edits_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countNumber} edición",
+        "countPlural=other": "{countNumber} ediciones",
+        "countPlural=many": "{countNumber} ediciones"
+      }
+    }
+  ],
   "recent_edits_truncated": "mostrando las {shown} más recientes de {total}",
   "recent_edits_load_more": "Cargar más",
   "recent_edits_refresh": "Actualizar",
   "recent_edits_search_placeholder": "Filtrar por ruta de archivo",
   "recent_edits_clear_search": "Limpiar la búsqueda por ruta de archivo",
+  "recent_edits_col_project": "Proyecto",
+  "recent_edits_col_file": "Archivo",
+  "recent_edits_col_edits": "Ediciones",
+  "recent_edits_col_last_edit": "Última edición",
+  "recent_edits_resize_column": "Cambiar el ancho de la columna {column}",
   "activity_insight_waiting_server": "Esperando la versión del servidor",
   "activity_insight_generate_insight": "Generar análisis",
   "activity_insight_generation_failed": "Error en la generación",
@@ -1645,14 +1552,8 @@
   "activity_no_sessions_selected_range": "No hay sesiones activas en el rango de tiempo seleccionado.",
   "activity_output_tokens_value": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} token de salida",
         "countPlural=other": "{countLabel} tokens de salida"
@@ -1699,9 +1600,7 @@
         "input automated",
         "local subagentPlural = subagents: plural"
       ],
-      "selectors": [
-        "subagentPlural"
-      ],
+      "selectors": ["subagentPlural"],
       "match": {
         "subagentPlural=one": "{interactive} interactivas / {subagentsLabel} subagente / {automated} automatizadas",
         "subagentPlural=other": "{interactive} interactivas / {subagentsLabel} subagentes / {automated} automatizadas"
@@ -1839,14 +1738,8 @@
   "call_group_parallel_label": "en paralelo",
   "call_group_parallel_call_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} llamada",
         "countPlural=other": "{countLabel} llamadas"
@@ -1863,10 +1756,7 @@
         "input running",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural",
-        "running"
-      ],
+      "selectors": ["countPlural", "running"],
       "match": {
         "countPlural=one,running=true": "{countLabel} llamada · en ejecución desde hace {duration}+",
         "countPlural=other,running=true": "{countLabel} llamadas · en ejecución desde hace {duration}+",
@@ -1878,14 +1768,8 @@
   "activity_lane_activity": "actividad",
   "activity_lane_message_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} mensaje",
         "countPlural=other": "{countLabel} mensajes"
@@ -1916,6 +1800,9 @@
   "recall_generated_publish": "Publicar",
   "recall_generated_publish_secret": "Secreto",
   "recall_page_subtitle": "Explora las entradas destiladas y la cobertura de extracción.",
+  "recall_generated_group_sessions": "Sesiones",
+  "recall_generated_group_report": "Informe",
+  "recall_generated_read_only_reason": "Este archivo es de solo lectura, así que aquí no se pueden generar informes nuevos.",
   "recall_page_search_placeholder": "Buscar entradas de Recordar…",
   "recall_page_clear_search": "Borrar la búsqueda de Recordar",
   "recall_page_type_filter": "Tipo de entrada",
@@ -2007,6 +1894,10 @@
   "session_vitals_repository_copied": "Repositorio copiado",
   "session_vitals_copy_worktree": "Copiar worktree",
   "session_vitals_worktree_copied": "Worktree copiado",
+  "session_vitals_pull_requests": "Pull requests",
+  "session_vitals_open_pull_request": "Abrir {pr} en una pestaña nueva",
+  "session_vitals_labels": "Etiquetas",
+  "session_vitals_filter_by_label": "Mostrar sesiones con la etiqueta {label}",
   "session_vitals_running": "en ejecución",
   "session_vitals_running_duration": "en ejecución {duration}+",
   "session_vitals_tool_calls": "llamadas a herramientas",
@@ -2037,10 +1928,7 @@
         "local countPlural = count: plural",
         "local runningPlural = runningCount: plural"
       ],
-      "selectors": [
-        "countPlural",
-        "runningPlural"
-      ],
+      "selectors": ["countPlural", "runningPlural"],
       "match": {
         "countPlural=one,runningPlural=one": "{countLabel} llamada · {runningCount} en ejecución",
         "countPlural=other,runningPlural=one": "{countLabel} llamadas · {runningCount} en ejecución",
@@ -2060,14 +1948,8 @@
   "session_tree_relationship_continuation": "continued",
   "session_tree_message_count": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} message",
         "countPlural=other": "{countLabel} messages"
@@ -2082,14 +1964,8 @@
   "session_input_tree_empty": "No hay entradas del usuario",
   "session_input_tree_hidden": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} entrada oculta",
         "countPlural=other": "{countLabel} entradas ocultas"
@@ -2107,14 +1983,8 @@
   "session_input_graph_close": "Cerrar",
   "session_input_graph_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} sesión",
         "countPlural=other": "{countLabel} sesiones"
@@ -2123,14 +1993,8 @@
   ],
   "session_input_graph_inputs": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} entrada",
         "countPlural=other": "{countLabel} entradas"
@@ -2139,14 +2003,8 @@
   ],
   "session_input_graph_branches": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} rama",
         "countPlural=other": "{countLabel} ramas"
@@ -2188,6 +2046,29 @@
   "signal_panel_no_penalties": "Sin penalizaciones",
   "signal_panel_penalties": "Penalizaciones:",
   "signal_panel_penalty_title": "{label} restó {value} a la puntuación",
+  "grade_outcome_completed": "Completada",
+  "grade_outcome_abandoned": "Abandonada",
+  "grade_outcome_errored": "Con error",
+  "grade_outcome_unknown": "Resultado desconocido",
+  "grade_basis_outcome": "Resultado",
+  "grade_basis_tool_health": "Salud de herramientas",
+  "grade_basis_context_pressure": "Presión de contexto",
+  "grade_basis_prompt_quality": "Calidad del prompt",
+  "grade_basis_context_quality": "Calidad del contexto",
+  "grade_basis_workflow_quality": "Calidad del flujo de trabajo",
+  "grade_penalty_outcome_errored": "resultado (con error)",
+  "grade_penalty_outcome_abandoned": "resultado (abandonado)",
+  "grade_penalty_tool_failure_signals": "fallos de herramientas",
+  "grade_penalty_tool_retries": "reintentos",
+  "grade_penalty_edit_churn": "ediciones repetidas",
+  "grade_penalty_consecutive_failures": "racha de fallos",
+  "grade_penalty_compactions": "compactaciones",
+  "grade_penalty_mid_task_compactions": "compactaciones a mitad de tarea",
+  "grade_penalty_context_pressure_high": "presión de contexto",
+  "grade_penalty_repeated_failing_tool_cycles": "ciclos repetidos de herramientas fallidas",
+  "grade_penalty_constraintless_first_prompt": "inicio de tarea sin estructura",
+  "grade_penalty_missing_success_criteria": "faltan criterios de éxito",
+  "grade_penalty_stuck_repeated_prompts": "prompts repetidos sin avance",
   "subagent_inline_subagent_session": "Sesión de subagente",
   "thinking_block_thinking": "Razonamiento",
   "perf_aria_label": "Depuración de rendimiento",
@@ -2229,6 +2110,14 @@
   "insights_page_template_tool_reliability": "Confiabilidad de las herramientas",
   "insights_page_template_model_cost": "Modelo y costo",
   "insights_page_template_instruction_opportunities": "Oportunidades de instrucción",
+  "insights_page_template_friction_review": "Revisión de fricción",
+  "friction_review_summary_title": "Resumen escrito por un modelo",
+  "friction_review_summary_notice": "Escrito por un modelo a partir del resumen, los títulos de patrones y las fuentes y mensajes de diagnóstico agrupados de este informe. No modifica hallazgos, informes ni incidencias.",
+  "friction_review_summary_empty": "Todavía no hay resumen para este informe.",
+  "friction_review_summary_generate": "Generar resumen",
+  "friction_review_summary_regenerate": "Regenerar",
+  "friction_review_summary_generating": "Generando: {phase}",
+  "friction_review_summary_unavailable": "La generación de resúmenes no está disponible para este archivo.",
   "insights_page_scope_no_automated": "Sin automatizadas",
   "insights_page_scope_both": "Ambas",
   "insights_page_scope_only_automated": "Solo automatizadas",
@@ -2246,6 +2135,10 @@
   "insights_page_calibration_no_affected": "No hay sesiones afectadas",
   "insights_page_calibration_incomplete_rate": "{rate}% incompletas",
   "insights_page_calibration_incomplete_lift": "{lift}x incompletas",
+  "insights_page_column_signal": "Señal",
+  "insights_page_column_count": "Recuento",
+  "insights_page_column_sessions": "Sesiones",
+  "insights_page_column_outcome": "Resultado",
   "insights_page_signal_examples": "Ejemplos de señales",
   "insights_page_grade_badge": "Calificación {grade}",
   "insights_page_unscored": "Sin puntuar",
@@ -2290,16 +2183,15 @@
   "insights_pattern_recommendation_rationale": [
     {
       "declarations": [
-        "input affected",
+        "input affectedLabel",
         "input total",
+        "input totalLabel",
         "local totalPlural = total: plural"
       ],
-      "selectors": [
-        "totalPlural"
-      ],
+      "selectors": ["totalPlural"],
       "match": {
-        "totalPlural=one": "{affected} de {total} sesión presenta este patrón determinista.",
-        "totalPlural=other": "{affected} de {total} sesiones presentan este patrón determinista."
+        "totalPlural=one": "{affectedLabel} de {totalLabel} sesión presenta este patrón determinista.",
+        "totalPlural=other": "{affectedLabel} de {totalLabel} sesiones presentan este patrón determinista."
       }
     }
   ],
@@ -2351,29 +2243,22 @@
     {
       "declarations": [
         "input count",
+        "input countLabel",
         "input completedRate",
         "input failureSignals",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
-        "countPlural=one": "{count} sesión, {completedRate}% completadas, {failureSignals} fallos en promedio",
-        "countPlural=other": "{count} sesiones, {completedRate}% completadas, {failureSignals} fallos en promedio"
+        "countPlural=one": "{countLabel} sesión, {completedRate}% completadas, {failureSignals} fallos en promedio",
+        "countPlural=other": "{countLabel} sesiones, {completedRate}% completadas, {failureSignals} fallos en promedio"
       }
     }
   ],
   "insights_page_driver_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} sesión",
         "countPlural=other": "{countLabel} sesiones"
@@ -2495,6 +2380,10 @@
   "resync_retry": "Reintentar",
   "resync_error_read_only": "La resincronización completa no está disponible para backends de solo lectura.",
   "resync_error_in_progress": "Ya hay una sincronización en curso.",
+  "shortcuts_group_navigation": "Navegación",
+  "shortcuts_group_messages": "Mensajes",
+  "shortcuts_group_sessions": "Sesiones",
+  "shortcuts_group_actions": "Acciones",
   "shortcuts_open_command_palette": "Abrir la paleta de comandos",
   "shortcuts_find_in_session": "Buscar en la sesión",
   "shortcuts_close_palette": "Cerrar paleta / modal / búsqueda",
@@ -2548,7 +2437,7 @@
   "settings_session_providers_save_failed": "No se pudieron actualizar los proveedores de sesiones. Tu selección anterior sigue activa.",
   "settings_session_providers_homes_title": "Directorios de inicio alternativos",
   "settings_session_providers_homes_hint": "Añade un directorio de inicio de agente, por ejemplo un {envVar} personalizado. AgentsView deriva automáticamente sus directorios de sesiones.",
-  "settings_session_providers_homes_placeholder": "~/.{agent}-work",
+  "settings_session_providers_homes_placeholder": "p. ej. ~/.{agent}-work",
   "settings_session_providers_homes_add": "Añadir directorio de inicio",
   "settings_session_providers_homes_input_aria": "Nuevo directorio de inicio de {provider}",
   "settings_session_providers_homes_remove_aria": "Quitar el directorio de inicio {home} de {provider}",
@@ -2564,12 +2453,20 @@
   "appearance_title": "Apariencia",
   "appearance_description": "Preferencias de tema, diseño, colores de gráficos y visibilidad de bloques.",
   "appearance_theme": "Tema",
+  "appearance_match_device": "Según el dispositivo",
   "appearance_light": "Claro",
   "appearance_dark": "Oscuro",
   "appearance_chart_palette": "Colores de gráficos",
   "appearance_chart_palette_agentsview": "Agentsview",
   "appearance_chart_palette_matplotlib": "Matplotlib",
+  "appearance_chart_palette_colorblind": "Apto para daltonismo",
   "appearance_message_layout": "Diseño de mensajes",
+  "appearance_always_show_year": "Mostrar siempre el año",
+  "appearance_reading_width": "Ancho de lectura",
+  "appearance_reading_width_default": "Predeterminado",
+  "appearance_reading_width_wider": "Más ancho",
+  "appearance_reading_width_full": "Completo",
+  "appearance_reading_width_narrow": "Estrecho",
   "appearance_block_visibility": "Visibilidad de bloques",
   "settings_github_token_saved": "Token de GitHub guardado.",
   "settings_github_save_failed": "No se pudo guardar el token",
@@ -2601,9 +2498,7 @@
         "input totalLabel",
         "local countPlural = count: plural"
       ],
-      "selectors": [
-        "countPlural"
-      ],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{doneLabel} / {totalLabel} fragmento",
         "countPlural=other": "{doneLabel} / {totalLabel} fragmentos"
@@ -2612,17 +2507,11 @@
   ],
   "settings_embeddings_rate": [
     {
-      "declarations": [
-        "input count",
-        "input rateLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input rateLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
-        "countPlural=one": "{rateLabel} fragmento/s",
-        "countPlural=other": "{rateLabel} fragmentos/s"
+        "countPlural=one": "{rateLabel} sección de texto/s",
+        "countPlural=other": "{rateLabel} secciones de texto/s"
       }
     }
   ],
@@ -2637,7 +2526,7 @@
   "settings_embeddings_last_build_failed": "Fallida",
   "settings_embeddings_last_build_activated": "nueva generación activada",
   "settings_embeddings_last_build_documents": "Documentos procesados",
-  "settings_embeddings_last_build_chunks": "Fragmentos procesados",
+  "settings_embeddings_last_build_chunks": "Secciones de texto indexadas",
   "settings_embeddings_generations_title": "Generaciones",
   "settings_embeddings_generations_empty": "Aún no existe ninguna generación de embeddings.",
   "settings_embeddings_state_active": "Activa",
@@ -2645,6 +2534,7 @@
   "settings_embeddings_state_retired": "Retirada",
   "settings_embeddings_coverage": "{embeddedLabel} procesados · {missingLabel} pendientes",
   "settings_embeddings_progress_aria": "Progreso del cálculo de embeddings",
+  "settings_remote_live_updates_unavailable": "Las sesiones no se actualizarán en directo: este servidor usa la API {apiVersion}. Actualízalo a la API {requiredVersion} o recarga para ver los mensajes nuevos.",
   "settings_remote_connected_version": "Conectado (v{version})",
   "settings_remote_server_returned": "El servidor devolvió {status}",
   "settings_remote_connection_failed": "Error de conexión",
@@ -2655,7 +2545,7 @@
   "settings_remote_require_auth": "Requerir token de autenticación",
   "settings_remote_enabled": "Activado",
   "settings_remote_disabled": "Desactivado",
-  "settings_remote_restart_note": "Nota: cambiar la autenticación requiere reiniciar el servidor para que surta efecto.",
+  "settings_remote_restart_note": "Los cambios de autenticación se aplican de inmediato.",
   "settings_remote_security_warning": "Advertencia: las conexiones remotas usan HTTP sin cifrar. Usa un túnel seguro (Tailscale, un túnel SSH o un proxy inverso con TLS) para proteger tus datos en tránsito.",
   "settings_remote_auth_token": "Token de autenticación",
   "settings_remote_copied": "Copiado",
@@ -2671,6 +2561,20 @@
   "settings_remote_testing": "Probando...",
   "settings_remote_test_connection": "Probar conexión",
   "settings_remote_connect": "Conectar",
+  "settings_restart_now": "Reiniciar ahora",
+  "settings_restart_restarting": "Reiniciando…",
+  "settings_restart_consequence": "Reiniciar interrumpe esta página y detiene cualquier sincronización en curso.",
+  "settings_restart_sign_in": "Puede que tengas que volver a iniciar sesión.",
+  "settings_restart_manual": "Reinicia AgentsView de la misma forma en que lo iniciaste y luego recarga esta página.",
+  "settings_restart_reconnect_failed": "AgentsView no se ha reconectado. Puede que aún esté iniciándose.",
+  "settings_restart_check_connection": "Comprobar conexión",
+  "settings_restart_request_uncertain": "Es posible que la solicitud de reinicio no haya llegado a AgentsView.",
+  "settings_restart_address": "Ejecuta {command} y abre la dirección que muestra.",
+  "settings_restart_if_stopped": "Si el servidor se detuvo o no se reinició, reinicia AgentsView como lo iniciaste y vuelve a cargar esta página.",
+  "settings_restart_identify_failed": "No se pudo identificar el servidor en ejecución",
+  "settings_restart_status_missing": "El ajuste se guardó, pero el servidor no indicó si es necesario reiniciar. Actualiza AgentsView y reinícialo para aplicar el ajuste.",
+  "settings_restart_refused": "AgentsView no pudo reiniciarse desde esta página.",
+  "settings_restart_reason": "Motivo: {error}.",
   "settings_terminal_mode_auto": "Detección automática",
   "settings_terminal_mode_custom": "Personalizado",
   "settings_terminal_mode_clipboard": "Solo portapapeles",
@@ -2711,6 +2615,8 @@
   "worktree_saving": "Guardando...",
   "worktree_add_mapping": "Añadir asignación",
   "worktree_save_mapping": "Guardar asignación",
+  "worktree_form_new_title": "Nueva asignación",
+  "worktree_form_edit_title": "Editar asignación",
   "worktree_cancel": "Cancelar",
   "worktree_applying": "Aplicando...",
   "worktree_apply_mappings": "Aplicar asignaciones",
@@ -2727,6 +2633,9 @@
   "system_boundary_interrupted": "Solicitud interrumpida",
   "system_boundary_task_notification": "Notificación de tarea",
   "system_boundary_stop_hook": "Respuesta del hook de detención",
+  "system_boundary_hook_success": "Salida del hook",
+  "system_boundary_stop_hook_summary": "Resumen de hooks de detención",
+  "system_boundary_hook_cancelled": "Hook cancelado",
   "system_boundary_peer_message": "Mensaje de otra sesión",
   "system_boundary_title": "Límite del sistema: {subtype}",
   "system_boundary_show_content": "Mostrar contenido",
@@ -2738,14 +2647,8 @@
   "trash_empty_trash": "Vaciar papelera",
   "trash_msgs": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} msj",
         "countPlural=other": "{countLabel} msjs"
@@ -2866,10 +2769,10 @@
   "settings_tool_result_images_drop": "Descartar",
   "settings_tool_result_images_offload": "Almacenar aparte",
   "settings_tool_result_images_hint": "Los resultados almacenados conservan la política con la que se escribieron, y volver a Conservar no puede restaurar las cargas útiles ya quitadas. Ejecuta agentsview db migrate --images para proyectar las filas existentes.",
-  "settings_tool_result_images_restart_notice": "Reinicia el daemon de AgentsView para aplicar este cambio a las sesiones recién ingeridas.",
+  "settings_tool_result_images_restart_notice": "Las sesiones nuevas usan este ajuste después de reiniciar AgentsView.",
   "settings_tool_images_title": "Imágenes de resultados de herramienta",
   "settings_tool_images_description": "Imágenes incrustadas almacenadas dentro de los resultados de herramienta.",
-  "settings_search_keywords_tool_images": "imágenes resultados herramientas quitar limpieza cargas bytes almacenamiento images tool results strip cleanup payloads bytes storage",
+  "settings_search_keywords_tool_images": "imágenes resultados herramientas quitar limpieza cargas bytes almacenamiento images tool results strip cleanup payloads bytes storage archivo contenido retención marcadores tamaño archive content retention placeholders size",
   "settings_curation_title": "Mover destacadas y carpetas",
   "settings_curation_description": "Lleva las sesiones destacadas, las marcas de terminada y las carpetas de la barra lateral a otra máquina.",
   "settings_search_keywords_curation": "exportar importar mover migrar transferir máquina copia destacadas terminada marcas carpetas export import move migrate transfer machine backup stars ended folders",
@@ -2929,14 +2832,8 @@
   "settings_image_cleanup_empty": "Ningún resultado de herramienta almacenado en esta selección contiene una carga útil de imagen incrustada.",
   "settings_image_cleanup_sessions": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} sesión seleccionada",
         "countPlural=other": "{countLabel} sesiones seleccionadas"
@@ -2945,14 +2842,8 @@
   ],
   "settings_image_cleanup_payloads": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} carga útil de imagen",
         "countPlural=other": "{countLabel} cargas útiles de imagen"
@@ -2978,14 +2869,8 @@
   "settings_image_cleanup_applied": "La eliminación de imágenes se completó.",
   "settings_image_cleanup_changed": [
     {
-      "declarations": [
-        "input count",
-        "input countLabel",
-        "local countPlural = count: plural"
-      ],
-      "selectors": [
-        "countPlural"
-      ],
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
       "match": {
         "countPlural=one": "{countLabel} sesión cambiada",
         "countPlural=other": "{countLabel} sesiones cambiadas"
@@ -3030,7 +2915,17 @@
   "tool_sequences_unavailable": "Este archivo no registra versiones de la transcripción, así que las secuencias de herramientas no están disponibles.",
   "tool_sequences_none_recorded": "No hay llamadas de herramientas registradas en esta sesión.",
   "tool_sequences_no_sequences": "Ninguna llamada de herramienta devolvió un error ni un resultado vacío.",
-  "tool_sequences_sequence_count": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"{countLabel} secuencia","countPlural=other":"{countLabel} secuencias","countPlural=many":"{countLabel} secuencias"}}],
+  "tool_sequences_sequence_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} secuencia",
+        "countPlural=other": "{countLabel} secuencias",
+        "countPlural=many": "{countLabel} secuencias"
+      }
+    }
+  ],
   "tool_sequences_ending_recovered": "Recuperada",
   "tool_sequences_ending_abandoned": "Abandonada",
   "tool_sequences_ending_open": "Abierta",
@@ -3049,10 +2944,30 @@
   "tool_sequences_missing_identity": "Sin ID de llamada de herramienta",
   "tool_sequences_input": "Entrada",
   "tool_sequences_no_input": "No se registró ninguna entrada.",
-  "tool_sequences_byte_count": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"{countLabel} byte","countPlural=other":"{countLabel} bytes","countPlural=many":"{countLabel} bytes"}}],
+  "tool_sequences_byte_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} byte",
+        "countPlural=other": "{countLabel} bytes",
+        "countPlural=many": "{countLabel} bytes"
+      }
+    }
+  ],
   "tool_sequences_result": "Resultado",
   "tool_sequences_result_unknown": "Este resultado no es texto, así que su resultado es desconocido.",
-  "tool_sequences_result_unavailable": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"El texto conservado de {countLabel} byte no está disponible aquí.","countPlural=other":"El texto conservado de {countLabel} bytes no está disponible aquí.","countPlural=many":"El texto conservado de {countLabel} bytes no está disponible aquí."}}],
+  "tool_sequences_result_unavailable": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "El texto conservado de {countLabel} byte no está disponible aquí.",
+        "countPlural=other": "El texto conservado de {countLabel} bytes no está disponible aquí.",
+        "countPlural=many": "El texto conservado de {countLabel} bytes no está disponible aquí."
+      }
+    }
+  ],
   "tool_sequences_result_empty": "La herramienta no devolvió nada.",
   "tool_sequences_result_size_unknown": "Tamaño del resultado desconocido.",
   "tool_sequences_not_measured": "Sin medir",
@@ -3061,19 +2976,726 @@
   "tool_sequences_flag_identical": "Entrada repetida",
   "tool_sequences_flag_near_identical": "Repetición con otro formato",
   "tool_sequences_flag_tool_switch": "Cambio de herramienta",
-  "tool_sequences_sequence_calls": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"{countLabel} llamada en secuencias","countPlural=other":"{countLabel} llamadas en secuencias","countPlural=many":"{countLabel} llamadas en secuencias"}}],
-  "tool_sequences_session_calls": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"{countLabel} llamada de herramienta en la sesión","countPlural=other":"{countLabel} llamadas de herramientas en la sesión","countPlural=many":"{countLabel} llamadas de herramientas en la sesión"}}],
+  "tool_sequences_sequence_calls": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} llamada en secuencias",
+        "countPlural=other": "{countLabel} llamadas en secuencias",
+        "countPlural=many": "{countLabel} llamadas en secuencias"
+      }
+    }
+  ],
+  "tool_sequences_session_calls": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} llamada de herramienta en la sesión",
+        "countPlural=other": "{countLabel} llamadas de herramientas en la sesión",
+        "countPlural=many": "{countLabel} llamadas de herramientas en la sesión"
+      }
+    }
+  ],
   "tool_sequences_legend": "Colores de resultado",
   "tool_sequences_message": "Mensaje {ordinal}",
   "tool_sequences_messages_range": "Mensajes {first}–{last}",
   "tool_sequences_jump_label": "Mensaje {ordinal}: abrir la llamada de {tool} en la transcripción",
-  "tool_sequences_more_calls": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"+{countLabel} más","countPlural=other":"+{countLabel} más","countPlural=many":"+{countLabel} más"}}],
-  "tool_sequences_calls_hidden_between": [{"declarations":["input count","input countLabel","input from","input to","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"No se muestra {countLabel} llamada más entre el mensaje {from} y el mensaje {to}.","countPlural=other":"No se muestran {countLabel} llamadas más entre el mensaje {from} y el mensaje {to}.","countPlural=many":"No se muestran {countLabel} llamadas más entre el mensaje {from} y el mensaje {to}."}}],
-  "tool_sequences_calls_in_row": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"{countLabel} llamada seguida.","countPlural=other":"{countLabel} llamadas seguidas.","countPlural=many":"{countLabel} llamadas seguidas."}}],
-  "tool_sequences_showing_sequences": [{"declarations":["input count","input countLabel","input shownLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"Se muestran {shownLabel} de {countLabel} secuencia. El resto aparece más adelante en la sesión.","countPlural=other":"Se muestran {shownLabel} de {countLabel} secuencias. El resto aparece más adelante en la sesión.","countPlural=many":"Se muestran {shownLabel} de {countLabel} secuencias. El resto aparece más adelante en la sesión."}}],
-  "tool_sequences_calls_not_shown": [{"declarations":["input count","input countLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"No se muestra {countLabel} llamada de las secuencias en esta vista.","countPlural=other":"No se muestran {countLabel} llamadas de las secuencias en esta vista.","countPlural=many":"No se muestran {countLabel} llamadas de las secuencias en esta vista."}}],
-  "tool_sequences_preview_shows": [{"declarations":["input count","input countLabel","input shownLabel","local countPlural = count: plural"],"selectors":["countPlural"],"match":{"countPlural=one":"La vista previa muestra {shownLabel} de {countLabel} byte.","countPlural=other":"La vista previa muestra {shownLabel} de {countLabel} bytes.","countPlural=many":"La vista previa muestra {shownLabel} de {countLabel} bytes."}}],
+  "tool_sequences_more_calls": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "+{countLabel} más",
+        "countPlural=other": "+{countLabel} más",
+        "countPlural=many": "+{countLabel} más"
+      }
+    }
+  ],
+  "tool_sequences_calls_hidden_between": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input from",
+        "input to",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "No se muestra {countLabel} llamada más entre el mensaje {from} y el mensaje {to}.",
+        "countPlural=other": "No se muestran {countLabel} llamadas más entre el mensaje {from} y el mensaje {to}.",
+        "countPlural=many": "No se muestran {countLabel} llamadas más entre el mensaje {from} y el mensaje {to}."
+      }
+    }
+  ],
+  "tool_sequences_calls_in_row": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} llamada seguida.",
+        "countPlural=other": "{countLabel} llamadas seguidas.",
+        "countPlural=many": "{countLabel} llamadas seguidas."
+      }
+    }
+  ],
+  "tool_sequences_showing_sequences": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input shownLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Se muestran {shownLabel} de {countLabel} secuencia. El resto aparece más adelante en la sesión.",
+        "countPlural=other": "Se muestran {shownLabel} de {countLabel} secuencias. El resto aparece más adelante en la sesión.",
+        "countPlural=many": "Se muestran {shownLabel} de {countLabel} secuencias. El resto aparece más adelante en la sesión."
+      }
+    }
+  ],
+  "tool_sequences_calls_not_shown": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "No se muestra {countLabel} llamada de las secuencias en esta vista.",
+        "countPlural=other": "No se muestran {countLabel} llamadas de las secuencias en esta vista.",
+        "countPlural=many": "No se muestran {countLabel} llamadas de las secuencias en esta vista."
+      }
+    }
+  ],
+  "tool_sequences_preview_shows": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input shownLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "La vista previa muestra {shownLabel} de {countLabel} byte.",
+        "countPlural=other": "La vista previa muestra {shownLabel} de {countLabel} bytes.",
+        "countPlural=many": "La vista previa muestra {shownLabel} de {countLabel} bytes."
+      }
+    }
+  ],
   "tool_sequences_full_input_in_message": "La entrada completa está en el mensaje {ordinal}.",
   "tool_sequences_full_result_in_message": "El resultado completo está en el mensaje {ordinal}.",
-  "tool_sequences_retry": "Reintentar"
+  "tool_sequences_retry": "Reintentar",
+  "import_sync_connect": "Iniciar sesión",
+  "import_sync_running": "Ya hay una sincronización de Chrome en curso.",
+  "import_sync": "Sincronizar",
+  "import_sync_chrome_title": "Chrome",
+  "import_claude_desktop_title": "Cuenta",
+  "import_sync_status_disconnected": "Sin conexión",
+  "import_sync_status_connected": "Conectado",
+  "import_sync_status_signed_out": "Sesión cerrada",
+  "import_sync_status_update": "Actualización necesaria",
+  "import_sync_stop": "Detener",
+  "import_sync_terminal": "Terminal",
+  "import_sync_copy_command": "Copiar comando",
+  "import_sync_setup_load": "Después, reinicia AgentsView, abre {url}, activa el Modo de desarrollador, elige Cargar descomprimida y selecciona la carpeta indicada.",
+  "import_sync_open_chrome": "Abre Chrome con la extensión de AgentsView activada. Si ejecutaste la configuración después de iniciar AgentsView, reinicia AgentsView.",
+  "import_sync_tab_note": "La sincronización abre una pestaña de {site} en segundo plano si no hay ninguna abierta. La pestaña permanece abierta después de la sincronización.",
+  "import_sync_signed_out": "Inicia sesión en {site} en el perfil de Chrome con la extensión AgentsView. Activa la extensión en un solo perfil de Chrome. La sincronización usa el primer perfil que se conecta.",
+  "import_sync_reload_extension": "Después, vuelve a cargar la extensión en {url}.",
+  "import_sync_update_app": "Reinicia AgentsView si lo has actualizado.",
+  "import_sync_syncing": "Sincronizando...",
+  "import_sync_background": "La sincronización continúa si cierras este cuadro de diálogo.",
+  "import_sync_failed": "Error de sincronización",
+  "import_sync_sign_in_failed": "Error al iniciar sesión",
+  "import_claude_desktop_note": "El inicio de sesión usa un código enviado por correo. Para cuentas de Google, sincroniza desde la interfaz web en Chrome.",
+  "usage_click_project": "Haz clic para enfocar {label}; haz doble clic para abrir sus grupos y sesiones",
+  "usage_click_project_hint": "Selecciona un proyecto para filtrar la página o ábrelo para ver sus grupos y sesiones.",
+  "usage_click_to_focus": "Haz clic para enfocar {label}",
+  "usage_click_to_focus_hint": "Haz clic para enfocar; vuelve a hacer clic para borrar",
+  "session_breadcrumb_tool_effectiveness": "Analizar la eficacia de las herramientas",
+  "insights_page_tool_effectiveness": "Eficacia de herramientas",
+  "tool_effectiveness_model_assessment": "Evaluación del modelo",
+  "tool_effectiveness_no_omissions": "No se omitió nada de la entrada del modelo.",
+  "tool_effectiveness_assessment_helped": "Ayudó",
+  "tool_effectiveness_assessment_did_not_help": "No ayudó",
+  "tool_effectiveness_assessment_unknown": "Incierto",
+  "tool_effectiveness_omission_budget_input": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input keptLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} entrada de llamada recortada a {keptLabel} bytes como máximo",
+        "countPlural=other": "{countLabel} entradas de llamada recortadas a {keptLabel} bytes como máximo cada una",
+        "countPlural=many": "{countLabel} entradas de llamada recortadas a {keptLabel} bytes como máximo cada una"
+      }
+    }
+  ],
+  "tool_effectiveness_omission_budget_result": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input keptLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} resultado de llamada recortado a {keptLabel} bytes como máximo",
+        "countPlural=other": "{countLabel} resultados de llamada recortados a {keptLabel} bytes como máximo cada uno",
+        "countPlural=many": "{countLabel} resultados de llamada recortados a {keptLabel} bytes como máximo cada uno"
+      }
+    }
+  ],
+  "tool_effectiveness_omission_unretained": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} resultado de llamada no conservado",
+        "countPlural=other": "{countLabel} resultados de llamada no conservados",
+        "countPlural=many": "{countLabel} resultados de llamada no conservados"
+      }
+    }
+  ],
+  "tool_effectiveness_omission_no_result": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} llamada sin resultado registrado",
+        "countPlural=other": "{countLabel} llamadas sin resultado registrado",
+        "countPlural=many": "{countLabel} llamadas sin resultado registrado"
+      }
+    }
+  ],
+  "tool_effectiveness_omission_previews": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input charsLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} mensaje mostrado como vista previa de {charsLabel} caracteres",
+        "countPlural=other": "{countLabel} mensajes mostrados como vistas previas de {charsLabel} caracteres",
+        "countPlural=many": "{countLabel} mensajes mostrados como vistas previas de {charsLabel} caracteres"
+      }
+    }
+  ],
+  "tool_effectiveness_details_unavailable": "Los detalles del informe no están disponibles, así que se muestra el texto guardado.",
+  "tool_effectiveness_session_changed": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input currentLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "La sesión cambió después de este informe: el modelo evaluó {countLabel} llamada y la sesión ahora tiene {currentLabel}.",
+        "countPlural=other": "La sesión cambió después de este informe: el modelo evaluó {countLabel} llamadas y la sesión ahora tiene {currentLabel}.",
+        "countPlural=many": "La sesión cambió después de este informe: el modelo evaluó {countLabel} llamadas y la sesión ahora tiene {currentLabel}."
+      }
+    }
+  ],
+  "tool_effectiveness_session_revised": "La sesión cambió después de generar este informe, así que los datos de abajo pueden diferir de lo que evaluó el modelo.",
+  "tool_sequences_message_call": "Mensaje {ordinal}, llamada {callNumber}",
+  "tool_sequences_jump_call_label": "Mensaje {ordinal}, llamada {callNumber}: abrir la llamada de {tool} en la transcripción",
+  "tool_effectiveness_calls_judged": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} llamada evaluada",
+        "countPlural=other": "{countLabel} llamadas evaluadas"
+      }
+    }
+  ],
+  "tool_effectiveness_conclusion_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} conclusión",
+        "countPlural=other": "{countLabel} conclusiones"
+      }
+    }
+  ],
+  "tool_effectiveness_count_helped": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} ayudó",
+        "countPlural=other": "{countLabel} ayudaron",
+        "countPlural=many": "{countLabel} ayudaron"
+      }
+    }
+  ],
+  "tool_effectiveness_count_did_not_help": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} no ayudó",
+        "countPlural=other": "{countLabel} no ayudaron",
+        "countPlural=many": "{countLabel} no ayudaron"
+      }
+    }
+  ],
+  "tool_effectiveness_count_unknown": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} incierta",
+        "countPlural=other": "{countLabel} inciertas",
+        "countPlural=many": "{countLabel} inciertas"
+      }
+    }
+  ],
+  "tool_effectiveness_calls_cited": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input citedLabel",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{citedLabel} de {countLabel} llamada citada",
+        "countPlural=other": "{citedLabel} de {countLabel} llamadas citadas",
+        "countPlural=many": "{citedLabel} de {countLabel} llamadas citadas"
+      }
+    }
+  ],
+  "tool_effectiveness_select_citation": "Selecciona una cita para ver las llamadas",
+  "tool_effectiveness_citation_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": { "countPlural=one": "{countLabel} cita", "countPlural=other": "{countLabel} citas" }
+    }
+  ],
+  "tool_effectiveness_message_label": "Mensaje",
+  "tool_effectiveness_message_no_call": "Texto del mensaje, sin llamada a herramienta",
+  "tool_effectiveness_left_out": "Omitido de la entrada del modelo",
+  "tool_effectiveness_model_saw": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "el modelo vio {countLabel} byte",
+        "countPlural=other": "el modelo vio {countLabel} bytes",
+        "countPlural=many": "el modelo vio {countLabel} bytes"
+      }
+    }
+  ],
+  "tool_effectiveness_open_session": "Abrir sesión",
+  "tool_effectiveness_message_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} mensaje",
+        "countPlural=other": "{countLabel} mensajes"
+      }
+    }
+  ],
+  "analytics_tool_empty_rate": "Tasa de vacíos",
+  "analytics_tool_repeat_rate": "Tasa de repetición",
+  "analytics_tool_recovery_rate": "Tasa de recuperación",
+  "analytics_tool_name": "Herramienta",
+  "analytics_tool_coverage": "Analizadas",
+  "analytics_tool_sessions": "Sesiones",
+  "analytics_tool_share": "Proporción",
+  "analytics_tool_unavailable": "No disponible",
+  "analytics_tool_show_all": "Mostrar todas",
+  "analytics_tool_show_less": "Mostrar menos",
+  "analytics_tool_more_sessions": "Más sesiones",
+  "analytics_tool_empty_explanation": "{count}/{total} resultados vacíos entre los resultados conocidos.",
+  "analytics_tool_repeat_explanation": "{count}/{total} llamadas de seguimiento idénticas o casi idénticas entre las llamadas analizadas.",
+  "analytics_tool_recovery_explanation": "{count}/{total} secuencias recuperadas. Abiertas: {open}. Desconocidas: {unknown}.",
+  "analytics_tool_coverage_explanation": "Llamadas analizadas / todas las llamadas. Los recálculos pendientes y las sesiones antiguas sin calcular carecen de cobertura.",
+  "analytics_tool_recovery_note": "Recuperación significa que una llamada posterior devolvió contenido. La tasa corresponde a la herramienta que inició la secuencia.",
+  "analytics_tool_evidence_count": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} sesión",
+        "countPlural=other": "{countLabel} sesiones"
+      }
+    }
+  ],
+  "analytics_tool_history_note": "Las tasas excluyen las llamadas de sesiones que aún se están recalculando o que se guardaron sin resultados de herramientas.",
+  "analytics_tool_rate_button_label": "{tool} {rate}: {value}",
+  "analytics_tool_latest_matching_call": "Última llamada coincidente: {date}",
+  "analytics_tool_matching_calls": "Llamadas coincidentes: {count}",
+  "usage_all_projects": "Todos los proyectos",
+  "usage_clear_selection": "Borrar selección",
+  "usage_open_project": "Abrir",
+  "usage_loading": "Cargando...",
+  "plan_usage_title": "Uso del plan",
+  "plan_usage_trigger_weekly": "Uso del plan: {percent}% semanal",
+  "plan_usage_as_of": "Uso del plan, a {time}",
+  "plan_usage_not_checked": "Uso del plan: aún no comprobado",
+  "plan_usage_still_updating": "Uso del plan: aún actualizándose, a {time}",
+  "plan_usage_not_reported_yet": "Uso del plan: aún no informado, a {time}",
+  "plan_usage_partial": "Uso del plan parcial, a {time}",
+  "plan_usage_not_reported": "OpenAI no lo informó",
+  "plan_usage_too_many_subagents": "Demasiados chats de subagentes para el informe de uso de OpenAI",
+  "plan_usage_could_not_check": "AgentsView no pudo comprobar el uso del plan",
+  "plan_usage_account_unavailable": "El uso no está disponible para esta cuenta",
+  "plan_usage_counted_under": "Contado en el chat {title}",
+  "plan_usage_stale": "Desde entonces: {reason} ({time}). Estas cifras pueden estar desactualizadas.",
+  "plan_usage_left_out_later": "El informe de uso de OpenAI omitió este chat",
+  "plan_usage_weekly_share": "{percent}% del límite semanal de Codex",
+  "plan_usage_five_hour_share": "{percent}% del límite de cinco horas de Codex",
+  "plan_usage_credits": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} crédito",
+        "countPlural=other": "{countLabel} créditos"
+      }
+    }
+  ],
+  "plan_usage_credits_note": "Los créditos se muestran tal como los da el informe de uso de OpenAI.",
+  "plan_usage_col_split": "Modelo, esfuerzo, velocidad",
+  "plan_usage_col_weekly": "Semanal",
+  "plan_usage_col_five_hour": "5 horas",
+  "plan_usage_col_credits": "Créditos",
+  "capture_tokens_live": "Tokens capturados en vivo, a {time}",
+  "capture_turns_not_captured": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} turno sin capturar",
+        "countPlural=other": "{countLabel} turnos sin capturar"
+      }
+    }
+  ],
+  "capture_turns_not_captured_covered": [
+    {
+      "declarations": [
+        "input count",
+        "input countLabel",
+        "input time",
+        "local countPlural = count: plural"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countLabel} turno sin capturar; el uso del plan lo cuenta si ocurrió antes de {time}",
+        "countPlural=other": "{countLabel} turnos sin capturar; el uso del plan cuenta los que ocurrieron antes de {time}"
+      }
+    }
+  ],
+  "status_bar_codex_cloud_waiting": "Codex Cloud: esperando la primera sincronización",
+  "status_bar_codex_cloud_importing_found": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Codex Cloud: importando, {countLabel} chat encontrado hasta ahora",
+        "countPlural=other": "Codex Cloud: importando, {countLabel} chats encontrados hasta ahora"
+      }
+    }
+  ],
+  "status_bar_codex_cloud_importing_progress": "Codex Cloud: importando {imported} de {total} chats",
+  "status_bar_codex_cloud_up_to_date": "Codex Cloud: al día a {time}",
+  "status_bar_codex_cloud_retrying": [
+    {
+      "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Codex Cloud: {countLabel} chat no se pudo importar",
+        "countPlural=other": "Codex Cloud: {countLabel} chats no se pudieron importar"
+      }
+    }
+  ],
+  "status_bar_codex_cloud_error": "Codex Cloud: error",
+  "status_bar_codex_cloud_off": "Codex Cloud: desactivado",
+  "status_bar_codex_cloud_config_error": "Codex Cloud: error de configuración",
+  "status_bar_codex_cloud_live_attention": "Codex Cloud: los tokens en vivo requieren atención",
+  "status_bar_codex_cloud_oldest_failure": "Fallo más antiguo: {time}",
+  "status_bar_codex_cloud_last_success": "Última sincronización correcta: {time}",
+  "status_bar_codex_cloud_homes": "Carpetas de Codex: {homes}",
+  "appearance_message_colors": "Colores de los mensajes",
+  "appearance_message_colors_description": "Asigna a cada tipo de mensaje su propio color. El ajuste para daltonismo usa tonos que se distinguen con las deficiencias de visión del color más comunes y añade patrones de línea, para que los tipos se diferencien por la forma además del color.",
+  "appearance_message_colors_preset": "Ajuste de colores de mensajes",
+  "appearance_message_colors_preset_default": "Predeterminado del tema",
+  "appearance_message_colors_preset_colorblind": "Apto para daltonismo",
+  "appearance_message_colors_preset_custom": "Personalizado",
+  "appearance_message_colors_patterns": "Marcar los tipos de mensaje con patrones de línea además del color",
+  "appearance_message_colors_reset_all": "Restablecer valores predeterminados",
+  "appearance_message_colors_reset_role": "Restablecer",
+  "appearance_message_colors_reset_role_label": "Restablecer el color de {role}",
+  "appearance_message_colors_role_label": "Color de {role}",
+  "appearance_message_colors_picker": "Abrir selector de color",
+  "appearance_message_colors_hex": "Color hexadecimal",
+  "appearance_message_colors_warning_text": "El texto puede ser difícil de leer en {modes} ({ratio}:1, se necesita {required}:1).",
+  "appearance_message_colors_warning_marker": "El marcador de color puede ser difícil de ver en {modes} ({ratio}:1, se necesita {required}:1).",
+  "appearance_message_colors_mode_light": "modo claro",
+  "appearance_message_colors_mode_dark": "modo oscuro",
+  "appearance_message_colors_mode_high_contrast_light": "modo claro de alto contraste",
+  "appearance_message_colors_mode_high_contrast_dark": "modo oscuro de alto contraste",
+  "appearance_message_colors_swatch_blue": "Azul",
+  "appearance_message_colors_swatch_vermillion": "Bermellón",
+  "appearance_message_colors_swatch_bluish_green": "Verde azulado",
+  "appearance_message_colors_swatch_reddish_purple": "Púrpura rojizo",
+  "appearance_message_colors_swatch_dark_yellow": "Amarillo oscuro",
+  "appearance_message_colors_swatch_gray": "Gris",
+  "appearance_message_colors_preview": "Vista previa",
+  "appearance_message_colors_preview_user": "¿Por qué falla la prueba de fechas?",
+  "appearance_message_colors_preview_assistant": "El fixture espera UTC. Lo actualicé.",
+  "nav_friction": "Registro de fricción",
+  "friction_page_help_docs": "Cómo funciona el registro de fricción",
+  "friction_page_refresh": "Actualizar registro de fricción",
+  "friction_date_label": "Fecha del resumen",
+  "friction_date_previous": "Resumen anterior",
+  "friction_date_next": "Resumen siguiente",
+  "friction_date_no_match": "No hay fechas coincidentes",
+  "friction_build_now": "Generar ahora",
+  "friction_build_title": "Genera un resumen para cada día completo que aún no tenga uno",
+  "friction_build_done": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "Se generó {countNumber} resumen",
+        "countPlural=other": "Se generaron {countNumber} resúmenes"
+      }
+    }
+  ],
+  "friction_build_nothing": "Todos los días completos ya tienen un resumen.",
+  "friction_build_failed": "La generación falló: {error}",
+  "friction_empty_title": "Todavía no hay resúmenes de fricción",
+  "friction_empty_hint": "Se genera un resumen automáticamente cuando termina cada día local, y el trabajo horario recupera cualquier día que falte. Usa Generar ahora para crear los días que faltan de inmediato.",
+  "friction_empty_hint_remote": "Se genera un resumen automáticamente cuando termina cada día local, y el trabajo horario recupera cualquier día que falte. Para crear de inmediato los días que faltan, abre esta página en el equipo que ejecuta AgentsView o activa require_auth en el servidor.",
+  "friction_load_error": "No se pudo cargar el registro de fricción",
+  "friction_retry": "Reintentar",
+  "friction_issue_open": "Abrir {issue} en Kata",
+  "friction_issue_file": "Registrar en Kata",
+  "friction_issue_file_title": "Registrar este patrón en Kata, o vincular la incidencia que Kata ya tiene",
+  "friction_issue_link": "Vincular incidencia",
+  "friction_issue_link_label": "Incidencia de Kata",
+  "friction_issue_link_placeholder": "agentsview#f001",
+  "friction_issue_link_submit": "Vincular",
+  "friction_issue_cancel": "Cancelar",
+  "friction_issue_unlink": "Desvincular",
+  "friction_issue_unlink_title": "Quitar el vínculo; la incidencia de Kata no cambia",
+  "friction_filing_retry": "Error al registrar, se reintentará",
+  "friction_filing_needs_person": "Registro detenido",
+  "friction_filing_paused": "Registro automático en pausa",
+  "friction_filing_paused_title": "El registro automático omite este patrón porque se quitó su vínculo. Regístrelo o vincúlelo para reanudarlo.",
+  "friction_digest_heading": "Registro de fricción — {date}",
+  "friction_digest_built": "Generado el {when} ({timezone})",
+  "friction_p0_failed": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "falló en {countNumber} sesión",
+        "countPlural=other": "falló en {countNumber} sesiones"
+      }
+    }
+  ],
+  "friction_clean_title": "No se encontró fricción",
+  "friction_clean_hint": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "No se marcó nada en la {countNumber} sesión analizada.",
+        "countPlural=other": "No se marcó nada en las {countNumber} sesiones analizadas."
+      }
+    }
+  ],
+  "friction_clean_no_sessions": "No hubo sesiones activas este día.",
+  "friction_deferral_said": "Trabajo pospuesto: «{phrase}»",
+  "friction_pattern_retry_loop": "Bucle de reintentos",
+  "friction_pattern_runaway_loop": "Bucle de herramientas descontrolado",
+  "friction_pattern_edit_churn": "Ediciones repetidas",
+  "friction_pattern_mid_task_compaction": "Compactación a mitad de tarea",
+  "friction_pattern_context_pressure": "Presión de contexto",
+  "friction_pattern_iteration_runaway": "Ejecución larga sin mensajes del usuario",
+  "friction_digest_missing": "No existe un resumen para {date}.",
+  "friction_scanned": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countNumber} sesión analizada",
+        "countPlural=other": "{countNumber} sesiones analizadas"
+      }
+    }
+  ],
+  "friction_headline_title": "Requiere atención",
+  "friction_p0_title": "Herramientas que fallan en varias sesiones",
+  "friction_patterns_new": "Patrones nuevos",
+  "friction_patterns_recurring": "Patrones recurrentes",
+  "friction_pattern_occurrences": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countNumber} aparición",
+        "countPlural=other": "{countNumber} apariciones"
+      }
+    }
+  ],
+  "friction_pattern_sessions": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countNumber} sesión",
+        "countPlural=other": "{countNumber} sesiones"
+      }
+    }
+  ],
+  "friction_pattern_first_seen": "Visto por primera vez el {date}",
+  "friction_section_corrections": "Correcciones",
+  "friction_section_errors": "Errores",
+  "friction_section_workarounds": "Soluciones provisionales",
+  "friction_section_deferrals": "Aplazamientos",
+  "friction_section_patterns": "Patrones",
+  "friction_section_frustration": "Frustración",
+  "friction_section_interruptions": "Interrupciones",
+  "friction_section_diagnostics": "Diagnósticos",
+  "friction_diagnostic_count": "x{count}",
+  "friction_interruption_count": [
+    {
+      "declarations": [
+        "input count",
+        "local countPlural = count: plural",
+        "local countNumber = count: number"
+      ],
+      "selectors": ["countPlural"],
+      "match": {
+        "countPlural=one": "{countNumber} interrupción",
+        "countPlural=other": "{countNumber} interrupciones"
+      }
+    }
+  ],
+  "friction_kind_correction": "Corrección",
+  "friction_kind_error": "Error",
+  "friction_kind_workaround": "Solución provisional",
+  "friction_kind_deferral": "Aplazamiento",
+  "friction_kind_pattern": "Patrón",
+  "friction_kind_frustration": "Frustración",
+  "friction_kind_interruption": "Interrupción",
+  "friction_kind_diagnostic": "Diagnóstico",
+  "friction_disabled_title": "El registro de fricción está desactivado en este servidor",
+  "friction_disabled_hint": "Este servidor no genera resúmenes. Configura [friction] enabled = true en config.toml y reinicia el daemon. Un archivo de solo lectura no puede generar resúmenes.",
+  "friction_markdown_title": "Markdown",
+  "friction_markdown_show": "Mostrar Markdown",
+  "friction_markdown_copy": "Copiar Markdown",
+  "friction_markdown_copied": "Markdown copiado",
+  "friction_markdown_download": "Descargar Markdown",
+  "friction_markdown_loading": "Cargando Markdown…",
+  "friction_markdown_error": "No se pudo cargar el resumen en Markdown.",
+  "friction_open_session": "Abrir {session} en el mensaje {ordinal}",
+  "friction_open_session_start": "Abrir {session}",
+  "friction_quality_card_title": "Registro de fricción",
+  "friction_quality_card_body": "Resúmenes diarios de correcciones, errores de herramientas, soluciones provisionales, aplazamientos y patrones recurrentes encontrados en tus sesiones.",
+  "friction_quality_card_open": "Abrir el registro de fricción",
+  "friction_session_title": "Hallazgos de fricción",
+  "friction_session_loading": "Cargando hallazgos de fricción…",
+  "friction_session_error": "Los hallazgos de fricción no están disponibles.",
+  "friction_session_empty": "No hay hallazgos de fricción en esta sesión.",
+  "friction_session_jump": "Mensaje {ordinal}",
+  "friction_session_jump_title": "Ir al mensaje {ordinal}",
+  "docbank_subagent_open_session": "Las coincidencias de archivos aparecen al abrir como sesión.",
+  "docbank_checking": "Buscando en Docbank…",
+  "docbank_current": "Versión actual",
+  "docbank_prior": "Versión anterior",
+  "docbank_trash": "Papelera",
+  "docbank_not_found": "No está en Docbank",
+  "docbank_read_unavailable": "Archivos de sesión no disponibles",
+  "docbank_unavailable": "Docbank no disponible",
+  "docbank_limit_exceeded": "Se alcanzó el límite de búsquedas en Docbank",
+  "docbank_bytes_not_kept": "No se conservaron los bytes de la imagen",
+  "docbank_file": "Archivo {n} · {mediaType} · {size}",
+  "docbank_file_without_size": "Archivo {n} · {mediaType}",
+  "docbank_more": "+{count} más en Docbank",
+  "meaning_name": "Buscar por significado",
+  "meaning_off": "Desactivado",
+  "meaning_on": "Activado",
+  "meaning_uses_ollama": "Usa Ollama al activar",
+  "meaning_ollama": "Activado · Ollama",
+  "meaning_turning_on": "Activando",
+  "meaning_turn_on": "Activar",
+  "meaning_download": "Descarga {size} una vez, compartidos por todas las apps de Kenn",
+  "meaning_downloaded": "Ya está en este equipo",
+  "meaning_configured": "Usa el servidor configurado",
+  "meaning_downloading": "Descargando {done} de {total}",
+  "meaning_indexing": "Indexando {done} de {total} {items}",
+  "meaning_time_left": "Quedan {time}",
+  "meaning_meanwhile": "La búsqueda por palabras sigue disponible",
+  "meaning_under_minute": "menos de un minuto",
+  "meaning_about_time": "unos {time}",
+  "meaning_progress": "Configurar búsqueda por significado",
+  "meaning_hint": "La búsqueda por significado está desactivada",
+  "meaning_chunks": [
+    {
+      "declarations": ["input count", "local countPlural = count: plural"],
+      "selectors": ["countPlural"],
+      "match": { "countPlural=one": "sección de texto", "countPlural=other": "secciones de texto" }
+    }
+  ],
+  "empty_archive_title": "Aún no hay sesiones",
+  "empty_archive_desc": "AgentsView lee las sesiones de estas carpetas. Aparecerán aquí cuando un agente escriba en alguna de ellas.",
+  "empty_archive_choose_folders": "Elegir carpetas",
+  "usage_tooltip_no_usage": "Sin uso",
+  "usage_tooltip_total": "Total",
+  "session_toc_toggle": "Ir a un prompt",
+  "session_toc_toggle_shortcut": "Ir a un prompt (T)",
+  "session_toc_empty": "No hay prompts en esta sesión",
+  "session_toc_loading": "Cargando prompts…",
+  "session_toc_more": "Se muestran los {shown} más recientes de {total}. Escribe para acotar.",
+  "session_toc_load_failed": "No se pudieron cargar los prompts",
+  "session_toc_empty_prompt": "Prompt vacío",
+  "session_toc_search": "Buscar prompts",
+  "session_toc_no_match": "Ningún prompt coincide",
+  "shortcuts_toggle_session_toc": "Ir a un prompt",
+  "session_diagnostics_hide": "Ocultar diagnósticos"
 }

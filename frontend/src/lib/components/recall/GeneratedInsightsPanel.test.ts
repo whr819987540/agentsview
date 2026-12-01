@@ -1,3 +1,6 @@
+import { reportErrorShown } from "../../utils/telemetry.js";
+import type { InsightTask } from "../../stores/insights.svelte.js";
+vi.mock("../../utils/telemetry.js", () => ({ reportErrorShown: vi.fn() }));
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { mount, tick, unmount } from "svelte";
@@ -10,8 +13,7 @@ const mocks = vi.hoisted(() => ({
   downloadInsightExport: vi.fn().mockResolvedValue(undefined),
   generate: vi.fn(),
   load: vi.fn().mockResolvedValue(undefined),
-  loadAgents: vi.fn(),
-  loadProjects: vi.fn(),
+  refreshFilterOptions: vi.fn(),
   select: vi.fn(),
   selectTask: vi.fn(),
 }));
@@ -34,8 +36,7 @@ const state = vi.hoisted(() => {
     sessions: {
       agents: [] as Array<{ name: string; session_count: number }>,
       projects: [],
-      loadAgents: mocks.loadAgents,
-      loadProjects: mocks.loadProjects,
+      refreshFilterOptions: mocks.refreshFilterOptions,
     },
     store: {
       dateFrom: "2026-07-01",
@@ -49,10 +50,11 @@ const state = vi.hoisted(() => {
       items: [selectedItem],
       tasks: [],
       loading: false,
-      selectedId: 42,
-      selectedTaskId: null,
-      selectedItem,
-      selectedTask: undefined,
+      error: null as string | null,
+      selectedId: 42 as number | null,
+      selectedTaskId: null as string | null,
+      selectedItem: selectedItem as typeof selectedItem | undefined,
+      selectedTask: undefined as InsightTask | undefined,
       cancelInFlightReads: mocks.cancelInFlightReads,
       deleteItem: mocks.deleteItem,
       dismissTask: vi.fn(),
@@ -72,10 +74,21 @@ const state = vi.hoisted(() => {
     },
   };
 });
+const savedInsight = state.store.items[0]!;
 
-vi.mock("../../stores/insights.svelte.js", () => ({
-  insights: state.store,
-}));
+vi.mock("../../stores/insights.svelte.js", async () => {
+  const { SvelteMap } = await import("svelte/reactivity");
+  const selected = new SvelteMap<string, unknown>();
+  for (const key of ["selectedTask", "selectedTaskId"]) {
+    Object.defineProperty(state.store, key, {
+      get: () => selected.get(key),
+      set: (value: unknown) => {
+        selected.set(key, value);
+      },
+    });
+  }
+  return { insights: state.store };
+});
 
 vi.mock("../../stores/sessions.svelte.js", () => ({
   sessions: state.sessions,
@@ -106,8 +119,11 @@ describe("GeneratedInsightsPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     state.serverVersion.insight_generation_available = true;
+    state.serverVersion.read_only = false;
     router.route = "recall";
     router.params = { tab: "generated" };
+    state.store.items = [savedInsight];
+    state.store.selectedTask = undefined;
     state.store.selectedId = 42;
     state.store.selectedItem = state.store.items[0]!;
     state.sessions.agents = [];
@@ -121,10 +137,61 @@ describe("GeneratedInsightsPanel", () => {
     router.params = {};
   });
 
+  it("counts a retry failure with the same task ID", async () => {
+    const failed = { clientId: "task-a", status: "error", error: "Failed" } as InsightTask;
+    state.store.selectedTask = failed;
+    state.store.selectedTaskId = "task-a";
+    state.store.retryTask.mockImplementation(() => {
+      state.store.selectedTask = { ...failed, status: "generating", error: null };
+    });
+    component = mount(GeneratedInsightsPanel, { target: document.body });
+    await tick();
+    expect(reportErrorShown).toHaveBeenCalledExactlyOnceWith("insight");
+    document.querySelector<HTMLButtonElement>(".generated-actions button")!.click();
+    await tick();
+    state.store.selectedTask = { ...failed };
+    await tick();
+    expect(reportErrorShown).toHaveBeenCalledTimes(2);
+    state.store.selectedTask = { ...failed };
+    await tick();
+    expect(reportErrorShown).toHaveBeenCalledTimes(2);
+    state.store.selectedTaskId = "task-b";
+    state.store.selectedTask = { ...failed, clientId: "task-b" };
+    await tick();
+    mocks.select.mockImplementation(() => (state.store.selectedTask = undefined));
+    document.querySelector<HTMLButtonElement>(".generated-list button")!.click();
+    await tick();
+    state.store.selectedTask = failed;
+    await tick();
+    expect(reportErrorShown).toHaveBeenCalledTimes(4);
+  });
+
+  it("shows a failed archive read with Retry instead of the empty archive", async () => {
+    const items = state.store.items;
+    state.store.items = [];
+    state.store.selectedId = null as unknown as number;
+    state.store.error = "insights table missing";
+    try {
+      component = mount(GeneratedInsightsPanel, { target: document.body });
+      await tick();
+
+      const alert = document.querySelector('[role="alert"]')!;
+      expect(alert.textContent).toContain("insights table missing");
+      expect(document.body.textContent).not.toContain("No generated insights saved.");
+      expect(reportErrorShown).toHaveBeenCalledWith("insight");
+
+      mocks.load.mockClear();
+      alert.querySelector<HTMLButtonElement>("button")!.click();
+      expect(mocks.load).toHaveBeenCalledOnce();
+    } finally {
+      state.store.items = items;
+      state.store.error = null;
+    }
+  });
+
   it("shows every input that scopes a generated report", async () => {
     component = mount(GeneratedInsightsPanel, { target: document.body });
     await tick();
-
     const text = document.body.textContent ?? "";
     for (const label of [
       "Date range",
@@ -162,6 +229,34 @@ describe("GeneratedInsightsPanel", () => {
     expect(generate!.disabled).toBe(true);
     generate!.click();
     expect(mocks.generate).not.toHaveBeenCalled();
+    // The fork layout keeps the reason in the button's tooltip instead of
+    // upstream's line beside it.
+    expect(generate!.title).toBe("Insight generation is unavailable for this archive");
+  });
+
+  it("explains a read-only archive on the disabled Generate button", async () => {
+    state.serverVersion.insight_generation_available = false;
+    state.serverVersion.read_only = true;
+    component = mount(GeneratedInsightsPanel, { target: document.body });
+    await tick();
+    const generate = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "Generate",
+    );
+    expect(generate!.disabled).toBe(true);
+    // Fork layout: the reason is the button's tooltip.
+    expect(generate!.title).toBe(
+      "This archive is read-only, so new reports can't be generated here.",
+    );
+  });
+
+  it("shows no unavailable reason while generation is available", async () => {
+    component = mount(GeneratedInsightsPanel, { target: document.body });
+    await tick();
+    const generate = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.trim() === "Generate",
+    );
+    expect(generate!.disabled).toBe(false);
+    expect(generate!.title).toBe("Generate quality recommendation");
   });
 
   it("generates from the scope retained in the insights store", async () => {
@@ -208,6 +303,64 @@ describe("GeneratedInsightsPanel", () => {
     expect(setPublishTarget).toHaveBeenCalledWith({ kind: "insight", id: 42 });
     expect(mocks.deleteItem).toHaveBeenCalledWith(42);
     expect(router.params).toEqual({ tab: "generated" });
+  });
+
+  it("renders canned reports as Markdown and routes tool-effectiveness reports to their view", async () => {
+    state.store.selectedItem = {
+      ...state.store.items[0]!,
+      schema_version: "llm_insight.v1",
+      structured_json: JSON.stringify({
+        schema_version: "llm_insight.v1",
+        summary: "s",
+        recommendations: [],
+      }),
+    } as typeof state.store.selectedItem;
+    component = mount(GeneratedInsightsPanel, { target: document.body });
+    await tick();
+    expect(document.querySelector("[data-testid=tool-effectiveness-unavailable]")).toBeNull();
+    expect(document.querySelector(".generated-detail .markdown-body")?.textContent).toContain(
+      "# Generated report",
+    );
+    expect(document.querySelector(".tool-effectiveness-report")).toBeNull();
+    await unmount(component);
+
+    state.store.selectedItem = {
+      ...state.store.items[0]!,
+      type: "tool_effectiveness",
+      kind: "",
+      content: "saved tool report",
+    };
+    component = mount(GeneratedInsightsPanel, { target: document.body });
+    await tick();
+    expect(document.querySelector("[data-testid=tool-effectiveness-unavailable]")).not.toBeNull();
+    expect(document.body.textContent).toContain("saved tool report");
+    expect(document.querySelector(".generated-badge")?.textContent?.trim()).toBe(
+      "Tool Effectiveness",
+    );
+    expect(document.body.textContent).not.toContain("calls judged");
+    await unmount(component);
+
+    state.store.selectedItem = {
+      ...state.store.items[0]!,
+      type: "tool_effectiveness",
+      kind: "",
+      schema_version: "tool_effectiveness.v1",
+      structured_json: JSON.stringify({
+        session_id: "s1",
+        call_count: 1234,
+        conclusions: [{ assessment: "helped", text: "Read found it", ordinals: [1], calls: [] }],
+        omissions: [],
+      }),
+    } as typeof state.store.selectedItem;
+    component = mount(GeneratedInsightsPanel, { target: document.body });
+    await tick();
+    expect(document.querySelector(".tool-effectiveness-report")).not.toBeNull();
+    const chips = [...document.querySelectorAll(".generated-meta-chip")].map((c) =>
+      c.textContent?.trim(),
+    );
+    // The app's formatCount shows full grouped counts, not upstream's compact
+    // "1.2K", so the chip matches the counts in the report below it.
+    expect(chips).toContain("1,234 calls judged");
   });
 
   it("cancels archive reads without canceling generation tasks", async () => {

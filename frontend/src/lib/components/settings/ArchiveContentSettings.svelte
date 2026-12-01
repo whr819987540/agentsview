@@ -1,6 +1,7 @@
 <script lang="ts">
   import { SegmentedControl } from "@kenn-io/kit-ui";
   import { m } from "../../i18n/index.js";
+  import RestartAction from "./RestartAction.svelte";
   import {
     settings,
     type ToolResultImagesPolicy,
@@ -12,8 +13,6 @@
       { value: "drop", label: m.settings_tool_result_images_drop() },
       { value: "offload", label: m.settings_tool_result_images_offload() },
     ]);
-
-  let restartRequired = $state(false);
 </script>
 
 <div class="archive-content-settings">
@@ -27,19 +26,15 @@
       onchange={async (value) => {
         if (value !== "keep" && value !== "drop" && value !== "offload") return;
         if (value === settings.toolResultImages) return;
-        // A failed write leaves the stored policy alone, so the notice waits
-        // for the save the way AgentDirSettings does.
-        if (await settings.save({ tool_result_images: value })) {
-          restartRequired = true;
-        }
+        // The server reports whether the saved policy still waits for a
+        // restart, so the notice survives a reload.
+        await settings.save({ tool_result_images: value });
       }}
     />
   </div>
   <p class="setting-hint">{m.settings_tool_result_images_hint()}</p>
-  {#if restartRequired}
-    <p class="setting-hint" role="status" aria-live="polite">
-      {m.settings_tool_result_images_restart_notice()}
-    </p>
+  {#if settings.restartRequired}
+    <RestartAction notice={m.settings_tool_result_images_restart_notice()} />
   {/if}
 </div>
 

@@ -1,20 +1,28 @@
 <script lang="ts">
-  import { Card, Typeahead, type TypeaheadOption } from "@kenn-io/kit-ui";
+  import LoadError from "../shared/LoadError.svelte";
+  import { Card, overlayScrollbars, Table, Typeahead, type TypeaheadOption } from "@kenn-io/kit-ui";
   import { usage } from "../../stores/usage.svelte.js";
   import { m } from "../../i18n/index.js";
+  import { formatCount } from "../../utils/format.js";
   import type { UsagePairwiseDimension } from "../../api/types/usage.js";
   import type { Money } from "../../money.js";
   import { formatMoney, formatSignedMoney } from "../../money.js";
   import { sumSelectedTokens } from "../../stores/usageTokenTypes.js";
 
-  function fmtCount(value: number): string {
-    return String(value);
-  }
+  const loadingPickers = $derived(
+    !usage.summary ||
+      (usage.loading.pairwise &&
+        !usage.pairwiseSelection.left.value &&
+        !usage.pairwiseSelection.right.value),
+  );
 
   function fmtSignedCount(value: number): string {
-    return value >= 0 ? `+${value}` : String(value);
+    const prefix = value >= 0 ? "+" : "-";
+    return `${prefix}${formatCount(Math.abs(value))}`;
   }
 
+  // Token totals keep the fork's compact form ("7.9B", "343.1M"), floored to
+  // one decimal; session counts use formatCount.
   function fmtTokens(value: number): string {
     if (value >= 1_000_000_000) {
       return `${Math.floor(value / 100_000_000) / 10}B`;
@@ -150,8 +158,8 @@
         },
         {
           label: m.analytics_col_sessions(),
-          left: fmtCount(comparison.left.sessionCount),
-          right: fmtCount(comparison.right.sessionCount),
+          left: formatCount(comparison.left.sessionCount),
+          right: formatCount(comparison.right.sessionCount),
           delta: fmtSignedCount(comparison.deltas.sessionCountDelta),
           ratio: fmtRatio(comparison.deltas.sessionCountDeltaRatio),
         },
@@ -189,8 +197,8 @@
       },
       {
         label: m.analytics_col_sessions(),
-        left: fmtCount(comparison.left.sessionCount),
-        right: fmtCount(comparison.right.sessionCount),
+        left: formatCount(comparison.left.sessionCount),
+        right: formatCount(comparison.right.sessionCount),
         delta: fmtSignedCount(comparison.deltas.sessionCountDelta),
         ratio: fmtRatio(comparison.deltas.sessionCountDeltaRatio),
       },
@@ -249,6 +257,7 @@
           <span>{m.usage_pairwise_dimension()}</span>
           <div class="pairwise-typeahead">
             <Typeahead
+              disabled={loadingPickers}
               options={dimensionOptions}
               value={usage.pairwiseSelection.left.dimension}
               fallbackLabel={dimensionLabel(usage.pairwiseSelection.left.dimension)}
@@ -273,7 +282,7 @@
               placeholder={m.usage_pairwise_left_value()}
               title={m.usage_pairwise_left_value()}
               emptyLabel={m.usage_pairwise_no_matching_values()}
-              disabled={optionsFor(usage.pairwiseSelection.left.dimension).length === 0}
+              disabled={loadingPickers || optionsFor(usage.pairwiseSelection.left.dimension).length === 0}
               onselect={(value) =>
                 usage.setPairwiseSide("left", {
                   value,
@@ -291,6 +300,7 @@
           <span>{m.usage_pairwise_dimension()}</span>
           <div class="pairwise-typeahead">
             <Typeahead
+              disabled={loadingPickers}
               options={dimensionOptions}
               value={usage.pairwiseSelection.right.dimension}
               fallbackLabel={dimensionLabel(usage.pairwiseSelection.right.dimension)}
@@ -315,7 +325,7 @@
               placeholder={m.usage_pairwise_right_value()}
               title={m.usage_pairwise_right_value()}
               emptyLabel={m.usage_pairwise_no_matching_values()}
-              disabled={optionsFor(usage.pairwiseSelection.right.dimension).length === 0}
+              disabled={loadingPickers || optionsFor(usage.pairwiseSelection.right.dimension).length === 0}
               onselect={(value) =>
                 usage.setPairwiseSide("right", {
                   value,
@@ -328,24 +338,23 @@
   </div>
 
   {#if usage.errors.pairwise}
-    <Card level="default" padding="none" class="error-bar">
-      <span>{usage.errors.pairwise}</span>
-      <button
-        class="retry-btn"
-        onclick={() => usage.fetchAll({ preserveTimeRange: true })}
-      >
-        {m.shared_retry()}
-      </button>
-    </Card>
+    <LoadError
+      message={usage.errors.pairwise}
+      onRetry={() => void usage.fetchAll({ preserveTimeRange: true })}
+      telemetry="analytics"
+    />
+  {/if}
+  {#if usage.errors.pairwise && rows.length === 0}
+    <!-- Nothing loaded to keep under the error. -->
+  {:else if usage.loading.pairwise && rows.length === 0}
+    <Card level="default" padding="none" class="pairwise-note">{m.shared_refresh()}</Card>
   {:else if !hasSelection}
     <Card level="default" padding="none" class="pairwise-note">
       {m.usage_pairwise_not_enough_data()}
     </Card>
-  {:else if usage.loading.pairwise && rows.length === 0}
-    <Card level="default" padding="none" class="pairwise-note">{m.shared_refresh()}</Card>
   {:else if rows.length > 0}
-    <div class="table-wrap">
-      <table>
+    <div class="table-wrap" {@attach overlayScrollbars({ axis: "x" })}>
+      <Table bare unsorted>
         <thead>
           <tr>
             <th>{m.usage_pairwise_metric()}</th>
@@ -367,7 +376,7 @@
         <tbody>
           {#each rows as row}
             <tr>
-              <th>{row.label}</th>
+              <th scope="row">{row.label}</th>
               <td>{row.left}</td>
               <td>{row.right}</td>
               <td>
@@ -379,7 +388,7 @@
             </tr>
           {/each}
         </tbody>
-      </table>
+      </Table>
     </div>
   {/if}
 </section>
@@ -449,7 +458,7 @@
     overflow-x: auto;
   }
 
-  table {
+  .table-wrap :global(table) {
     width: 100%;
     border-collapse: collapse;
     font-size: 12px;
@@ -491,34 +500,6 @@
     padding: 12px;
     color: var(--text-muted);
     font-size: 12px;
-  }
-
-  .pairwise-panel :global(.error-bar) {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 12px;
-    border-color: var(--accent-red);
-    color: var(--accent-red);
-    font-size: 12px;
-  }
-
-  .pairwise-panel :global(.error-bar > .kit-card__body) {
-    display: contents;
-  }
-
-  .retry-btn {
-    padding: 2px 8px;
-    border: 1px solid var(--accent-red);
-    border-radius: var(--radius-sm);
-    font-size: 11px;
-    color: var(--accent-red);
-    cursor: pointer;
-  }
-
-  .retry-btn:hover {
-    background: var(--accent-red);
-    color: var(--accent-red-foreground);
   }
 
   @media (max-width: 760px) {

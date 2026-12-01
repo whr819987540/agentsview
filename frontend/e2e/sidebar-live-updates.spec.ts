@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { withoutSharedWorker } from "./helpers/transcript-fixture";
 
 // The sidebar reloads its index when a sync reports new data. These tests
 // serve the index themselves, change a session the way a new message would,
@@ -57,9 +58,12 @@ function quietRows(count: number): IndexRow[] {
 
 async function openSidebar(page: Page, rows: IndexRow[]) {
   const events: Route[] = [];
+  // The page opens its live stream itself instead of through a SharedWorker,
+  // so page.route sees the stream.
+  await withoutSharedWorker(page);
   await page.route("**/api/v1/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
-    if (pathname.endsWith("/events")) {
+    if (pathname === "/api/v1/events") {
       events.push(route);
       return;
     }

@@ -29,7 +29,7 @@ func ArchiveDataVersion(ctx context.Context, path string) (version int, exists b
 		return 0, true, fmt.Errorf("opening archive: %w", err)
 	}
 	defer conn.Close()
-	version, err = readUserVersion(ctx, conn)
+	version, _, err = readUserVersion(ctx, conn)
 	return version, true, err
 }
 
@@ -70,14 +70,26 @@ func PrepareArchiveForDataVersion(ctx context.Context,
 			_, _ = c.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
 	}()
-	if err := c.QueryRowContext(ctx, "PRAGMA user_version").Scan(&previous); err != nil {
+	var stored int
+	if err := c.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
 		return 0, false, fmt.Errorf("reading archive data version: %w", err)
 	}
+	// The stored value may carry the archive-only and pending usage-counter
+	// fill markers on top of the parser version. Compare parser versions and
+	// keep the markers, which guard state an unaware build must not touch.
+	previous, archiveOnly := DecodeUserVersion(stored)
 	if previous <= target {
 		return previous, false, nil
 	}
+	next := target - 1
+	if archiveOnly {
+		next += archiveOnlyVersionBase
+	}
+	if isUsageCounterFillVersion(stored) {
+		next += usageCounterFillVersionBase
+	}
 	if _, err := c.ExecContext(ctx,
-		fmt.Sprintf("PRAGMA user_version = %d", target-1),
+		fmt.Sprintf("PRAGMA user_version = %d", next),
 	); err != nil {
 		return previous, false, fmt.Errorf("marking archive for re-parse: %w", err)
 	}

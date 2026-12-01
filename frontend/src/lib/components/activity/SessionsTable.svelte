@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { formatCount } from "../../utils/format.js";
+  import { errorTelemetry } from "../../utils/error-telemetry.js";
   import { formatDateTime, m } from "../../i18n/index.js";
   import type { Report } from "../../api/types.js";
   import type { ActivitySessionRow } from "../../api/generated/index";
   import { router } from "../../stores/router.svelte.js";
   import { XIcon } from "../../icons.js";
-  import { Button, TableHeaderCell } from "@kenn-io/kit-ui";
+  import { Button, overlayScrollbars, TableHeaderCell } from "@kenn-io/kit-ui";
   import { formatMoney } from "../../money.js";
   import type { ActivitySessionSort } from "../../api/activity-report.js";
 
@@ -42,7 +44,9 @@
   // any interface zoom or text size.
   const LOAD_AHEAD_ROWS = 15;
 
+  let frameEl: HTMLDivElement | undefined = $state();
   let scrollEl: HTMLDivElement | undefined = $state();
+  let theadEl: HTMLTableSectionElement | undefined = $state();
 
   // by_session is typed `any[] | null` by the codegen; cast to the
   // generated element model for field-level type safety.
@@ -79,13 +83,13 @@
   function setSort(key: ActivitySessionSort) {
     const direction = sortKey === key
       ? sortDir === "asc" ? "desc" : "asc"
-      : key === "project" || key === "agent" ? "asc" : "desc";
+      : key === "agent_minutes" || key === "cost" || key === "first_active" ? "desc" : "asc";
     onSort?.(key, direction);
   }
 
   function fmtMinutes(v: number | null): string {
     if (v === null) return "—";
-    return Math.round(v).toLocaleString();
+    return formatCount(Math.round(v));
   }
 
   function rowModel(row: ActivitySessionRow): string {
@@ -122,7 +126,11 @@
     label: string;
   }
 
+  // Session and Model sort too (upstream), but the table keeps the fork's
+  // content-sized columns instead of upstream's fixed colgroup widths.
   const sortColumns: Column[] = $derived([
+    { key: "session", label: m.activity_session() },
+    { key: "model", label: m.activity_model() },
     { key: "project", label: m.activity_project() },
     { key: "agent", label: m.activity_agent() },
     { key: "agent_minutes", label: m.activity_agent_min() },
@@ -158,17 +166,20 @@
   <!-- Same thin query bar as the Analytics and Quality pages: it marks a load
        without taking a row or moving the table. It stays hidden for the first
        half second, so a fast page just continues the scroll. -->
-  <div class="table-frame" aria-busy={loading}>
+  <div class="table-frame" bind:this={frameEl} aria-busy={loading}>
     {#if loading}
       <div class="query-progress" aria-hidden="true"></div>
     {/if}
     {#if rows.length > 0}
-      <div class="table-scroll" bind:this={scrollEl} onscroll={loadMoreIfNearEnd}>
+      <div
+        class="table-scroll"
+        bind:this={scrollEl}
+        onscroll={loadMoreIfNearEnd}
+        {@attach overlayScrollbars({ axis: "both", host: frameEl, insetTop: theadEl })}
+      >
         <table class="table">
-          <thead>
+          <thead bind:this={theadEl}>
             <tr>
-              <TableHeaderCell label={m.activity_session()} />
-              <TableHeaderCell label={m.activity_model()} />
               {#each sortColumns as col}
                 <TableHeaderCell
                   class="sort-{col.key}"
@@ -212,7 +223,7 @@
                     {/if}
                   </div>
                 </td>
-                <td class="col-model">{rowModel(row)}</td>
+                <td class="col-model" title={rowModel(row)}>{rowModel(row)}</td>
                 <td class="col-project" title={row.project}>
                   {row.project}
                 </td>
@@ -238,7 +249,7 @@
     {/if}
   </div>
   {#if error}
-    <div class="page-error">
+    <div class="page-error" {@attach errorTelemetry("analytics")}>
       <span>{error}</span>
       <Button size="sm" onclick={() => onRetry?.()}>{m.shared_retry()}</Button>
     </div>
@@ -436,7 +447,8 @@
     --badge-color: var(--accent-violet);
   }
 
-  .session-link:hover {
+  .session-link:hover,
+  .session-link:focus-visible {
     text-decoration: underline;
   }
 

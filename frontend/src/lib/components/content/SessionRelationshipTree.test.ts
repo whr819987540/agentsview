@@ -1,12 +1,5 @@
 // @vitest-environment jsdom
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { mount, tick, unmount } from "svelte";
 import type { Session } from "../../api/types/core.js";
 import type {
@@ -35,10 +28,7 @@ import { ui } from "../../stores/ui.svelte.js";
 // @ts-ignore
 import SessionRelationshipTree from "./SessionRelationshipTree.svelte";
 
-function makeSession(
-  id: string,
-  overrides: Partial<Session> = {},
-): Session {
+function makeSession(id: string, overrides: Partial<Session> = {}): Session {
   return {
     compaction_count: 0,
     consecutive_failure_max: 0,
@@ -183,9 +173,7 @@ function getTree() {
 }
 
 function getResizeHandle() {
-  return document.querySelector<HTMLElement>(
-    `[aria-label="${m.session_tree_resize()}"]`,
-  );
+  return document.querySelector<HTMLElement>(`[aria-label="${m.session_tree_resize()}"]`);
 }
 
 function pointerEvent(type: string, clientY: number) {
@@ -208,9 +196,7 @@ async function dragHandle(startY: number, endY: number) {
 }
 
 async function pressKey(key: string) {
-  getResizeHandle()!.dispatchEvent(
-    new KeyboardEvent("keydown", { bubbles: true, key }),
-  );
+  getResizeHandle()!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
   await tick();
 }
 
@@ -260,9 +246,7 @@ describe("SessionRelationshipTree", () => {
     });
     await flush();
 
-    expect(
-      document.querySelector(".session-tree"),
-    ).toBeNull();
+    expect(document.querySelector(".session-tree")).toBeNull();
     expect(getResizeHandle()).toBeNull();
   });
 
@@ -440,12 +424,7 @@ describe("SessionRelationshipTree", () => {
       [...document.querySelectorAll<HTMLAnchorElement>("a.tree-node")].map((a) =>
         a.getAttribute("href"),
       ),
-    ).toEqual([
-      "/sessions/left",
-      "/sessions/early-fork",
-      "/sessions/moved",
-      "/sessions/late-fork",
-    ]);
+    ).toEqual(["/sessions/left", "/sessions/early-fork", "/sessions/moved", "/sessions/late-fork"]);
   });
 
   it("offers the input view for a background handoff without forks", async () => {
@@ -495,15 +474,9 @@ describe("SessionRelationshipTree", () => {
     });
     await flush();
 
-    expect(document.body.textContent).toContain(
-      m.session_tree_title(),
-    );
-    expect(document.body.textContent).toContain(
-      m.session_tree_truncated(),
-    );
-    expect(document.body.textContent).toContain(
-      m.session_tree_relationship_fork(),
-    );
+    expect(document.body.textContent).toContain(m.session_tree_title());
+    expect(document.body.textContent).toContain(m.session_tree_truncated());
+    expect(document.body.textContent).toContain(m.session_tree_relationship_fork());
     expect(document.body.textContent).toContain(
       m.session_tree_message_count({
         count: 1,
@@ -511,25 +484,19 @@ describe("SessionRelationshipTree", () => {
       }),
     );
 
-    const active = document.querySelector<HTMLAnchorElement>(
-      'a[href="/sessions/child"]',
-    );
+    const active = document.querySelector<HTMLAnchorElement>('a[href="/sessions/child"]');
     expect(active).not.toBeNull();
     expect(active?.classList.contains("active")).toBe(true);
     expect(active?.classList.contains("leaf")).toBe(true);
     expect(active?.getAttribute("aria-current")).toBe("page");
 
-    const root = document.querySelector<HTMLAnchorElement>(
-      'a[href="/sessions/root"]',
-    );
+    const root = document.querySelector<HTMLAnchorElement>('a[href="/sessions/root"]');
     expect(root?.classList.contains("branch-start")).toBe(true);
   });
 
   it("navigates through router when a node is clicked", async () => {
     mocks.fetchSessionTree.mockResolvedValue(makeTree());
-    const navigate = vi
-      .spyOn(router, "navigateToSession")
-      .mockImplementation(() => {});
+    const navigate = vi.spyOn(router, "navigateToSession").mockImplementation(() => {});
 
     component = mount(SessionRelationshipTree, {
       target: document.body,
@@ -537,22 +504,22 @@ describe("SessionRelationshipTree", () => {
     });
     await flush();
 
-    document
-      .querySelector<HTMLAnchorElement>('a[href="/sessions/sibling"]')!
-      .click();
+    document.querySelector<HTMLAnchorElement>('a[href="/sessions/sibling"]')!.click();
 
     expect(navigate).toHaveBeenCalledWith("sibling");
   });
 
   describe("input view", () => {
     function radio(label: string) {
-      return [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
-        .find((button) => button.textContent?.trim() === label);
+      return [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+        (button) => button.textContent?.trim() === label,
+      );
     }
 
     function inputRow(preview: string) {
-      return [...document.querySelectorAll<HTMLElement>(".input-row")]
-        .find((row) => row.textContent?.includes(preview));
+      return [...document.querySelectorAll<HTMLElement>(".input-row")].find((row) =>
+        row.textContent?.includes(preview),
+      );
     }
 
     async function mountWithInputs(inputTree = makeInputTree()) {
@@ -605,9 +572,7 @@ describe("SessionRelationshipTree", () => {
 
       expect(document.querySelector('[role="radiogroup"]')).toBeNull();
       expect(radio(m.session_tree_view_inputs())).toBeUndefined();
-      expect(
-        document.querySelector(`[aria-label="${m.session_input_graph_open()}"]`),
-      ).toBeNull();
+      expect(document.querySelector(`[aria-label="${m.session_input_graph_open()}"]`)).toBeNull();
       expect(mocks.fetchSessionInputTree).not.toHaveBeenCalled();
       expect(document.querySelector('a[href="/sessions/sibling"]')).not.toBeNull();
     });
@@ -636,9 +601,7 @@ describe("SessionRelationshipTree", () => {
       const fork = inputRow("fork input");
       expect(fork?.classList.contains("on-path")).toBe(true);
       expect(fork?.textContent).toContain(m.session_input_tree_current());
-      expect(inputRow("root follow-up")?.textContent).toContain(
-        m.session_tree_relationship_root(),
-      );
+      expect(inputRow("root follow-up")?.textContent).toContain(m.session_tree_relationship_root());
     });
 
     it("opens the detailed input tree from the header", async () => {
@@ -659,9 +622,7 @@ describe("SessionRelationshipTree", () => {
     });
 
     it("jumps within the open session to an input on its path", async () => {
-      const navigate = vi
-        .spyOn(router, "navigateToSession")
-        .mockImplementation(() => {});
+      const navigate = vi.spyOn(router, "navigateToSession").mockImplementation(() => {});
       await mountWithInputs();
 
       const shared = inputRow("shared start") as HTMLAnchorElement;
@@ -675,9 +636,7 @@ describe("SessionRelationshipTree", () => {
     });
 
     it("opens the session that holds an input off the active path", async () => {
-      const navigate = vi
-        .spyOn(router, "navigateToSession")
-        .mockImplementation(() => {});
+      const navigate = vi.spyOn(router, "navigateToSession").mockImplementation(() => {});
       await mountWithInputs();
 
       const other = inputRow("root follow-up") as HTMLAnchorElement;
@@ -690,9 +649,7 @@ describe("SessionRelationshipTree", () => {
     });
 
     it("shows rewound inputs as a marked branch that opens nothing", async () => {
-      const navigate = vi
-        .spyOn(router, "navigateToSession")
-        .mockImplementation(() => {});
+      const navigate = vi.spyOn(router, "navigateToSession").mockImplementation(() => {});
       await mountWithInputs(
         makeInputTree([
           inputNode(-1, "root", 0, "shared start", { on_active_path: true, active_ordinal: -5 }),
@@ -856,18 +813,12 @@ describe("SessionRelationshipTree", () => {
         "moved",
         expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
-      expect(inputRow("root end")?.textContent).toContain(
-        m.session_tree_relationship_root(),
-      );
-      expect(inputRow("moved input")?.textContent).toContain(
-        m.session_input_tree_current(),
-      );
+      expect(inputRow("root end")?.textContent).toContain(m.session_tree_relationship_root());
+      expect(inputRow("moved input")?.textContent).toContain(m.session_input_tree_current());
     });
 
     it("opens the session that holds an input a continuation carries on", async () => {
-      const navigate = vi
-        .spyOn(router, "navigateToSession")
-        .mockImplementation(() => {});
+      const navigate = vi.spyOn(router, "navigateToSession").mockImplementation(() => {});
       await mountContinued("moved", makeContinuedInputTree());
 
       const carried = inputRow("fork input") as HTMLAnchorElement;
@@ -1005,9 +956,7 @@ describe("SessionRelationshipTree", () => {
       await mountInColumn();
 
       expect(getTree().style.maxHeight).toBe("360px");
-      expect(getResizeHandle()?.getAttribute("aria-valuenow")).toBe(
-        "360",
-      );
+      expect(getResizeHandle()?.getAttribute("aria-valuenow")).toBe("360");
     });
 
     it("grows a short tree from its rendered height when dragged down", async () => {
@@ -1042,9 +991,7 @@ describe("SessionRelationshipTree", () => {
       // A 500px column keeps 160px for the handle and vitals.
       expect(ui.sessionTreeHeight).toBe(340);
       expect(getTree().style.maxHeight).toBe("340px");
-      expect(getResizeHandle()?.getAttribute("aria-valuemax")).toBe(
-        "340",
-      );
+      expect(getResizeHandle()?.getAttribute("aria-valuemax")).toBe("340");
     });
 
     it("fits a taller stored height to a short column without forgetting it", async () => {
@@ -1096,23 +1043,23 @@ describe("SessionRelationshipTree", () => {
     // Lays rows out top to bottom at ROW_HEIGHT each inside a list that
     // shows LIST_HEIGHT pixels.
     beforeEach(() => {
-      vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(
-        function (this: HTMLElement) {
-          if (!this.classList.contains("tree-node")) return 0;
-          const rows = Array.from(this.parentElement?.children ?? []);
-          return rows.indexOf(this) * ROW_HEIGHT;
-        },
-      );
-      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
-        function (this: HTMLElement) {
-          return this.classList.contains("tree-node") ? ROW_HEIGHT : 0;
-        },
-      );
-      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
-        function (this: HTMLElement) {
-          return this.classList.contains("tree-list") ? LIST_HEIGHT : 0;
-        },
-      );
+      vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        if (!this.classList.contains("tree-node")) return 0;
+        const rows = Array.from(this.parentElement?.children ?? []);
+        return rows.indexOf(this) * ROW_HEIGHT;
+      });
+      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        return this.classList.contains("tree-node") ? ROW_HEIGHT : 0;
+      });
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        return this.classList.contains("tree-list") ? LIST_HEIGHT : 0;
+      });
     });
 
     function getList() {

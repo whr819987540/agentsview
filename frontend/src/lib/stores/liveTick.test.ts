@@ -4,7 +4,6 @@ import { flushSync } from "svelte";
 import type { DbSessionTiming as SessionTiming } from "../api/generated/index.js";
 import { LIVE_TICK_TIMING_WAIT_MS, liveTick } from "./liveTick.svelte.js";
 import { sessionTiming } from "./sessionTiming.svelte.js";
-import { HIDDEN_WATCH_GRACE_MS } from "./sync.svelte.js";
 import { VISIBLE_CATCH_UP_DELAY_MS } from "../utils/page-visibility.js";
 
 const T0 = new Date("2026-03-01T10:00:00Z").getTime();
@@ -32,11 +31,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+// A hidden tab closes its session watch, so the timing it holds when shown is
+// as old as the hide.
 describe("liveTick after the tab was hidden", () => {
-  it("holds running labels after a long hide until fresh timing arrives", () => {
+  it("holds running labels until fresh timing arrives", () => {
     expect(liveTick.now).toBe(T0);
     setVisibility("hidden");
-    vi.advanceTimersByTime(HIDDEN_WATCH_GRACE_MS + 10_000);
+    vi.advanceTimersByTime(40_000);
     setVisibility("visible");
     vi.advanceTimersByTime(VISIBLE_CATCH_UP_DELAY_MS + 2000);
     expect(liveTick.now).toBe(T0);
@@ -48,7 +49,7 @@ describe("liveTick after the tab was hidden", () => {
 
   it("stops waiting for fresh timing after a while", () => {
     setVisibility("hidden");
-    vi.advanceTimersByTime(HIDDEN_WATCH_GRACE_MS + 10_000);
+    vi.advanceTimersByTime(40_000);
     setVisibility("visible");
     vi.advanceTimersByTime(VISIBLE_CATCH_UP_DELAY_MS + LIVE_TICK_TIMING_WAIT_MS - 1);
     expect(liveTick.now).toBe(T0);
@@ -57,11 +58,14 @@ describe("liveTick after the tab was hidden", () => {
     expect(liveTick.now).toBe(Date.now());
   });
 
-  it("moves at once after a short hide", () => {
+  it("moves at once when fresh timing arrived before the catch-up", () => {
     setVisibility("hidden");
     vi.advanceTimersByTime(10_000);
     expect(liveTick.now).toBe(T0);
     setVisibility("visible");
+    sessionTiming.timing = running();
+    flushSync();
+    expect(liveTick.now).toBe(T0);
     vi.advanceTimersByTime(VISIBLE_CATCH_UP_DELAY_MS);
     expect(liveTick.now).toBe(Date.now());
   });

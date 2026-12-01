@@ -1,11 +1,13 @@
 import { SettingsUpdateRequestZoomLevel as ZoomLevel } from "../api/generated/models/settingsUpdateRequestZoomLevel.js";
 import {
   getHighContrast,
+  getThemeMode,
   initTheme,
   isDark,
   MEDIA,
   setHighContrast,
   setThemeMode,
+  type ThemeMode,
 } from "@kenn-io/kit-ui";
 import {
   SIDEBAR_WIDTH_DEFAULT,
@@ -28,6 +30,8 @@ import {
 
 type Theme = "light" | "dark";
 export type MessageLayout = "default" | "compact" | "stream" | "skim";
+/** How wide the transcript reading column is; see --reading-column in app.css. */
+export type ReadingWidth = "default" | "wider" | "full";
 export type TranscriptMode = "normal" | "focused";
 /** What the session tree shows: related sessions, or the inputs of a fork family. */
 export type SessionTreeView = "sessions" | "inputs";
@@ -45,39 +49,49 @@ type ModalType =
   | "update"
   | "confirmDelete"
   | "inputTree"
+  | "toolImage"
   | null;
 
 /** A tool call a jump expects at its target message; a rewrite can renumber messages, so the jump checks it. */
 export interface ScrollCall {
-  index: number;
+  /** The call's position in its message; undefined when the jump targets the message itself. */
+  index?: number;
   toolUseId: string;
-  /** For a call with no tool ID, the transcript revision the link was made from, since position alone can't tell two such calls apart. */
+  /** Without a tool ID, the transcript revision the link was made from, since position alone can't tell calls apart. */
   revision?: string;
+  /** The call's tool name and input fingerprint, since some agents derive tool IDs from the call's position. */
+  fingerprint?: string;
 }
 
 /** URL parameters that carry a ScrollCall in a message link. */
 export function scrollCallParams(call: ScrollCall): Record<string, string> {
-  if (call.toolUseId) return { call: String(call.index), tool_use_id: call.toolUseId };
-  return call.revision
-    ? { call: String(call.index), rev: call.revision }
-    : { call: String(call.index) };
+  const params: Record<string, string> = {};
+  if (call.index !== undefined) params["call"] = String(call.index);
+  if (call.toolUseId) params["tool_use_id"] = call.toolUseId;
+  else if (call.revision) params["rev"] = call.revision;
+  if (call.index !== undefined && call.fingerprint) params["fp"] = call.fingerprint;
+  return params;
 }
 
-/** Read a ScrollCall back from message-link parameters; undefined when the link names no call. */
+/** Read a ScrollCall back from message-link parameters; undefined when the link names no call or revision. */
 export function parseScrollCall(
   index?: string,
   toolUseId?: string,
   revision?: string,
+  fingerprint?: string,
 ): ScrollCall | undefined {
-  if (index === undefined || !/^\d+$/.test(index)) return undefined;
-  if (toolUseId) return { index: Number(index), toolUseId };
-  return revision
-    ? { index: Number(index), toolUseId: "", revision }
-    : { index: Number(index), toolUseId: "" };
+  const position = index !== undefined && /^\d+$/.test(index) ? Number(index) : undefined;
+  if (position === undefined) return revision ? { toolUseId: "", revision } : undefined;
+  let call: ScrollCall;
+  if (toolUseId) call = { index: position, toolUseId };
+  else if (revision) call = { index: position, toolUseId: "", revision };
+  else call = { index: position, toolUseId: "" };
+  if (fingerprint) call.fingerprint = fingerprint;
+  return call;
 }
 
 /** Block types that can be toggled visible/hidden. */
-export type BlockType = "user" | "assistant" | "thinking" | "tool" | "code" | "system";
+export type BlockType = "user" | "assistant" | "thinking" | "tool" | "code" | "system" | "hook";
 
 export type BulkCollapseTarget = "collapsed" | "expanded";
 
@@ -94,10 +108,12 @@ export const ALL_BLOCK_TYPES: BlockType[] = [
   "tool",
   "code",
   "system",
+  "hook",
 ];
 
 const BLOCK_FILTER_KEY = "agentsview-block-filters";
 const TRANSCRIPT_MODE_KEY = "agentsview-transcript-mode";
+const ALWAYS_SHOW_YEAR_KEY = "agentsview-always-show-year";
 const UNKNOWN_XML_PREFORMATTED_KEY = "agentsview-unknown-xml-preformatted";
 const VITALS_KEY = "agentsview-session-vitals";
 const VITALS_CALLS_EXPANDED_KEY = "agentsview-session-vitals-calls-expanded";
@@ -143,6 +159,7 @@ function readBlockFilters(): Set<BlockType> {
 }
 
 const LAYOUT_KEY = "agentsview-message-layout";
+const READING_WIDTH_KEY = "agentsview-reading-width";
 const ZOOM_KEY = "agentsview-zoom-level";
 const VALID_TRANSCRIPT_MODES: TranscriptMode[] = ["normal", "focused"];
 const SESSION_TREE_VIEW_KEY = "agentsview-session-tree-view";
@@ -212,6 +229,7 @@ function readStoredZoom(): ZoomLevel | undefined {
 }
 
 const VALID_LAYOUTS: MessageLayout[] = ["default", "compact", "stream", "skim"];
+export const READING_WIDTHS: ReadingWidth[] = ["default", "wider", "full"];
 // Theme state lives in kit-ui's theme store (mode/high-contrast persistence,
 // root class management, and OS-preference tracking in "system" mode). Reuse
 // the app's historical "theme" storage key — its stored "light"/"dark" values
@@ -248,6 +266,20 @@ function readStoredLayout(): MessageLayout {
     // ignore
   }
   return "default";
+}
+
+function readStoredReadingWidth(): ReadingWidth {
+  try {
+    const raw = localStorage?.getItem(READING_WIDTH_KEY);
+    if (raw && READING_WIDTHS.includes(raw as ReadingWidth)) {
+      return raw as ReadingWidth;
+    }
+  } catch {
+    // ignore
+  }
+  // The fork's transcript has always filled the pane, so a reader who never
+  // picked a width keeps that look.
+  return "full";
 }
 
 function readStoredTranscriptMode(): TranscriptMode {
@@ -329,6 +361,15 @@ class UIStore {
     setThemeMode(value);
   }
 
+  /** The chosen appearance, including "system" (match the device). */
+  get themeMode(): ThemeMode {
+    return getThemeMode();
+  }
+
+  set themeMode(value: ThemeMode) {
+    setThemeMode(value);
+  }
+
   get highContrast(): boolean {
     return getHighContrast();
   }
@@ -339,6 +380,7 @@ class UIStore {
 
   sortNewestFirst: boolean = $state(false);
   messageLayout: MessageLayout = $state(readStoredLayout());
+  readingWidth: ReadingWidth = $state(readStoredReadingWidth());
   transcriptMode: TranscriptMode = $state(readStoredTranscriptMode());
   sidebarWidth: number = $state(readStoredSidebarWidth());
   vitalsWidth: number = $state(readStoredVitalsWidth());
@@ -352,6 +394,7 @@ class UIStore {
   publishSecret: boolean = $state(false);
   publishTarget: PublishTarget = $state(null);
   selectedOrdinal: number | null = $state(null);
+  linkedMessage: { sessionId: string; ordinal: number } | null = $state(null);
   pendingScrollOrdinal: number | null = $state(null);
   pendingScrollSession: string | null = $state(null);
   /** The tool call a pending jump expects at its message; null when any message at the ordinal will do. */
@@ -364,6 +407,7 @@ class UIStore {
 
   private localZoomLevel = readStoredZoom();
   zoomLevel: ZoomLevel = $state(this.localZoomLevel ?? ZOOM_DEFAULT);
+  alwaysShowYear: boolean = $state(readStoredBool(ALWAYS_SHOW_YEAR_KEY, false));
   renderUnknownXmlBlocksAsPreformatted: boolean = $state(
     readStoredBool(UNKNOWN_XML_PREFORMATTED_KEY, false),
   );
@@ -391,6 +435,22 @@ class UIStore {
       $effect(() => {
         try {
           localStorage?.setItem(LAYOUT_KEY, this.messageLayout);
+        } catch {
+          // ignore
+        }
+      });
+
+      // The root attribute selects the --reading-column width in app.css, so
+      // the transcript, session header, find bar, and panels follow it.
+      $effect(() => {
+        const width = this.readingWidth;
+        if (width === "default") {
+          delete document.documentElement.dataset.readingWidth;
+        } else {
+          document.documentElement.dataset.readingWidth = width;
+        }
+        try {
+          localStorage?.setItem(READING_WIDTH_KEY, width);
         } catch {
           // ignore
         }
@@ -488,6 +548,14 @@ class UIStore {
 
       $effect(() => {
         try {
+          localStorage?.setItem(ALWAYS_SHOW_YEAR_KEY, String(this.alwaysShowYear));
+        } catch {
+          // ignore
+        }
+      });
+
+      $effect(() => {
+        try {
           localStorage?.setItem(
             UNKNOWN_XML_PREFORMATTED_KEY,
             String(this.renderUnknownXmlBlocksAsPreformatted),
@@ -577,6 +645,7 @@ class UIStore {
   }
 
   setBlockVisible(type: BlockType, visible: boolean) {
+    if (this.visibleBlocks.has(type) !== visible) this.linkedMessage = null;
     const next = new Set(this.visibleBlocks);
     if (visible) {
       next.add(type);
@@ -588,6 +657,7 @@ class UIStore {
   }
 
   toggleBlock(type: BlockType) {
+    this.linkedMessage = null;
     const next = new Set(this.visibleBlocks);
     if (next.has(type)) {
       next.delete(type);
@@ -599,6 +669,7 @@ class UIStore {
   }
 
   showAllBlocks() {
+    if (this.hasBlockFilters) this.linkedMessage = null;
     this.visibleBlocks = new Set(ALL_BLOCK_TYPES);
     this.persistBlockFilters();
   }
@@ -648,8 +719,17 @@ class UIStore {
     this.messageLayout = layout;
   }
 
+  setReadingWidth(width: ReadingWidth) {
+    this.readingWidth = width;
+  }
+
   setTranscriptMode(mode: TranscriptMode) {
+    if (this.transcriptMode !== mode) this.linkedMessage = null;
     this.transcriptMode = mode;
+  }
+
+  toggleAlwaysShowYear() {
+    this.alwaysShowYear = !this.alwaysShowYear;
   }
 
   toggleUnknownXmlBlocksAsPreformatted() {
@@ -685,10 +765,12 @@ class UIStore {
   }
 
   selectOrdinal(ordinal: number) {
+    if (this.linkedMessage?.ordinal !== ordinal) this.linkedMessage = null;
     this.selectedOrdinal = ordinal;
   }
 
   clearSelection() {
+    this.linkedMessage = null;
     this.selectedOrdinal = null;
   }
 
@@ -697,6 +779,7 @@ class UIStore {
   }
 
   clearScrollState() {
+    this.linkedMessage = null;
     this.selectedOrdinal = null;
     this.pendingScrollOrdinal = null;
     this.pendingScrollSession = null;
@@ -704,6 +787,12 @@ class UIStore {
   }
 
   scrollToOrdinal(ordinal: number, sessionId?: string, call?: ScrollCall) {
+    if (
+      this.linkedMessage &&
+      (this.linkedMessage.ordinal !== ordinal ||
+        (sessionId && this.linkedMessage.sessionId !== sessionId))
+    )
+      this.linkedMessage = null;
     this.followLatest = false;
     this.selectedOrdinal = ordinal;
     this.pendingScrollOrdinal = ordinal;
@@ -714,6 +803,7 @@ class UIStore {
   setFollowLatest(enabled: boolean) {
     this.followLatest = enabled;
     if (enabled) {
+      this.linkedMessage = null;
       this.followLatestRequest += 1;
       this.selectedOrdinal = null;
       this.pendingScrollOrdinal = null;

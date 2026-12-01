@@ -1,8 +1,5 @@
-import type { EventSource } from "eventsource";
+import type { LiveSource } from "../api/client.js";
 import { watchEvents, type DataChangedEvent } from "../api/client.js";
-import { getGeneratedBase } from "../api/runtime.js";
-import { isPageHidden, onPageVisible } from "../utils/page-visibility.js";
-import { joinSharedEvents, sharedEventsSupported, type SharedEvents } from "./shared-events.js";
 
 type Listener = (e: DataChangedEvent) => void;
 
@@ -12,8 +9,11 @@ type Listener = (e: DataChangedEvent) => void;
 // would leave them permanently detached from live events.
 export const EVENTS_STORE_HEAL_INTERVAL_MS = 60_000;
 
+// The longest whenCaughtUp() waits for a reopened stream's catch-up event.
+export const EVENTS_CATCH_UP_WAIT_MS = 5_000;
+
 class EventsStore {
-  private es: EventSource | null = null;
+  private es: LiveSource | null = null;
   // Use a Map keyed by a unique per-call token so two subscribes
   // of the same function reference are tracked independently and
   // each unsubscribe only removes its own entry.
@@ -24,40 +24,54 @@ class EventsStore {
   // OPEN — typical of PG serve mode's 503 but also possible for
   // false positives: slow startup, tunnel handshake, transient
   // network issue at mount time), stop rebuilding the connection.
-  // The flag clears when the subscriber set empties OR when the
-  // tab becomes visible again (giving a user-initiated retry
-  // window so false positives recover without a page reload).
+  // Clear the flag when the stream recovers, the subscriber set
+  // empties, or the tab becomes visible again.
   private permanentlyFailed = false;
   private available = false;
   private visibilityHandlerInstalled = false;
-  // Events that arrived while the tab was hidden, latest per scope. A
-  // hidden tab shows nothing, so its subscribers refetch once when it is
-  // shown again instead of on every change. Events carry only a scope,
-  // so keeping the latest one per scope loses nothing.
-  private deferred = new Map<DataChangedEvent["scope"], DataChangedEvent>();
-  // Tabs that talk to the same backend share one stream (see
-  // shared-events.ts): only the leader tab opens `es`, and the others
-  // receive its events over a BroadcastChannel.
-  private shared: SharedEvents | null = null;
-  private sharedName = "";
-  private leader = false;
-  private sharingUnavailable = false;
-  // A tab that took over the stream after waiting for the lock refreshes
-  // every tab once its stream opens: events sent during the handover went
-  // to no one.
-  private catchUpOnOpen = false;
+  private resolveStartup!: () => void;
+  private startup = new Promise<void>((resolve) => {
+    this.resolveStartup = resolve;
+  });
+  private startupTimer: ReturnType<typeof setTimeout> | undefined;
+  // A hidden tab closes its stream, so the changes made meanwhile reach its
+  // subscribers only through the catch-up event the reopened stream sends
+  // once it is live. From the hide until then, whenCaughtUp() waits.
+  private catchUp: {
+    promise: Promise<void>;
+    resolve: () => void;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null = null;
+
+  /**
+   * Resolves once the subscribers have caught up with the changes made while
+   * the tab was hidden: right after the reopened stream's catch-up event has
+   * been delivered to them, when the stream fails or closes instead, or after
+   * EVENTS_CATCH_UP_WAIT_MS. Resolves at once when nothing is pending.
+   */
+  whenCaughtUp(): Promise<void> {
+    return this.catchUp?.promise ?? Promise.resolve();
+  }
+
+  whenReady(timeoutMs: number): Promise<void> {
+    this.startupTimer ??= setTimeout(() => this.settleStartup(), timeoutMs);
+    return this.startup;
+  }
+
+  settleStartup() {
+    this.resolveStartup();
+  }
 
   /** Enable or disable the live event stream for the current backend mode. */
   setAvailable(available: boolean) {
     this.available = available;
     if (!available) {
       this.close();
-      return;
-    }
-    if (this.listeners.size > 0) {
+    } else if (this.listeners.size > 0) {
       this.ensureOpen();
       this.ensureHealTimer();
     }
+    if (this.es === null) this.settleStartup();
   }
 
   /** Subscribe to every event. Returns unsubscribe. */
@@ -104,56 +118,14 @@ class EventsStore {
 
   private ensureOpen() {
     if (!this.available) return;
+    // Hidden streams consume HTTP/1.1 connections that API reads need.
+    if (typeof document !== "undefined" && document.hidden) {
+      return;
+    }
     // Don't retry once watchEvents has told us the endpoint is
     // permanently unavailable. The safety-net polls on each view
     // still keep data fresh in that mode.
     if (this.permanentlyFailed) return;
-    // A tab that does not lead the shared stream opens nothing; the
-    // leader relays its events.
-    if (!this.sharingUnavailable && sharedEventsSupported()) {
-      if (this.shared === null) {
-        this.sharedName = sharedEventsName();
-        this.shared = joinSharedEvents({
-          name: this.sharedName,
-          onLeader: (handover) => {
-            this.leader = true;
-            this.catchUpOnOpen = handover;
-            this.openStream();
-          },
-          onRelayed: (e) => this.dispatch(e),
-          onUnavailable: () => {
-            this.sharingUnavailable = true;
-            this.leaveShared();
-            this.ensureOpen();
-          },
-          // The browser dropped this tab's lock, as WebKit does for a page
-          // it caches. The tab rejoins the next time it is shown.
-          onLost: () => {
-            this.leaveShared();
-            this.closeStream();
-          },
-        });
-      }
-      if (!this.leader) return;
-    }
-    this.openStream();
-  }
-
-  private leaveShared() {
-    this.shared?.leave();
-    this.shared = null;
-    this.leader = false;
-    this.catchUpOnOpen = false;
-  }
-
-  private closeStream() {
-    if (this.es === null) return;
-    this.es.close();
-    this.es = null;
-  }
-
-  private openStream() {
-    if (!this.available || this.permanentlyFailed) return;
     // watchEvents trips a circuit breaker and calls es.close() on
     // repeated errors; the store's cached handle then points at a
     // CLOSED EventSource. Treat that as "not open" and build a
@@ -168,65 +140,57 @@ class EventsStore {
     if (this.es !== null && this.es.readyState !== CLOSED) {
       return;
     }
+    this.es?.close();
     this.es = watchEvents(
       (e) => {
-        // The stream reconnects to whatever server this tab now talks to.
-        // After a switch, its events belong to another group of tabs.
-        if (this.shared !== null && this.sharedName !== sharedEventsName()) {
-          this.leaveShared();
-          this.closeStream();
-          this.dispatch(e);
-          this.ensureOpen();
-          return;
-        }
-        this.shared?.relay(e);
-        this.dispatch(e);
+        for (const fn of this.listeners.values()) fn(e);
       },
       {
-        onOpen: () => {
-          if (!this.catchUpOnOpen) return;
-          this.catchUpOnOpen = false;
-          const catchUp: DataChangedEvent = { scope: "sync" };
-          this.shared?.relay(catchUp);
-          this.dispatch(catchUp);
-        },
         onPermanentFailure: () => {
           this.permanentlyFailed = true;
           if (this.healTimer !== null) {
             clearInterval(this.healTimer);
             this.healTimer = null;
           }
-          // Let a waiting tab take the lock and try its own stream; this
-          // tab rejoins when it is shown again.
-          this.leaveShared();
         },
       },
     );
+    const es = this.es;
+    es.addEventListener("events_ready", () => {
+      if (this.es !== es) return;
+      this.permanentlyFailed = false;
+      this.ensureHealTimer();
+      for (const fn of this.listeners.values()) fn({ scope: "sync" });
+      this.settleStartup();
+      this.endCatchUp();
+    });
+    es.addEventListener("error", () => {
+      this.settleStartup();
+      if (this.es === es) this.endCatchUp();
+    });
   }
 
-  private dispatch(e: DataChangedEvent) {
-    if (isPageHidden()) {
-      this.deferred.delete(e.scope);
-      this.deferred.set(e.scope, e);
-      return;
-    }
-    for (const fn of this.listeners.values()) fn(e);
+  private beginCatchUp() {
+    if (this.catchUp !== null) return;
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => {
+      resolve = done;
+    });
+    this.catchUp = { promise, resolve, timer: null };
   }
 
-  private flushDeferred() {
-    if (this.deferred.size === 0) return;
-    const pending = [...this.deferred.values()];
-    this.deferred.clear();
-    for (const e of pending) {
-      for (const fn of this.listeners.values()) fn(e);
-    }
+  private endCatchUp() {
+    const pending = this.catchUp;
+    if (pending === null) return;
+    this.catchUp = null;
+    if (pending.timer !== null) clearTimeout(pending.timer);
+    pending.resolve();
   }
 
   private close() {
-    this.deferred.clear();
-    // Leaving releases the lock, so another tab takes over the stream.
-    this.leaveShared();
-    this.closeStream();
+    this.es?.close();
+    this.es = null;
+    this.endCatchUp();
     if (this.healTimer !== null) {
       clearInterval(this.healTimer);
       this.healTimer = null;
@@ -247,6 +211,7 @@ class EventsStore {
   // permanentlyFailed so this never becomes a retry storm against
   // a known-dead endpoint like PG serve's 503.
   private ensureHealTimer() {
+    if (!this.available) return;
     if (this.healTimer !== null) return;
     if (this.permanentlyFailed) return;
     this.healTimer = setInterval(() => {
@@ -259,62 +224,45 @@ class EventsStore {
       }
       const CLOSED = 2;
       if (this.es !== null && this.es.readyState === CLOSED) {
+        this.es.close();
         this.es = null;
         this.ensureOpen();
       }
     }, EVENTS_STORE_HEAL_INTERVAL_MS);
   }
 
-  // installVisibilityHandler wires one-time page listeners. When the
-  // tab becomes visible it delivers the events deferred while the tab
-  // was hidden, rejoins the shared stream if it left, and gives
-  // permanently-failed SSE one more retry. The retry absorbs
-  // false-positive "permanent" classifications (slow startup, tunnel
-  // handshake, transient network hiccup at mount time) without running
-  // a periodic retry storm in the background. A page moved into the
-  // back/forward cache lets go of its stream and lock, and catches up
-  // when it is restored. Installed lazily on first subscribe so module
-  // import has no global side effect.
+  // installVisibilityHandler wires a one-time document listener
+  // that gives permanently-failed SSE one more retry when the user
+  // refocuses the tab. This absorbs false-positive "permanent"
+  // classifications (slow startup, tunnel handshake, transient
+  // network hiccup at mount time) without running a periodic
+  // retry storm in the background. A hidden tab closes its stream,
+  // which frees a browser connection; showing the tab reopens it,
+  // and whenCaughtUp() waits for the reopened stream's catch-up
+  // event. Installed lazily on first subscribe so module import has
+  // no global side effect.
   private installVisibilityHandler() {
     if (this.visibilityHandlerInstalled) return;
     if (typeof document === "undefined" || typeof document.addEventListener !== "function") {
       return;
     }
     this.visibilityHandlerInstalled = true;
-    onPageVisible(() => {
-      this.flushDeferred();
-      this.reopen();
-    });
-    window.addEventListener("pagehide", () => {
-      this.leaveShared();
-      this.closeStream();
-    });
-    window.addEventListener("pageshow", (ev: PageTransitionEvent) => {
-      if (!ev.persisted) return;
-      this.reopen();
-      this.dispatch({ scope: "sync" });
-    });
-  }
-
-  private reopen() {
-    if (this.listeners.size === 0 || !this.available) return;
-    if (this.permanentlyFailed) {
+    document.addEventListener("visibilitychange", () => {
+      if (this.listeners.size === 0 || !this.available) return;
+      if (document.hidden) {
+        this.close();
+        this.beginCatchUp();
+        return;
+      }
       this.permanentlyFailed = false;
-      this.es = null;
-    }
-    this.ensureOpen();
-    this.ensureHealTimer();
+      this.ensureOpen();
+      this.ensureHealTimer();
+      const pending = this.catchUp;
+      if (pending === null) return;
+      if (this.es === null) this.endCatchUp();
+      else pending.timer ??= setTimeout(() => this.endCatchUp(), EVENTS_CATCH_UP_WAIT_MS);
+    });
   }
-}
-
-/** Tabs that talk to the same backend share a lock and channel name. */
-function sharedEventsName(): string {
-  return `agentsview-events:${getGeneratedBase()}`;
-}
-
-/** A separate store, as another tab would have; for tests. */
-export function createEventsStore(): EventsStore {
-  return new EventsStore();
 }
 
 export const events = new EventsStore();

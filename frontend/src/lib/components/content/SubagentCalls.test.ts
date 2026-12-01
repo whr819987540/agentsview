@@ -77,6 +77,7 @@ describe("SubagentCalls measured timing", () => {
       await tick();
 
       const durations = [...document.querySelectorAll(".cd")].map((el) => el.textContent?.trim());
+      // The fork keeps the "unknown" placeholder for a call without a duration.
       expect(durations.slice(0, 2)).toEqual(["2.0s", "unknown"]);
       if (running) expect(durations[2]).toMatch(/^running /);
       else expect(durations[2]).toBe("unknown");

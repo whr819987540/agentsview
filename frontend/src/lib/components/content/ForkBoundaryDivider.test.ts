@@ -39,13 +39,11 @@ describe("ForkBoundaryDivider", () => {
       },
     });
 
-    expect(
-      document.body.querySelector(".fork-boundary")?.getAttribute("title"),
-    ).toBe("分叉从此处开始");
-    expect(document.body.textContent).toContain("分叉开始");
-    expect(document.body.textContent).toContain(
-      "上方消息是从父会话继承的上下文。",
+    expect(document.body.querySelector(".fork-boundary")?.getAttribute("title")).toBe(
+      "分叉从此处开始",
     );
+    expect(document.body.textContent).toContain("分叉开始");
+    expect(document.body.textContent).toContain("上方消息是从父会话继承的上下文。");
     expect(document.body.textContent).not.toContain("parent-session-id");
 
     unmount(c);

@@ -29,7 +29,7 @@ export class SessionsPage {
     this.messageRows = page.locator(".virtual-row");
     this.scroller = page.locator(".message-list-scroll");
     this.sortButton = page.getByLabel("Toggle sort order");
-    this.projectTypeahead = page.locator(".kit-typeahead");
+    this.projectTypeahead = page.locator(".project-picker .kit-typeahead");
     this.sessionListHeader = page.locator(".session-list-header");
     this.sessionCount = this.sessionListHeader.locator(".session-count");
     this.analyticsPage = page.locator(".analytics-page");
@@ -94,12 +94,14 @@ export class SessionsPage {
     await input.click();
     await input.fill(project);
     const escaped = project.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    // kit-ui renders the option label as match-highlight segments inside
-    // a label span, so the option's text carries template whitespace
-    // around the name — anchor with \s* instead of exact spacing.
+    // The fork labels each option "<name> (<sessions>)". kit-ui renders the
+    // label as match-highlight segments, so the span's text carries template
+    // whitespace around the name; match the whole name, then the count.
     await this.projectTypeahead
       .locator(".kit-typeahead__option", {
-        hasText: new RegExp(`^\\s*${escaped}\\s*\\(`),
+        has: this.page.locator(".kit-typeahead__option-label", {
+          hasText: new RegExp(`^\\s*${escaped}\\s*\\(`),
+        }),
       })
       .click();
   }

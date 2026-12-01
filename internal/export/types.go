@@ -11,8 +11,8 @@ import (
 
 const (
 	UsageDailySchemaVersion     = 6
-	ActivityReportSchemaVersion = 8
-	SessionSummarySchemaVersion = 6
+	ActivityReportSchemaVersion = 9
+	SessionSummarySchemaVersion = 7
 )
 
 // CostSource is a closed contract enum. Adding a value requires a schema version
@@ -153,12 +153,13 @@ type CheckoutReference struct {
 }
 
 type ProjectReference struct {
-	ProjectKey   string            `json:"project_key"`
-	DisplayLabel string            `json:"display_label"`
-	Resolution   ProjectResolution `json:"resolution"`
-	Identity     *ProjectIdentity  `json:"identity,omitempty"`
-	Worktree     WorktreeReference `json:"worktree"`
-	Checkout     CheckoutReference `json:"checkout"`
+	ProjectKey            string            `json:"project_key"`
+	DisplayLabel          string            `json:"display_label"`
+	Resolution            ProjectResolution `json:"resolution"`
+	Identity              *ProjectIdentity  `json:"identity,omitempty"`
+	Worktree              WorktreeReference `json:"worktree"`
+	Checkout              CheckoutReference `json:"checkout"`
+	LocalAncestorRootKeys []string          `json:"local_ancestor_root_keys,omitempty"`
 }
 
 type RemoteSelection struct {
@@ -210,6 +211,9 @@ type ProjectIdentityObservation struct {
 	NormalizedRemote     string               `json:"normalized_remote"`
 	KeySource            string               `json:"key_source"`
 	Key                  string               `json:"key"`
+	// SourceRecorded marks a repository URL the session source recorded,
+	// which may repair a stored snapshot that lacks one. It is not stored.
+	SourceRecorded bool `json:"-"`
 }
 
 type SessionExportCursor struct {

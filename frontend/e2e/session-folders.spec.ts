@@ -150,7 +150,8 @@ test("moves a session into a folder created from its menu", async ({ page }) => 
   const sp = await openProject(page);
 
   await sessionRow(page, "fold-1").click({ button: "right" });
-  await page.getByRole("button", { name: "Move to folder…" }).click();
+  // The session row's context menu exposes its items as menu items.
+  await page.getByRole("menuitem", { name: "Move to folder…" }).click();
   const picker = page.getByRole("dialog", { name: "Move to folder" });
   await picker.getByRole("textbox", { name: "New folder name" }).fill("Later");
   await picker.getByRole("button", { name: "Create" }).click();
@@ -187,7 +188,8 @@ test("nests a folder and moves a deleted folder's contents up", async ({ page })
   await expect(bugs).toBeVisible();
 
   await sessionRow(page, "fold-1").click({ button: "right" });
-  await page.getByRole("button", { name: "Move to folder…" }).click();
+  // The session row's context menu exposes its items as menu items.
+  await page.getByRole("menuitem", { name: "Move to folder…" }).click();
   await page
     .getByRole("dialog", { name: "Move to folder" })
     .getByRole("button", { name: "Bugs" })

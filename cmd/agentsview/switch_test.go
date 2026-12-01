@@ -410,9 +410,9 @@ func TestPerformSwitchReportsUnfinishedReparse(t *testing.T) {
 }
 
 // readyAfter returns a ready probe that answers true from its nth call on.
-func readyAfter(n int) func() bool {
+func readyAfter(n int) func(context.Context) bool {
 	calls := 0
-	return func() bool {
+	return func(context.Context) bool {
 		calls++
 		return calls >= n
 	}
@@ -420,7 +420,7 @@ func readyAfter(n int) func() bool {
 
 func TestSystemdUnitStartWaitsForTheServer(t *testing.T) {
 	isActive := "--user is-active agentsview.service"
-	newUnit := func(ctl *fakeSystemctl, ready func() bool) *systemdUnit {
+	newUnit := func(ctl *fakeSystemctl, ready func(context.Context) bool) *systemdUnit {
 		return &systemdUnit{
 			name: "agentsview.service", user: true, systemctl: ctl.run, ready: ready,
 			pollInterval: switchPollInterval, readyTimeout: switchReadyTimeout,
@@ -456,7 +456,7 @@ func TestSystemdUnitStartWaitsForTheServer(t *testing.T) {
 			ctl := &fakeSystemctl{answers: map[string]string{isActive: "active"}}
 			started := time.Now()
 
-			err := newUnit(ctl, func() bool { return false }).start(t.Context(), "")
+			err := newUnit(ctl, func(context.Context) bool { return false }).start(t.Context(), "")
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "did not answer within")
 			assert.Equal(t, switchReadyTimeout, time.Since(started))

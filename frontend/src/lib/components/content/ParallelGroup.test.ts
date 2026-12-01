@@ -9,6 +9,7 @@ import ParallelGroup from "./ParallelGroup.svelte";
 
 function makeToolCall(id: string): ToolCall {
   return {
+    call_index: 0,
     tool_use_id: id,
     tool_name: "Read",
     category: "Read",
@@ -58,6 +59,8 @@ describe("ParallelGroup", () => {
     });
     await tick();
 
+    // The fork keeps an "unknown" badge for a call with timing but no
+    // measured duration (upstream hides it).
     expect(
       [...document.querySelectorAll(".tool-duration")].map((el) => el.textContent?.trim()),
     ).toEqual(["2.0s", "unknown"]);

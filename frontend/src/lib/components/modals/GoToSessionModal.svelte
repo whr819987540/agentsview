@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { errorTelemetry } from "../../utils/error-telemetry.js";
   import { Button, Modal, TextInput } from "@kenn-io/kit-ui";
   import { onDestroy } from "svelte";
   import { m } from "../../i18n/index.js";
@@ -132,9 +133,12 @@
   />
 {/snippet}
 
+<!-- `closable` keeps the fork's header close button; kit-ui now hides it
+     when a footer is present. -->
 <Modal
   title={m.go_to_session_title()}
   closeLabel={m.go_to_session_close()}
+  closable
   width="440px"
   onclose={closeModal}
   footer={actions}
@@ -157,7 +161,7 @@
       />
     </div>
     {#if errorKind}
-      <p id="go-to-session-error" class="go-to-session-error" role="alert">
+      <p id="go-to-session-error" class="go-to-session-error" role="alert" {@attach errorTelemetry(errorKind === "failed" ? "session" : undefined)}>
         {messageFor(errorKind)}
       </p>
     {/if}
