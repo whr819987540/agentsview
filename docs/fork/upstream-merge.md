@@ -57,6 +57,10 @@ Claude 活分支选择、Codex rollback、会话关系树、input outline、roll
 
 ## 解决冲突的规则
 
+先按[合并 upstream 时的取舍](merge-preferences.md)决定。那里记录了维护者对界面、
+会话关系和后端冲突的取舍，以及每次合并的逐项决定；本文没覆盖、那里也没有的新情况
+再问维护者。
+
 ### fork 功能和 upstream 重写撞在一起
 
 把 fork 自上次合并以来的提交逐个归类：
