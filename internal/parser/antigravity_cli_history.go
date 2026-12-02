@@ -265,7 +265,7 @@ func placeAntigravityHistoryLeftovers(
 	rewound := []ParsedRewoundInput{}
 	// kept lists the step messages a rewind could have resumed after, in
 	// step order.
-	var kept []int
+	kept := make([]int, 0, len(msgs))
 	for i := range msgs {
 		if i < len(steps) && steps[i] >= 0 {
 			kept = append(kept, i)
@@ -332,25 +332,19 @@ func antigravityRewindGap(
 	fork antigravityCLIFork, msgs []ParsedMessage, steps, kept []int,
 	t time.Time,
 ) (int, int) {
-	next := len(kept)
-	for k, i := range kept {
-		if ts := msgs[i].Timestamp; !ts.IsZero() && ts.After(t) {
-			next = k
-			break
-		}
-	}
 	lo, anchorMsg := -1, -1
 	if fork.ok() {
 		// Before its first own step, a fork follows the copy.
 		lo = fork.inheritedThrough
 	}
-	if next > 0 {
-		anchorMsg = kept[next-1]
-		lo = steps[anchorMsg]
-	}
 	hi := math.MaxInt
-	if next < len(kept) {
-		hi = steps[kept[next]]
+	for _, i := range kept {
+		if ts := msgs[i].Timestamp; !ts.IsZero() && ts.After(t) {
+			hi = steps[i]
+			break
+		}
+		anchorMsg = i
+		lo = steps[i]
 	}
 	rewinds := 0
 	for _, m := range fork.rewindSteps {
