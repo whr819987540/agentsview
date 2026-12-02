@@ -27,7 +27,8 @@ const (
 	agTrajectoryReferenceTypeFork = 2
 )
 
-// antigravityCLIFork describes the parent a CLI conversation was forked from.
+// antigravityCLIFork describes the parent a CLI conversation was forked from
+// and the rewinds the conversation recorded in the same table.
 type antigravityCLIFork struct {
 	// parentID is the parent's canonical (lowercase) conversation ID.
 	parentID string
@@ -35,6 +36,10 @@ type antigravityCLIFork struct {
 	// as a copy of the parent: the fork's step, lowered by any later
 	// rewind into the copied history.
 	inheritedThrough int
+	// rewindSteps holds, in write order, the step each rewind inside the
+	// conversation resumed from. It is set whether or not the
+	// conversation is a fork.
+	rewindSteps []int
 }
 
 func (f antigravityCLIFork) ok() bool {
@@ -96,12 +101,11 @@ func loadAntigravityCLIFork(
 			continue
 		}
 		if conversation != self {
-			fork = antigravityCLIFork{
-				parentID:         conversation,
-				inheritedThrough: step,
-			}
+			fork.parentID = conversation
+			fork.inheritedThrough = step
 			continue
 		}
+		fork.rewindSteps = append(fork.rewindSteps, step)
 		if fork.ok() && step < fork.inheritedThrough {
 			fork.inheritedThrough = step
 		}
@@ -172,14 +176,16 @@ func antigravityCLIStepSourceUUID(conversationID string, step int) string {
 // the Claude parser does for a /fork child's copied history. storageID
 // scopes the identities, so an implicit conversation never shares them with
 // the regular conversation of the same UUID. steps holds the step index of
-// each message. It returns the conversation's own messages and the fork
-// point: the source identity, in the parent, of the last copied message the
-// parent keeps, or "" when the conversation is not a fork or copied none.
+// each message. It returns the conversation's own messages with their
+// steps, and the fork point: the source identity, in the parent, of the last
+// copied message the parent keeps, or "" when the conversation is not a fork
+// or copied none.
 func applyAntigravityCLIStepLineage(
 	storageID string, fork antigravityCLIFork,
 	msgs []ParsedMessage, steps []int,
-) ([]ParsedMessage, string) {
+) ([]ParsedMessage, []int, string) {
 	out := make([]ParsedMessage, 0, len(msgs))
+	outSteps := make([]int, 0, len(msgs))
 	lastInherited := -1
 	for i, msg := range msgs {
 		step := -1
@@ -198,11 +204,13 @@ func applyAntigravityCLIStepLineage(
 			msg.SourceUUID = antigravityCLIStepSourceUUID(storageID, step)
 		}
 		out = append(out, msg)
+		outSteps = append(outSteps, step)
 	}
 	if lastInherited < 0 {
-		return out, ""
+		return out, outSteps, ""
 	}
-	return out, antigravityCLIStepSourceUUID(fork.parentID, lastInherited)
+	return out, outSteps,
+		antigravityCLIStepSourceUUID(fork.parentID, lastInherited)
 }
 
 // isAntigravityToolResultCarrier reports whether msg is the synthetic user

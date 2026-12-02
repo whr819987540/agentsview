@@ -626,7 +626,14 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // last copied message. Messages record their step as source_uuid so the
 // fork point resolves. Re-parse unchanged Antigravity CLI sources so
 // existing forks gain the links and drop the copied turns.)
-const dataVersion = 135
+// (136: Antigravity CLI prompts are read from each step's user_input, so a
+// short prompt or a conversation's first prompt, which history.jsonl logs
+// without a conversation ID, is no longer lost or replaced by a
+// configuration string, and slash commands sort by time among them. A
+// prompt a rewind abandoned is stored as a rewound input instead of a second
+// transcript message. Re-parse unchanged Antigravity CLI sources so existing
+// sessions gain the corrected prompts and rewound inputs.)
+const dataVersion = 136
 
 const tokenCoverageRepairStatsKey = "token_coverage_repair_v1"
 

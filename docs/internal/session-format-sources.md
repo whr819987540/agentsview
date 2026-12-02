@@ -3402,8 +3402,29 @@ schemas keep their existing ordering behavior.
   `SUBAGENT_FORK` and the other reference types have no observed sample and
   are ignored. No observed fork has a parent with references of its own, so
   whether `/fork` copies them is unverified.
+- **Prompts:** a user step (`CORTEX_STEP_TYPE_USER_INPUT` = 14) records its
+  prompt in `CortexStep.user_input` (field 19) as
+  `CortexStepUserInput.user_response` (field 2), and its time in
+  `CortexStepMetadata.created_at` (field 5, then 1), per the same descriptors.
+  Expanded `@`-mentions are stored as `@[path]`. `history.jsonl` logs one row
+  per prompt or slash command (`"type": "slash_command"`); a conversation's
+  first prompt is logged before the conversation has an ID, so its row has no
+  `conversationId`. Reverified 2026-12-01 on CLI 1.5.21: 128 of 129 observed
+  prompt steps match a history row of the same text, every one written 2 ms to
+  7 s before its step, and the remaining one differs only by `@`-mention
+  expansion. Slash commands never become steps. A prompt that a rewind
+  abandoned keeps its history row while its step is overwritten; in the three
+  observed rewound conversations, each recorded rewind matches one such row,
+  between the kept step it resumed from and the next kept step, and three of
+  the five abandoned prompts were resent with the same text. Agentsview reads
+  prompts from `user_response`, pairs each history row with the closest step
+  dated at or after it (same text first, then any step within 10 s), lets an
+  untagged row claim only a step of the same text within 30 s, keeps unpaired
+  slash commands as transcript messages, and stores an unpaired prompt as a
+  rewound input only when a recorded rewind resumed in its gap.
 - **Agentsview:** `internal/parser/antigravity_cli.go`,
   `internal/parser/antigravity_cli_fork.go`,
+  `internal/parser/antigravity_cli_history.go`,
   `internal/parser/antigravity_crypto.go`, and
   `internal/parser/antigravity_cli_provider.go`. The CLI `history.jsonl`
   `workspace` value and the current CLI's `cache/last_conversations.json`
