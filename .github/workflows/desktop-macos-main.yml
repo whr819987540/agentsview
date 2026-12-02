@@ -25,13 +25,9 @@ concurrency:
   cancel-in-progress: true
 
 # Timeout p99 measurements: https://github.com/kenn-io/agentsview/pull/2547
-# This fork installs AgentsView from the command line and does not ship
-# desktop installers, so it skips these builds. See
-# docs/fork/upstream-merge.md before removing the guard.
 jobs:
   build:
     name: Desktop Build (${{ matrix.name }})
-    if: github.repository == 'kenn-io/agentsview'
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
     strategy:

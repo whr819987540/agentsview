@@ -18,9 +18,9 @@ jobs:
   # action, including ones that other actions call, so a stale lockfile fails
   # jobs at setup.
   #
-  # This fork skips the check. Its own workflows (rolling-release.yml and
-  # fork-checks.yml) pin actions by SHA in the file and are not in
-  # actions.lock, which the check would report. See
+  # This fork skips the check. Its own workflows (rolling-release.yml,
+  # fork-checks.yml, and fork-cjk-fts.yml) pin actions by SHA in the file and
+  # are not in actions.lock, which the check would report. See
   # docs/fork/upstream-merge.md.
   actions-lock:
     if: github.repository == 'kenn-io/agentsview'

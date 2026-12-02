@@ -29,9 +29,7 @@ permissions:
 jobs:
   changes:
     if: github.event_name == 'pull_request'
-    # Namespace profiles exist only upstream; the fork uses a GitHub-hosted
-    # runner. See docs/fork/upstream-merge.md.
-    runs-on: ${{ github.repository == 'kenn-io/agentsview' && 'namespace-profile-linux-1cpu' || 'ubuntu-latest' }}
+    runs-on: namespace-profile-linux-1cpu
     timeout-minutes: 5
     permissions:
       pull-requests: read
@@ -281,15 +279,10 @@ jobs:
       - name: Install documentation dependencies
         run: kit-retry 3 5 uv sync --project docs --frozen
 
-      # Fork only: the docs check hydrates screenshots from the docs-assets
-      # and docs-generated-assets branches, which only upstream has, and the
-      # fork publishes no docs site. See docs/fork/upstream-merge.md.
       - name: Run docs check
-        if: github.repository == 'kenn-io/agentsview'
         run: make docs-check
 
       - name: Check that docs pages paint with their stylesheets and fonts
-        if: github.repository == 'kenn-io/agentsview'
         uses: kenn-io/actions/first-paint@main
         with:
           dist: docs/site

@@ -35,8 +35,9 @@ The `CI gate` job runs on a Namespace profile that uses Namespace's
 which disables workload access to Namespace features and APIs. GitHub fork
 approvals, token permissions, and secrets are separate controls.
 
-Namespace profiles exist only upstream. In this fork those jobs run on
-GitHub-hosted runners or are skipped; see
+Namespace profiles exist only upstream. This fork disables upstream's CI
+workflows and runs its own checks in `fork-checks.yml` and `fork-cjk-fts.yml`
+on GitHub-hosted runners; see
 [CI workflow runners](docs/fork/upstream-merge.md#ci-workflow-的-runner).
 
 ## Roborev
@@ -71,10 +72,10 @@ GitHub-hosted runners or are skipped; see
 1. Watch GitHub Actions runs without being asked. Start right after every
    push, and again as soon as a pull request is opened, whether you or the
    user opened it. Watch every run for the head commit: the runs its push
-   started, such as CI and the rolling release build of `main`, and the pull
-   request's checks, such as CI and Fork Checks. Local commits start no runs,
-   and a pull request that changes only Markdown the build does not use starts
-   no CI; see
+   started, such as the rolling release build of `main`, and the pull
+   request's checks, such as Fork Checks and Fork CJK FTS. Local commits start
+   no runs, and a pull request that changes only Markdown the build does not
+   use starts no Fork Checks; see
    [CI workflow runners](docs/fork/upstream-merge.md#ci-workflow-的-runner).
    Find the runs with
    `gh run list --branch <branch> --commit "$(git rev-parse HEAD)"`; the

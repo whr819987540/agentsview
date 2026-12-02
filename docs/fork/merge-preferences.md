@@ -49,6 +49,13 @@
 - fork 的顶层命令保留原名，放进 upstream 帮助的分组：`switch` 放"其他命令"，
   `curation` 放"数据命令"。
 
+## CI
+
+- fork 保留自己的精简 CI（`fork-checks.yml` 和 `fork-cjk-fts.yml`，都用 GitHub
+  托管 runner），不跑 upstream 的 CI。upstream 的 CI workflow 在仓库设置里停用，
+  一直保持停用，文件取 upstream 的版本不改。详见
+  [CI workflow 的 runner](upstream-merge.md#ci-workflow-的-runner)。
+
 ## 不要的 upstream 功能
 
 - 摩擦日志（Friction Log）：只去掉网页里的入口，包括顶栏标签和页面。后端、

@@ -31,12 +31,8 @@ on:
         default: "2m"
 
 # Timeout p99 measurements: https://github.com/kenn-io/agentsview/pull/2547
-# This fork skips the weekly fuzzing. Every target is an upstream parser
-# that upstream already fuzzes on the same schedule. See
-# docs/fork/upstream-merge.md before removing the guards.
 jobs:
   fuzz-budget:
-    if: github.repository == 'kenn-io/agentsview'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -130,7 +126,6 @@ jobs:
           go run "$RUNNER_TEMP/fuzz-budget.go"
 
   fuzz:
-    if: github.repository == 'kenn-io/agentsview'
     needs: fuzz-budget
     runs-on: ubuntu-latest
     timeout-minutes: ${{ fromJSON(needs.fuzz-budget.outputs.timeout-minutes) }}

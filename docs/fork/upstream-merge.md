@@ -14,9 +14,9 @@ Claude 活分支选择、Codex rollback、会话关系树、input outline、roll
   推送 `main` 会立即发布 rolling release。推送合并分支不会自动构建；想先测试
   二进制，就运行 `gh workflow run rolling-release.yml --ref <合并分支>`。它只
   生成一个 `build-*` 快照，不更新 `latest`；fast-forward 后，`main` 的构建会复用
-  这个快照。CI（`ci-pr.yml` 调用的 `ci.yml`、`cjk-fts.yml` 和 `fork-checks.yml`）
-  在 PR 上运行，`ci.yml` 在推送 `main` 后也会运行；想在发布前让 CI 跑一遍，可以
-  先推送合并分支并开 PR，CI 通过后再 fast-forward。
+  这个快照。fork 的检查（Fork Checks 和 Fork CJK FTS）只在 PR 上运行，推送
+  `main` 不运行它们；想在发布前跑一遍检查，先推送合并分支并开 PR，检查通过后再
+  fast-forward。见下文[CI workflow 的 runner](#ci-workflow-的-runner)。
 
 ## 步骤
 
@@ -144,55 +144,81 @@ fork 给共享接口加的方法（例如 `db.Store.GetInputOutline`）要在 up
   "不要合并 PR，合并由用户决定"，合并时保留 fork 的写法。
 - Commit Messages 一节说明 fork 用 merge commit 合并 PR，upstream 写的是
   squash merge。
-- Namespace profile 说明后面的一句：fork 里这些 job 改用托管 runner 或跳过，
-  链接到下文的 CI 一节。
+- Namespace profile 说明后面的一句：upstream 的 CI workflow 在 fork 里停用，fork
+  的检查在 `fork-checks.yml` 和 `fork-cjk-fts.yml` 里，链接到下文的 CI 一节。
 
 ### CI workflow 的 runner
 
-upstream 从 #2236（`65006001`）起所有 job 都用 GitHub 托管 runner，只有几个只跑
-几秒的 job 用 Namespace profile `namespace-profile-linux-1cpu`。Namespace profile
-只有 upstream 有，fork 里用它的 job 会一直排队，直到 GitHub 取消。fork 因此在
-upstream 的 workflow 上做了下面这些改动，其余 job 在 fork 里照常运行，包括
-`ci.yml` 的 lint、Go 测试（Linux、Windows、macOS、race 和集成测试）、前端和
-Playwright E2E，以及 `cjk-fts.yml`。`ci.yml` 在 PR 和推送 `main` 时都运行。
+fork 不跑 upstream 的 CI，只在 GitHub 托管 runner 上跑自己的一套精简检查。这是
+维护者 2026-12-01 的决定，见[合并 upstream 时的取舍](merge-preferences.md#ci)。
 
-| 位置                                                                                  | fork 里的处理                                                      | 原因                                                                                                                                                   |
-| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `ci.yml` 的 `changes`、`ci-pr.yml` 的 `CI gate`                                       | `runs-on` 用表达式：upstream 用 Namespace，fork 用 `ubuntu-latest` | 其他 job 按 `changes` 的路径分组决定是否运行，`CI gate` 汇总结果；upstream 的行为不变                                                                  |
-| `sibling-pins.yml`                                                                    | 跳过                                                               | 它检查 kenn-io 仓库之间互相固定的 PR 构建，fork 不用                                                                                                   |
-| `release-commands.yml`                                                                | 跳过                                                               | 它拿 README 和安装脚本里的命令对照 kenn-io 的最新 release，而 fork 的 README 写的是 rolling build 和 `agentsview switch` 等 fork 命令                  |
-| `workflow-validation.yml`                                                             | 跳过                                                               | 它检查 `actions.lock` 覆盖每个 workflow 的 action；fork 自己的 `rolling-release.yml` 和 `fork-checks.yml` 在文件里用 SHA 固定 action，不在 lockfile 里 |
-| `ci.yml` 的 `docs` job：docs check 和文档页 first-paint 两步                          | 跳过这两步，脚本测试和应用页 first-paint 照跑                      | docs check 从 `docs-assets` 和 `docs-generated-assets` 分支取截图，fork 没有这两个分支，也不发布文档站                                                 |
-| `desktop-artifacts.yml`（`frontend` 和 `build`）、`desktop-macos-main.yml`（`build`） | 跳过                                                               | fork 只通过命令行安装，不发布桌面安装包；PR 上的 `desktop-artifacts-pr.yml` 调用 `desktop-artifacts.yml`，一并跳过                                     |
-| `ci-macos-main.yml`                                                                   | 跳过                                                               | fork 不发布 macOS 构建                                                                                                                                 |
-| `fuzz.yml`（`fuzz-budget` 和 `fuzz`）                                                 | 跳过                                                               | fuzz 的目标都是 upstream 的解析器，upstream 每周已经在跑                                                                                               |
-| `msys2-update-check.yml`                                                              | 跳过                                                               | 它提示 upstream 何时更新 `ci.yml` 里的 MSYS2 固定版本，fork 合并 upstream 时会带上这些更新                                                             |
-| `ci-pr.yml` 的 `pull_request` 触发条件                                                | 加路径过滤                                                         | 见下文"只改 Markdown 的 PR"                                                                                                                            |
+#### upstream 的 workflow
 
-"跳过"指在 job 或 step 上加 `if: github.repository == 'kenn-io/agentsview'`。
-需要其中某个检查时，去掉对应的 `if` 即可；桌面构建已经使用托管 runner。
+下面这些 upstream workflow 在 GitHub 仓库设置里手动停用（`disabled_manually`），
+并一直保持停用。它们的文件和 upstream 完全一致，fork 不改：
 
-fork 自己的 workflow：
+- `ci.yml` 和调用它的 `ci-pr.yml`
+- `cjk-fts.yml`
+- `ci-macos-main.yml`
+- `desktop-artifacts.yml`、`desktop-artifacts-pr.yml` 和 `desktop-macos-main.yml`
+- `fuzz.yml`
+- `msys2-update-check.yml`
 
-- `fork-checks.yml` 只跑 upstream CI 没有的检查：rolling build 安装脚本
-  （`install_rolling_test.sh` 和 Windows 上的 `install_rolling_test.ps1`）、
-  rolling build 的 CJK sidecar 打包（`rolling_sidecar_test.sh`），以及
-  `desktop/scripts/test-prepare-sidecar.sh`。upstream 只在 fork 跳过的桌面构建里
-  运行最后这个测试。前端生产构建不用单独跑：`ci.yml` 的 e2e job 已经运行
-  `npm run build`。
-- `rolling-release.yml` 见上文"基本做法"。
+用 `gh workflow list --repo <owner>/<repo> --all` 查看各 workflow 的状态，不要
+重新启用它们。`ci.yml` 的 `changes` 和 `ci-pr.yml` 的 `CI gate` 用只有 upstream
+才有的 Namespace profile，在 fork 里会一直排队，直到 GitHub 取消；其余 job 大多
+和 fork 自己的检查重复。
 
-`ci.yml` 的 lint job 运行 `make lint-workflow-retries`，它检查 `.github` 下所有
-workflow 的下载命令都有重试，包括 fork 自己的 workflow。所以 `rolling-release.yml`
-用 `kit-retry` 包住 `npm ci`。改了 workflow 后，在本机运行
-`make lint-workflow-retries`。本机的 `actionlint`（v1.7）不认识 upstream 用的
-`$/` 本仓库 action 写法和 `cache-mode`，会对它们报错，这些报错可以忽略。
+下面三个 upstream workflow 保持启用，fork 在它们的 job 上加了
+`if: github.repository == 'kenn-io/agentsview'`，所以在 fork 里显示为跳过：
+
+| workflow                  | 跳过的原因                                                                                                       |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `sibling-pins.yml`        | 它检查 kenn-io 仓库之间互相固定的 PR 构建，fork 不用；它的 runner 也是 Namespace profile                                          |
+| `workflow-validation.yml` | 它检查 `actions.lock` 覆盖每个 workflow 的 action；fork 自己的 workflow 在文件里用 SHA 固定 action，不在 lockfile 里               |
+| `release-commands.yml`    | 它拿 README 和安装脚本里的命令对照 kenn-io 的最新 release，而 fork 的 README 写的是 rolling build 和 `agentsview switch` 等 fork 命令 |
+
+`delete-waiting-runs.yml` 原样保留，它的 job 只在其他仓库发来的 PR 关闭时运行。
+
+#### fork 自己的 workflow
+
+| workflow                         | 何时运行                               | 检查什么                                                                        |
+| -------------------------------- | ---------------------------------- | --------------------------------------------------------------------------- |
+| `fork-checks.yml`（Fork Checks）   | PR（只改 Markdown 的除外），或手动运行          | lint、Go 测试、脚本测试、前端检查和生产构建、Chromium E2E                                      |
+| `fork-cjk-fts.yml`（Fork CJK FTS） | 改了 `cjk-fts.yml` 路径过滤范围内文件的 PR，或手动 | 装上 CJK FTS sidecar 后跑 `internal/db`、`internal/service` 和 `internal/mcp` 的测试 |
+| `rolling-release.yml`            | 推送 `main`，或手动运行                    | 见上文"基本做法"                                                                   |
+
+Fork Checks 的命令照搬 `ci.yml`：
+
+| job                         | 运行的命令                                                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Lint (golangci)             | `make lint-workflow-retries lint-config-check lint-sql lint-golangci-ci` 和 `make lint-huma`                                                 |
+| Lint (nilaway)              | `make nilaway`；两条 lint 合起来等于 `make lint-ci`                                                                                                 |
+| Shell scripts               | `ci.yml` 的 "Docs and scripts" job 跑的脚本测试，加上 `install_rolling_test.sh`、`rolling_sidecar_test.sh` 和 `desktop/scripts/test-prepare-sidecar.sh` |
+| Rolling installer (Windows) | `scripts/install_rolling_test.ps1`                                                                                                          |
+| Go Test (Linux, …)          | Sync、Other packages、Simulator 和 Eval ingest 四组，和 `ci.yml` 的分组相同：`gotestsum --rerun-fails=2`，`-tags fts5`，测试构建加 `-DSQLITE_NO_SYNC`           |
+| Go Test (Windows)           | 除 `ci.yml` 在 Windows 上单独分组的包（CLI、simulator、capture、db、parser 和 sync）以外的所有包                                                                  |
+| Frontend                    | `npm ci`、`npm run check:vp`、`npm run check`、`npm run check:kit-ui`、`npm test` 和 `npm run build`                                             |
+| E2E (chromium)              | 预先构建 `testfixture` 和 `agentsview`，通过 Microsoft 镜像里的 Playwright browser server 跑 `npx playwright test --project=chromium`                    |
+
+`ci.yml` 里下面这些检查 fork 不跑：race detector、macOS、Windows 上单独分组的包、
+PostgreSQL、CockroachDB 和 ClickHouse 集成测试、WebKit E2E、x86-64-v2 启动检查、
+桌面单元测试和文档站检查。需要其中某项时，把 `ci.yml` 里对应的步骤加进
+`fork-checks.yml`。
+
+fork 的 workflow 在文件里用完整 SHA 固定每个 action，版本写在注释里，提交取
+`actions.lock` 里 upstream 用的同一个。它们用 `./.github/actions/...` 引用本仓库
+的 action，不用 upstream 配合 lockfile 的 `$/` 写法。改了 workflow 后，在本机
+运行 `make lint-workflow-retries`。它检查 `.github` 下所有 workflow 的下载命令
+（例如 `npm ci`、`go mod download` 和 `docker pull`）都用 `kit-retry` 包住，
+Fork Checks 的 lint job 也跑它。再用 `actionlint` 检查 fork 的 workflow；本机的
+`actionlint`（v1.7）不认识 upstream workflow 里的 `$/` 写法和 `cache-mode`，这类
+报错可以忽略。
 
 #### 只改 Markdown 的 PR
 
-`ci-pr.yml` 的 `pull_request` 触发条件和 `fork-checks.yml` 加了路径过滤，这是
-fork 加的：PR 只改了构建和测试用不到的 Markdown 时，不运行 CI 和 Fork Checks。
-下面这些 Markdown 仍然触发 CI：
+`fork-checks.yml` 的 `pull_request` 触发条件有路径过滤：PR 只改了构建和测试用不到
+的 Markdown 时，不运行 Fork Checks。下面这些 Markdown 仍然触发它：
 
 - `testdata/` 下的 Markdown，它们是解析器的测试输入。
 - `plugins/` 下的 Markdown，它们随插件发布。
@@ -200,23 +226,45 @@ fork 加的：PR 只改了构建和测试用不到的 Markdown 时，不运行 C
   `docs/embed.go` 把它们嵌进二进制供 MCP 文档搜索，测试也会读。
 - `docs/internal/session-format-sources.md`，解析器测试会读它。
 
-`rolling-release.yml` 按同样的规则判断推送：只改了二进制不嵌入的 Markdown 的推送
-不触发构建。
+`fork-cjk-fts.yml` 用 `cjk-fts.yml` 的路径过滤，只在 PR 改了 `internal/`、`docs/`
+顶层的 Go 文件和指南、`Makefile`、`go.mod`、`go.sum` 或 sidecar 构建脚本时运行。
+`rolling-release.yml` 对推送也有类似的路径过滤：只改了二进制不嵌入的 Markdown 的
+推送不触发构建。
 
 GitHub 按整个 PR 相对分叉点的改动来判断，所以 PR 里只要有代码改动，后面追加的纯
 文档提交照样触发检查。`Sibling pins on main` 没有路径过滤，只改文档的 PR 也会
 启动它，但它的 job 在 fork 里跳过。被路径过滤跳过的检查会一直显示 Pending：如果
 以后给 `main` 开分支保护并把这些检查设为必需，只改文档的 PR 将无法合并。
 
+#### 改动很多的 PR
+
+GitHub 只拿 PR 改动的前 300 个文件匹配路径过滤，改动文件更多的 PR（例如合并
+upstream 的 PR）可能不启动 Fork Checks 或 Fork CJK FTS。推送后用
+`gh run list --branch <分支> --commit "$(git rev-parse HEAD)"` 确认两者都运行了；
+没有运行的，在 PR 分支上手动运行：
+
+```sh
+gh workflow run fork-checks.yml --repo <owner>/<repo> --ref <分支>
+gh workflow run fork-cjk-fts.yml --repo <owner>/<repo> --ref <分支>
+```
+
+手动运行用分支上的 workflow 文件。`TestAPIVersionContract` 这时拿分支最新提交的
+第一个父提交作对比基准，而不是 `main`。
+
 #### 合并新的 upstream 时
 
-1. 上表里的 workflow 有冲突时，取 upstream 的版本，再加回上表的 fork 改动。
-1. upstream 新增用 Namespace profile 的 job 时（用
-   `grep -rn namespace-profile .github` 查），按上表处理：fork 需要的 job 用
-   `runs-on` 表达式，用不到的加 `if` 跳过。
-1. upstream CI 开始覆盖 `fork-checks.yml` 里的某个检查时，把它从
-   `fork-checks.yml` 删掉。
+1. upstream 的 workflow 文件直接取 upstream 的版本，不做改动，它们在仓库设置里保持
+   停用。上文跳过的三个 workflow 例外：取 upstream 的版本后，加回 job 上的 `if`。
+1. upstream 新增的 workflow 推到 `main` 后会以启用状态出现在
+   `gh workflow list --all` 里。fork 用不到的，请维护者在仓库设置里停用，或者像
+   上面三个一样在 job 上加 `if` 跳过。
+1. 对照 upstream `ci.yml` 和 `cjk-fts.yml` 的变化更新 `fork-checks.yml` 和
+   `fork-cjk-fts.yml`：命令、构建 tag、Go 和 Node 版本、环境变量（例如
+   `API_VERSION_BASE`）、测试分组、超时和路径过滤。upstream 升级 action 时，按
+   `actions.lock` 里的新提交更新 fork workflow 里的 SHA 和版本注释。
 1. `.github/workflows/actions.lock` 随 upstream 更新，fork 不重新生成。
+1. 合并 PR 推送后，确认 Fork Checks 和 Fork CJK FTS 都运行了，见上文"改动很多的
+   PR"。
 
 ### 多语言文件
 

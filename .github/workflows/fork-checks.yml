@@ -1,24 +1,62 @@
 name: Fork Checks
 
-# Tests for scripts only this fork uses. Upstream CI (ci.yml) runs the lint,
-# Go, frontend, docs, and Playwright E2E checks on GitHub-hosted runners in
-# the fork too, so this workflow covers only what ci.yml does not:
+# Upstream's CI workflows (ci.yml, ci-pr.yml, cjk-fts.yml and the others) are
+# disabled in this fork's repository settings. This workflow runs the fork's
+# lean checks on GitHub-hosted runners instead: lint, Go tests, shell script
+# tests, frontend checks, and Playwright E2E on Chromium. Its commands follow
+# ci.yml; keep them in step when upstream changes how a check runs. The CJK
+# FTS check is in fork-cjk-fts.yml. See docs/fork/upstream-merge.md. It never
+# runs upstream.
 #
-# - the rolling-build installers (install-rolling.sh and install-rolling.ps1)
-#   and the CJK search sidecar packaging for rolling builds;
-# - the desktop sidecar preparation test, which upstream runs only inside
-#   the desktop builds that the fork skips.
+# Beyond ci.yml it runs:
 #
-# It never runs upstream.
+# - the rolling-build installer tests (install_rolling_test.sh and, on
+#   Windows, install_rolling_test.ps1), the rolling CJK sidecar packaging
+#   test, and the desktop sidecar preparation test;
+# - the frontend production build. The rolling release builds only main, so
+#   without it a build that type-checks but does not bundle would first fail
+#   after the merge.
+#
+# The jobs use setup-go's own Go cache. The go-cache-restore and
+# go-cache-save actions restore only caches that a push to main saved, and
+# this workflow does not run on main.
+
+env:
+  # TestAPIVersionContract requires a base revision in CI. On a pull request
+  # the checkout is the merge commit, so HEAD^1 is the target branch; a
+  # manual run compares with the first parent of the branch tip.
+  API_VERSION_BASE: HEAD^1
+  GOTRACEBACK: all
+  # "|" falls back to direct on any proxy error (e.g. HTTP/2 INTERNAL_ERROR), not just 404/410.
+  GOPROXY: "https://proxy.golang.org|direct"
+  # Compile with module-relative source paths, as ci.yml and the Makefile do.
+  GOFLAGS: -trimpath
 
 on:
   pull_request:
-    # A pull request that changes only Markdown starts no checks; none of
-    # these tests reads Markdown. GitHub matches the pattern against every
-    # file the pull request changes, so a documentation commit pushed to a
-    # pull request that also changes code still runs them.
-    paths-ignore:
-      - "**.md"
+    # A pull request that changes only Markdown the build and tests do not
+    # read starts no checks. GitHub matches these patterns against every file
+    # the pull request changes, not only the latest push, so a documentation
+    # commit pushed to a pull request that also changes code still runs them.
+    # Later patterns override earlier ones. Some Markdown is code input and
+    # still runs the checks: testdata/ holds parser input, plugins/ ships its
+    # Markdown, the binary embeds the top-level guides in docs/ for MCP docs
+    # search, and a parser test reads session-format-sources.md.
+    #
+    # GitHub compares only the first 300 changed files with these patterns,
+    # so a pull request with more changed files, such as an upstream merge,
+    # can start no run. Start one by hand with
+    # `gh workflow run fork-checks.yml --ref <branch>`.
+    paths:
+      - "**"
+      - "!**.md"
+      - "**/testdata/**"
+      - "plugins/**"
+      - "docs/*.md"
+      - "!docs/README.md"
+      - "!docs/changelog.md"
+      - "!docs/contributing.md"
+      - "docs/internal/session-format-sources.md"
   workflow_dispatch:
 
 concurrency:
@@ -29,8 +67,60 @@ permissions:
   contents: read
 
 jobs:
+  # make lint-ci plus the Huma API contract and workflow retry checks, split
+  # across two runners as ci.yml does.
+  lint:
+    name: Lint (${{ matrix.linter }})
+    if: github.repository != 'kenn-io/agentsview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DOWNLOAD_RETRY: kit-retry 3 5
+    strategy:
+      fail-fast: false
+      matrix:
+        linter: [golangci, nilaway]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@839192443564f9b106f9e2b6ccb3072aa861d0f2  # v0.58.1
+
+      - name: Prepare SQLite header
+        run: |
+          make sqlite-vec-header
+          echo "CGO_CFLAGS=-O2 -g -I$GITHUB_WORKSPACE/.sqlite-include" >> "$GITHUB_ENV"
+
+      # Builds ./custom-gcl, golangci-lint with the kit and NilAway plugins
+      # pinned in .custom-gcl.yml.
+      - name: Install lint tools
+        run: |
+          kit-retry 3 5 make lint-tools nilaway-golangci-build
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch Go checkers
+        if: matrix.linter == 'golangci'
+        run: GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make lint-workflow-retries lint-config-check lint-sql lint-huma
+
+      - name: Run Go linters
+        if: matrix.linter == 'golangci'
+        run: make lint-workflow-retries lint-config-check lint-sql lint-golangci-ci
+
+      - name: Check Huma API contract
+        if: matrix.linter == 'golangci'
+        run: make lint-huma
+
+      - name: Run NilAway
+        if: matrix.linter == 'nilaway'
+        run: make nilaway
+
   scripts:
-    name: Fork shell scripts
+    name: Shell scripts
     if: github.repository != 'kenn-io/agentsview'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -39,14 +129,22 @@ jobs:
         with:
           persist-credentials: false
 
+      # The first five run in ci.yml's "Docs and scripts" job; the rest test
+      # fork-only scripts and the desktop sidecar preparation, which upstream
+      # runs only inside the desktop builds.
       - name: Run shell script tests
         run: |
+          bash scripts/install_test.sh
+          bash scripts/e2e-server_test.sh
+          bash scripts/macos-watcher-tests_test.sh
+          bash scripts/test-lease_test.sh
+          bash desktop/scripts/test-repair-appimage-diricon.sh
           bash scripts/install_rolling_test.sh
           bash scripts/rolling_sidecar_test.sh
           bash desktop/scripts/test-prepare-sidecar.sh
 
   installer-windows:
-    name: Fork installer (Windows)
+    name: Rolling installer (Windows)
     if: github.repository != 'kenn-io/agentsview'
     runs-on: windows-latest
     timeout-minutes: 15
@@ -59,3 +157,300 @@ jobs:
       - name: Run installer tests
         shell: pwsh
         run: ./scripts/install_rolling_test.ps1
+
+  # The Linux suites from ci.yml's test job, plus the simulator, which
+  # ci.yml runs in test-extended.
+  go-linux:
+    name: Go Test (Linux, ${{ matrix.name }})
+    if: github.repository != 'kenn-io/agentsview'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    env:
+      DOWNLOAD_RETRY: kit-retry 3 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Sync
+            package: ./internal/sync
+            timeout: 35
+          - name: Other packages
+            testSet: other
+            timeout: 40
+          # The simulator compares wall times and needs the runner to itself.
+          - name: Simulator
+            package: ./cmd/perfsim
+            timeout: 20
+          - name: Eval ingest
+            testSet: evalingest
+            timeout: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@839192443564f9b106f9e2b6ccb3072aa861d0f2  # v0.58.1
+
+      - name: Prepare SQLite header
+        run: |
+          make sqlite-vec-header
+          echo "CGO_CFLAGS=-O2 -g -I$GITHUB_WORKSPACE/.sqlite-include" >> "$GITHUB_ENV"
+
+      - name: Restore pricing snapshot
+        run: kit-retry 3 5 go run ./internal/pricing/cmd/litellm-snapshot -restore
+
+      - name: Download Go modules
+        run: kit-retry 3 5 go mod download
+
+      # As in ci.yml, the test steps build SQLite with SQLITE_NO_SYNC, which
+      # turns its fsync calls into no-ops. The suites create thousands of
+      # SQLite files, and the flag only gives up durability after an OS crash,
+      # which no test checks. See docs/agents/build.md.
+      - name: Run Go tests (single package)
+        if: matrix.package != ''
+        run: CGO_CFLAGS="$CGO_CFLAGS -DSQLITE_NO_SYNC" go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages "${{ matrix.package }}" -- -tags "fts5" -count=1 -timeout=20m
+        env:
+          CGO_ENABLED: "1"
+
+      - name: Run other Go tests
+        if: matrix.testSet == 'other'
+        run: |
+          packages="$(go list -tags fts5 ./... | grep -vE '/(cmd/perfsim|internal/sync)$')"
+          export CGO_CFLAGS="$CGO_CFLAGS -DSQLITE_NO_SYNC"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages "$packages" -- -tags "fts5" -count=1 -timeout=20m
+        env:
+          CGO_ENABLED: "1"
+
+      - name: Run eval-ingest build-tag tests
+        if: matrix.testSet == 'evalingest'
+        run: make test-evalingest
+
+  go-windows:
+    name: Go Test (Windows)
+    if: github.repository != 'kenn-io/agentsview'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      DOWNLOAD_RETRY: kit-retry 3 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Puts Go's caches and temporary files on the runner's temp drive.
+      - name: Prepare Windows Go paths
+        uses: ./.github/actions/windows-go-paths
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Setup MinGW
+        id: setup_mingw
+        continue-on-error: true
+        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e  # v2.33.0
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+          path-type: inherit
+
+      - name: Setup MinGW (retry on transient failure)
+        if: steps.setup_mingw.outcome == 'failure'
+        uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e  # v2.33.0
+        with:
+          release: false
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+          path-type: inherit
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@839192443564f9b106f9e2b6ccb3072aa861d0f2  # v0.58.1
+
+      - name: Restore pricing snapshot
+        shell: bash
+        run: kit-retry 3 5 go run ./internal/pricing/cmd/litellm-snapshot -restore
+
+      # ci.yml tests the packages excluded here in separate Windows jobs. The
+      # fork leaves them to the Linux jobs to keep this job short.
+      - name: Run Go tests
+        shell: pwsh
+        run: |
+          $packages = @(go list ./...)
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          $isolatedPackages = @(
+            'go.kenn.io/agentsview/cmd/agentsview'
+            'go.kenn.io/agentsview/cmd/perfsim'
+            'go.kenn.io/agentsview/internal/capture'
+            'go.kenn.io/agentsview/internal/db'
+            'go.kenn.io/agentsview/internal/parser'
+            'go.kenn.io/agentsview/internal/sync'
+          )
+          $packages = $packages | Where-Object { $_ -notin $isolatedPackages }
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages ($packages -join ' ') -- -tags "fts5" -count=1 -timeout=20m
+        env:
+          CGO_ENABLED: "1"
+
+  frontend:
+    name: Frontend
+    if: github.repository != 'kenn-io/agentsview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DOWNLOAD_RETRY: kit-retry 3 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "26.12.1"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@839192443564f9b106f9e2b6ccb3072aa861d0f2  # v0.58.1
+
+      - name: Prepare SQLite header
+        run: |
+          make sqlite-vec-header
+          echo "CGO_CFLAGS=-O2 -g -I$GITHUB_WORKSPACE/.sqlite-include" >> "$GITHUB_ENV"
+
+      - name: Generate pricing snapshot
+        run: kit-retry 3 5 go run ./internal/pricing/cmd/litellm-snapshot
+
+      - name: Install frontend dependencies
+        run: kit-retry 3 5 npm ci
+        working-directory: frontend
+
+      # Runs before the slower checks so formatting mistakes show up first.
+      # Lint warnings do not fail this step; errors and unformatted files do.
+      - name: Format, lint, and type-check (fix formatting with npm run fmt)
+        run: npm run check:vp
+        working-directory: frontend
+
+      - name: Download Go dependencies for API generation
+        run: kit-retry 3 5 go mod download
+
+      # Also checks that the generated API client matches the server's
+      # OpenAPI document.
+      - name: Type-check (svelte-check)
+        run: npm run check
+        working-directory: frontend
+
+      - name: Design-system conformance (kit-ui-check)
+        run: npm run check:kit-ui
+        working-directory: frontend
+
+      - name: Run frontend tests
+        run: npm test -- --retry=2 --reporter=default --reporter=github-actions
+        working-directory: frontend
+
+      - name: Production build
+        run: npm run build
+        working-directory: frontend
+
+  e2e:
+    name: E2E (chromium)
+    if: github.repository != 'kenn-io/agentsview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      # Playwright drives Chromium in Microsoft's image through the browser
+      # server started below, as ci.yml does, so the job installs no browser
+      # or system packages.
+      PW_TEST_CONNECT_WS_ENDPOINT: ws://127.0.0.1:3000/
+      DOWNLOAD_RETRY: kit-retry 3 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@839192443564f9b106f9e2b6ccb3072aa861d0f2  # v0.58.1
+
+      - name: Prepare SQLite header
+        run: |
+          make sqlite-vec-header
+          echo "CGO_CFLAGS=-O2 -g -I$GITHUB_WORKSPACE/.sqlite-include" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "26.12.1"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: kit-retry 3 5 npm ci
+        working-directory: frontend
+
+      - name: Build frontend
+        run: npm run build
+        working-directory: frontend
+        env:
+          VITE_PROJECT_MAPPING_WORKSPACE: "true"
+
+      - name: Embed frontend in Go source tree
+        run: |
+          rm -rf internal/web/dist
+          cp -r frontend/dist internal/web/dist
+
+      - name: Restore pricing snapshot
+        run: kit-retry 3 5 go run ./internal/pricing/cmd/litellm-snapshot -restore
+
+      - name: Pre-build Go binaries
+        run: |
+          go build -tags fts5 -o /tmp/testfixture ./cmd/testfixture
+          go build -tags fts5 -o /tmp/agentsview ./cmd/agentsview
+        env:
+          CGO_ENABLED: "1"
+
+      - name: Start Playwright browser server
+        id: browser_server
+        timeout-minutes: 10
+        run: |
+          version=$(node -p 'require("./node_modules/@playwright/test/package.json").version')
+          image="mcr.microsoft.com/playwright:v$version-noble"
+          if ! kit-retry 3 5 docker pull "$image"; then
+            echo "::error::Could not pull $image. Microsoft may not have published the image for this @playwright/test version yet."
+            exit 1
+          fi
+          cid=$(docker run -d --name playwright-browser-server --init --ipc=host --network host \
+            -v "$PWD:$PWD:ro" -w "$PWD" \
+            "$image" \
+            node node_modules/@playwright/test/cli.js run-server \
+            --port 3000 --host 127.0.0.1 --unsafe)
+          # workflowretry: allow Poll the local service for readiness.
+          until curl -s http://127.0.0.1:3000/; do
+            [ "$(docker inspect -f '{{.State.Running}}' "$cid")" = true ] || { docker logs "$cid"; exit 1; }
+            sleep 1
+          done
+        working-directory: frontend
+
+      - name: Run E2E tests
+        run: npx playwright test --reporter=list --project=chromium
+        working-directory: frontend
+        env:
+          E2E_PREBUILT_FIXTURE: /tmp/testfixture
+          E2E_PREBUILT_SERVER: /tmp/agentsview
+          PROJECT_MAPPING_WORKSPACE_E2E_ENABLED: "true"
+
+      - name: Print Playwright browser server logs on failure
+        if: failure() && steps.browser_server.outcome == 'success'
+        run: docker logs playwright-browser-server

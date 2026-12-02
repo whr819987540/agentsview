@@ -15,7 +15,7 @@ async function openPanel(page: Page) {
   await expect(page.getByRole("heading", { name: "Move stars and folders" })).toBeVisible();
 }
 
-test("exports stars and folders as a dated JSON download", async ({ page }) => {
+test("exports stars and folders as a dated JSON download", async ({ page }, testInfo) => {
   await openPanel(page);
 
   const downloaded = page.waitForEvent("download");
@@ -23,9 +23,11 @@ test("exports stars and folders as a dated JSON download", async ({ page }) => {
   const download = await downloaded;
 
   expect(download.suggestedFilename()).toMatch(/^agentsview-curation-\d{4}-\d{2}-\d{2}\.json$/);
-  const path = await download.path();
-  expect(path).toBeTruthy();
-  const doc = JSON.parse(await readFile(path!, "utf8"));
+  // CI drives the browser through a remote Playwright server, where
+  // download.path() is unavailable, so save a local copy to read.
+  const path = testInfo.outputPath(download.suggestedFilename());
+  await download.saveAs(path);
+  const doc = JSON.parse(await readFile(path, "utf8"));
   expect(doc.format).toBe("agentsview-curation");
   expect(doc.version).toBe(1);
   expect(Array.isArray(doc.sessions)).toBe(true);
