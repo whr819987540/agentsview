@@ -70,8 +70,11 @@ class SessionFoldersStore {
       const res = await SessionFoldersService.getApiV1SessionFolders();
       this.loaded = true;
       if (this.version !== version) return;
-      this.folders = res.folders;
-      this.editable = res.editable;
+      // A server without the folders API (or a stub that answers every
+      // route alike) can return a body with no folders; treat it as none so
+      // the sidebar never maps over undefined.
+      this.folders = res?.folders ?? [];
+      this.editable = res?.editable ?? false;
     } catch {
       // Keep the current folders; the sidebar still lists every session.
     }
@@ -226,8 +229,8 @@ class SessionFoldersStore {
     try {
       const res = await request();
       if (this.version !== version) return;
-      this.folders = res.folders;
-      this.editable = res.editable;
+      this.folders = res?.folders ?? [];
+      this.editable = res?.editable ?? false;
     } catch (error) {
       if (this.version === version) {
         this.version++;

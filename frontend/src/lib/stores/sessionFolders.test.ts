@@ -71,6 +71,15 @@ describe("SessionFoldersStore", () => {
     await store.load();
   });
 
+  it("treats a list response without folders as no folders", async () => {
+    // App tests stub every API route with the same body; the sidebar maps
+    // over folders while rendering, so a missing list must not leak through.
+    service.getApiV1SessionFolders.mockResolvedValue({} as never);
+    await store.refresh();
+    expect(store.folders).toEqual([]);
+    expect(store.editable).toBe(false);
+  });
+
   it("sorts a project's folders by name with numbers in order", async () => {
     service.getApiV1SessionFolders.mockResolvedValue({
       folders: [
