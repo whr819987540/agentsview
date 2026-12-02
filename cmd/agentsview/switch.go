@@ -20,10 +20,18 @@ import (
 const (
 	switchPollInterval = 2 * time.Second
 	// switchReadyTimeout bounds how long switch waits for a server that a
-	// service manager starts. Its startup re-parse runs before it listens,
-	// so the wait covers the re-parse of a large archive. The server keeps
-	// going after switch stops waiting.
+	// service manager starts to answer. Builds before upstream's
+	// serve-during-startup change re-parse before they listen, so the wait
+	// covers the re-parse of a large archive. The server keeps going after
+	// switch stops waiting.
 	switchReadyTimeout = 30 * time.Minute
+	// switchReparseTimeout bounds how long after starting the server switch
+	// waits for its startup re-parse. Newer builds answer requests while it
+	// runs. The server keeps re-parsing after switch stops waiting.
+	switchReparseTimeout = 30 * time.Minute
+	// switchReportInterval spaces the lines that show a re-parse is still
+	// running.
+	switchReportInterval = 30 * time.Second
 )
 
 // SwitchConfig holds the agentsview switch flags.
@@ -50,8 +58,9 @@ is kept too before it is replaced.
 Switch stops the server, backs up the archive when the data version
 changes, marks the archive for a full re-parse when the target build is
 older, installs the build, starts the server again, and waits until the
-re-parse finishes. A server run by a systemd service is stopped and started
-through systemctl.`,
+re-parse finishes, printing how long it has run. It stops waiting when the
+server exits or reports that the re-parse stopped, or after 30 minutes. A
+server run by a systemd service is stopped and started through systemctl.`,
 		GroupID:      groupMeta,
 		SilenceUsage: true,
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -148,7 +157,7 @@ func runSwitch(ctx context.Context, cfg SwitchConfig, in io.Reader, out io.Write
 		fmt.Fprintln(out, "Switch cancelled.")
 		return nil
 	}
-	return performSwitch(ctx, plan, daemon, defaultSwitchOps(appCfg.DataDir), out)
+	return performSwitch(ctx, plan, daemon, defaultSwitchOps(appCfg), out)
 }
 
 // switchArchivePath is the SQLite archive the server opens.
@@ -355,19 +364,29 @@ func printKeptBuilds(out io.Writer, sw *update.Switcher, installPath string) {
 }
 
 // switchOps are the steps of a switch that touch the archive and the
-// install. Tests replace them.
+// install, and the reads that follow the started server's re-parse. Tests
+// replace them.
 type switchOps struct {
 	lock           func() (io.Closer, error)
 	backup         func(path, dir string) ([]string, error)
 	prepare        func(ctx context.Context, path string, target int) (int, bool, error)
 	install        func(ctx context.Context, b *update.KeptBuild, dst string) (string, error)
 	archiveVersion func(ctx context.Context, path string) (int, bool, error)
+	// reparseRunning asks the started server whether its required archive
+	// rebuild is still running. An error means the server did not say.
+	reparseRunning func(ctx context.Context) (bool, error)
+	// pollInterval spaces the reads while switch waits for the re-parse,
+	// reportInterval spaces the lines that show it is still running, and
+	// reparseTimeout bounds the wait from the server's start.
+	pollInterval   time.Duration
+	reportInterval time.Duration
+	reparseTimeout time.Duration
 }
 
-func defaultSwitchOps(dataDir string) switchOps {
+func defaultSwitchOps(cfg config.Config) switchOps {
 	return switchOps{
 		lock: func() (io.Closer, error) {
-			l, err := tryAcquireWriteOwnerLock(dataDir)
+			l, err := tryAcquireWriteOwnerLock(cfg.DataDir)
 			if err != nil {
 				return nil, err
 			}
@@ -377,12 +396,18 @@ func defaultSwitchOps(dataDir string) switchOps {
 		prepare:        db.PrepareArchiveForDataVersion,
 		install:        update.InstallKeptBuild,
 		archiveVersion: db.ArchiveDataVersion,
+		reparseRunning: func(ctx context.Context) (bool, error) {
+			return writableDaemonReparsing(ctx, cfg)
+		},
+		pollInterval:   switchPollInterval,
+		reportInterval: switchReportInterval,
+		reparseTimeout: switchReparseTimeout,
 	}
 }
 
 // performSwitch carries out plan. It stops the server, changes the archive
 // and the install under the archive's write lock, then starts the server
-// and checks that the new build brought the archive to its data version.
+// and waits until the new build brings the archive to its data version.
 // When a step before the install fails, the server is started again on the
 // build that is still installed.
 func performSwitch(ctx context.Context,
@@ -425,12 +450,16 @@ func performSwitch(ctx context.Context,
 			tag, err, switchBackHint(plan),
 		)
 	}
-	if plan.archiveExists {
-		if err := checkSwitchedDataVersion(ctx, plan, ops); err != nil {
+	switch {
+	case !plan.archiveExists:
+	case plan.reparse:
+		if err := waitForSwitchedDataVersion(ctx, plan, d, ops, out, started); err != nil {
 			return err
 		}
-		if plan.reparse {
-			fmt.Fprintf(out, "Re-parse finished in %s.\n", time.Since(started).Round(time.Second))
+		fmt.Fprintf(out, "Re-parse finished in %s.\n", time.Since(started).Round(time.Second))
+	default:
+		if err := checkSwitchedDataVersion(ctx, plan, ops); err != nil {
+			return err
 		}
 	}
 	fmt.Fprintf(out, "Switched to %s.\n", tag)
@@ -480,11 +509,83 @@ func applySwitch(ctx context.Context, plan switchPlan, ops switchOps, out io.Wri
 	return nil
 }
 
-// checkSwitchedDataVersion confirms that the started build brought the
+// waitForSwitchedDataVersion waits until the started build brings the
 // archive to its data version. A build stamps its version only after its
-// startup re-parse succeeds; one that abandons the re-parse, for example
-// when it finds no session sources at all, keeps the archive marked and
-// tries again on its next start.
+// startup re-parse succeeds, and builds since upstream's serve-during-startup
+// change answer requests while that re-parse runs, so the archive can still
+// hold the old version when the server first answers. Switch stops waiting
+// when the server exits, when the server reports that the re-parse is not
+// running, for example because it failed or found no session sources at all
+// and abandoned it, or ops.reparseTimeout after started. A build that does
+// not finish keeps the archive marked and tries again on its next start.
+func waitForSwitchedDataVersion(ctx context.Context,
+	plan switchPlan, d switchDaemon, ops switchOps, out io.Writer, started time.Time,
+) error {
+	tag, want := plan.target.Tag, plan.target.DataVersion
+	waiting := false
+	nextReport := started.Add(ops.reportInterval)
+	for {
+		// Ask the server before reading the archive, so a re-parse that ends
+		// between the two reads shows in the archive instead of failing.
+		running, statusErr := ops.reparseRunning(ctx)
+		got, _, readErr := ops.archiveVersion(ctx, plan.archivePath)
+		if readErr == nil && got == want {
+			return nil
+		}
+		state := describeSwitchedArchive(got, readErr)
+		if err := d.alive(ctx); err != nil {
+			return fmt.Errorf("%s stopped before its re-parse to data version %d finished: %w; %s%s",
+				tag, want, err, state, switchBackHint(plan),
+			)
+		}
+		if statusErr == nil && !running {
+			return fmt.Errorf(
+				"%s is running, but its re-parse to data version %d stopped before it finished: %s. "+
+					"Check the server log; the build tries again on its next start%s",
+				tag, want, state, switchBackHint(plan),
+			)
+		}
+		elapsed := time.Since(started)
+		if elapsed >= ops.reparseTimeout {
+			return fmt.Errorf(
+				"%s is running, but its re-parse to data version %d did not finish within %s: %s. "+
+					"The server keeps re-parsing, so check the server log%s",
+				tag, want, ops.reparseTimeout, state, switchBackHint(plan),
+			)
+		}
+		if !waiting {
+			fmt.Fprintf(out, "Waiting for %s to re-parse the archive (data version %d -> %d)...\n",
+				tag, plan.archiveVersion, want,
+			)
+			waiting = true
+		}
+		if now := time.Now(); !now.Before(nextReport) {
+			fmt.Fprintf(out, "Still re-parsing after %s: %s.\n", elapsed.Round(time.Second), state)
+			nextReport = now.Add(ops.reportInterval)
+		}
+		timer := time.NewTimer(ops.pollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("stopped waiting for %s to re-parse the archive, which the server keeps doing: %w",
+				tag, ctx.Err(),
+			)
+		case <-timer.C:
+		}
+	}
+}
+
+// describeSwitchedArchive says where the archive stands while switch waits
+// for a re-parse.
+func describeSwitchedArchive(version int, readErr error) string {
+	if readErr != nil {
+		return fmt.Sprintf("the archive could not be read (%v)", readErr)
+	}
+	return fmt.Sprintf("the archive is at data version %d", version)
+}
+
+// checkSwitchedDataVersion confirms that a build started without a
+// re-parse left the archive at its data version.
 func checkSwitchedDataVersion(ctx context.Context, plan switchPlan, ops switchOps) error {
 	want := plan.target.DataVersion
 	got, _, err := ops.archiveVersion(ctx, plan.archivePath)

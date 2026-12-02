@@ -17,6 +17,8 @@ var archiveCompanionSuffixes = []string{"-wal", "-shm"}
 
 // ArchiveDataVersion reads the parser data version recorded in the archive
 // at path without changing it. exists is false when there is no archive.
+// The version comes without the markers user_version can carry beside it,
+// even when a build newer than this one wrote them.
 func ArchiveDataVersion(ctx context.Context, path string) (version int, exists bool, err error) {
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -29,8 +31,26 @@ func ArchiveDataVersion(ctx context.Context, path string) (version int, exists b
 		return 0, true, fmt.Errorf("opening archive: %w", err)
 	}
 	defer conn.Close()
-	version, _, err = readUserVersion(ctx, conn)
-	return version, true, err
+	var stored int
+	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&stored); err != nil {
+		return 0, true, fmt.Errorf("probing data version: %w", err)
+	}
+	return parserDataVersion(stored), true, nil
+}
+
+// parserDataVersion strips the usage counter fill and archive-only markers
+// from a stored user_version. DecodeUserVersion accepts the fill marker only
+// on top of a parser version this build knows, so it misreads the marker a
+// newer build keeps on its own version; switch reads such archives while it
+// waits for a newer build's re-parse.
+func parserDataVersion(stored int) int {
+	if stored >= usageCounterFillVersionBase {
+		stored -= usageCounterFillVersionBase
+	}
+	if stored >= archiveOnlyVersionBase {
+		stored -= archiveOnlyVersionBase
+	}
+	return stored
 }
 
 // PrepareArchiveForDataVersion lets a build whose parser data version is

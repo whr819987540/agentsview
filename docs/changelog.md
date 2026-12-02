@@ -237,6 +237,17 @@ The latest release is
 
 **Bug fixes**
 
+- `agentsview switch` waits for the new build to finish re-parsing your
+  sessions and shows how long the re-parse has run. Switching to a build that
+  re-parses on its first start used to fail as soon as the server answered,
+  with an error such as "the archive is at data version 1073741958 instead of
+  198" and advice to switch back, while the re-parse was still running and
+  went on to finish. Switch now reports a failure only when the server exits,
+  when the server reports that the re-parse stopped, or after 30 minutes, and
+  its messages show plain data versions. The build you run switch from does
+  the waiting, so a switch from an older build can still show the false error;
+  wait for the server log to show `startup archive rebuild finished` instead of
+  switching back. See [agentsview switch](/docs/commands/#agentsview-switch).
 - Antigravity CLI conversations show every prompt you sent, in the order you
   sent it. A short prompt, or the prompt that started a conversation, used to
   go missing so the conversation opened with an answer, or showed a

@@ -113,7 +113,12 @@ stale, only `agentsview switch` lowers an archive's `user_version`, through
 `db.PrepareArchiveForDataVersion`. It sets the version one below an older target
 build's data version with the server stopped and the write lock held, after
 backing up the archive, so that build runs its non-destructive full resync
-instead of refusing the archive. Do not lower it anywhere else.
+instead of refusing the archive. Do not lower it anywhere else. Switch then
+follows the re-parse through `db.ArchiveDataVersion`, which strips the usage
+counter fill and archive-only markers from any parser version. Unlike
+`DecodeUserVersion`, it also reads them on top of a version newer than its own
+build's, because the build switch runs from is older than the target on every
+upgrade.
 
 This fork's builds before the 2026-12 upstream merge stamped data versions
 127-136 for their own parser changes on top of upstream 126. Upstream reused

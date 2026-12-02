@@ -94,8 +94,9 @@ To go back to an earlier build, or forward again, run
 `agentsview switch <build>` with a build tag, a commit hash, or `latest`. It
 keeps each build it installs or replaces in `~/.local/lib/agentsview/builds`,
 so switching back needs no download. When the two builds read different data
-versions, it backs up `sessions.db` and has the new build re-parse your
-sessions. See [agentsview switch](docs/commands.md#agentsview-switch).
+versions, it backs up `sessions.db`, has the new build re-parse your sessions,
+and waits until the re-parse finishes. See
+[agentsview switch](docs/commands.md#agentsview-switch).
 
 Other branches are built only on request. A maintainer builds the tip of a
 branch with `gh workflow run rolling-release.yml --ref <branch>`, which makes
