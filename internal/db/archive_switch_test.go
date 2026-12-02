@@ -51,6 +51,36 @@ func TestArchiveDataVersion(t *testing.T) {
 	assert.Equal(t, dataVersion+3, version)
 }
 
+// TestArchiveDataVersionStripsMarkers covers the markers builds keep in
+// user_version beside the parser version. Switch reads the archive while
+// the build it started fills usage counters or re-parses, and that build
+// can be newer than the one switch runs from.
+func TestArchiveDataVersionStripsMarkers(t *testing.T) {
+	tests := []struct {
+		name   string
+		stored int
+		want   int
+	}{
+		{"plain version", 134, 134},
+		{"usage counter fill pending", usageCounterFillVersionBase + 134, 134},
+		{"archive-only", archiveOnlyVersionBase + 134, 134},
+		{"archive-only with fill pending", usageCounterFillVersionBase + archiveOnlyVersionBase + 134, 134},
+		{"fill pending on a newer build's version", usageCounterFillVersionBase + dataVersion + 5, dataVersion + 5},
+		{"archive-only with fill pending on a newer build's version", usageCounterFillVersionBase + archiveOnlyVersionBase + dataVersion + 5, dataVersion + 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "sessions.db")
+			archiveAt(t, path, tt.stored)
+
+			got, exists, err := ArchiveDataVersion(t.Context(), path)
+			require.NoError(t, err)
+			assert.True(t, exists)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestPrepareArchiveForDataVersion(t *testing.T) {
 	tests := []struct {
 		name        string

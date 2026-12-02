@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"runtime"
@@ -11,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/agentsview/internal/apiclient"
 	"go.kenn.io/agentsview/internal/config"
 )
 
@@ -22,10 +26,12 @@ type switchDaemon interface {
 	running() bool
 	stop(ctx context.Context) error
 	// start runs the server again from the binary installed at exe and
-	// returns once it is ready. A server runs its startup sync, including
-	// a full re-parse, before it starts listening, so a ready server has
-	// finished or abandoned that re-parse.
+	// returns once it answers. Builds before upstream's serve-during-startup
+	// change answer only after their startup re-parse; newer builds answer
+	// while it runs.
 	start(ctx context.Context, exe string) error
+	// alive returns an error once the started server no longer runs.
+	alive(ctx context.Context) error
 }
 
 // detectSwitchDaemon finds the writable server for cfg's data directory. A
@@ -57,6 +63,7 @@ func (noSwitchDaemon) describe() string                    { return "no server i
 func (noSwitchDaemon) running() bool                       { return false }
 func (noSwitchDaemon) stop(context.Context) error          { return nil }
 func (noSwitchDaemon) start(context.Context, string) error { return nil }
+func (noSwitchDaemon) alive(context.Context) error         { return nil }
 
 // backgroundSwitchDaemon is a server that no service manager supervises.
 type backgroundSwitchDaemon struct {
@@ -85,6 +92,15 @@ func (d *backgroundSwitchDaemon) start(ctx context.Context, exe string) error {
 	return restartDaemonWithExecutable(ctx, exe, d.cfg, d.stopped)
 }
 
+func (d *backgroundSwitchDaemon) alive(ctx context.Context) error {
+	for _, rec := range liveDaemonRecords(ctx, d.cfg.DataDir) {
+		if !daemonRuntimeFromRecord(rec).ReadOnly {
+			return nil
+		}
+	}
+	return fmt.Errorf("no server runs for %s anymore", d.cfg.DataDir)
+}
+
 // writableDaemonAnswers reports whether a writable server for cfg's data
 // directory answers the ping probe. It accepts a server of any data
 // version, since switch usually starts a build other than its own.
@@ -95,6 +111,51 @@ func writableDaemonAnswers(ctx context.Context, cfg config.Config) bool {
 		}
 	}
 	return false
+}
+
+// switchStatusHTTPClient bounds each sync status request switch sends
+// while it waits for a re-parse.
+var switchStatusHTTPClient = &http.Client{Timeout: 10 * time.Second}
+
+// writableDaemonReparsing asks the writable server for cfg's data directory
+// whether its required archive rebuild is still running. The server reports
+// archive_stale while the archive needs that rebuild and progress while a
+// pass, the rebuild included, runs, so a stale archive without progress
+// means the rebuild failed or was abandoned. Builds that re-parse before
+// they listen do not report archive_stale, and once they answer their
+// re-parse is over.
+func writableDaemonReparsing(ctx context.Context, cfg config.Config) (bool, error) {
+	for _, rec := range liveDaemonRecords(ctx, cfg.DataDir) {
+		rt := daemonRuntimeFromRecord(rec)
+		if rt.ReadOnly {
+			continue
+		}
+		api, err := apiclient.NewHTTPClient(urlFromDaemonRuntime(rt), cfg.AuthToken, switchStatusHTTPClient)
+		if err != nil {
+			return false, err
+		}
+		resp, err := api.GetAPIV1SyncStatusWithResponse(ctx)
+		if resp == nil {
+			if err == nil {
+				err = io.ErrUnexpectedEOF
+			}
+			return false, fmt.Errorf("sync status: %w", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return false, fmt.Errorf("sync status: HTTP %d", resp.StatusCode)
+		}
+		// Read only these two fields: the started build may be older or
+		// newer than this one and shape the rest of the status differently.
+		var status struct {
+			ArchiveStale bool      `json:"archive_stale"`
+			Progress     *struct{} `json:"progress"`
+		}
+		if err := json.Unmarshal(resp.Body, &status); err != nil {
+			return false, fmt.Errorf("sync status: %w", err)
+		}
+		return status.ArchiveStale && status.Progress != nil, nil
+	}
+	return false, errors.New("no writable server is running")
 }
 
 // systemdUnit is a systemd service whose main process is the server.

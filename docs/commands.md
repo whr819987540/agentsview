@@ -1380,8 +1380,10 @@ A switch runs these steps:
    WAL files to `<data dir>/backups/switch-<timestamp>/` when the data version
    changes, marks the archive when the target build is older, and installs the
    build with the CJK search extension that build publishes.
-1. It starts the server, waits until the server answers, and checks that the
-   archive reached the target build's data version.
+1. It starts the server and waits until the archive reaches the target build's
+   data version. A build can answer requests before its startup re-parse
+   finishes, so switch reads the archive's data version until it changes and
+   prints how long the re-parse has run every 30 seconds.
 
 Each build reads archives at one parser data version, which
 `agentsview version --json` reports as `data_version`. A build refuses an
@@ -1402,11 +1404,22 @@ the `bin` directory beside `lib`:
 ```
 
 When stopping the server, taking the write lock, the backup, or the install
-fails, switch starts the server again on the build that is still installed. When
-the started build does not reach its data version, for example because it found
-no session files and abandoned the re-parse, switch reports it; the build tries
-again on its next start. Switch never deletes backups. Remove old
-`backups/switch-*` directories when you no longer need them.
+fails, switch starts the server again on the build that is still installed.
+Switch stops waiting for the re-parse and reports a failure, with the command
+that switches back, in three cases:
+
+- The server exits.
+- The server reports that its re-parse stopped, for example because it found
+  no session files and abandoned it. The build tries again on its next start.
+- The re-parse has not finished 30 minutes after the server started. The server
+  keeps re-parsing; check its log before you switch back.
+
+The build you run switch from does this waiting. Builds published before it
+report a failure as soon as the server answers, even while the re-parse runs.
+After a switch run from one of them, wait for the server log to show
+`startup archive rebuild finished` instead of switching back. Switch never
+deletes backups. Remove old `backups/switch-*` directories when you no longer
+need them.
 
 ______________________________________________________________________
 
