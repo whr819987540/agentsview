@@ -746,10 +746,13 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // only copied its parent's history is still stored; lineage never links
 // sessions into a cycle. Antigravity CLI /fork and /branch conversations link
 // to their parent and drop the copied steps, including steps read from the
-// plaintext brain transcript. Codex thread_rolled_back records mask the
-// rolled-back turns, in compressed .jsonl.zst rollouts too. Unscoped, so the
-// whole archive is reparsed.
-// Fork builds before this merge used versions 127-135 for earlier forms of
+// plaintext brain transcript. Antigravity CLI history.jsonl prompts are
+// reconciled with the decoded steps, so a short prompt or a conversation's
+// first prompt is kept as typed, and a prompt a rewind abandoned is stored as
+// a rewound input instead of a transcript message. Codex thread_rolled_back
+// records mask the rolled-back turns, in compressed .jsonl.zst rollouts too.
+// Unscoped, so the whole archive is reparsed.
+// Fork builds before this merge used versions 127-136 for earlier forms of
 // these rules on top of upstream 126; upstream used the same numbers for other
 // changes. The first writable open marks such an archive while its schema
 // still shows the fork lineage, and rebuild copies then read it as version

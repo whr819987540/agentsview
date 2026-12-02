@@ -642,6 +642,8 @@ func TestAntigravityCLIForkUnreadableReferencesRetry(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, status.NeedsRetry,
 		"without its lineage a fork would be stored with copied turns")
+	assert.Nil(t, sess.RewoundInputs,
+		"a retry leaves stored rewound inputs alone")
 	assert.Empty(t, sess.ParentSessionID)
 	assert.Len(t, msgs, 4)
 }

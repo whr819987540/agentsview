@@ -116,7 +116,7 @@ backing up the archive, so that build runs its non-destructive full resync
 instead of refusing the archive. Do not lower it anywhere else.
 
 This fork's builds before the 2026-12 upstream merge stamped data versions
-127-135 for their own parser changes on top of upstream 126. Upstream reused
+127-136 for their own parser changes on top of upstream 126. Upstream reused
 those numbers, and its rebuild steps for Codex pages, thread deletions, and
 thread trash run only when the old archive is below 131, 134, or 137. Data
 version 198 declares no scope, so these archives rebuild in full:
@@ -1029,12 +1029,15 @@ exception by adding marks to raw curation and implementing
 
 `sessions.rewound_inputs` holds, as a JSON array of `db.RewoundInput`, the
 prompts on Claude transcript branches that a rewind abandoned and that are too
-short to become fork sessions. Only the input tree reads it, through
-`DB.GetSessionRewoundInputs`; session reads do not load it.
+short to become fork sessions, and the Antigravity CLI prompts that a rewind
+abandoned, which only `history.jsonl` still holds. Only the input tree reads
+it, through `DB.GetSessionRewoundInputs`; session reads do not load it.
 
 - A full Claude parse always writes the column, with `[]` when there are none.
-  Incremental and non-parse writers pass NULL, and the upsert keeps the stored
-  value.
+  An Antigravity CLI parse writes it when it reconciles `history.jsonl` with
+  decoded steps and the parse is not marked for retry. Other Antigravity CLI
+  sources, incremental writers, and non-parse writers pass NULL, and the upsert
+  keeps the stored value.
 - Writes sanitize it like message text. `archive_content = "usage"` stores
   `[]`, and the usage-only orphan copy clears it.
 - A full resync copies it with orphaned and trashed sessions, since no parse

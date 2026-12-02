@@ -6,7 +6,7 @@ import (
 )
 
 // Builds of this fork before the 2026-12 upstream merge numbered their own
-// parser bumps 127-135 on top of upstream data version 126, the last version
+// parser bumps 127-136 on top of upstream data version 126, the last version
 // both lines shared. Upstream later used 127-197 for unrelated changes, and
 // some of its rebuild steps run only when the previous archive is older than
 // a version in that range: the Codex page and thread ID mappings, whole-thread
@@ -22,7 +22,7 @@ const forkBaseDataVersion = 126
 const forkOriginStatsKey = "fork_origin_data_version"
 
 // isForkNumberedDataVersion reports whether a stored version may carry the
-// fork's numbering. Fork builds stamped 127-135 only; the range ends below the
+// fork's numbering. Fork builds stamped 127-136 only; the range ends below the
 // first merged version so an archive written by an upstream build at any
 // version upstream reused is checked too.
 func isForkNumberedDataVersion(version int) bool {

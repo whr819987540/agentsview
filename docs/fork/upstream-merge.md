@@ -112,8 +112,8 @@ Claude Code 显示一致）。这类测试改成 fork 的语义，并在测试�
 1. 合并之外，fork 自己改变了解析结果而 upstream 没有升版本时，也在当前值上加一，
    并照第 2 步补记录。
 
-fork 和 upstream 会用同一个版本号表示不同的内容。例如 fork 的 127–135 和
-upstream 的 127–135 含义不同，fork 的 198 是"upstream 197 加 fork 规则"，而
+fork 和 upstream 会用同一个版本号表示不同的内容。例如 fork 的 127–136 和
+upstream 的 127–136 含义不同，fork 的 198 是"upstream 197 加 fork 规则"，而
 upstream 以后也会用到 198。upstream 有几处一次性迁移按旧版本号判断要不要执行
 （例如 Codex 分页的 ID 映射），fork 的旧归档会被误判成"已经做过"。
 `internal/db/data_version_fork_origin.go` 处理这件事：打开归档时，如果版本在

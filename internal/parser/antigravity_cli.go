@@ -128,6 +128,10 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 	// /branch, and forkPoint the parent message the copy ends at.
 	var fork antigravityCLIFork
 	var forkPoint string
+	// rewoundInputs are the prompts a rewind abandoned. Only the parse
+	// that reconciles history with decoded steps reports them, empty when
+	// there are none; other sources leave a stored list alone.
+	var rewoundInputs []ParsedRewoundInput
 	transcriptFidelity := TranscriptFidelitySummary
 	// sourceVersion is the schema-fingerprint label of the .db source; it
 	// stays empty for legacy .pb and sidecar-only sessions where no schema
@@ -139,9 +143,12 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 	if brainTranscriptErr != nil && !os.IsNotExist(brainTranscriptErr) {
 		return nil, nil, nil, status, brainTranscriptErr
 	}
-	historyMsgs := collectAntigravityHistoryMessages(
-		filepath.Join(root, "history.jsonl"), id,
+	// historyRows include the untagged rows, which can claim only the
+	// conversation's first prompt; historyMsgs hold the tagged ones.
+	historyRows := collectAntigravityHistoryRows(
+		filepath.Join(root, "history.jsonl"), id, true,
 	)
+	historyMsgs := antigravityTaggedHistoryMessages(historyRows)
 	historyPrompts := make(map[string]struct{}, len(historyMsgs))
 	for _, msg := range historyMsgs {
 		// SQLite decoding trims outer whitespace before normalization.
@@ -152,11 +159,17 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 	// step_index, which shares the steps table's index space, so fork
 	// lineage applies to the brain transcript as to the other decodes.
 	brainTranscriptStepIdx := make([]int, len(brainTranscriptSteps))
+	// brainPromptSteps holds the steps whose prompt the brain transcript
+	// logged as text, which history must not overwrite.
+	brainPromptSteps := make(map[int]bool)
 	for i := range brainTranscriptSteps {
 		msg := &brainTranscriptSteps[i].msg
 		normalizeAntigravityCLIUserMessage(msg, historyPrompts)
 		brainTranscriptMsgs[i] = *msg
 		brainTranscriptStepIdx[i] = brainTranscriptSteps[i].stepIndex
+		if msg.Role == RoleUser {
+			brainPromptSteps[brainTranscriptSteps[i].stepIndex] = true
+		}
 	}
 	brainTranscriptOK := hasDisplayableAntigravityCLITrajectoryMessage(
 		brainTranscriptMsgs,
@@ -226,7 +239,7 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		// decoded instead of being retried forever.
 		switch {
 		case sidecarOK && sidecarCovers:
-			messages, forkPoint = applyAntigravityCLIStepLineage(
+			messages, _, forkPoint = applyAntigravityCLIStepLineage(
 				storageID, fork, tRes.messages, tRes.messageSteps,
 			)
 			hasTrajectory = true
@@ -235,13 +248,15 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			// Coverage checks SQLite steps only. A prompt that neither
 			// SQLite nor the brain log has written yet is still in
 			// history.jsonl, which holds only this conversation's own
-			// prompts, so the copy is dropped before the fold.
-			var own []ParsedMessage
-			own, forkPoint = applyAntigravityCLIStepLineage(
+			// prompts, so the copy is dropped before the history rows
+			// are paired with the logged steps, as for the SQLite
+			// decode below.
+			own, ownSteps, point := applyAntigravityCLIStepLineage(
 				storageID, fork, brainTranscriptMsgs, brainTranscriptStepIdx,
 			)
-			messages = appendMissingAntigravityHistoryMessages(
-				own, historyMsgs,
+			forkPoint = point
+			messages, rewoundInputs = reconcileAntigravityCLIHistory(
+				storageID, fork, own, ownSteps, brainPromptSteps, historyRows,
 			)
 			hasTrajectory = true
 			transcriptFidelity = TranscriptFidelityFull
@@ -249,19 +264,20 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			// History rows are keyed by conversation, so a fork's rows
 			// cover only its own prompts; drop the copy before pairing
 			// them with the decoded user steps.
-			var own []ParsedMessage
-			own, forkPoint = applyAntigravityCLIStepLineage(
+			own, ownSteps, point := applyAntigravityCLIStepLineage(
 				storageID, fork, dbResult.messages, dbResult.messageSteps,
 			)
-			messages = mergeAntigravityDBHistoryMessages(
-				own, historyMsgs,
+			forkPoint = point
+			messages, rewoundInputs = reconcileAntigravityCLIHistory(
+				storageID, fork, own, ownSteps,
+				dbResult.exactPromptSteps, historyRows,
 			)
 			hasTrajectory = true
 		case sidecarOK:
 			// Partial sidecar and an undecodable DB: store the best
 			// available transcript but leave the row stale so the next
 			// pass re-parses once agy-reader catches up.
-			messages, forkPoint = applyAntigravityCLIStepLineage(
+			messages, _, forkPoint = applyAntigravityCLIStepLineage(
 				storageID, fork, tRes.messages, tRes.messageSteps,
 			)
 			hasTrajectory = true
@@ -270,7 +286,7 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			// A partial brain log can miss user turns that history.jsonl
 			// recorded, so fold those back in.
 			var own []ParsedMessage
-			own, forkPoint = applyAntigravityCLIStepLineage(
+			own, _, forkPoint = applyAntigravityCLIStepLineage(
 				storageID, fork, brainTranscriptMsgs, brainTranscriptStepIdx,
 			)
 			messages = appendMissingAntigravityHistoryMessages(
@@ -324,7 +340,7 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			if hasDisplayableAntigravityCLITrajectoryMessage(tRes.messages) {
 				// A legacy .pb has no parent_references table, so it
 				// is never a fork; this only stamps source identities.
-				messages, _ = applyAntigravityCLIStepLineage(
+				messages, _, _ = applyAntigravityCLIStepLineage(
 					storageID, antigravityCLIFork{},
 					tRes.messages, tRes.messageSteps,
 				)
@@ -336,7 +352,7 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			// .pb sessions have no step rows to prove coverage, so history
 			// prompts the brain log missed are folded back in. A .pb is
 			// never a fork; this only stamps source identities.
-			own, _ := applyAntigravityCLIStepLineage(
+			own, _, _ := applyAntigravityCLIStepLineage(
 				storageID, antigravityCLIFork{},
 				brainTranscriptMsgs, brainTranscriptStepIdx,
 			)
@@ -502,6 +518,10 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 	// inherits nothing, so a stored point is cleared when the reference
 	// goes away.
 	sess.ForkPointUUID = &forkPoint
+	if !status.NeedsRetry {
+		// A retry may lack the steps or rewinds that place them.
+		sess.RewoundInputs = rewoundInputs
+	}
 	accumulateMessageTokenUsage(sess, messages)
 	applyUsageEventTokenTotals(sess, usageEvents)
 	// Flag gen_metadata that decoded into zero usage. Computed after the
@@ -678,56 +698,6 @@ func applyAntigravityBrainStepMetadata(
 	return msgs, usageEvents
 }
 
-func mergeAntigravityDBHistoryMessages(
-	dbMessages []ParsedMessage, history []ParsedMessage,
-) []ParsedMessage {
-	history = nonEmptyAntigravityHistoryMessages(history)
-	if len(history) == 0 {
-		return dbMessages
-	}
-	if len(dbMessages) == 0 {
-		// A fork whose own steps did not decode still has its own
-		// prompts in history.
-		return history
-	}
-	userCount := 0
-	unmatchedTypedPrompt := false
-	for _, msg := range dbMessages {
-		if msg.Role == RoleUser {
-			if msg.antigravityTypedPrompt && userCount < len(history) && normalizedAntigravityPrompt(msg.Content) != normalizedAntigravityPrompt(history[userCount].Content) {
-				unmatchedTypedPrompt = true
-			}
-			userCount++
-		}
-	}
-	// Positional overwrite would replace a typed prompt missing from history.
-	if userCount != len(history) || unmatchedTypedPrompt {
-		return appendMissingAntigravityHistoryMessages(
-			dbMessages, history,
-		)
-	}
-	historyIdx := 0
-	for i := range dbMessages {
-		if dbMessages[i].Role != RoleUser {
-			continue
-		}
-		if historyIdx >= len(history) {
-			return appendMissingAntigravityHistoryMessages(
-				dbMessages, history,
-			)
-		}
-		if !dbMessages[i].antigravityTypedPrompt {
-			dbMessages[i].Content = history[historyIdx].Content
-			dbMessages[i].ContentLength = len(history[historyIdx].Content)
-		}
-		if !history[historyIdx].Timestamp.IsZero() {
-			dbMessages[i].Timestamp = history[historyIdx].Timestamp
-		}
-		historyIdx++
-	}
-	return dbMessages
-}
-
 // appendMissingAntigravityHistoryMessages appends history prompts that no
 // existing user turn accounts for. Repeated prompts are matched one to one:
 // first by exact timestamp, then by the same second (for sources that record
@@ -791,10 +761,6 @@ func appendMissingAntigravityHistoryMessages(
 	return dbMessages
 }
 
-func normalizedAntigravityPrompt(s string) string {
-	return strings.Join(strings.Fields(s), " ")
-}
-
 func normalizeAntigravityCLIUserMessage(msg *ParsedMessage, history map[string]struct{}) {
 	if msg.Role != RoleUser || msg.IsSystem {
 		return
@@ -828,19 +794,6 @@ func extractAntigravityCLIUserRequest(s string) string {
 		}
 	}
 	return s
-}
-
-func nonEmptyAntigravityHistoryMessages(
-	history []ParsedMessage,
-) []ParsedMessage {
-	var out []ParsedMessage
-	for _, msg := range history {
-		if strings.TrimSpace(msg.Content) == "" {
-			continue
-		}
-		out = append(out, msg)
-	}
-	return out
 }
 
 func hasDisplayableAntigravityCLITrajectoryMessage(
@@ -1017,39 +970,17 @@ func inferAntigravityProjectFromHistoryFallback(
 	return ""
 }
 
-// collectAntigravityHistoryMessages returns one user ParsedMessage
-// per history.jsonl row matching the conversationId.
-func collectAntigravityHistoryMessages(
-	path, id string,
+// antigravityTaggedHistoryMessages returns one user ParsedMessage per
+// history row tagged with the conversation. It is the transcript of a
+// conversation whose steps did not decode.
+func antigravityTaggedHistoryMessages(
+	rows []antigravityHistoryRow,
 ) []ParsedMessage {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil
-	}
-	defer f.Close()
-	var out []ParsedMessage
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
-			continue
+	out := make([]ParsedMessage, 0, len(rows))
+	for _, row := range rows {
+		if !row.untagged {
+			out = append(out, row.message())
 		}
-		cid := gjson.GetBytes(line, "conversationId").Str
-		if cid != id {
-			continue
-		}
-		display := gjson.GetBytes(line, "display").Str
-		if display == "" {
-			continue
-		}
-		tsMS := gjson.GetBytes(line, "timestamp").Int()
-		out = append(out, ParsedMessage{
-			Role:          RoleUser,
-			Content:       display,
-			ContentLength: len(display),
-			Timestamp:     time.UnixMilli(tsMS),
-		})
 	}
 	return out
 }

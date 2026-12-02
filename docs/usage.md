@@ -747,10 +747,11 @@ it:
     carries on from the session before it.
 - Runs of prompts without a split fold into one row. Click the row to show
     them. A prompt where a session ends always stays visible.
-- Prompts you rewound past with Esc in Claude Code branch off where you
-    rewound to. They are drawn with dashed lines and muted text, and the
-    branch is labeled **rewound**. AgentsView keeps only those prompts, not
-    the replies to them, so a rewound prompt does not open anything.
+- Prompts you rewound past with Esc in Claude Code, or abandoned by a
+    rewind in the Antigravity CLI, branch off where you rewound to. They are
+    drawn with dashed lines and muted text, and the branch is labeled
+    **rewound**. AgentsView keeps only those prompts, not the replies to them,
+    so a rewound prompt does not open anything.
 
 For a closer look, click the expand button beside the **Sessions**/**Inputs**
 switch. It opens the same family as a full diagram:
