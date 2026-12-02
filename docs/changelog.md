@@ -397,6 +397,18 @@ The latest published release is
 
 **Bug fixes**
 
+- Antigravity CLI conversations show every prompt you sent, in the order you
+  sent it. A short prompt, or the prompt that started a conversation, used to
+  go missing so the conversation opened with an answer, or showed a
+  configuration string such as `max_generator_invocations_check` in its
+  place. Slash commands such as `/model` and `/fork` now sit at the point you
+  ran them.
+- A prompt you abandoned by rewinding an Antigravity CLI conversation now
+  shows as a rewound prompt, as in Claude Code: a marker where you rewound
+  lists it, and the **Inputs** tree draws it on a dashed branch. It used to
+  appear in the transcript next to the prompt you sent instead, often as a
+  duplicate, and counted as a turn. A prompt that the conversation lost
+  without a recorded rewind still shows in the transcript.
 - Antigravity CLI conversations you made with `/fork` or `/branch` now list as
   forks of the conversation they came from, as Claude Code forks do: the
   sidebar groups them under it with a fork icon, and the parent shows a marker

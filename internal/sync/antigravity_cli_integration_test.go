@@ -2,6 +2,7 @@ package sync_test
 
 import (
 	"database/sql"
+	"encoding/binary"
 	"encoding/json/v2"
 	"fmt"
 	"os"
@@ -922,6 +923,112 @@ func TestSyncEngineAntigravityCLI_ForkLinksParentAtForkPoint(t *testing.T) {
 func antigravityCLIForkReference(parentID string, step int) []byte {
 	ref := []byte{0x10, byte(step), 0x28, 0x02, 0x32, byte(len(parentID))}
 	return append(ref, parentID...)
+}
+
+// TestSyncEngineAntigravityCLI_RewoundPromptStoredAsRewoundInput syncs a
+// conversation that was rewound to step 1 and resent the same prompt, as
+// the CLI writes it: the abandoned prompt's step is overwritten, its
+// history.jsonl row stays, and parent_references records the rewind. The
+// prompt is stored as a rewound input placed after the kept answer, not as
+// a second copy in the transcript.
+func TestSyncEngineAntigravityCLI_RewoundPromptStoredAsRewoundInput(t *testing.T) {
+	env := setupSingleAgentTestEnv(t, parser.AgentAntigravityCLI)
+	const id = "d4d4d4d4-0000-4000-8000-000000000004"
+	const epoch = 1796000000
+	sessionID := "antigravity-cli:" + id
+	convDir := filepath.Join(env.antigravityCLIDir, "conversations")
+	require.NoError(t, os.MkdirAll(convDir, 0o755))
+
+	path := filepath.Join(convDir, id+".db")
+	copyAntigravityCLITestSchemaTemplate(t, path)
+	conn := openAntigravityCLITestDB(t, path)
+	_, err := conn.ExecContext(t.Context(), `CREATE TABLE parent_references (
+		idx integer, data blob, PRIMARY KEY (idx))`)
+	require.NoError(t, err)
+	_, err = conn.ExecContext(t.Context(),
+		`INSERT INTO parent_references (idx, data) VALUES (0, ?)`,
+		antigravityCLIForkReference(id, 1))
+	require.NoError(t, err)
+	for i, step := range []struct {
+		user   bool
+		text   string
+		offset int
+	}{
+		{true, "check the router logs", 0},
+		{false, "the router logs show a dropped route", 10},
+		{true, "resend this prompt", 100},
+		{false, "answer to the resent prompt in full", 110},
+	} {
+		stepType, payload := 15, antigravityCLIPlannerPayload(step.text, epoch+step.offset)
+		if step.user {
+			stepType, payload = 14, antigravityCLIUserPayload(step.text, epoch+step.offset)
+		}
+		_, err := conn.ExecContext(t.Context(),
+			`INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)`,
+			i, stepType, payload)
+		require.NoError(t, err)
+	}
+	require.NoError(t, conn.Close())
+	history := fmt.Sprintf(
+		`{"display":"check the router logs","timestamp":%d000,"workspace":"/home/user/proj"}`+"\n"+
+			`{"display":"resend this prompt","timestamp":%d000,"workspace":"/home/user/proj","conversationId":%q}`+"\n"+
+			`{"display":"resend this prompt","timestamp":%d000,"workspace":"/home/user/proj","conversationId":%q}`+"\n",
+		epoch, epoch+50, id, epoch+100, id)
+	require.NoError(t, os.WriteFile(
+		filepath.Join(env.antigravityCLIDir, "history.jsonl"), []byte(history), 0o644,
+	))
+
+	runSyncAndAssert(t, env.engine, sync.SyncStats{
+		TotalSessions: 1,
+		Synced:        1,
+		Anomalies:     agyCLIUnknownSchemaAnomaly(1),
+	})
+
+	msgs := fetchMessages(t, env.db, sessionID)
+	require.Len(t, msgs, 4, "the abandoned prompt is not a transcript message")
+	assert.Equal(t, "resend this prompt", msgs[2].Content)
+	inputs, err := env.db.GetSessionRewoundInputs(t.Context(), sessionID)
+	require.NoError(t, err)
+	require.Len(t, inputs, 1)
+	assert.Equal(t, "resend this prompt", inputs[0].Content)
+	assert.Equal(t, id+":1", inputs[0].AfterUUID)
+	placement, ok, err := env.db.LocateRewind(t.Context(), sessionID, inputs[0].AfterUUID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, 1, placement.AfterOrdinal, "before the resent prompt")
+	assert.Equal(t, 1, placement.AfterTurn)
+	assert.Equal(t, 1, placement.TurnsAfter)
+}
+
+// antigravityCLIUserPayload encodes a user step as the CLI writes it:
+// metadata.created_at (5.1) and user_input.user_response (19.2).
+func antigravityCLIUserPayload(prompt string, unix int) []byte {
+	userInput := protoBytesField(nil, 2, []byte(prompt))
+	return protoBytesField(antigravityCLIStepMetadata(unix), 19, userInput)
+}
+
+// antigravityCLIPlannerPayload encodes a planner step whose text the
+// heuristic decode recovers (field 17).
+func antigravityCLIPlannerPayload(text string, unix int) []byte {
+	return protoBytesField(antigravityCLIStepMetadata(unix), 17, []byte(text))
+}
+
+// antigravityCLIStepMetadata encodes step field 5, CortexStepMetadata,
+// holding created_at (field 1) as a Timestamp of whole seconds.
+func antigravityCLIStepMetadata(unix int) []byte {
+	createdAt := protoVarintField(nil, 1, uint64(unix))
+	return protoBytesField(nil, 5, protoBytesField(nil, 1, createdAt))
+}
+
+func protoVarintField(b []byte, num int, v uint64) []byte {
+	b = binary.AppendUvarint(b, uint64(num)<<3)
+	return binary.AppendUvarint(b, v)
+}
+
+func protoBytesField(b []byte, num int, v []byte) []byte {
+	b = binary.AppendUvarint(b, uint64(num)<<3|2)
+	b = binary.AppendUvarint(b, uint64(len(v)))
+	return append(b, v...)
 }
 
 func TestSyncEngineAntigravityCLI_MissingPbOrphanSidecar(t *testing.T) {

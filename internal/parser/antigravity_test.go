@@ -1142,17 +1142,20 @@ func TestDecodeAntigravityStepSanitizesNUL(t *testing.T) {
 		"file_a.go�file_b.go�file_c.go", msg.Content)
 }
 
-func TestMergeAntigravityDBHistoryMessagesAppendsMissingPrompts(t *testing.T) {
+func TestReconcileAntigravityCLIHistoryAppendsMissingPrompts(t *testing.T) {
 	msgs := []ParsedMessage{
 		{Role: RoleUser, Content: "first decoded prompt"},
 		{Role: RoleAssistant, Content: "assistant"},
 		{Role: RoleUser, Content: "second decoded prompt"},
 	}
-	history := []ParsedMessage{
-		{Role: RoleUser, Content: "only tagged history prompt"},
+	history := []antigravityHistoryRow{
+		{content: "only tagged history prompt"},
 	}
 
-	got := mergeAntigravityDBHistoryMessages(msgs, history)
+	got, rewound := reconcileAntigravityCLIHistory(
+		"conv", antigravityCLIFork{}, msgs, nil, nil, history,
+	)
+	assert.Empty(t, rewound)
 
 	require.Len(t, got, 4)
 	assert.Equal(t, "first decoded prompt", got[0].Content)
@@ -1160,19 +1163,19 @@ func TestMergeAntigravityDBHistoryMessagesAppendsMissingPrompts(t *testing.T) {
 	assert.Equal(t, "only tagged history prompt", got[3].Content)
 }
 
-func TestMergeAntigravityDBHistoryMessagesIgnoresBlankHistoryRows(t *testing.T) {
+func TestReconcileAntigravityCLIHistoryPairsUndatedPromptsInOrder(t *testing.T) {
 	ts := time.Unix(1779000000, 0)
 	msgs := []ParsedMessage{
 		{Role: RoleUser, Content: "decoded prompt"},
 		{Role: RoleAssistant, Content: "assistant"},
 	}
-	history := []ParsedMessage{
-		{Role: RoleUser, Content: ""},
-		{Role: RoleUser, Content: "history prompt", Timestamp: ts},
-		{Role: RoleUser, Content: "   "},
+	history := []antigravityHistoryRow{
+		{content: "history prompt", timestamp: ts},
 	}
 
-	got := mergeAntigravityDBHistoryMessages(msgs, history)
+	got, _ := reconcileAntigravityCLIHistory(
+		"conv", antigravityCLIFork{}, msgs, nil, nil, history,
+	)
 
 	assert.Equal(t, "history prompt", got[0].Content)
 	assert.Equal(t, len("history prompt"), got[0].ContentLength)

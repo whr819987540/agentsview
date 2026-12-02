@@ -287,7 +287,10 @@ type antigravityStepLoadResult struct {
 	// messageSteps holds, for each entry of messages, the steps-table idx
 	// of the step that produced it.
 	messageSteps []int
-	usageEvents  []ParsedUsageEvent
+	// exactPromptSteps holds the steps whose prompt was read from
+	// user_input.user_response rather than guessed from loose strings.
+	exactPromptSteps map[int]bool
+	usageEvents      []ParsedUsageEvent
 	// usageEventSteps holds, for each entry of usageEvents, the highest
 	// step index its generation covered, or -1 when the generation names
 	// no usable step.
@@ -327,6 +330,11 @@ const (
 // with the producer's protobuf names so the parser does not turn schema paths
 // back into anonymous numeric guesses.
 const (
+	// CortexStep.user_input (CortexStepUserInput) and its user_response:
+	// the prompt exactly as the conversation recorded it.
+	agCortexStepUserInputField             = 19
+	agCortexStepUserInputUserResponseField = 2
+
 	agCortexStepGeneratorMetadataChatModelField   = 1
 	agCortexStepGeneratorMetadataStepIndicesField = 2
 
@@ -431,7 +439,14 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 		kind := antigravityStepKind(stepType)
 		if parsed {
 			kind = parsedStep.kind
-			msg, decoded = decodeAntigravityParsedStep(parsedStep)
+			var exact bool
+			msg, decoded, exact = decodeAntigravityParsedStepExact(parsedStep)
+			if exact {
+				if result.exactPromptSteps == nil {
+					result.exactPromptSteps = map[int]bool{}
+				}
+				result.exactPromptSteps[idx] = true
+			}
 		}
 		stepPositions[idx] = len(steps)
 		steps = append(steps, antigravityLoadedStep{
@@ -1109,6 +1124,29 @@ func decodeAntigravityStep(
 func decodeAntigravityParsedStep(
 	step antigravityStep,
 ) (ParsedMessage, bool) {
+	msg, decoded, _ := decodeAntigravityParsedStepExact(step)
+	return msg, decoded
+}
+
+// decodeAntigravityParsedStepExact decodes a step and also reports whether
+// the message is a prompt read exactly from user_input.user_response.
+func decodeAntigravityParsedStepExact(
+	step antigravityStep,
+) (ParsedMessage, bool, bool) {
+	// A user step carries its prompt in user_input.user_response. Read it
+	// exactly: the string heuristics below drop prompts shorter than 20
+	// runes and can pick up configuration strings from the same step.
+	if step.role == RoleUser {
+		if prompt, ok := antigravityUserResponse(step.fields); ok {
+			return ParsedMessage{
+				Role:          RoleUser,
+				Content:       prompt,
+				ContentLength: len(prompt),
+				Timestamp:     step.timestamp,
+			}, true, true
+		}
+	}
+
 	// Extract tool calls for assistant steps before the content guard
 	// so that tool-only steps (no displayable text) are not silently
 	// dropped.
@@ -1131,7 +1169,7 @@ func decodeAntigravityParsedStep(
 	// Emit the message if it has displayable content OR tool calls.
 	// Tool-only assistant steps (empty prose) are valid.
 	if len(strs) == 0 && len(calls) == 0 {
-		return ParsedMessage{}, false
+		return ParsedMessage{}, false, false
 	}
 
 	content := strings.Join(strs, "\n\n")
@@ -1145,7 +1183,34 @@ func decodeAntigravityParsedStep(
 		msg.ToolCalls = calls
 		msg.HasToolUse = true
 	}
-	return msg, true
+	return msg, true, false
+}
+
+// antigravityUserResponse returns the prompt a user step recorded in
+// user_input.user_response, with NUL replaced as agProtoCollectStrings does.
+// It reports false when the step has no non-blank UTF-8 prompt there, so
+// older payloads keep the string heuristics.
+func antigravityUserResponse(fields []agProtoField) (string, bool) {
+	userInput, ok := agProtoFind(fields, agCortexStepUserInputField)
+	if !ok || userInput.Wire != pbWireBytes {
+		return "", false
+	}
+	nested := userInput.Nested
+	if nested == nil {
+		var err error
+		if nested, err = agProtoParse(userInput.Bytes); err != nil {
+			return "", false
+		}
+	}
+	response, ok := agProtoFind(nested, agCortexStepUserInputUserResponseField)
+	if !ok {
+		return "", false
+	}
+	prompt, ok := agProtoString(response)
+	if !ok || strings.TrimSpace(prompt) == "" {
+		return "", false
+	}
+	return strings.ReplaceAll(prompt, "\x00", "\uFFFD"), true
 }
 
 // knownAntigravityToolNames is the set of tool names that Antigravity
