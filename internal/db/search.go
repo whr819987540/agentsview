@@ -376,8 +376,11 @@ type SearchFilter struct {
 	// ExcludeSubagents drops subagent sessions (see NotSubagentSQL) from
 	// every branch before ranking and pagination.
 	ExcludeSubagents bool
-	Cursor           int // offset for pagination
-	Limit            int
+	// HiddenSources drops sessions stored under these provider roots from
+	// every branch before ranking and pagination.
+	HiddenSources []SessionSourceRoot
+	Cursor        int // offset for pagination
+	Limit         int
 }
 
 // Slot identifies an exact search selection.
@@ -515,12 +518,21 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 	}
 
 	dateBuilder := NewQueryBuilder(SQLiteQueryDialect(), 0)
-	datePreds := dateBuilder.SessionDateRangePredicates(f.DateFrom, f.DateTo, "", func(col string) string { return "s2." + col })
+	innerQ := func(col string) string { return "s2." + col }
+	datePreds := dateBuilder.SessionDateRangePredicates(f.DateFrom, f.DateTo, "", innerQ)
+	if pred := dateBuilder.HiddenSourcesPredicate(f.HiddenSources, innerQ); pred != "" {
+		datePreds = append(datePreds, pred)
+	}
 	innerWhere = append(innerWhere, datePreds...)
 	ftsArgs = append(ftsArgs, dateBuilder.Args()...)
 	nameDateBuilder := NewQueryBuilder(SQLiteQueryDialect(), 0)
+	nameQ := func(col string) string { return "s." + col }
+	namePreds := nameDateBuilder.SessionDateRangePredicates(f.DateFrom, f.DateTo, "", nameQ)
+	if pred := nameDateBuilder.HiddenSourcesPredicate(f.HiddenSources, nameQ); pred != "" {
+		namePreds = append(namePreds, pred)
+	}
 	var nameProjectClauseSb394 strings.Builder
-	for _, pred := range nameDateBuilder.SessionDateRangePredicates(f.DateFrom, f.DateTo, "", func(col string) string { return "s." + col }) {
+	for _, pred := range namePreds {
 		nameProjectClauseSb394.WriteString(" AND " + pred)
 	}
 	nameProjectClause += nameProjectClauseSb394.String()

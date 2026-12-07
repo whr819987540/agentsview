@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -96,6 +98,10 @@ func (s *Server) humaGetSettings(
 		if homes == nil {
 			homes = []string{}
 		}
+		hidden := s.cfg.HiddenSessionDirs(def.Type)
+		if hidden == nil {
+			hidden = []string{}
+		}
 		providers = append(providers, sessionProviderResponse{
 			ID:                 def.Type,
 			DisplayName:        def.DisplayName,
@@ -103,6 +109,7 @@ func (s *Server) humaGetSettings(
 			PostAnswerToolWork: def.PostAnswerToolWork,
 			HomesSupported:     def.HomesSupported,
 			Homes:              homes,
+			HiddenDirs:         hidden,
 		})
 	}
 	tc := s.cfg.Terminal
@@ -187,6 +194,16 @@ func (s *Server) humaUpdateSettings(
 		}
 		patch["agent_homes"] = homes
 	}
+	if in.Body.AgentHiddenDirs != nil {
+		hidden, err := config.NormalizeAgentHiddenDirs(*in.Body.AgentHiddenDirs)
+		if err != nil {
+			return nil, apiError(http.StatusBadRequest, err.Error())
+		}
+		if err := s.checkHiddenDirs(hidden); err != nil {
+			return nil, err
+		}
+		patch["agent_hidden_dirs"] = hidden
+	}
 	if in.Body.AuthToken != nil {
 		patch["auth_token"] = *in.Body.AuthToken
 	}
@@ -211,6 +228,38 @@ func (s *Server) humaUpdateSettings(
 		}
 	}
 	return s.humaGetSettings(ctx, &emptyInput{})
+}
+
+// checkHiddenDirs rejects hidden entries that are not one of the provider's
+// current session directories, so config.toml only records roots Settings
+// shows.
+func (s *Server) checkHiddenDirs(hidden map[parser.AgentType][]string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for agent, dirs := range hidden {
+		configured := s.cfg.ConfiguredDirs(agent)
+		for _, dir := range dirs {
+			if !slices.Contains(configured, dir) {
+				return apiError(http.StatusBadRequest, fmt.Sprintf(
+					"agent_hidden_dirs: %q is not a %s session directory", dir, agent))
+			}
+		}
+	}
+	return nil
+}
+
+// hiddenSessionSources returns the session roots Settings hides from session
+// lists, project lists, and search.
+func (s *Server) hiddenSessionSources() []db.SessionSourceRoot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var roots []db.SessionSourceRoot
+	for _, def := range parser.Registry {
+		for _, dir := range s.cfg.HiddenSessionDirs(def.Type) {
+			roots = append(roots, db.SessionSourceRoot{Agent: string(def.Type), Path: dir})
+		}
+	}
+	return roots
 }
 
 // applyIngestionSettings hands saved provider settings to the running daemon

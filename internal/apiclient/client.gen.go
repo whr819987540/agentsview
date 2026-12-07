@@ -25184,6 +25184,9 @@ type GetAPIV1SearchQuery struct {
 
 	// Cursor Pagination cursor
 	Cursor *int64 `json:"cursor,omitempty" validate:"omitempty,gte=0"`
+
+	// ApplyHiddenDirs Leave out sessions from session directories hidden in Settings. The web UI sets it; defaults to false so CLI and MCP searches are unchanged.
+	ApplyHiddenDirs *bool `json:"apply_hidden_dirs,omitempty"`
 }
 
 func (g GetAPIV1SearchQuery) Validate() error {
@@ -25315,6 +25318,9 @@ type GetAPIV1SearchContentQuery struct {
 
 	// Context Include N messages of context before and after each match (max 10)
 	Context *int64 `json:"context,omitempty"`
+
+	// ApplyHiddenDirs Leave out matches from session directories hidden in Settings. The web UI sets it; defaults to false so CLI and MCP searches are unchanged.
+	ApplyHiddenDirs *bool `json:"apply_hidden_dirs,omitempty"`
 }
 
 func (g GetAPIV1SearchContentQuery) Validate() error {

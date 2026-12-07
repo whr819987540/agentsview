@@ -66,7 +66,8 @@ type Store interface {
 
 	// Metadata.
 	GetStats(ctx context.Context, excludeOneShot, excludeAutomated bool) (Stats, error)
-	GetProjects(ctx context.Context, excludeOneShot, excludeAutomated bool) ([]ProjectInfo, error)
+	// GetProjects leaves out sessions stored under the hidden roots.
+	GetProjects(ctx context.Context, excludeOneShot, excludeAutomated bool, hidden []SessionSourceRoot) ([]ProjectInfo, error)
 	GetActiveProjectLabels(ctx context.Context) ([]string, error)
 	GetAgents(ctx context.Context, excludeOneShot, excludeAutomated bool) ([]AgentInfo, error)
 	GetMachines(ctx context.Context, excludeOneShot, excludeAutomated bool) ([]string, error)

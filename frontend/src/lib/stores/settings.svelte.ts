@@ -58,12 +58,15 @@ interface AppSettings extends Omit<
   session_providers: SessionProvider[];
   disabled_agents: string[];
   agent_homes?: Record<string, string[]>;
+  agent_hidden_dirs?: Record<string, string[]>;
   terminal: TerminalConfig;
   chart_palette: ChartPalette;
 }
 
-export interface SessionProvider extends Omit<SessionProviderResponse, "dirs"> {
+export interface SessionProvider extends Omit<SessionProviderResponse, "dirs" | "hidden_dirs"> {
   dirs: string[];
+  /** Absent from servers that predate hidden session directories. */
+  hidden_dirs?: string[];
 }
 
 /** Build an actionable message for a 403 from the settings API. A

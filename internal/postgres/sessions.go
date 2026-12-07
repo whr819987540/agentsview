@@ -1050,10 +1050,12 @@ func (s *Store) GetStats(
 	return st, nil
 }
 
-// GetProjects returns project names with session counts.
+// GetProjects returns project names with session counts, leaving out
+// sessions stored under the hidden roots.
 func (s *Store) GetProjects(
 	ctx context.Context,
 	excludeOneShot, excludeAutomated bool,
+	hidden []db.SessionSourceRoot,
 ) ([]db.ProjectInfo, error) {
 	q := `SELECT project, COUNT(*) as session_count
 		FROM sessions
@@ -1070,8 +1072,12 @@ func (s *Store) GetProjects(
 	if excludeAutomated {
 		q += " AND is_automated = FALSE"
 	}
+	b := db.NewQueryBuilder(db.PostgresQueryDialect(), 0)
+	if pred := b.HiddenSourcesPredicate(hidden, func(col string) string { return col }); pred != "" {
+		q += " AND " + pred
+	}
 	q += " GROUP BY project ORDER BY project"
-	rows, err := s.pg.QueryContext(ctx, q)
+	rows, err := s.pg.QueryContext(ctx, q, b.Args()...)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"querying projects: %w", err,

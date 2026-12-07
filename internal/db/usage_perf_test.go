@@ -126,7 +126,7 @@ func TestRealDBUsagePerf(t *testing.T) {
 			return fmt.Sprintf("%+v", s), err
 		}},
 		{"projects (GROUP BY sessions)", func() (string, error) {
-			p, err := d.GetProjects(ctx, false, false)
+			p, err := d.GetProjects(ctx, false, false, nil)
 			return fmt.Sprintf("%d projects", len(p)), err
 		}},
 		{"agents (GROUP BY sessions)", func() (string, error) {
@@ -211,7 +211,7 @@ func TestRealDBUsagePerf(t *testing.T) {
 	// browser fires when you click the Usage tab), through one pool.
 	timeConcurrent(t, "CONCURRENT full page-open fan-out (8 endpoints, allHist)", []func() error{
 		func() error { _, e := d.GetStats(ctx, true, true); return e },
-		func() error { _, e := d.GetProjects(ctx, false, false); return e },
+		func() error { _, e := d.GetProjects(ctx, false, false, nil); return e },
 		func() error { _, e := d.GetAgents(ctx, false, false); return e },
 		func() error { _, e := d.GetMachines(ctx, false, false); return e },
 		func() error { _, e := d.GetSidebarSessionIndex(ctx, SessionFilter{}); return e },

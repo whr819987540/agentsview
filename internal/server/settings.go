@@ -36,6 +36,9 @@ type sessionProviderResponse struct {
 	// directories through agent_homes. Homes lists the configured ones.
 	HomesSupported bool     `json:"homes_supported"`
 	Homes          []string `json:"homes"`
+	// HiddenDirs lists the entries of Dirs whose sessions are left out of
+	// session lists, project lists, and search in the web UI.
+	HiddenDirs []string `json:"hidden_dirs"`
 }
 
 // terminalResponse mirrors config.TerminalConfig for JSON output.
@@ -58,6 +61,10 @@ type settingsUpdateRequest struct {
 	// AgentHomes replaces the alternate home list for each listed provider.
 	// An empty list clears that provider's homes.
 	AgentHomes *map[string][]string `json:"agent_homes,omitempty"`
+	// AgentHiddenDirs replaces the hidden session directories for each
+	// listed provider. Each entry must be one of that provider's dirs; an
+	// empty list shows them all.
+	AgentHiddenDirs *map[string][]string `json:"agent_hidden_dirs,omitempty"`
 }
 
 // displayOnly reports whether the request changes only display preferences,

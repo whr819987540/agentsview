@@ -123,4 +123,8 @@ export type GetApiV1SearchContentParams = {
    * Include N messages of context before and after each match (max 10)
    */
   context?: number;
+  /**
+   * Leave out matches from session directories hidden in Settings. The web UI sets it; defaults to false so CLI and MCP searches are unchanged.
+   */
+  apply_hidden_dirs?: boolean;
 };

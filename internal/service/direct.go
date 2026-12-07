@@ -1405,6 +1405,7 @@ func (b *directBackend) Search(
 		Project:          req.Project,
 		Sort:             req.Sort,
 		ExcludeSubagents: req.ExcludeSubagents,
+		HiddenSources:    req.HiddenSources,
 		Cursor:           req.Cursor,
 		Limit:            limit,
 	})
@@ -1710,6 +1711,7 @@ func (b *directBackend) SearchContent(
 		IncludeOneShot:     req.IncludeOneShot,
 		ExcludeSessionIDs:  req.ExcludeSessionIDs,
 		ExcludeSubagents:   req.ExcludeSubagents,
+		HiddenSources:      req.HiddenSources,
 		Scope:              req.Scope,
 		// The store builds snippets from the full source field and redacts
 		// secrets (including ones straddling the snippet window) unless reveal

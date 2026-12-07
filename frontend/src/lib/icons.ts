@@ -30,6 +30,8 @@ export { default as EllipsisIcon } from "@lucide/svelte/icons/ellipsis";
 export { default as EllipsisVerticalIcon } from "@lucide/svelte/icons/ellipsis-vertical";
 export { default as EraserIcon } from "@lucide/svelte/icons/eraser";
 export { default as ExternalLinkIcon } from "@lucide/svelte/icons/external-link";
+export { default as EyeIcon } from "@lucide/svelte/icons/eye";
+export { default as EyeOffIcon } from "@lucide/svelte/icons/eye-off";
 export { default as FileCheckIcon } from "@lucide/svelte/icons/file-check";
 export { default as FileDownIcon } from "@lucide/svelte/icons/file-down";
 export { default as FileIcon } from "@lucide/svelte/icons/file";

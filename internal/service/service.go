@@ -196,6 +196,9 @@ type SearchRequest struct {
 	ExcludeSubagents bool `json:"exclude_subagents,omitempty"`
 	Cursor           int  `json:"cursor,omitempty"`
 	Limit            int  `json:"limit,omitempty"`
+	// HiddenSources leaves out sessions stored under these provider roots.
+	// The server fills it from Settings; it is never sent over HTTP.
+	HiddenSources []db.SessionSourceRoot `json:"-"`
 }
 
 // SessionSearchResult mirrors db.SearchPage for transport: ranked
@@ -232,6 +235,10 @@ type ContentSearchRequest struct {
 	// (db.NotSubagentSQL) in every mode. Unlike Scope "top", it keeps forks
 	// and continuations.
 	ExcludeSubagents bool `json:"exclude_subagents,omitempty"`
+	// HiddenSources leaves out matches from sessions stored under these
+	// provider roots. The server fills it from Settings; it is never sent
+	// over HTTP.
+	HiddenSources []db.SessionSourceRoot `json:"-"`
 
 	// Scope governs terms, semantic/hybrid, and explicit lexical visibility ("top", "all", or
 	// "subordinate") and supersedes IncludeChildren. Blank lexical scope keeps

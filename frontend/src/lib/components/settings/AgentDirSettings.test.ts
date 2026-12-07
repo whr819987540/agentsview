@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { mount, tick, unmount } from "svelte";
 // @ts-ignore
 import AgentDirSettings from "./AgentDirSettings.svelte";
+import { sessions } from "../../stores/sessions.svelte.js";
 import { settings } from "../../stores/settings.svelte.js";
 import { initI18n } from "../../i18n/index.js";
 
@@ -12,6 +13,25 @@ function providerSwitch(name: string): HTMLInputElement {
   );
   if (!control) throw new Error(`missing provider switch: ${name}`);
   return control;
+}
+
+const HIDE_CLAUDE_DIR = "Hide Claude Code sessions in /sessions/claude from lists and search";
+
+function visibilityButton(name: string): HTMLButtonElement {
+  const button = document.body.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
+  if (!button) throw new Error(`missing visibility button: ${name}`);
+  return button;
+}
+
+/** Stand in for the server: the response lists the hidden directories it saved. */
+function saveHiddenDirs() {
+  return vi.spyOn(settings, "save").mockImplementation(async (patch) => {
+    const hidden = patch.agent_hidden_dirs?.claude ?? [];
+    settings.sessionProviders = settings.sessionProviders.map((p) =>
+      p.id === "claude" ? { ...p, hidden_dirs: hidden } : p,
+    );
+    return true;
+  });
 }
 
 beforeEach(() => {
@@ -228,6 +248,80 @@ describe("AgentDirSettings", () => {
     expect(
       document.body.querySelector(`button[aria-label="Remove ${name} home ${second}"]`),
     ).toBeNull();
+    await unmount(component);
+  });
+
+  it("hides a directory and reloads the session list", async () => {
+    const save = saveHiddenDirs();
+    const invalidateProjects = vi
+      .spyOn(sessions, "invalidateProjectCache")
+      .mockImplementation(() => {});
+    const load = vi.spyOn(sessions, "load").mockResolvedValue(undefined);
+    const component = mount(AgentDirSettings, { target: document.body });
+    await tick();
+
+    expect(visibilityButton(HIDE_CLAUDE_DIR).getAttribute("aria-pressed")).toBe("false");
+    expect(document.body.querySelector(".provider-dir-hidden")).toBeNull();
+    visibilityButton(HIDE_CLAUDE_DIR).click();
+    await tick();
+    await tick();
+
+    expect(save).toHaveBeenCalledWith({ agent_hidden_dirs: { claude: ["/sessions/claude"] } });
+    expect(visibilityButton(HIDE_CLAUDE_DIR).getAttribute("aria-pressed")).toBe("true");
+    expect(document.body.querySelector(".provider-dir-hidden")?.textContent?.trim()).toBe("Hidden");
+    expect(invalidateProjects).toHaveBeenCalledOnce();
+    expect(load).toHaveBeenCalledOnce();
+    // Hiding changes no sync source, so the push-watch notice stays away.
+    expect(document.body.querySelector('[role="status"]')).toBeNull();
+    await unmount(component);
+  });
+
+  it("shows a hidden directory again", async () => {
+    settings.sessionProviders = settings.sessionProviders.map((p) =>
+      p.id === "claude" ? { ...p, hidden_dirs: ["/sessions/claude"] } : p,
+    );
+    const save = saveHiddenDirs();
+    vi.spyOn(sessions, "invalidateProjectCache").mockImplementation(() => {});
+    vi.spyOn(sessions, "load").mockResolvedValue(undefined);
+    const component = mount(AgentDirSettings, { target: document.body });
+    await tick();
+
+    expect(visibilityButton(HIDE_CLAUDE_DIR).getAttribute("aria-pressed")).toBe("true");
+    visibilityButton(HIDE_CLAUDE_DIR).click();
+    await tick();
+    await tick();
+
+    expect(save).toHaveBeenCalledWith({ agent_hidden_dirs: { claude: [] } });
+    expect(visibilityButton(HIDE_CLAUDE_DIR).getAttribute("aria-pressed")).toBe("false");
+    expect(document.body.querySelector(".provider-dir-hidden")).toBeNull();
+    await unmount(component);
+  });
+
+  it("leaves the session list alone when hiding fails", async () => {
+    vi.spyOn(settings, "save").mockResolvedValue(false);
+    const load = vi.spyOn(sessions, "load").mockResolvedValue(undefined);
+    const component = mount(AgentDirSettings, { target: document.body });
+    await tick();
+
+    visibilityButton(HIDE_CLAUDE_DIR).click();
+    await tick();
+    await tick();
+
+    expect(visibilityButton(HIDE_CLAUDE_DIR).getAttribute("aria-pressed")).toBe("false");
+    expect(load).not.toHaveBeenCalled();
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+      "previous selection",
+    );
+    await unmount(component);
+  });
+
+  it("lets a read-only server hide directories", async () => {
+    settings.readOnly = true;
+    const component = mount(AgentDirSettings, { target: document.body });
+    await tick();
+
+    expect(providerSwitch("Enable Claude Code session sync").disabled).toBe(true);
+    expect(visibilityButton(HIDE_CLAUDE_DIR).disabled).toBe(false);
     await unmount(component);
   });
 

@@ -1,0 +1,154 @@
+package server_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BurntSushi/toml"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/agentsview/internal/config"
+	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/parser"
+)
+
+// TestHiddenSessionDirs hides one of two Claude roots through Settings and
+// checks every route the web UI lists or searches sessions with.
+func TestHiddenSessionDirs(t *testing.T) {
+	t.Parallel()
+	hiddenRoot := filepath.FromSlash("/roots/hidden")
+	shownRoot := filepath.FromSlash("/roots/shown")
+	te := setup(t, func(cfg *config.Config) {
+		cfg.AgentDirs = map[parser.AgentType][]string{
+			parser.AgentClaude: {hiddenRoot, shownRoot},
+		}
+	})
+	te.requireFTS(t)
+	for _, s := range []struct{ id, project, path string }{
+		{"srv-hidden", "srv-hidden-project", filepath.Join(hiddenRoot, "p", "a.jsonl")},
+		{"srv-shown", "srv-shown-project", filepath.Join(shownRoot, "p", "b.jsonl")},
+	} {
+		te.seedSession(t, s.id, s.project, 2, func(sess *db.Session) {
+			sess.FilePath = new(s.path)
+		})
+		te.seedMessages(t, s.id, 2, func(i int, m *db.Message) {
+			if i == 0 {
+				m.Content = "find the srvneedle"
+				m.ContentLength = len(m.Content)
+			}
+		})
+	}
+	putSettings := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings",
+			strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		te.handler.ServeHTTP(w, req)
+		return w
+	}
+	claudeHiddenDirs := func(w *httptest.ResponseRecorder) []string {
+		var got struct {
+			SessionProviders []struct {
+				ID         parser.AgentType `json:"id"`
+				HiddenDirs []string         `json:"hidden_dirs"`
+			} `json:"session_providers"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		for _, provider := range got.SessionProviders {
+			if provider.ID == parser.AgentClaude {
+				return provider.HiddenDirs
+			}
+		}
+		require.FailNow(t, "settings response lists no claude provider")
+		return nil
+	}
+	ids := func(path, list, field string) []string {
+		w := te.get(t, path)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var body map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		var rows []map[string]any
+		require.NoError(t, json.Unmarshal(body[list], &rows), "%s.%s", path, list)
+		var out []string
+		for _, row := range rows {
+			if id, _ := row[field].(string); strings.HasPrefix(id, "srv-") {
+				out = append(out, id)
+			}
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	both := []string{"srv-hidden", "srv-shown"}
+	shown := []string{"srv-shown"}
+
+	w := te.get(t, "/api/v1/settings")
+	assertStatus(t, w, http.StatusOK)
+	assert.Equal(t, []string{}, claudeHiddenDirs(w))
+	assert.Equal(t, both, ids("/api/v1/sessions/sidebar-index", "sessions", "id"))
+
+	w = putSettings(`{"agent_hidden_dirs":{"claude":["` + jsonPath(hiddenRoot) + `"]}}`)
+	assertStatus(t, w, http.StatusOK)
+	assert.Equal(t, []string{hiddenRoot}, claudeHiddenDirs(w))
+	var persisted struct {
+		Agents map[string]config.AgentDirectoryConfig `toml:"agents"`
+	}
+	_, err := toml.DecodeFile(filepath.Join(te.dataDir, "config.toml"), &persisted)
+	require.NoError(t, err)
+	assert.Equal(t, []string{hiddenRoot}, persisted.Agents["claude"].HiddenDirs)
+
+	// The sidebar and project list always leave hidden roots out.
+	assert.Equal(t, shown, ids("/api/v1/sessions/sidebar-index", "sessions", "id"))
+	assert.Equal(t, []string{"srv-shown-project"}, projectNames(t, te.get(t, "/api/v1/projects")))
+
+	// Searches leave them out only when the caller asks, so CLI and MCP
+	// searches keep their results.
+	assert.Equal(t, both, ids("/api/v1/search?q=srvneedle", "results", "session_id"))
+	assert.Equal(t, shown, ids("/api/v1/search?q=srvneedle&apply_hidden_dirs=true", "results", "session_id"))
+	assert.Equal(t, both, ids("/api/v1/search/content?pattern=srvneedle", "matches", "session_id"))
+	assert.Equal(t, shown, ids("/api/v1/search/content?pattern=srvneedle&apply_hidden_dirs=true", "matches", "session_id"))
+
+	// A direct link still opens a hidden session.
+	assertStatus(t, te.get(t, "/api/v1/sessions/srv-hidden"), http.StatusOK)
+
+	w = putSettings(`{"agent_hidden_dirs":{"claude":["` + jsonPath(filepath.FromSlash("/roots/other")) + `"]}}`)
+	assertStatus(t, w, http.StatusBadRequest)
+	assertBodyContains(t, w, "is not a claude session directory")
+
+	w = putSettings(`{"agent_hidden_dirs":{"claude":[]}}`)
+	assertStatus(t, w, http.StatusOK)
+	assert.Equal(t, []string{}, claudeHiddenDirs(w))
+	assert.Equal(t, both, ids("/api/v1/sessions/sidebar-index", "sessions", "id"))
+	raw, err := os.ReadFile(filepath.Join(te.dataDir, "config.toml"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "hidden_dirs")
+}
+
+// jsonPath escapes a path for a JSON string, which matters for Windows
+// separators.
+func jsonPath(path string) string {
+	encoded, _ := json.Marshal(path)
+	return strings.Trim(string(encoded), `"`)
+}
+
+func projectNames(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var body struct {
+		Projects []db.ProjectInfo `json:"projects"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	var names []string
+	for _, p := range body.Projects {
+		if strings.HasPrefix(p.Name, "srv-") {
+			names = append(names, p.Name)
+		}
+	}
+	return names
+}

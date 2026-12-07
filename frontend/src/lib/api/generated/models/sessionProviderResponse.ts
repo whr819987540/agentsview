@@ -5,6 +5,7 @@
 export interface SessionProviderResponse {
   dirs: string[];
   display_name: string;
+  hidden_dirs: string[];
   homes: string[];
   homes_supported: boolean;
   id: string;

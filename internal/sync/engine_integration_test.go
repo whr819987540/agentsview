@@ -3614,7 +3614,7 @@ func TestSyncEngineWorktreesShareProject(t *testing.T) {
 	assertSessionProject(t, env.db, "main-repo", "agentsview")
 	assertSessionProject(t, env.db, "worktree-repo", "agentsview")
 
-	projects, err := env.db.GetProjects(t.Context(), false, false)
+	projects, err := env.db.GetProjects(t.Context(), false, false, nil)
 	require.NoError(t, err, "GetProjects")
 	require.Len(t, projects, 1, "len(projects) = %d, want 1", len(projects))
 	require.Equal(t, "agentsview", projects[0].Name, "project name = %q, want %q", projects[0].Name, "agentsview")

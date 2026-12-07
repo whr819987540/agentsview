@@ -365,6 +365,7 @@ func (s *Server) humaSidebarSessionIndex(
 	if err != nil {
 		return nil, serverError(err)
 	}
+	filter.HiddenSources = s.hiddenSessionSources()
 	index, err := s.db.GetSidebarSessionIndex(ctx, filter)
 	if err != nil {
 		if errors.Is(err, db.ErrInvalidCursor) {
