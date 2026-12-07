@@ -232,11 +232,15 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		sidecarCovers := dbErr != nil || dbResult.rawStepCount == 0 ||
 			tRes.rawSteps >= dbResult.rawStepCount
 		brainTranscriptCovers := dbErr == nil &&
-			antigravityBrainTranscriptCoversDB(brainTranscriptSteps, dbResult.steps)
+			antigravityBrainTranscriptCoversDB(
+				brainTranscriptSteps, dbResult.steps, fork,
+			)
 		// Source selection looks at the full decode, copied history
 		// included; the copy is dropped from the chosen transcript only
 		// afterwards, so a fork with no turn of its own still counts as
-		// decoded instead of being retried forever.
+		// decoded instead of being retried forever. Brain coverage is the
+		// exception: it skips the copied steps, which a fork's brain
+		// transcript does not log.
 		switch {
 		case sidecarOK && sidecarCovers:
 			messages, _, forkPoint = applyAntigravityCLIStepLineage(
@@ -254,6 +258,13 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 			own, ownSteps, point := applyAntigravityCLIStepLineage(
 				storageID, fork, brainTranscriptMsgs, brainTranscriptStepIdx,
 			)
+			if point == "" {
+				// A fork's brain transcript starts at its first own step,
+				// so the fork point comes from the copied steps in SQLite.
+				_, _, point = applyAntigravityCLIStepLineage(
+					storageID, fork, dbResult.messages, dbResult.messageSteps,
+				)
+			}
 			forkPoint = point
 			messages, rewoundInputs = reconcileAntigravityCLIHistory(
 				storageID, fork, own, ownSteps, brainPromptSteps, historyRows,
@@ -616,13 +627,17 @@ func loadAntigravityCLIDBStepsWithOptions(
 }
 
 // antigravityBrainTranscriptCoversDB reports whether the brain transcript
-// accounts for every SQLite step. Each step needs a transcript line at the
-// same index. A decoded step and any user or planner step need a
-// displayable line; for other undecodable steps, an empty line shows the
-// step logged nothing. A missing line proves nothing, so it fails coverage.
+// accounts for every SQLite step the conversation owns. Each step needs a
+// transcript line at the same index. A decoded step and any user or planner
+// step need a displayable line; for other undecodable steps, an empty line
+// shows the step logged nothing. A missing line proves nothing, so it fails
+// coverage. Steps a fork copied from its parent are skipped: the CLI copies
+// them into the fork's database, but the fork's brain transcript starts at
+// its first own step, and the copy is dropped from the transcript anyway.
 func antigravityBrainTranscriptCoversDB(
 	brainSteps []antigravityBrainTranscriptStep,
 	dbSteps []antigravityLoadedStep,
+	fork antigravityCLIFork,
 ) bool {
 	displayable := make(map[int]bool, len(brainSteps))
 	for _, bs := range brainSteps {
@@ -632,6 +647,9 @@ func antigravityBrainTranscriptCoversDB(
 			)
 	}
 	for _, step := range dbSteps {
+		if fork.inherited(step.idx) {
+			continue
+		}
 		hasContent, logged := displayable[step.idx]
 		if !logged {
 			return false

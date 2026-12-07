@@ -2355,7 +2355,7 @@ func TestRepositoryTouchUpgradeReparsesInPlace(t *testing.T) {
 				assert.False(t, raw.Valid)
 			}
 			// The scoped upgrade promotes the unaffected session to the current
-			// version, which is this fork's 198 rather than upstream's 197.
+			// version, which is this fork's rather than upstream's 197.
 			assert.Equal(t, db.CurrentDataVersion(), database.GetSessionDataVersion(ctx, "unaffected"))
 			unaffectedAfter, err := database.GetAllMessages(ctx, "unaffected")
 			require.NoError(t, err)

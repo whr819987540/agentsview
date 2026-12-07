@@ -1242,10 +1242,13 @@ richest, in this order:
 1. **Plaintext brain transcript.** Since 0.46.1, AgentsView reads
    `brain/<uuid>/.system_generated/logs/transcript.jsonl`. For SQLite sessions,
    it uses this transcript when it covers every database step, attaching model
-   and token usage from the database to the matching model replies. Prompts from
-   `history.jsonl` that the transcript has not recorded yet are added back, and
-   repeated prompts stay separate turns. For older `.pb` sessions, a brain
-   transcript can supply the conversation without a decryption key.
+   and token usage from the database to the matching model replies. A
+   conversation made with `/fork` or `/branch` starts its transcript after the
+   steps it copied from its parent, so only its own steps need to be covered.
+   Prompts from `history.jsonl` that the transcript has not recorded yet are
+   added back, and repeated prompts stay separate turns. For older `.pb`
+   sessions, a brain transcript can supply the conversation without a
+   decryption key.
 1. **SQLite trajectory database.** Newer Antigravity CLI releases write
    `conversations/<uuid>.db`. Without a covering sidecar or brain transcript,
    AgentsView opens the database read-only and decodes the trajectory steps

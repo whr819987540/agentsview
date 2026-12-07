@@ -758,7 +758,11 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // still shows the fork lineage, and rebuild copies then read it as version
 // 126, so upstream's Codex page, deletion, and trash steps gated at 131, 134,
 // and 137 still run (see data_version_fork_origin.go).)
-const dataVersion = 198
+// (199: read an Antigravity CLI fork's plaintext brain transcript, which
+// starts at the fork's first own step, instead of falling back to the
+// summary-mode SQLite decode. Re-parse Antigravity CLI sources in place;
+// source and session identities are unchanged.)
+const dataVersion = 199
 
 const archiveOnlyVersionBase = 1 << 20
 

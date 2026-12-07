@@ -419,14 +419,18 @@ func TestAntigravityCLIForkStripsCopiedSidecarSteps(t *testing.T) {
 }
 
 // writeAgyForkBrainTranscript writes the plaintext brain transcript of a
-// conversation, one line per step at the step's own index, with each step's
-// text prefixed so a test can tell the brain decode from the SQLite one.
+// conversation, one line per step from index from on, at the step's own
+// index, with each step's text prefixed so a test can tell the brain decode
+// from the SQLite one.
 func writeAgyForkBrainTranscript(
-	t *testing.T, root, id string, steps []agyForkTestStep,
+	t *testing.T, root, id string, steps []agyForkTestStep, from int,
 ) {
 	t.Helper()
 	var b strings.Builder
 	for i, step := range steps {
+		if i < from {
+			continue
+		}
 		source, kind := "USER_EXPLICIT", "USER_INPUT"
 		if step.stepType == 15 {
 			source, kind = "MODEL", "PLANNER_RESPONSE"
@@ -450,7 +454,7 @@ func TestAntigravityCLIForkStripsCopiedBrainTranscriptSteps(t *testing.T) {
 	}
 	parentPath := writeAgyForkTestDB(t, root, agyForkParentID,
 		agyForkParentSteps(), nil, parentGens)
-	writeAgyForkBrainTranscript(t, root, agyForkParentID, agyForkParentSteps())
+	writeAgyForkBrainTranscript(t, root, agyForkParentID, agyForkParentSteps(), 0)
 	childSteps := append(agyForkParentSteps(),
 		agyForkUser("child prompt that branches away", 100),
 		agyForkPlanner("child answer on the new branch", 110),
@@ -465,7 +469,7 @@ func TestAntigravityCLIForkStripsCopiedBrainTranscriptSteps(t *testing.T) {
 	)
 	// The brain transcript covers every SQLite step, so it wins transcript
 	// selection; the copy is still dropped by step index.
-	writeAgyForkBrainTranscript(t, root, agyForkChildID, childSteps)
+	writeAgyForkBrainTranscript(t, root, agyForkChildID, childSteps, 0)
 
 	parent, parentMsgs, _, _, err := parseAntigravityCLITestSessionWithStatus(
 		t, parentPath, "", "m",
@@ -497,6 +501,68 @@ func TestAntigravityCLIForkStripsCopiedBrainTranscriptSteps(t *testing.T) {
 	require.Len(t, childUsage, 1,
 		"generations copied from the parent are the parent's usage")
 	assert.Equal(t, 3000, childUsage[0].InputTokens)
+}
+
+// The CLI's /fork copies the parent's steps into the new database, but the
+// fork's brain transcript starts at its first own step. Coverage therefore
+// asks only for the steps the fork owns.
+func TestAntigravityCLIForkBrainTranscriptLogsOnlyOwnSteps(t *testing.T) {
+	childSteps := append(agyForkParentSteps(),
+		agyForkUser("child prompt that branches away", 100),
+		agyForkPlanner("child answer on the new branch", 110),
+	)
+	tests := []struct {
+		name         string
+		logged       []agyForkTestStep
+		wantFidelity string
+		wantContents []string
+	}{
+		{
+			name:         "every own step logged",
+			logged:       childSteps,
+			wantFidelity: TranscriptFidelityFull,
+			wantContents: []string{
+				"brain child prompt that branches away",
+				"brain child answer on the new branch",
+			},
+		},
+		{
+			name:         "an own step missing",
+			logged:       childSteps[:5],
+			wantFidelity: TranscriptFidelitySummary,
+			wantContents: []string{
+				"child prompt that branches away",
+				"child answer on the new branch",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			childPath := writeAgyForkTestDB(t, root, agyForkChildID, childSteps,
+				[][]byte{agyForkReference(
+					agyForkParentID, 3, agTrajectoryReferenceTypeFork,
+				)},
+				nil,
+			)
+			writeAgyForkBrainTranscript(t, root, agyForkChildID, tt.logged, 4)
+
+			child, msgs, _, status, err := parseAntigravityCLITestSessionWithStatus(
+				t, childPath, "", "m",
+			)
+			require.NoError(t, err)
+			assert.False(t, status.NeedsRetry)
+			assert.Equal(t, tt.wantFidelity, child.TranscriptFidelity)
+			assert.Equal(t, "antigravity-cli:"+agyForkParentID, child.ParentSessionID)
+			assert.Equal(t, RelFork, child.RelationshipType)
+			require.NotNil(t, child.ForkPointUUID)
+			assert.Equal(t, agyForkParentID+":3", *child.ForkPointUUID)
+			assert.Equal(t, tt.wantContents, agyForkContents(msgs))
+			assert.Equal(t,
+				[]string{agyForkChildID + ":4", agyForkChildID + ":5"},
+				agyForkSourceUUIDs(msgs))
+		})
+	}
 }
 
 func agySidecarStep(kind, createdAt, body string) string {
