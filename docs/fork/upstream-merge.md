@@ -102,15 +102,18 @@ Claude Code 显示一致）。这类测试改成 fork 的语义，并在测试�
 
 合并时按下面的规则取值：
 
-1. 取 upstream 的最大版本加一（2026-12 的合并取 198），不给这个版本声明
-   scope。fork 的解析规则（例如 Claude 活分支、谱系识别、Codex 回滚）会改变 fork
-   会话的身份和关系，upstream 的 scope 覆盖不到，所以升级时整库重新解析。
+1. 取 upstream 的最大版本和 fork 当前版本中较大的那个加一（2026-12 的合并取
+   198），不给这个版本声明 scope。fork 的解析规则（例如 Claude 活分支、谱系识别、
+   Codex 回滚）会改变 fork 会话的身份和关系，upstream 的 scope 覆盖不到，所以升级
+   时整库重新解析。
 1. `TestParsedOutputMatchesDataVersion`（`internal/parser`）要求当前版本有一份
    解析结果摘要记录。在 `internal/parser/testdata/data-version-output-digests/`
    里加一个 `<版本>-<摘要>.json`；测试失败信息会给出版本、摘要和各 provider 的
    摘要。
 1. 合并之外，fork 自己改变了解析结果而 upstream 没有升版本时，也在当前值上加一，
-   并照第 2 步补记录。
+   并照第 2 步补记录（例如 199）。这个版本同样不声明 scope：`agentsview switch`
+   切回旧 build 时把归档标成目标版本减一，靠目标版本没有 scope 来让旧 build 整库
+   重新解析，否则其他 provider 会留着新 build 写的结果。
 
 fork 和 upstream 会用同一个版本号表示不同的内容。例如 fork 的 127–136 和
 upstream 的 127–136 含义不同，fork 的 198 是"upstream 197 加 fork 规则"，而

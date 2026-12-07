@@ -5756,10 +5756,16 @@ schemas keep their existing ordering behavior.
   and generations, and records the parent's last copied message as the fork
   point, skipping tool-result carriers that sync removes. Messages carry
   `<conversation id>:<step index>` as their source UUID (with the `implicit-`
-  tag for implicit conversations) so the point resolves in the parent. This
-  includes the plaintext brain transcript, whose `step_index` matches the
-  steps table's numbering, so a fork drops copied brain transcript steps the
-  same way.
+  tag for implicit conversations) so the point resolves in the parent. The
+  plaintext brain transcript's `step_index` matches the steps table's
+  numbering, but a fork's brain transcript does not log the copied steps.
+  Checked 2026-12-07 on CLI 1.5.25: a conversation forked at step 53 logged
+  steps 54 to 85 only, and a fork with no turn of its own had no brain
+  transcript. Brain transcript coverage therefore skips the copied steps, and
+  when the brain transcript holds none of them, the fork point comes from the
+  copied SQLite steps. A brain transcript that does log copied steps has them
+  dropped the same way. Data version 199 rebuilds the archive so stored forks
+  are reparsed.
   `SUBAGENT_FORK` and the other reference types have no observed sample and
   are ignored. No observed fork has a parent with references of its own, so
   whether `/fork` copies them is unverified.
@@ -5810,11 +5816,12 @@ schemas keep their existing ordering behavior.
   `internal/parser/antigravity_cli_provider.go`. Plaintext brain transcripts
   at `brain/<uuid>/.system_generated/logs/transcript.jsonl` are folded into
   CLI sessions alongside `.db` `gen_metadata` token usage. A brain transcript
-  replaces the SQLite decode only when every SQLite step has a transcript line
-  at the same `step_index`, and every decoded, user, or planner step's line
-  has content; otherwise it is a fallback, and `history.jsonl` prompts it
-  lacks are added back. Generation metadata moves only onto the model's own
-  transcript entries. Checkpointed WAL databases on read-only mounts without
+  replaces the SQLite decode only when every SQLite step the conversation owns
+  (a fork's copied steps excluded) has a transcript line at the same
+  `step_index`, and every decoded, user, or planner step's line has content;
+  otherwise it is a fallback, and `history.jsonl` prompts it lacks are added
+  back. Generation metadata moves only onto the model's own transcript
+  entries. Checkpointed WAL databases on read-only mounts without
   `.db-shm` or framed `-wal` sidecars fall back to `immutable=1`. An
   unreadable database fails the parse and keeps the archived session unless a
   trajectory sidecar supplies the transcript. The CLI `history.jsonl`
