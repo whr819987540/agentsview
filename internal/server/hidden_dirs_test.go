@@ -45,9 +45,13 @@ func TestHiddenSessionDirs(t *testing.T) {
 			}
 		})
 	}
-	putSettings := func(body string) *httptest.ResponseRecorder {
+	putHiddenDirs := func(dirs ...string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(map[string]map[string][]string{
+			"agent_hidden_dirs": {"claude": append([]string{}, dirs...)},
+		})
+		require.NoError(t, err)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings",
-			strings.NewReader(body))
+			strings.NewReader(string(body)))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		te.handler.ServeHTTP(w, req)
@@ -93,7 +97,7 @@ func TestHiddenSessionDirs(t *testing.T) {
 	assert.Equal(t, []string{}, claudeHiddenDirs(w))
 	assert.Equal(t, both, ids("/api/v1/sessions/sidebar-index", "sessions", "id"))
 
-	w = putSettings(`{"agent_hidden_dirs":{"claude":["` + jsonPath(hiddenRoot) + `"]}}`)
+	w = putHiddenDirs(hiddenRoot)
 	assertStatus(t, w, http.StatusOK)
 	assert.Equal(t, []string{hiddenRoot}, claudeHiddenDirs(w))
 	var persisted struct {
@@ -117,24 +121,17 @@ func TestHiddenSessionDirs(t *testing.T) {
 	// A direct link still opens a hidden session.
 	assertStatus(t, te.get(t, "/api/v1/sessions/srv-hidden"), http.StatusOK)
 
-	w = putSettings(`{"agent_hidden_dirs":{"claude":["` + jsonPath(filepath.FromSlash("/roots/other")) + `"]}}`)
+	w = putHiddenDirs(filepath.FromSlash("/roots/other"))
 	assertStatus(t, w, http.StatusBadRequest)
 	assertBodyContains(t, w, "is not a claude session directory")
 
-	w = putSettings(`{"agent_hidden_dirs":{"claude":[]}}`)
+	w = putHiddenDirs()
 	assertStatus(t, w, http.StatusOK)
 	assert.Equal(t, []string{}, claudeHiddenDirs(w))
 	assert.Equal(t, both, ids("/api/v1/sessions/sidebar-index", "sessions", "id"))
 	raw, err := os.ReadFile(filepath.Join(te.dataDir, "config.toml"))
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "hidden_dirs")
-}
-
-// jsonPath escapes a path for a JSON string, which matters for Windows
-// separators.
-func jsonPath(path string) string {
-	encoded, _ := json.Marshal(path)
-	return strings.Trim(string(encoded), `"`)
 }
 
 func projectNames(t *testing.T, w *httptest.ResponseRecorder) []string {
