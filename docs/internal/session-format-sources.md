@@ -5764,8 +5764,8 @@ schemas keep their existing ordering behavior.
   transcript. Brain transcript coverage therefore skips the copied steps, and
   when the brain transcript holds none of them, the fork point comes from the
   copied SQLite steps. A brain transcript that does log copied steps has them
-  dropped the same way. Data version 199 reparses existing `antigravity-cli`
-  sources in place.
+  dropped the same way. Data version 199 rebuilds the archive so stored forks
+  are reparsed.
   `SUBAGENT_FORK` and the other reference types have no observed sample and
   are ignored. No observed fork has a parent with references of its own, so
   whether `/fork` copies them is unverified.

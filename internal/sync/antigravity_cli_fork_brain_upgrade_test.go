@@ -20,7 +20,8 @@ import (
 // Parser version 198 required a fork's brain transcript to log the steps
 // the fork copied from its parent. The CLI starts that transcript at the
 // fork's first own step, so every fork fell back to the summary-mode SQLite
-// decode. The upgrade must reparse the unchanged fork source in place.
+// decode. The upgrade must reparse the unchanged fork source and keep its
+// identity and place in the parent.
 func TestAntigravityCLIForkBrainTranscriptUpgradeReparsesUnchangedSource(t *testing.T) {
 	t.Parallel()
 	const (
@@ -138,20 +139,26 @@ func TestAntigravityCLIForkBrainTranscriptUpgradeReparsesUnchangedSource(t *test
 	require.NoError(t, err)
 	require.NoError(t, archive.Close())
 
-	assert.Equal(t, []parser.AgentType{parser.AgentAntigravityCLI},
-		db.ScopedDataVersionProviders(previousVersion, previousVersion+1),
-		"the fork repair must reparse only antigravity-cli sources in place")
-	reopened, err := db.Open(t.Context(), archivePath)
+	assert.Nil(t, db.ScopedDataVersionProviders(previousVersion, previousVersion+1),
+		"the fork's versions rebuild the whole archive, as agentsview switch expects")
+	reopened, err := db.OpenIsolated(t.Context(), archivePath)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, reopened.Close()) }()
-	upgraded := sync.NewEngine(t.Context(), reopened, config)
-	defer upgraded.Close()
 	require.Equal(t, []string{
 		"child prompt that branches away",
 		"child answer on the new branch",
 	}, antigravityCLIMessageContents(fetchMessages(t, reopened, childSessionID)))
-	require.Equal(t, 2, upgraded.SyncAll(t.Context(), nil).Synced,
-		"the version bump must bypass freshness checks on unchanged sources")
+	require.True(t, reopened.NeedsResync(), "the parser change must reach unchanged sources")
+	upgraded := sync.NewEngine(t.Context(), reopened, config)
+	defer upgraded.Close()
+	stats, err := upgraded.SyncThenRun(t.Context(), false, nil, func(full bool) error {
+		assert.True(t, full, "startup must select a full resync without an explicit request")
+		return nil
+	})
+	require.NoError(t, err)
+	require.False(t, stats.Aborted)
+	require.Zero(t, stats.Failed)
+	assert.False(t, reopened.NeedsResync())
 
 	assert.Equal(t, want, antigravityCLIMessageContents(fetchMessages(t, reopened, childSessionID)))
 	after, err := reopened.GetSessionFull(t.Context(), childSessionID)

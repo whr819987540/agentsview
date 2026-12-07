@@ -760,8 +760,9 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // and 137 still run (see data_version_fork_origin.go).)
 // (199: read an Antigravity CLI fork's plaintext brain transcript, which
 // starts at the fork's first own step, instead of falling back to the
-// summary-mode SQLite decode. Re-parse Antigravity CLI sources in place;
-// source and session identities are unchanged.)
+// summary-mode SQLite decode. Unscoped like 198, so the whole archive is
+// reparsed: agentsview switch relies on every fork version rebuilding in
+// full (see PrepareArchiveForDataVersion).)
 const dataVersion = 199
 
 const archiveOnlyVersionBase = 1 << 20
