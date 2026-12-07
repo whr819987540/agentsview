@@ -409,7 +409,8 @@ export class SearchStore {
     const range =
       this.range.mode === "relative" && this.range.days === 0 ? null : resolveRange(this.range);
     const dates = range ? { date_from: range.from, date_to: range.to } : {};
-    // The ID lookup above ignores this, as it ignores the other filters.
+    // The ID lookup above ignores this and the hidden session directories,
+    // as it ignores the other filters, so an exact ID still finds its session.
     const subagents = this.includeSubagents ? {} : { exclude_subagents: true };
 
     try {
@@ -420,6 +421,7 @@ export class SearchStore {
           project: project || undefined,
           limit: PALETTE_RESULT_LIMIT,
           sort: this.sort,
+          apply_hidden_dirs: true,
           ...subagents,
           ...dates,
         };
@@ -434,6 +436,7 @@ export class SearchStore {
             limit: CONTENT_SEARCH_LIMIT,
             include_one_shot: true,
             include_automated: true,
+            apply_hidden_dirs: true,
             ...subagents,
             ...dates,
             ...(range ? { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),

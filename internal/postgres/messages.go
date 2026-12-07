@@ -449,7 +449,12 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 	dateBuilder := db.NewQueryBuilder(db.PostgresQueryDialect(), argIdx-1)
 	var msgProjectClauseSb402 strings.Builder
 	var nameProjectClauseSb402 strings.Builder
-	for _, pred := range dateBuilder.SessionDateRangePredicates(f.DateFrom, f.DateTo, "", func(col string) string { return "s." + col }) {
+	sessionQ := func(col string) string { return "s." + col }
+	sessionPreds := dateBuilder.SessionDateRangePredicates(f.DateFrom, f.DateTo, "", sessionQ)
+	if pred := dateBuilder.HiddenSourcesPredicate(f.HiddenSources, sessionQ); pred != "" {
+		sessionPreds = append(sessionPreds, pred)
+	}
+	for _, pred := range sessionPreds {
 		msgProjectClauseSb402.WriteString(" AND " + pred)
 		nameProjectClauseSb402.WriteString(" AND " + pred)
 	}

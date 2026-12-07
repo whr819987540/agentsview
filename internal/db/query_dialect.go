@@ -956,6 +956,9 @@ func sessionFilterPredicates(
 	if f.Starred {
 		preds = append(preds, b.dialect.starredPredicateSQL(q("id")))
 	}
+	if pred := b.HiddenSourcesPredicate(f.HiddenSources, q); pred != "" {
+		preds = append(preds, pred)
+	}
 	return preds, oneShotPred
 }
 

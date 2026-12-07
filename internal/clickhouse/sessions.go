@@ -239,11 +239,15 @@ func (s *Store) GetStats(ctx context.Context, excludeOneShot, excludeAutomated b
 	return stats, nil
 }
 
-func (s *Store) GetProjects(ctx context.Context, excludeOneShot, excludeAutomated bool) ([]db.ProjectInfo, error) {
+func (s *Store) GetProjects(ctx context.Context, excludeOneShot, excludeAutomated bool, hidden []db.SessionSourceRoot) ([]db.ProjectInfo, error) {
+	where := rootSessionWhere(excludeOneShot, excludeAutomated)
+	b := db.NewQueryBuilder(db.ClickHouseQueryDialect(), 0)
+	if pred := b.HiddenSourcesPredicate(hidden, func(col string) string { return col }); pred != "" {
+		where += " AND " + pred
+	}
 	rows, err := s.pageQueryContext(ctx,
 		`SELECT project, toInt64(COUNT(*)) FROM sessions WHERE `+
-			rootSessionWhere(excludeOneShot, excludeAutomated)+
-			` GROUP BY project ORDER BY project`)
+			where+` GROUP BY project ORDER BY project`, b.Args()...)
 	if err != nil {
 		return nil, fmt.Errorf("querying clickhouse projects: %w", err)
 	}

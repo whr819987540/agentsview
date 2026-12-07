@@ -1741,6 +1741,45 @@ changing providers. Startup, lifecycle, periodic catch-up, and shutdown pushes
 still sync sources through the archive owner. If a push watcher owns the archive
 without a daemon, restart that process after changing this setting.
 
+### Hiding Session Directories
+
+Hide a session directory when you want to review only some of your directories
+for a while. Its sessions leave the web UI's lists, but AgentsView keeps syncing
+the directory and keeps every session in the archive. Stars, end marks, and
+folders stay attached, and the sessions come back as soon as you show the
+directory again.
+
+In the **Session Providers** section of the **Settings** page, the eye button
+next to each directory hides or shows it. Hiding takes effect right away; it
+needs no resync or daemon restart. A read-only server accepts the change too,
+because it only affects what the web UI lists.
+
+A hidden directory's sessions are left out of:
+
+- the session sidebar
+- the project list
+- the web UI's full-text and content search
+
+They still open from a direct link or from a search by session ID. Analytics,
+usage, and other reports still count them. CLI and MCP searches still return
+them, because only the web UI asks the search API to apply hidden directories,
+with `apply_hidden_dirs=true`.
+
+Settings saves the list as `hidden_dirs` in the provider's `[agents.<id>]`
+table. Each entry must be one of the directories Settings lists for that
+provider, so for a home it is the derived session directory:
+
+```toml
+[agents.claude]
+homes = ["~/.claude-work"]
+hidden_dirs = ["~/.claude-work/projects"]
+```
+
+A session belongs to the directory its stored source file is in. A hidden entry
+that no longer names one of the provider's directories hides nothing. Removing a
+directory from `dirs` or `homes` therefore stops hiding the sessions archived
+from it.
+
 ### Multiple Directories
 
 To scan more than one directory per agent, for example when running Windows and

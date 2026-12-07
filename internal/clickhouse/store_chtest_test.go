@@ -258,7 +258,7 @@ func TestStoreSessionsMessagesAndSearch(t *testing.T) {
 		assert.Equal(t, 2, stats.SessionCount)
 		assert.Equal(t, 3, stats.MessageCount)
 
-		projects, err := store.GetProjects(ctx, false, false)
+		projects, err := store.GetProjects(ctx, false, false, nil)
 		require.NoError(t, err)
 		names := make([]string, len(projects))
 		for i, p := range projects {

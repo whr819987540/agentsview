@@ -238,6 +238,7 @@ describe("SearchStore", () => {
         project: "alpha",
         limit: 30,
         sort: "relevance",
+        apply_hidden_dirs: true,
         exclude_subagents: true,
       },
       expect.objectContaining({ signal: expect.anything() }),
@@ -375,6 +376,7 @@ describe("SearchStore", () => {
           limit: 120,
           include_one_shot: true,
           include_automated: true,
+          apply_hidden_dirs: true,
           exclude_subagents: true,
         },
         expect.objectContaining({
@@ -616,6 +618,7 @@ describe("SearchStore", () => {
         limit: 120,
         include_one_shot: true,
         include_automated: true,
+        apply_hidden_dirs: true,
         exclude_subagents: true,
       },
       expect.objectContaining({
@@ -649,6 +652,7 @@ describe("SearchStore", () => {
         limit: 120,
         include_one_shot: true,
         include_automated: true,
+        apply_hidden_dirs: true,
         exclude_subagents: true,
       },
       expect.objectContaining({

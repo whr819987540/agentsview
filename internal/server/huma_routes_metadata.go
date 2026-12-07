@@ -135,7 +135,7 @@ func (s *Server) humaListProjects(
 	ctx context.Context,
 	in *statsInput,
 ) (*jsonOutput[projectsResponse], error) {
-	projects, err := s.db.GetProjects(ctx, !in.IncludeOneShot, !in.IncludeAutomated)
+	projects, err := s.db.GetProjects(ctx, !in.IncludeOneShot, !in.IncludeAutomated, s.hiddenSessionSources())
 	if err != nil {
 		return nil, serverError(err)
 	}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 	"go.kenn.io/agentsview/internal/parser"
@@ -21,6 +22,9 @@ import (
 type AgentDirectoryConfig struct {
 	Dirs  []string `toml:"dirs"`
 	Homes []string `toml:"homes"`
+	// HiddenDirs lists session roots whose sessions stay synced but are left
+	// out of session lists, project lists, and search in the web UI.
+	HiddenDirs []string `toml:"hidden_dirs"`
 }
 
 func (c *Config) applyAgentDirectories(value any) error {
@@ -54,6 +58,16 @@ func (c *Config) applyAgentDirectories(value any) error {
 		}
 		if homes, exists := table["homes"]; exists {
 			entry.Homes = agentDirectoryArray("agents."+name+".homes", homes)
+		}
+		if hidden, exists := table["hidden_dirs"]; exists {
+			if !def.FileBased && def.EnvVar == "" {
+				return fmt.Errorf("agents.%s.hidden_dirs: provider does not support configured directories", name)
+			}
+			entry.HiddenDirs = agentDirectoryArray("agents."+name+".hidden_dirs", hidden)
+			if c.agentHiddenDirs == nil {
+				c.agentHiddenDirs = make(map[parser.AgentType][]string)
+			}
+			c.agentHiddenDirs[def.Type] = dedupeTrimmedStrings(entry.HiddenDirs)
 		}
 		if entry.Homes != nil {
 			if !def.HomesSupported {
@@ -92,22 +106,31 @@ func agentDirectoryArray(key string, value any) []string {
 }
 
 func setAgentHomes(config map[string]any, homes map[parser.AgentType][]string) error {
-	if len(homes) == 0 {
+	return setAgentDirectoryLists(config, "homes", homes)
+}
+
+// setAgentDirectoryLists writes one list field of each listed [agents.<id>]
+// table, removing the field when its list is empty and the table when
+// nothing else remains in it.
+func setAgentDirectoryLists(
+	config map[string]any, field string, lists map[parser.AgentType][]string,
+) error {
+	if len(lists) == 0 {
 		return nil
 	}
 	agents, err := configTable(config, "agents")
 	if err != nil {
 		return err
 	}
-	for agent, dirs := range homes {
+	for agent, dirs := range lists {
 		entry, err := configTable(agents, string(agent))
 		if err != nil {
 			return err
 		}
 		if len(dirs) == 0 {
-			delete(entry, "homes")
+			delete(entry, field)
 		} else {
-			entry["homes"] = dirs
+			entry[field] = dirs
 		}
 		if len(entry) == 0 {
 			delete(agents, string(agent))
@@ -117,6 +140,67 @@ func setAgentHomes(config map[string]any, homes map[parser.AgentType][]string) e
 		delete(config, "agents")
 	}
 	return nil
+}
+
+// HiddenSessionDirs returns the agent's current session roots that Settings
+// hides from lists and search. Hidden entries that no longer name a current
+// root are ignored, so removing a directory also stops hiding it.
+func (c Config) HiddenSessionDirs(agent parser.AgentType) []string {
+	hidden := c.agentHiddenDirs[agent]
+	if len(hidden) == 0 {
+		return nil
+	}
+	keys := make(map[string]struct{}, len(hidden)*2)
+	for _, raw := range hidden {
+		keys[raw] = struct{}{}
+		// Hand-written entries may use ~ or a symbolic link; resolve them
+		// the way configured roots were resolved.
+		if dir, _, err := normalizeRuntimeSessionRoot(agent, raw); err == nil {
+			if key, err := sessionSourceComparisonKey(dir); err == nil {
+				keys[key] = struct{}{}
+			}
+		}
+	}
+	var out []string
+	for _, dir := range c.AgentDirs[agent] {
+		if _, ok := keys[dir]; ok {
+			out = append(out, dir)
+			continue
+		}
+		if key, err := sessionSourceComparisonKey(dir); err == nil {
+			if _, ok := keys[key]; ok {
+				out = append(out, dir)
+			}
+		}
+	}
+	return out
+}
+
+// NormalizeAgentHiddenDirs validates a settings update for hidden session
+// roots. It rejects providers without configured directories, trims
+// whitespace, and drops empty and repeated entries while keeping order.
+func NormalizeAgentHiddenDirs(
+	values map[string][]string,
+) (map[parser.AgentType][]string, error) {
+	normalized := make(map[parser.AgentType][]string, len(values))
+	for rawAgent, dirs := range values {
+		agent := parser.AgentType(strings.ToLower(strings.TrimSpace(rawAgent)))
+		def, ok := parser.AgentByType(agent)
+		if !ok {
+			return nil, fmt.Errorf(
+				`agent_hidden_dirs: unknown session provider %q`, rawAgent)
+		}
+		if !def.FileBased && def.EnvVar == "" {
+			return nil, fmt.Errorf(
+				`agent_hidden_dirs: %q does not support configured directories`, agent)
+		}
+		if _, dup := normalized[agent]; dup {
+			return nil, fmt.Errorf(
+				`agent_hidden_dirs: %q is listed more than once`, agent)
+		}
+		normalized[agent] = dedupeTrimmedStrings(dirs)
+	}
+	return normalized, nil
 }
 
 // configTable obtains a writable TOML table while preserving its other fields.
@@ -243,6 +327,7 @@ func (c *Config) AdoptSessionSources(src Config) {
 	c.DisabledAgents = slices.Clone(src.DisabledAgents)
 	c.AgentDirs = cloneAgentMap(src.AgentDirs, slices.Clone)
 	c.agentHomes = cloneAgentMap(src.agentHomes, slices.Clone)
+	c.agentHiddenDirs = cloneAgentMap(src.agentHiddenDirs, slices.Clone)
 	c.agentDirSource = maps.Clone(src.agentDirSource)
 	c.SessionSources = slices.Clone(src.SessionSources)
 	c.SourceMachines = cloneAgentMap(src.SourceMachines, maps.Clone)

@@ -43,6 +43,7 @@ type searchInput struct {
 	ExcludeSubagents bool `query:"exclude_subagents" doc:"Leave out subagent sessions: Claude Task subagents and unattended runs, such as claude -p or codex exec, nested under the session that started them. Forks and continuations stay. Defaults to false."`
 	Limit            int  `query:"limit" minimum:"0" doc:"Maximum number of results"`
 	Cursor           int  `query:"cursor" minimum:"0" doc:"Pagination cursor"`
+	ApplyHiddenDirs  bool `query:"apply_hidden_dirs" doc:"Leave out sessions from session directories hidden in Settings. The web UI sets it; defaults to false so CLI and MCP searches are unchanged."`
 }
 
 type contentSearchInput struct {
@@ -76,6 +77,16 @@ type contentSearchInput struct {
 	Limit              int                `query:"limit" minimum:"0" doc:"Maximum number of results"`
 	Cursor             int                `query:"cursor" minimum:"0" doc:"Pagination cursor"`
 	Context            int                `query:"context" doc:"Include N messages of context before and after each match (max 10)"`
+	ApplyHiddenDirs    bool               `query:"apply_hidden_dirs" doc:"Leave out matches from session directories hidden in Settings. The web UI sets it; defaults to false so CLI and MCP searches are unchanged."`
+}
+
+// requestedHiddenSources returns the hidden session roots when a search asks
+// for them, and nil otherwise.
+func (s *Server) requestedHiddenSources(apply bool) []db.SessionSourceRoot {
+	if !apply {
+		return nil
+	}
+	return s.hiddenSessionSources()
 }
 
 func (s *Server) humaSearch(
@@ -93,6 +104,7 @@ func (s *Server) humaSearch(
 		Project:          in.Project,
 		Sort:             string(in.Sort),
 		ExcludeSubagents: in.ExcludeSubagents,
+		HiddenSources:    s.requestedHiddenSources(in.ApplyHiddenDirs),
 		Cursor:           in.Cursor,
 		Limit:            in.Limit,
 	})
@@ -180,6 +192,7 @@ func (s *Server) humaSearchContent(
 		IncludeOneShot:     in.IncludeOneShot,
 		ExcludeSessionIDs:  in.ExcludeSession,
 		ExcludeSubagents:   in.ExcludeSubagents,
+		HiddenSources:      s.requestedHiddenSources(in.ApplyHiddenDirs),
 		Scope:              string(in.Scope),
 		Limit:              in.Limit,
 		Cursor:             in.Cursor,

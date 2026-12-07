@@ -2661,7 +2661,7 @@ func TestGetProjects(t *testing.T) {
 	})
 	insertSession(t, d, "s3", "alpha")
 
-	projects, err := d.GetProjects(t.Context(), false, false)
+	projects, err := d.GetProjects(t.Context(), false, false, nil)
 	requireNoError(t, err, "GetProjects")
 	require.Len(t, projects, 2, "len")
 	assert.Equal(t, "alpha", projects[0].Name,
@@ -8001,7 +8001,7 @@ func TestMetadataQueriesExcludeTrashed(t *testing.T) {
 	})
 
 	// Before trashing: both projects, agents, machines visible.
-	projects, err := d.GetProjects(ctx, false, false)
+	projects, err := d.GetProjects(ctx, false, false, nil)
 	requireNoError(t, err, "GetProjects before trash")
 	require.Len(t, projects, 2, "projects before trash:")
 
@@ -8016,7 +8016,7 @@ func TestMetadataQueriesExcludeTrashed(t *testing.T) {
 	// Soft-delete s2: its project/agent/machine should disappear.
 	requireNoError(t, d.SoftDeleteSession(ctx, "s2"), "soft delete s2")
 
-	projects, err = d.GetProjects(ctx, false, false)
+	projects, err = d.GetProjects(ctx, false, false, nil)
 	requireNoError(t, err, "GetProjects after trash")
 	require.Len(t, projects, 1, "projects after trash:")
 	assert.Equal(t, "proj-a", projects[0].Name, "project name")

@@ -146,9 +146,12 @@ func (s *Store) search(ctx context.Context, f db.SearchFilter) (db.SearchPage, e
 	dateBuilder := db.NewQueryBuilder(db.ClickHouseQueryDialect(), 0)
 	var nameProjectDates strings.Builder
 	var projectDates strings.Builder
-	for _, pred := range dateBuilder.SessionDateRangePredicates(
-		f.DateFrom, f.DateTo, "", func(col string) string { return "s." + col },
-	) {
+	sessionQ := func(col string) string { return "s." + col }
+	sessionPreds := dateBuilder.SessionDateRangePredicates(f.DateFrom, f.DateTo, "", sessionQ)
+	if pred := dateBuilder.HiddenSourcesPredicate(f.HiddenSources, sessionQ); pred != "" {
+		sessionPreds = append(sessionPreds, pred)
+	}
+	for _, pred := range sessionPreds {
 		projectDates.WriteString(" AND " + pred)
 		nameProjectDates.WriteString(" AND " + pred)
 	}

@@ -1247,6 +1247,11 @@ type Config struct {
 	// roots during resolution and is additive to every other root source.
 	agentHomes map[parser.AgentType][]string
 
+	// agentHiddenDirs holds session roots that Settings hides from session
+	// lists and search, keyed by agent, as written in the config file. They
+	// stay scanned; HiddenSessionDirs resolves them against the current roots.
+	agentHiddenDirs map[parser.AgentType][]string
+
 	// agentDirSource tracks how each agent's dirs were
 	// set so loadFile doesn't override env-set values.
 	agentDirSource map[parser.AgentType]dirSource
@@ -4111,6 +4116,23 @@ func (c *Config) SaveSettings(patch map[string]any) error {
 		agentHomes = normalized
 		delete(patch, "agent_homes")
 	}
+	var agentHiddenDirs map[parser.AgentType][]string
+	if value, ok := patch["agent_hidden_dirs"]; ok {
+		hidden, ok := value.(map[parser.AgentType][]string)
+		if !ok {
+			return errors.New("agent_hidden_dirs must use typed session provider values")
+		}
+		raw := make(map[string][]string, len(hidden))
+		for agent, dirs := range hidden {
+			raw[string(agent)] = dirs
+		}
+		normalized, err := NormalizeAgentHiddenDirs(raw)
+		if err != nil {
+			return err
+		}
+		agentHiddenDirs = normalized
+		delete(patch, "agent_hidden_dirs")
+	}
 	return c.withConfigLock(func() error {
 		existing, err := c.readConfigMap()
 		if err != nil {
@@ -4121,6 +4143,9 @@ func (c *Config) SaveSettings(patch map[string]any) error {
 			return err
 		}
 		if err := setAgentHomes(existing, agentHomes); err != nil {
+			return err
+		}
+		if err := setAgentDirectoryLists(existing, "hidden_dirs", agentHiddenDirs); err != nil {
 			return err
 		}
 
@@ -4203,6 +4228,16 @@ func (c *Config) SaveSettings(patch map[string]any) error {
 				continue
 			}
 			c.agentHomes[agent] = append([]string(nil), dirs...)
+		}
+		for agent, dirs := range agentHiddenDirs {
+			if c.agentHiddenDirs == nil {
+				c.agentHiddenDirs = make(map[parser.AgentType][]string)
+			}
+			if len(dirs) == 0 {
+				delete(c.agentHiddenDirs, agent)
+				continue
+			}
+			c.agentHiddenDirs[agent] = append([]string(nil), dirs...)
 		}
 		return nil
 	})

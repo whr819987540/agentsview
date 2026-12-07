@@ -1,8 +1,9 @@
 <script lang="ts">
   import { Button, IconButton, TextInput, Toggle } from "@kenn-io/kit-ui";
-  import { XIcon } from "../../icons.js";
+  import { EyeIcon, EyeOffIcon, XIcon } from "../../icons.js";
   import { m } from "../../i18n/index.js";
-  import { settings } from "../../stores/settings.svelte.js";
+  import { sessions } from "../../stores/sessions.svelte.js";
+  import { settings, type SessionProvider } from "../../stores/settings.svelte.js";
 
   const HOME_ENV_VARS: Record<string, string> = {
     claude: "CLAUDE_CONFIG_DIR",
@@ -12,6 +13,7 @@
 
   let homeDrafts: Record<string, string> = $state({});
   let homesSaving: string | null = $state(null);
+  let hiddenSaving: string | null = $state(null);
 
   let pendingDisabledAgents: string[] = $state([]);
   let providerSaving = $state(false);
@@ -50,8 +52,34 @@
     providerSaving = false;
   }
 
+  // Hiding a directory only changes what the web UI lists, so a read-only
+  // server still accepts it.
+  function hiddenBusy(): boolean {
+    return providerSaving || homesSaving !== null || hiddenSaving !== null || settings.saving;
+  }
+
   function busy(): boolean {
-    return providerSaving || homesSaving !== null || settings.saving || settings.readOnly;
+    return hiddenBusy() || settings.readOnly;
+  }
+
+  function dirHidden(provider: SessionProvider, dir: string): boolean {
+    return (provider.hidden_dirs ?? []).includes(dir);
+  }
+
+  async function setDirHidden(provider: SessionProvider, dir: string, hidden: boolean) {
+    if (hiddenBusy()) return;
+    const current = provider.hidden_dirs ?? [];
+    const next = hidden ? [...current, dir] : current.filter((entry) => entry !== dir);
+    hiddenSaving = provider.id;
+    saveFailed = false;
+    const saved = await settings.save({ agent_hidden_dirs: { [provider.id]: next } });
+    hiddenSaving = null;
+    if (!saved) {
+      saveFailed = true;
+      return;
+    }
+    sessions.invalidateProjectCache();
+    void sessions.load();
   }
 
   async function saveHomes(id: string, next: string[]) {
@@ -85,6 +113,7 @@
 </script>
 
 <div class="provider-list">
+  <p class="provider-hidden-hint">{m.settings_session_providers_hidden_hint()}</p>
   {#each settings.sessionProviders as provider (provider.id)}
     <div class="provider-row">
       <div class="provider-details">
@@ -95,8 +124,37 @@
               {m.settings_session_providers_not_configured()}
             </span>
           {:else}
-            {#each provider.dirs as dir}
-              <code class="provider-path">{dir}</code>
+            {#each provider.dirs as dir (dir)}
+              {@const hidden = dirHidden(provider, dir)}
+              <div class="provider-dir">
+                <code class="provider-path" class:provider-path-hidden={hidden}>{dir}</code>
+                <span class="provider-dir-controls">
+                  {#if hidden}
+                    <span class="provider-dir-hidden">
+                      {m.settings_session_providers_dir_hidden()}
+                    </span>
+                  {/if}
+                  <IconButton
+                    size="sm"
+                    disabled={hiddenBusy()}
+                    ariaPressed={hidden}
+                    ariaLabel={m.settings_session_providers_dir_hide_aria({
+                      provider: provider.display_name,
+                      dir,
+                    })}
+                    title={hidden
+                      ? m.settings_session_providers_dir_show_title()
+                      : m.settings_session_providers_dir_hide_title()}
+                    onclick={() => void setDirHidden(provider, dir, !hidden)}
+                  >
+                    {#if hidden}
+                      <EyeOffIcon size="12" strokeWidth="2" aria-hidden="true" />
+                    {:else}
+                      <EyeIcon size="12" strokeWidth="2" aria-hidden="true" />
+                    {/if}
+                  </IconButton>
+                </span>
+              </div>
             {/each}
           {/if}
         </div>
@@ -232,6 +290,36 @@
 
   .provider-path {
     overflow-wrap: anywhere;
+  }
+
+  .provider-dir {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .provider-path-hidden {
+    opacity: 0.6;
+  }
+
+  .provider-dir-controls {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .provider-dir-hidden,
+  .provider-hidden-hint {
+    color: var(--text-muted);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+
+  .provider-hidden-hint {
+    margin: 0 0 var(--space-2);
   }
 
   .provider-not-configured {

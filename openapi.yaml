@@ -8592,6 +8592,10 @@ components:
           type: array
         display_name:
           type: string
+        hidden_dirs:
+          items:
+            type: string
+          type: array
         homes:
           items:
             type: string
@@ -8608,6 +8612,7 @@ components:
         - dirs
         - homes_supported
         - homes
+        - hidden_dirs
       type: object
     SessionToolSequence:
       additionalProperties: false
@@ -9038,6 +9043,12 @@ components:
     SettingsUpdateRequest:
       additionalProperties: false
       properties:
+        agent_hidden_dirs:
+          additionalProperties:
+            items:
+              type: string
+            type: array
+          type: object
         agent_homes:
           additionalProperties:
             items:
@@ -20414,6 +20425,13 @@ paths:
             format: int64
             minimum: 0
             type: integer
+        - description: Leave out sessions from session directories hidden in Settings. The web UI sets it; defaults to false so CLI and MCP searches are unchanged.
+          explode: false
+          in: query
+          name: apply_hidden_dirs
+          schema:
+            description: Leave out sessions from session directories hidden in Settings. The web UI sets it; defaults to false so CLI and MCP searches are unchanged.
+            type: boolean
       responses:
         "200":
           content:
@@ -20728,6 +20746,13 @@ paths:
             description: Include N messages of context before and after each match (max 10)
             format: int64
             type: integer
+        - description: Leave out matches from session directories hidden in Settings. The web UI sets it; defaults to false so CLI and MCP searches are unchanged.
+          explode: false
+          in: query
+          name: apply_hidden_dirs
+          schema:
+            description: Leave out matches from session directories hidden in Settings. The web UI sets it; defaults to false so CLI and MCP searches are unchanged.
+            type: boolean
       responses:
         "200":
           content:

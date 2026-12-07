@@ -241,7 +241,7 @@ func contractSessionsCursorFiltersAndDates(
 	require.Equal(t, 13, stats.MessageCount)
 	require.Equal(t, 3, stats.ProjectCount)
 
-	projects, err := store.GetProjects(ctx, false, false)
+	projects, err := store.GetProjects(ctx, false, false, nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"alpha", "beta", "review"}, projectNames(projects))
 

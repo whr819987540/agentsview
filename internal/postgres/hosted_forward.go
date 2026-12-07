@@ -15,8 +15,8 @@ func (h *HostedStore) GetStats(ctx context.Context, excludeOneShot, excludeAutom
 	return h.physical.GetStats(ctx, excludeOneShot, excludeAutomated)
 }
 
-func (h *HostedStore) GetProjects(ctx context.Context, excludeOneShot, excludeAutomated bool) ([]db.ProjectInfo, error) {
-	return h.physical.GetProjects(ctx, excludeOneShot, excludeAutomated)
+func (h *HostedStore) GetProjects(ctx context.Context, excludeOneShot, excludeAutomated bool, hidden []db.SessionSourceRoot) ([]db.ProjectInfo, error) {
+	return h.physical.GetProjects(ctx, excludeOneShot, excludeAutomated, hidden)
 }
 
 func (h *HostedStore) GetActiveProjectLabels(ctx context.Context) ([]string, error) {

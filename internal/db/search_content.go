@@ -110,6 +110,9 @@ type ContentSearchFilter struct {
 	// NotSubagentSQL) in every mode, before the limit. Unlike Scope "top",
 	// it keeps forks, continuations, and sidechain runs.
 	ExcludeSubagents bool
+	// HiddenSources drops matches from sessions stored under these provider
+	// roots in every mode, before the limit.
+	HiddenSources []SessionSourceRoot
 
 	// Scope governs visibility for terms, semantic, hybrid, and explicit lexical searches:
 	// "top" drops subordinate units (sidechain runs, subagent/fork
@@ -248,6 +251,7 @@ func ContentSessionFilter(f ContentSearchFilter) SessionFilter {
 		ExcludeOneShot:     !f.IncludeOneShot,
 		ExcludeAutomated:   !f.IncludeAutomated,
 		IncludeChildren:    f.IncludeChildren,
+		HiddenSources:      f.HiddenSources,
 	}
 }
 

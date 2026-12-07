@@ -601,6 +601,7 @@ export * from "./settingsResponseAgentDirs.ts";
 export * from "./settingsResponseToolResultImages.ts";
 export * from "./settingsResponseZoomLevel.ts";
 export * from "./settingsUpdateRequest.ts";
+export * from "./settingsUpdateRequestAgentHiddenDirs.ts";
 export * from "./settingsUpdateRequestAgentHomes.ts";
 export * from "./settingsUpdateRequestToolResultImages.ts";
 export * from "./settingsUpdateRequestZoomLevel.ts";

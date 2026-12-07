@@ -38,4 +38,8 @@ export type GetApiV1SearchParams = {
    * @minimum 0
    */
   cursor?: number;
+  /**
+   * Leave out sessions from session directories hidden in Settings. The web UI sets it; defaults to false so CLI and MCP searches are unchanged.
+   */
+  apply_hidden_dirs?: boolean;
 };

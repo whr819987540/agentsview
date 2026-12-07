@@ -651,6 +651,9 @@ type SessionFilter struct {
 	MinToolFailures    *int     // minimum tool_failure_signal_count
 	HasSecret          bool     // only sessions with current secret_leak_count > 0
 	Starred            bool     // only sessions starred by the user
+	// HiddenSources leaves out sessions stored under these provider roots.
+	// Tree views apply it to roots, so a hidden session's children go with it.
+	HiddenSources []SessionSourceRoot
 	// Labels keeps sessions carrying every listed label (exact match).
 	Labels []string
 	// PR keeps sessions linked to a repository, optionally narrowed to one
@@ -6229,10 +6232,12 @@ func (db *DB) DeleteSessionIfTrashed(ctx context.Context, id string) (int64, err
 	return n, nil
 }
 
-// GetProjects returns project names with session counts.
+// GetProjects returns project names with session counts, leaving out
+// sessions stored under the hidden roots.
 func (db *DB) GetProjects(
 	ctx context.Context,
 	excludeOneShot, excludeAutomated bool,
+	hidden []SessionSourceRoot,
 ) ([]ProjectInfo, error) {
 	q := `SELECT project, COUNT(*) as session_count
 		FROM sessions
@@ -6249,8 +6254,12 @@ func (db *DB) GetProjects(
 	if excludeAutomated {
 		q += " AND is_automated = 0"
 	}
+	b := NewQueryBuilder(SQLiteQueryDialect(), 0)
+	if pred := b.HiddenSourcesPredicate(hidden, func(col string) string { return col }); pred != "" {
+		q += " AND " + pred
+	}
 	q += " GROUP BY project ORDER BY project"
-	rows, err := db.getReader().QueryContext(ctx, q)
+	rows, err := db.getReader().QueryContext(ctx, q, b.Args()...)
 	if err != nil {
 		return nil, fmt.Errorf("querying projects: %w", err)
 	}
