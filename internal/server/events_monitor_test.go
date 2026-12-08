@@ -149,14 +149,28 @@ type sessionLookupFailureStore struct {
 	called *atomic.Bool
 }
 
-func (s *sessionLookupFailureStore) GetSession(ctx context.Context, id string) (*db.Session, error) {
+func (s *sessionLookupFailureStore) failOnce(id string) error {
 	if id == "bad" && !s.called.Swap(true) {
 		if s.cancel != nil {
 			s.cancel()
 		}
-		return nil, errors.New("session read failed")
+		return errors.New("session read failed")
+	}
+	return nil
+}
+
+func (s *sessionLookupFailureStore) GetSession(ctx context.Context, id string) (*db.Session, error) {
+	if err := s.failOnce(id); err != nil {
+		return nil, err
 	}
 	return s.Store.GetSession(ctx, id)
+}
+
+func (s *sessionLookupFailureStore) GetSessionFull(ctx context.Context, id string) (*db.Session, error) {
+	if err := s.failOnce(id); err != nil {
+		return nil, err
+	}
+	return s.Store.GetSessionFull(ctx, id)
 }
 
 type watchStateFailureStore struct {

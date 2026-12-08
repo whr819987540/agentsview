@@ -2019,6 +2019,46 @@ func TestGetSession_NotFound(t *testing.T) {
 	assertStatus(t, w, http.StatusNotFound)
 }
 
+func TestGetSession_IncludesFilePath(t *testing.T) {
+	te := setup(t)
+	sourcePath := filepath.Join(t.TempDir(), "conversations", "abc.db")
+	te.seedSession(t, "s-with-path", "my-app", 3, func(s *db.Session) {
+		s.FilePath = &sourcePath
+	})
+	te.seedSession(t, "s-without-path", "my-app", 2)
+	deletedPath := filepath.Join(t.TempDir(), "conversations", "deleted.db")
+	te.seedSession(t, "s-deleted", "my-app", 1, func(s *db.Session) {
+		s.FilePath = &deletedPath
+	})
+	require.NoError(t, te.db.SoftDeleteSession(t.Context(), "s-deleted"))
+
+	t.Run("returns file_path when present", func(t *testing.T) {
+		w := te.get(t, "/api/v1/sessions/s-with-path")
+		assertStatus(t, w, http.StatusOK)
+
+		var raw map[string]jsontext.Value
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+		require.Contains(t, raw, "file_path")
+		var gotPath string
+		require.NoError(t, json.Unmarshal(raw["file_path"], &gotPath))
+		assert.Equal(t, sourcePath, gotPath)
+	})
+
+	t.Run("omits file_path when absent", func(t *testing.T) {
+		w := te.get(t, "/api/v1/sessions/s-without-path")
+		assertStatus(t, w, http.StatusOK)
+
+		var raw map[string]jsontext.Value
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &raw))
+		assert.NotContains(t, raw, "file_path")
+	})
+
+	t.Run("soft-deleted session still returns 404", func(t *testing.T) {
+		w := te.get(t, "/api/v1/sessions/s-deleted")
+		assertStatus(t, w, http.StatusNotFound)
+	})
+}
+
 // TestGetSession_HealthBreakdownIncludesMidTaskCompactions
 // guards against a regression where the recomputed
 // health_penalties / health_score_basis on the session detail

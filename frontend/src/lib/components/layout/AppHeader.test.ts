@@ -234,7 +234,9 @@ describe("AppHeader export actions", () => {
     await tick();
 
     await openExportMenu();
-    menuButton("Copy source file path")!.click();
+    const copySourceButton = menuButton("Copy source file path")!;
+    expect(copySourceButton.title).toBe("/tmp/agentsview/sessions/session-123.jsonl");
+    copySourceButton.click();
     await tick();
 
     expect(mocks.copyToClipboard).toHaveBeenCalledWith(

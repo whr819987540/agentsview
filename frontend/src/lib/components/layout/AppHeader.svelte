@@ -530,6 +530,7 @@
             {#if activeSessionFilePath}
               <button
                 class="overflow-item"
+                title={activeSessionFilePath}
                 onclick={handleCopySourceFilePath}
               >
                 <CopyIcon size="13" strokeWidth="2" aria-hidden="true" />
@@ -625,6 +626,7 @@
             {#if activeSessionFilePath}
               <button
                 class="overflow-item"
+                title={activeSessionFilePath}
                 onclick={handleCopySourceFilePath}
               >
                 <CopyIcon size="13" strokeWidth="2" aria-hidden="true" />
