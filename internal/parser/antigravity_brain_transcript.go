@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"os"
@@ -130,19 +132,25 @@ func antigravityBrainTranscriptSources(root string) []string {
 
 // antigravityBrainTranscriptEntry is one logged step.
 type antigravityBrainTranscriptEntry struct {
-	stepIndex int64
-	source    string
-	stepType  string
-	status    string
-	createdAt time.Time
-	content   string
-	thinking  string
-	toolCalls []ParsedToolCall
+	stepIndex    int64
+	hasStepIndex bool
+	source       string
+	stepType     string
+	status       string
+	createdAt    time.Time
+	content      string
+	thinking     string
+	toolCalls    []ParsedToolCall
 }
 
 // readAntigravityBrainTranscript parses the transcript at path into entries
 // ordered by step_index. A line that is not an object, or that carries no
 // step fields at all, is skipped; the rest of the file still reads.
+//
+// Antigravity appends to transcript.jsonl when a conversation rewinds or a
+// step transitions status, repeating the same step_index. Later lines win
+// for each explicit step_index so abandoned rewind branches do not interleave
+// with the active conversation.
 func readAntigravityBrainTranscript(
 	path string,
 ) ([]antigravityBrainTranscriptEntry, error) {
@@ -164,7 +172,8 @@ func readAntigravityBrainTranscript(
 		)
 	}
 
-	var entries []antigravityBrainTranscriptEntry
+	entries := make([]antigravityBrainTranscriptEntry, 0)
+	byStepIndex := make(map[int64]int)
 	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || !gjson.Valid(line) {
@@ -174,14 +183,16 @@ func readAntigravityBrainTranscript(
 		if !parsed.IsObject() {
 			continue
 		}
+		stepField := parsed.Get("step_index")
 		entry := antigravityBrainTranscriptEntry{
-			stepIndex: parsed.Get("step_index").Int(),
-			source:    parsed.Get("source").Str,
-			stepType:  parsed.Get("type").Str,
-			status:    parsed.Get("status").Str,
-			content:   parsed.Get("content").Str,
-			thinking:  parsed.Get("thinking").Str,
-			toolCalls: antigravityBrainToolCalls(parsed.Get("tool_calls")),
+			stepIndex:    stepField.Int(),
+			hasStepIndex: stepField.Exists(),
+			source:       parsed.Get("source").Str,
+			stepType:     parsed.Get("type").Str,
+			status:       parsed.Get("status").Str,
+			content:      parsed.Get("content").Str,
+			thinking:     parsed.Get("thinking").Str,
+			toolCalls:    antigravityBrainToolCalls(parsed.Get("tool_calls")),
 		}
 		if entry.source == "" && entry.stepType == "" {
 			continue
@@ -190,6 +201,13 @@ func readAntigravityBrainTranscript(
 			if ts, err := time.Parse(time.RFC3339Nano, stamp); err == nil {
 				entry.createdAt = ts.UTC()
 			}
+		}
+		if entry.hasStepIndex {
+			if prev, ok := byStepIndex[entry.stepIndex]; ok {
+				entries[prev] = entry
+				continue
+			}
+			byStepIndex[entry.stepIndex] = len(entries)
 		}
 		entries = append(entries, entry)
 	}
@@ -200,8 +218,9 @@ func readAntigravityBrainTranscript(
 }
 
 // antigravityBrainToolCalls reads the tool_calls array of one step. Arguments
-// are kept as the raw JSON object the transcript carried, which is what the
-// rest of the pipeline stores for a tool call's input.
+// are normalized when Antigravity CLI encodes each map entry's value as a
+// JSON literal inside a string (for example {"Path":"\"/a/b\""} ->
+// {"Path":"/a/b"}), while leaving plain JSON objects untouched.
 func antigravityBrainToolCalls(calls gjson.Result) []ParsedToolCall {
 	if !calls.IsArray() {
 		return nil
@@ -215,10 +234,102 @@ func antigravityBrainToolCalls(calls gjson.Result) []ParsedToolCall {
 		out = append(out, ParsedToolCall{
 			ToolName:  name,
 			Category:  NormalizeToolCategory(name),
-			InputJSON: call.Get("args").Raw,
+			InputJSON: normalizeAntigravityBrainToolArgs(call.Get("args").Raw),
 		})
 	}
 	return out
+}
+
+// normalizeAntigravityBrainToolArgs unwraps Antigravity CLI's JSON-in-string
+// protobuf map encoding for tool_calls[].args, where string values are wrapped
+// in an extra layer of JSON quotes and numbers/booleans/arrays/objects are
+// serialized as JSON strings. Objects that already hold plain JSON values are
+// returned verbatim.
+func normalizeAntigravityBrainToolArgs(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") {
+		return raw
+	}
+	var obj map[string]jsontext.Value
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || len(obj) == 0 {
+		return raw
+	}
+	decodedStrings := make(map[string]string, len(obj))
+	hasEncodedValue := false
+	for k, v := range obj {
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			continue
+		}
+		decodedStrings[k] = s
+		if antigravityBrainArgLooksEncoded(s) {
+			hasEncodedValue = true
+		}
+	}
+	if !hasEncodedValue {
+		return raw
+	}
+	normalized := make(map[string]jsontext.Value, len(obj))
+	for k, v := range obj {
+		if s, ok := decodedStrings[k]; ok {
+			trimmedVal := strings.TrimSpace(s)
+			if trimmedVal != "" && gjson.Valid(trimmedVal) {
+				normalized[k] = jsontext.Value(trimmedVal)
+				continue
+			}
+		}
+		normalized[k] = v
+	}
+	// Deterministic key order keeps parsed-output digests stable.
+	out, err := json.Marshal(normalized, json.Deterministic(true))
+	if err != nil {
+		return raw
+	}
+	return string(out)
+}
+
+func antigravityBrainArgLooksEncoded(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	switch trimmed[0] {
+	case '"', '{', '[':
+		return gjson.Valid(trimmed)
+	default:
+		return false
+	}
+}
+
+// stripAntigravityBrainToolResultTimestamps removes leading RFC3339
+// "Created At: ..." and "Completed At: ..." lines that Antigravity CLI
+// prepends (sometimes twice) to GENERIC tool-result entries in
+// transcript.jsonl. Content without RFC3339 timestamp lines, or content
+// consisting solely of timestamp lines, is preserved verbatim.
+func stripAntigravityBrainToolResultTimestamps(content string) string {
+	rest := content
+	for {
+		line, after, hasNL := strings.Cut(rest, "\n")
+		trimmed := strings.TrimSuffix(line, "\r")
+		ts, ok := strings.CutPrefix(trimmed, "Created At: ")
+		if !ok {
+			ts, ok = strings.CutPrefix(trimmed, "Completed At: ")
+		}
+		if !ok {
+			break
+		}
+		if _, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(ts)); err != nil {
+			break
+		}
+		if !hasNL {
+			return content
+		}
+		rest = after
+	}
+	if rest == "" {
+		return content
+	}
+	return rest
 }
 
 // roleForAntigravityBrainSource maps a step's producer onto a message role. An
@@ -245,7 +356,11 @@ type antigravityBrainTranscriptStep struct {
 }
 
 // collectAntigravityBrainTranscriptSteps renders one step-indexed message per
-// logged step, in step order.
+// logged step, in step order. Consecutive MODEL/GENERIC steps immediately
+// following a tool-calling step at step_index == planner.step_index + 1 + j
+// are paired as synthetic tool-result carriers so ingest.PairAndFilterContext
+// folds each output into its tool call card instead of rendering raw
+// timestamp-prefixed assistant bubbles.
 func collectAntigravityBrainTranscriptSteps(
 	path string,
 ) ([]antigravityBrainTranscriptStep, error) {
@@ -254,23 +369,64 @@ func collectAntigravityBrainTranscriptSteps(
 		return nil, err
 	}
 	steps := make([]antigravityBrainTranscriptStep, 0, len(entries))
-	for _, entry := range entries {
+	for i := 0; i < len(entries); i++ {
+		entry := entries[i]
 		role, isSystem := roleForAntigravityBrainSource(entry.source)
 		content := entry.content
-		toolCalls := entry.toolCalls
+		toolCalls := slices.Clone(entry.toolCalls)
+
+		var carriers []antigravityBrainTranscriptStep
+		if entry.hasStepIndex && len(toolCalls) > 0 {
+			j := i + 1
+			for j < len(entries) {
+				next := entries[j]
+				if !next.hasStepIndex ||
+					next.source != "MODEL" ||
+					next.stepType != "GENERIC" ||
+					len(next.toolCalls) > 0 {
+					break
+				}
+				offset := int(next.stepIndex - entry.stepIndex - 1)
+				if offset < 0 || offset >= len(toolCalls) {
+					break
+				}
+				tuid := fmt.Sprintf("brain:%d:%d", entry.stepIndex, offset)
+				toolCalls[offset].ToolUseID = tuid
+				resultText := stripAntigravityBrainToolResultTimestamps(next.content)
+				resJSON, _ := json.Marshal(resultText)
+				carriers = append(carriers, antigravityBrainTranscriptStep{
+					stepIndex: int(next.stepIndex),
+					msg: ParsedMessage{
+						Role:      RoleUser,
+						Content:   "",
+						Timestamp: next.createdAt,
+						ToolResults: []ParsedToolResult{{
+							ToolUseID:     tuid,
+							ContentRaw:    string(resJSON),
+							ContentLength: len(resultText),
+						}},
+						SourceType:    next.stepType,
+						SourceSubtype: next.status,
+					},
+				})
+				j++
+			}
+			i = j - 1
+		}
+
 		if content == "" && len(toolCalls) > 0 {
 			// A step that only called tools has no prose of its own, so the
 			// call headers are the message text, exactly as the trajectory
 			// reader renders them.
 			headers := make([]string, 0, len(toolCalls))
-			for i := range toolCalls {
+			for k := range toolCalls {
 				header := formatToolHeader(
-					toolCalls[i].Category,
+					toolCalls[k].Category,
 					agyToolDetail(
-						toolCalls[i].ToolName, toolCalls[i].InputJSON,
+						toolCalls[k].ToolName, toolCalls[k].InputJSON,
 					),
 				)
-				toolCalls[i].Rendering = header
+				toolCalls[k].Rendering = header
 				headers = append(headers, header)
 			}
 			content = strings.Join(headers, "\n")
@@ -291,6 +447,7 @@ func collectAntigravityBrainTranscriptSteps(
 				SourceSubtype: entry.status,
 			},
 		})
+		steps = append(steps, carriers...)
 	}
 	return steps, nil
 }
@@ -332,7 +489,7 @@ func parseAntigravityBrainTranscriptSession(
 	var userCount int
 	var startedAt, endedAt time.Time
 	for _, m := range messages {
-		if m.Role == RoleUser {
+		if m.Role == RoleUser && !isAntigravityToolResultCarrier(m) {
 			userCount++
 			if firstMessage == "" && m.Content != "" {
 				firstMessage = truncate(

@@ -1241,8 +1241,12 @@ richest, in this order:
    `ANTIGRAVITY_KEY` in this mode.
 1. **Plaintext brain transcript.** Since 0.46.1, AgentsView reads
    `brain/<uuid>/.system_generated/logs/transcript.jsonl`. For SQLite sessions,
-   it uses this transcript when it covers every database step, attaching model
-   and token usage from the database to the matching model replies. A
+   it uses this transcript when it covers every completed database step
+   (in-progress steps still streaming into SQLite do not force a fallback to
+   summary mode), attaching model and token usage from the database to the
+   matching model replies. Consecutive `GENERIC` tool-result steps are paired
+   with the preceding `PLANNER_RESPONSE` tool calls, their leading timestamp
+   lines are stripped, and JSON-encoded tool arguments are unwrapped. A
    conversation made with `/fork` or `/branch` starts its transcript after the
    steps it copied from its parent, so only its own steps need to be covered.
    Prompts from `history.jsonl` that the transcript has not recorded yet are

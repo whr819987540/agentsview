@@ -167,7 +167,7 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		normalizeAntigravityCLIUserMessage(msg, historyPrompts)
 		brainTranscriptMsgs[i] = *msg
 		brainTranscriptStepIdx[i] = brainTranscriptSteps[i].stepIndex
-		if msg.Role == RoleUser {
+		if msg.Role == RoleUser && !isAntigravityToolResultCarrier(*msg) {
 			brainPromptSteps[brainTranscriptSteps[i].stepIndex] = true
 		}
 	}
@@ -452,7 +452,7 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 	var userCount int
 	var startedAt, endedAt time.Time
 	for _, m := range messages {
-		if m.Role == RoleUser {
+		if m.Role == RoleUser && !isAntigravityToolResultCarrier(m) {
 			userCount++
 			if firstMessage == "" && m.Content != "" {
 				firstMessage = truncate(
@@ -627,13 +627,16 @@ func loadAntigravityCLIDBStepsWithOptions(
 }
 
 // antigravityBrainTranscriptCoversDB reports whether the brain transcript
-// accounts for every SQLite step the conversation owns. Each step needs a
-// transcript line at the same index. A decoded step and any user or planner
-// step need a displayable line; for other undecodable steps, an empty line
-// shows the step logged nothing. A missing line proves nothing, so it fails
-// coverage. Steps a fork copied from its parent are skipped: the CLI copies
-// them into the fork's database, but the fork's brain transcript starts at
-// its first own step, and the copy is dropped from the transcript anyway.
+// accounts for every completed SQLite step the conversation owns. Each step
+// needs a transcript line at the same index. A decoded step and any user or
+// planner step need a displayable line (or a paired tool-result carrier); for
+// other undecodable steps, an empty line shows the step logged nothing. A
+// missing line proves nothing, so it fails coverage unless the SQLite row is
+// still in progress (PENDING, RUNNING, GENERATING, WAITING, or QUEUED), which
+// the CLI writes to SQLite before logging to transcript.jsonl. Steps a fork
+// copied from its parent are skipped: the CLI copies them into the fork's
+// database, but the fork's brain transcript starts at its first own step, and
+// the copy is dropped from the transcript anyway.
 func antigravityBrainTranscriptCoversDB(
 	brainSteps []antigravityBrainTranscriptStep,
 	dbSteps []antigravityLoadedStep,
@@ -644,7 +647,7 @@ func antigravityBrainTranscriptCoversDB(
 		displayable[bs.stepIndex] = displayable[bs.stepIndex] ||
 			hasDisplayableAntigravityCLITrajectoryMessage(
 				[]ParsedMessage{bs.msg},
-			)
+			) || len(bs.msg.ToolResults) > 0
 	}
 	for _, step := range dbSteps {
 		if fork.inherited(step.idx) {
@@ -652,12 +655,18 @@ func antigravityBrainTranscriptCoversDB(
 		}
 		hasContent, logged := displayable[step.idx]
 		if !logged {
+			if step.status.inProgress() {
+				continue
+			}
 			return false
 		}
 		needsContent := step.decoded ||
 			step.kind == antigravityStepKindUserInput ||
 			step.kind == antigravityStepKindPlannerResponse
 		if needsContent && !hasContent {
+			if step.status.inProgress() {
+				continue
+			}
 			return false
 		}
 	}
@@ -1687,13 +1696,14 @@ func agyToolDetail(name, inputJSON string) string {
 		return ""
 	}
 	switch name {
-	case "view_file":
-		if p := getString("AbsolutePathURI", "AbsolutePath", "path"); p != "" {
+	case "view_file", "read_file":
+		if p := getString("AbsolutePathURI", "AbsolutePath", "Path", "path"); p != "" {
 			p = strings.TrimPrefix(p, "file://")
 			return filepath.Base(p)
 		}
-	case "write_to_file", "replace_file_content", "multi_replace_file_content":
-		if p := getString("TargetFile", "file_path", "path"); p != "" {
+	case "write_to_file", "replace_file_content", "multi_replace_file_content",
+		"write_file", "edit_file":
+		if p := getString("TargetFile", "Path", "file_path", "path"); p != "" {
 			return filepath.Base(p)
 		}
 	case "invoke_subagent", "define_subagent":

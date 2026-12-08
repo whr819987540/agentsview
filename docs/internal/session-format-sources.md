@@ -5816,12 +5816,25 @@ schemas keep their existing ordering behavior.
   `internal/parser/antigravity_cli_provider.go`. Plaintext brain transcripts
   at `brain/<uuid>/.system_generated/logs/transcript.jsonl` are folded into
   CLI sessions alongside `.db` `gen_metadata` token usage. A brain transcript
-  replaces the SQLite decode only when every SQLite step the conversation owns
-  (a fork's copied steps excluded) has a transcript line at the same
-  `step_index`, and every decoded, user, or planner step's line has content;
-  otherwise it is a fallback, and `history.jsonl` prompts it lacks are added
-  back. Generation metadata moves only onto the model's own transcript
-  entries. Checkpointed WAL databases on read-only mounts without
+  replaces the SQLite decode only when every completed SQLite step the
+  conversation owns (a fork's copied steps and in-progress SQLite steps with
+  `CortexStepStatus` in `PENDING` = 1, `RUNNING` = 2, `GENERATING` = 8,
+  `WAITING` = 9, or `QUEUED` = 11 excluded) has a transcript line at the same
+  `step_index`, and every decoded, user, or planner step's line has content (or
+  a paired tool-result carrier); otherwise it is a fallback, and `history.jsonl`
+  prompts it lacks are added back. Checked 2026-12-07 on 30 local CLI 1.5.25
+  brain transcripts (1,068 tool-calling planner turns): `transcript.jsonl` is
+  append-only across rewinds (repeating `step_index`, so last-write-wins
+  deduplication keeps the active turn), encodes `tool_calls[].args` values as
+  JSON literals inside strings, and logs each tool output at
+  `step_index == planner.step_index + 1 + callIndex` as `source: "MODEL"`,
+  `type: "GENERIC"` with one or two leading `Created At:` / `Completed At:`
+  RFC3339 lines. Agentsview unwraps JSON-encoded tool arguments, pairs those
+  `GENERIC` outputs with their preceding tool calls via synthetic tool-result
+  carriers, strips the leading RFC3339 timestamp lines, and excludes synthetic
+  carriers from user prompt counts and history/rewind anchors. Data version 200
+  rebuilds the archive so stored Antigravity sessions are reparsed. Generation
+  metadata moves only onto the model's own transcript entries. Checkpointed WAL databases on read-only mounts without
   `.db-shm` or framed `-wal` sidecars fall back to `immutable=1`. An
   unreadable database fails the parse and keeps the archived session unless a
   trajectory sidecar supplies the transcript. The CLI `history.jsonl`

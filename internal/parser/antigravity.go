@@ -197,7 +197,7 @@ func (p *antigravityProvider) parseSession(ctx context.Context,
 	var userCount int
 	var startedAt, endedAt time.Time
 	for _, m := range messages {
-		if m.Role == RoleUser {
+		if m.Role == RoleUser && !isAntigravityToolResultCarrier(m) {
 			userCount++
 			if firstMessage == "" && m.Content != "" {
 				firstMessage = truncate(
@@ -326,11 +326,43 @@ const (
 	antigravityStepKindPlannerResponse antigravityStepKind = 15
 )
 
+// antigravityStepStatus matches exa.cortex_pb.CortexStepStatus values stored
+// in steps.status and in Step.status (protobuf field 4).
+type antigravityStepStatus int
+
+const (
+	antigravityStepStatusPending    antigravityStepStatus = 1
+	antigravityStepStatusRunning    antigravityStepStatus = 2
+	antigravityStepStatusDone       antigravityStepStatus = 3
+	antigravityStepStatusGenerating antigravityStepStatus = 8
+	antigravityStepStatusWaiting    antigravityStepStatus = 9
+	antigravityStepStatusQueued     antigravityStepStatus = 11
+)
+
+// inProgress reports whether the step has not yet reached a terminal state.
+// Unspecified (0) is treated as terminal so legacy schemas without a status
+// column still require full brain-transcript coverage.
+func (s antigravityStepStatus) inProgress() bool {
+	switch s {
+	case antigravityStepStatusPending,
+		antigravityStepStatusRunning,
+		antigravityStepStatusGenerating,
+		antigravityStepStatusWaiting,
+		antigravityStepStatusQueued:
+		return true
+	default:
+		return false
+	}
+}
+
 // These field numbers come from the FileDescriptorProto records embedded in
 // the official Antigravity CLI 1.1.16 Go binary. Keep the identifiers aligned
 // with the producer's protobuf names so the parser does not turn schema paths
 // back into anonymous numeric guesses.
 const (
+	// Step.status (exa.cortex_pb.CortexStepStatus).
+	agCortexStepStatusField = 4
+
 	// CortexStep.user_input (CortexStepUserInput) and its user_response:
 	// the prompt exactly as the conversation recorded it.
 	agCortexStepUserInputField             = 19
@@ -395,6 +427,41 @@ func antigravityStepKindFromProto(
 	return antigravityStepKind(fallbackStepType)
 }
 
+func antigravityStepStatusFromProto(
+	fields []agProtoField, fallbackStatus int,
+) antigravityStepStatus {
+	if f, ok := agProtoFind(fields, agCortexStepStatusField); ok && f.Wire == pbWireVarint {
+		return antigravityStepStatus(f.Varint)
+	}
+	return antigravityStepStatus(fallbackStatus)
+}
+
+func stepsHasStatusColumn(ctx context.Context, db *sql.DB) bool {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(steps)`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	hasStatus := false
+	for rows.Next() {
+		var (
+			cid       int
+			name      string
+			colType   string
+			notNull   int
+			dfltValue sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			return false
+		}
+		if name == "status" {
+			hasStatus = true
+		}
+	}
+	return rows.Err() == nil && hasStatus
+}
+
 func roleForAntigravityStepKind(kind antigravityStepKind) RoleType {
 	switch kind {
 	case antigravityStepKindUserInput:
@@ -415,10 +482,11 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 		executors:      executors,
 		hasGenMetadata: len(generations) > 0,
 	}
-	rows, err := db.QueryContext(ctx,
-		`SELECT idx, step_type, step_payload FROM steps `+
-			`ORDER BY idx`,
-	)
+	stepQuery := `SELECT idx, step_type, 0, step_payload FROM steps ORDER BY idx`
+	if stepsHasStatusColumn(ctx, db) {
+		stepQuery = `SELECT idx, step_type, status, step_payload FROM steps ORDER BY idx`
+	}
+	rows, err := db.QueryContext(ctx, stepQuery)
 	if err != nil {
 		return result, fmt.Errorf("query steps: %w", err)
 	}
@@ -429,17 +497,20 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 		var (
 			idx      int
 			stepType int
+			status   int
 			payload  []byte
 		)
-		if err := rows.Scan(&idx, &stepType, &payload); err != nil {
+		if err := rows.Scan(&idx, &stepType, &status, &payload); err != nil {
 			return result, fmt.Errorf("scan step: %w", err)
 		}
 		parsedStep, parsed := newAntigravityStep(idx, stepType, payload)
 		var msg ParsedMessage
 		var decoded bool
 		kind := antigravityStepKind(stepType)
+		stepStatus := antigravityStepStatus(status)
 		if parsed {
 			kind = parsedStep.kind
+			stepStatus = antigravityStepStatusFromProto(parsedStep.fields, status)
 			var exact bool
 			msg, decoded, exact = decodeAntigravityParsedStepExact(parsedStep)
 			// A typed item text is the prompt as typed too, so history
@@ -453,7 +524,7 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 		}
 		stepPositions[idx] = len(steps)
 		steps = append(steps, antigravityLoadedStep{
-			idx: idx, kind: kind, msg: msg, decoded: decoded,
+			idx: idx, kind: kind, status: stepStatus, msg: msg, decoded: decoded,
 		})
 		result.rawStepCount++
 	}
@@ -511,6 +582,7 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 type antigravityLoadedStep struct {
 	idx     int
 	kind    antigravityStepKind
+	status  antigravityStepStatus
 	msg     ParsedMessage
 	decoded bool
 }

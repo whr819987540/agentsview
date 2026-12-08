@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -381,5 +383,181 @@ func TestAntigravityEncryptedStreamsStayUnstored(t *testing.T) {
 			ChangedPathRequest{Path: encrypted, EventKind: "write"})
 		require.NoError(t, err, "SourcesForChangedPath %s", encrypted)
 		assert.Empty(t, changed, "encrypted stream routed to a source")
+	}
+}
+
+func TestAntigravityBrainTranscriptPairsGenericToolResultsAndNormalizesArgs(t *testing.T) {
+	root := t.TempDir()
+	id := "11112222-3333-4444-5555-666677778888"
+	transcript := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-07T12:00:00Z","content":"check notes and git status"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:00:01Z","thinking":"Inspect both.","tool_calls":[{"name":"read_file","args":{"Path":"\"/workspace/notes.md\"","StartLine":"1","EndLine":"10"}},{"name":"run_command","args":{"CommandLine":"\"git status -sb\"","WaitMsBeforeAsync":"5000","toolSummary":"\"Check git status\""}}]}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-07T12:00:02Z","content":"Created At: 2026-12-07T04:00:01-08:00\nCompleted At: 2026-12-07T04:00:02-08:00\nShowing lines 1-2 of 2\n1: # Notes\n2: All green."}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-07T12:00:03Z","content":"Created At: 2026-12-07T04:00:02-08:00\nCompleted At: 2026-12-07T04:00:03-08:00\nCreated At: 2026-12-07T04:00:02-08:00\nCompleted At: 2026-12-07T04:00:03-08:00\nCommand exited with code 0.\n\nCommand output:\n## main"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"CANCELED","created_at":"2026-12-07T12:00:04Z","content":"abandoned draft"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:00:05Z","content":"all checks passed"}`,
+		`{"step_index":9,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-07T12:00:09Z","content":"unpaired generic output"}`,
+	}, "\n") + "\n"
+
+	path := testjsonl.WriteAntigravityBrainTranscript(t, root, id, transcript)
+	sess, msgs, err := parseAntigravityBrainTranscriptSession(path, id, "proj", "devbox")
+	require.NoError(t, err)
+
+	// Step 4 duplicate is collapsed to its latest entry, leaving 6 entries
+	// (1 user, 1 planner with 2 calls, 2 tool-result carriers, 1 final reply,
+	// 1 unpaired standalone GENERIC).
+	require.Len(t, msgs, 6)
+	assert.Equal(t, 1, sess.UserMessageCount,
+		"synthetic tool-result carriers must not inflate user message count")
+
+	planner := msgs[1]
+	assert.Equal(t, RoleAssistant, planner.Role)
+	assert.Equal(t, "[Read: notes.md]\n[Bash: run_command]", planner.Content)
+	require.Len(t, planner.ToolCalls, 2)
+	assert.Equal(t, "brain:1:0", planner.ToolCalls[0].ToolUseID)
+	assert.Equal(t, "brain:1:1", planner.ToolCalls[1].ToolUseID)
+
+	decodeArgs := func(raw string) map[string]any {
+		t.Helper()
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.UseNumber()
+		var out map[string]any
+		require.NoError(t, dec.Decode(&out))
+		return out
+	}
+
+	readArgs := decodeArgs(planner.ToolCalls[0].InputJSON)
+	assert.Equal(t, "/workspace/notes.md", readArgs["Path"])
+	assert.Equal(t, json.Number("1"), readArgs["StartLine"])
+	assert.Equal(t, json.Number("10"), readArgs["EndLine"])
+
+	cmdArgs := decodeArgs(planner.ToolCalls[1].InputJSON)
+	assert.Equal(t, "git status -sb", cmdArgs["CommandLine"])
+	assert.Equal(t, json.Number("5000"), cmdArgs["WaitMsBeforeAsync"])
+	assert.Equal(t, "Check git status", cmdArgs["toolSummary"])
+
+	carrier0 := msgs[2]
+	assert.Equal(t, RoleUser, carrier0.Role)
+	assert.Empty(t, carrier0.Content)
+	require.Len(t, carrier0.ToolResults, 1)
+	assert.Equal(t, "brain:1:0", carrier0.ToolResults[0].ToolUseID)
+	assert.Equal(t, "Showing lines 1-2 of 2\n1: # Notes\n2: All green.", carrier0.ToolResults[0].DecodedContent())
+
+	carrier1 := msgs[3]
+	assert.Equal(t, RoleUser, carrier1.Role)
+	assert.Empty(t, carrier1.Content)
+	require.Len(t, carrier1.ToolResults, 1)
+	assert.Equal(t, "brain:1:1", carrier1.ToolResults[0].ToolUseID)
+	assert.Equal(t, "Command exited with code 0.\n\nCommand output:\n## main", carrier1.ToolResults[0].DecodedContent())
+
+	assert.Equal(t, RoleAssistant, msgs[4].Role)
+	assert.Equal(t, "all checks passed", msgs[4].Content)
+
+	assert.Equal(t, RoleAssistant, msgs[5].Role)
+	assert.Equal(t, "unpaired generic output", msgs[5].Content)
+}
+
+func TestAntigravityCLIBrainTranscriptCoversInProgressDBSteps(t *testing.T) {
+	tests := []struct {
+		name           string
+		trailingType   int
+		trailingStatus int
+		wantFidelity   string
+		wantFirstReply string
+	}{
+		{
+			name:           "trailing GENERATING planner step stays in full mode",
+			trailingType:   15,
+			trailingStatus: 8,
+			wantFidelity:   TranscriptFidelityFull,
+			wantFirstReply: "[Read: notes.md]",
+		},
+		{
+			name:           "trailing RUNNING tool step stays in full mode",
+			trailingType:   132,
+			trailingStatus: 2,
+			wantFidelity:   TranscriptFidelityFull,
+			wantFirstReply: "[Read: notes.md]",
+		},
+		{
+			name:           "trailing DONE step missing from brain falls back to summary",
+			trailingType:   15,
+			trailingStatus: 3,
+			wantFidelity:   TranscriptFidelitySummary,
+			wantFirstReply: "sqlite fallback planner reply",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			id := "22223333-4444-5555-6666-777788889999"
+			dbPath := filepath.Join(root, "conversations", id+".db")
+			require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
+
+			db, err := sql.Open("sqlite3", dbPath)
+			require.NoError(t, err)
+			defer db.Close()
+			_, err = db.ExecContext(t.Context(), `
+				CREATE TABLE steps (
+					idx INTEGER PRIMARY KEY,
+					step_type INTEGER NOT NULL DEFAULT 0,
+					status INTEGER NOT NULL DEFAULT 0,
+					step_payload BLOB
+				);`)
+			require.NoError(t, err)
+
+			insertStep := func(idx, stepType, status int, text string) {
+				t.Helper()
+				payload := encodePB([]pbField{
+					{num: 1, wire: pbWireVarint, varint: uint64(stepType)},
+					{num: 4, wire: pbWireVarint, varint: uint64(status)},
+					{num: 20, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 1, wire: pbWireBytes, bytes: []byte(text)},
+					})},
+				})
+				if stepType == 14 {
+					payload = encodePB([]pbField{
+						{num: 1, wire: pbWireVarint, varint: 14},
+						{num: 4, wire: pbWireVarint, varint: uint64(status)},
+						{num: 19, wire: pbWireBytes, bytes: encodePB([]pbField{
+							{num: 2, wire: pbWireBytes, bytes: []byte(text)},
+						})},
+					})
+				}
+				_, err := db.ExecContext(t.Context(),
+					"INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)",
+					idx, stepType, status, payload,
+				)
+				require.NoError(t, err)
+			}
+			insertStep(0, 14, 3, "read the notes file")
+			insertStep(1, 15, 3, "sqlite fallback planner reply")
+			insertStep(2, 132, 3, "sqlite fallback tool output")
+			insertStep(3, tt.trailingType, tt.trailingStatus, "trailing step only in sqlite")
+			require.NoError(t, db.Close())
+
+			transcript := strings.Join([]string{
+				`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-07T12:00:00Z","content":"read the notes file"}`,
+				`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:00:01Z","tool_calls":[{"name":"read_file","args":{"Path":"\"/workspace/notes.md\""}}]}`,
+				`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-07T12:00:02Z","content":"Created At: 2026-12-07T04:00:01-08:00\nCompleted At: 2026-12-07T04:00:02-08:00\n1: hello"}`,
+			}, "\n") + "\n"
+			testjsonl.WriteAntigravityBrainTranscript(t, root, id, transcript)
+
+			sess, msgs, _, status, err := parseAntigravityCLITestSessionWithStatus(
+				t, dbPath, "", "devbox",
+			)
+			require.NoError(t, err)
+			assert.False(t, status.NeedsRetry)
+			assert.Equal(t, tt.wantFidelity, sess.TranscriptFidelity)
+			assert.Equal(t, 1, sess.UserMessageCount)
+			require.GreaterOrEqual(t, len(msgs), 2)
+			assert.Equal(t, tt.wantFirstReply, msgs[1].Content)
+			if tt.wantFidelity == TranscriptFidelityFull {
+				require.Len(t, msgs, 3)
+				require.Len(t, msgs[2].ToolResults, 1)
+				assert.Equal(t, "1: hello", msgs[2].ToolResults[0].DecodedContent())
+			}
+		})
 	}
 }

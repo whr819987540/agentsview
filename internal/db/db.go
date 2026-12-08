@@ -763,7 +763,11 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // summary-mode SQLite decode. Unscoped like 198, so the whole archive is
 // reparsed: agentsview switch relies on every fork version rebuilding in
 // full (see PrepareArchiveForDataVersion).)
-const dataVersion = 199
+// (200: pair Antigravity brain transcript GENERIC tool outputs with their
+// preceding PLANNER_RESPONSE tool calls, normalize JSON-encoded tool args,
+// deduplicate rewound step_index entries, and keep full fidelity when SQLite
+// leads transcript.jsonl with in-progress steps. Unscoped like 198 and 199.)
+const dataVersion = 200
 
 const archiveOnlyVersionBase = 1 << 20
 
