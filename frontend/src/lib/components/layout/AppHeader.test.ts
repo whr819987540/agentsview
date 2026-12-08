@@ -235,9 +235,7 @@ describe("AppHeader export actions", () => {
 
     await openExportMenu();
     const copySourceButton = menuButton("Copy source file path")!;
-    expect(copySourceButton.title).toBe(
-      "/tmp/agentsview/sessions/session-123.jsonl",
-    );
+    expect(copySourceButton.title).toBe("/tmp/agentsview/sessions/session-123.jsonl");
     copySourceButton.click();
     await tick();
 
