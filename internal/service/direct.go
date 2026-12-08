@@ -190,20 +190,24 @@ func (b *directBackend) Get(
 			defer close(planDone)
 			loadPlan()
 		}()
-		s, err = b.db.GetSession(ctx, id)
+		s, err = b.db.GetSessionFull(ctx, id)
 		<-planDone
 	} else {
-		s, err = b.db.GetSession(ctx, id)
-		if err == nil && s != nil {
+		s, err = b.db.GetSessionFull(ctx, id)
+		if err == nil && s != nil && s.DeletedAt == nil {
 			loadPlan()
 		}
 	}
-	if err != nil || s == nil {
+	if err != nil || s == nil || s.DeletedAt != nil {
 		return nil, err
 	}
 	if planErr != nil {
 		return nil, planErr
 	}
+	// Expose file_path on single-session detail without adding extra
+	// file-stat fields that callers do not use.
+	s.FileSize = nil
+	s.FileMtime = nil
 	hideStaleSecretCount(s, secrets.ActiveRulesVersions())
 	detail := buildSessionDetail(s)
 	detail.PlanUsage = planUsage.PlanUsageView()
