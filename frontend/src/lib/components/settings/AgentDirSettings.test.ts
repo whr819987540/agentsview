@@ -180,6 +180,13 @@ describe("AgentDirSettings", () => {
 
   it.each([
     {
+      id: "antigravity-cli",
+      name: "Antigravity CLI",
+      env: "ANTIGRAVITY_CLI_DIR",
+      first: "~/.antigravity-cli-work",
+      second: "~/.antigravity-cli-personal",
+    },
+    {
       id: "claude",
       name: "Claude Code",
       env: "CLAUDE_CONFIG_DIR",

@@ -1654,7 +1654,11 @@ func Default() (Config, error) {
 func reRootDefaultDir(root, rel, defaultRoot string) string {
 	rel = filepath.Clean(rel)
 	if defaultRoot != "" {
-		return filepath.Join(root, strings.TrimPrefix(rel, filepath.Clean(defaultRoot)+string(filepath.Separator)))
+		cleanDefault := filepath.Clean(defaultRoot)
+		if rel == cleanDefault {
+			return root
+		}
+		return filepath.Join(root, strings.TrimPrefix(rel, cleanDefault+string(filepath.Separator)))
 	}
 	if _, tail, ok := strings.Cut(rel, string(filepath.Separator)); ok && tail != "" {
 		return filepath.Join(root, tail)

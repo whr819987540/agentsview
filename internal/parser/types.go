@@ -112,7 +112,7 @@ type AgentDef struct {
 	EnvVar            string // env var for dir override
 	NativeEnvVar      string // native session-dir env var, used when EnvVar is empty
 	DefaultRootEnvVar string // env var that re-roots DefaultDirs before $HOME fallback
-	DefaultRootDir    string // home-relative prefix replaced by the root env (empty = first component)
+	DefaultRootDir    string // home-relative prefix replaced by DefaultRootEnvVar or alternate homes (empty = first component)
 	ConfigKey         string // optional legacy top-level TOML directory key
 	// HomesSupported enables [agents.<id>].homes. Each home re-roots
 	// DefaultDirs the same way DefaultRootEnvVar does; roots are additive.
@@ -1040,12 +1040,14 @@ var Registry = []AgentDef{
 		FileBased: true,
 	},
 	{
-		Type:        AgentAntigravityCLI,
-		DisplayName: "Antigravity CLI",
-		EnvVar:      "ANTIGRAVITY_CLI_DIR",
-		ConfigKey:   "antigravity_cli_dirs",
-		DefaultDirs: []string{".gemini/antigravity-cli"},
-		IDPrefix:    "antigravity-cli:",
+		Type:           AgentAntigravityCLI,
+		DisplayName:    "Antigravity CLI",
+		EnvVar:         "ANTIGRAVITY_CLI_DIR",
+		DefaultRootDir: ".gemini/antigravity-cli",
+		ConfigKey:      "antigravity_cli_dirs",
+		HomesSupported: true,
+		DefaultDirs:    []string{".gemini/antigravity-cli"},
+		IDPrefix:       "antigravity-cli:",
 		WatchSubdirs: []string{
 			"conversations",
 			"implicit",

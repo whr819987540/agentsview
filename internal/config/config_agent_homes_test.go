@@ -16,6 +16,8 @@ func TestAgentHomeDirs(t *testing.T) {
 	require.True(t, ok)
 	codex, ok := parser.AgentByType(parser.AgentCodex)
 	require.True(t, ok)
+	antigravityCLI, ok := parser.AgentByType(parser.AgentAntigravityCLI)
+	require.True(t, ok)
 
 	assert.Equal(t, []string{filepath.Join("/homes/a", "projects")},
 		AgentHomeDirs(claude, "/homes/a"))
@@ -23,6 +25,8 @@ func TestAgentHomeDirs(t *testing.T) {
 		filepath.Join("/homes/b", "sessions"),
 		filepath.Join("/homes/b", "archived_sessions"),
 	}, AgentHomeDirs(codex, "/homes/b"))
+	assert.Equal(t, []string{"/homes/agy"},
+		AgentHomeDirs(antigravityCLI, "/homes/agy"))
 	assert.Nil(t, AgentHomeDirs(parser.AgentDef{Type: "none"}, "/homes/c"))
 }
 
@@ -379,4 +383,52 @@ func TestCLILoadPreservesCodexHomeMetadata(t *testing.T) {
 				"CLI loading must retain the configured home's title and history location")
 		})
 	}
+}
+
+func TestLoadFileAntigravityCLIAgentHomes(t *testing.T) {
+	f := newConfigFixture(t)
+	home := canonicalTempDir(t)
+	setTestHome(t, home)
+	t.Setenv("ANTIGRAVITY_CLI_DIR", "")
+	t.Setenv("T3CODE_HOME", "")
+
+	directProfile := filepath.Join(home, "antigravity-profiles", "work")
+	containerRoot := filepath.Join(home, "antigravity-containers")
+	nestedInstance := filepath.Join(containerRoot, "inst-a", "antigravity-acp")
+	directSession := filepath.Join(directProfile, "conversations", "11111111-2222-3333-4444-555555555551.db")
+	nestedSession := filepath.Join(nestedInstance, "conversations", "11111111-2222-3333-4444-555555555552.db")
+	for _, p := range []string{directSession, nestedSession} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		require.NoError(t, os.WriteFile(p, []byte{}, 0o644))
+	}
+
+	f.WriteConfigText(t, `
+[agents.antigravity-cli]
+homes = ["~/antigravity-profiles/work", "~/antigravity-containers"]
+`)
+
+	cfg := f.LoadMinimal(t)
+
+	assert.Equal(t, []string{
+		filepath.Join(home, ".gemini", "antigravity-cli"),
+		filepath.Join(home, ".t3", "userdata", "providers", "antigravity"),
+		directProfile,
+		containerRoot,
+	}, cfg.ResolveDirs(parser.AgentAntigravityCLI))
+	assert.Equal(t, []string{"~/antigravity-profiles/work", "~/antigravity-containers"},
+		cfg.ConfiguredAgentHomes(parser.AgentAntigravityCLI))
+	assert.True(t, cfg.IsUserConfigured(parser.AgentAntigravityCLI))
+
+	provider, ok := parser.NewProvider(parser.AgentAntigravityCLI, parser.ProviderConfig{
+		Roots:   cfg.ResolveDirs(parser.AgentAntigravityCLI),
+		Machine: cfg.InstallationID,
+	})
+	require.True(t, ok)
+	discovered, err := provider.Discover(t.Context())
+	require.NoError(t, err)
+	gotPaths := make([]string, 0, len(discovered))
+	for _, ref := range discovered {
+		gotPaths = append(gotPaths, ref.DisplayPath)
+	}
+	assert.ElementsMatch(t, []string{directSession, nestedSession}, gotPaths)
 }
