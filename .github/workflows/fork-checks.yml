@@ -86,22 +86,58 @@ jobs:
           persist-credentials: false
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
+        id: setup_go
         with:
           go-version-file: go.mod
 
       - uses: kenn-io/kit/.github/actions/kit-retry@839192443564f9b106f9e2b6ccb3072aa861d0f2  # v0.58.1
+
+      - name: Resolve linter version and GOPATH
+        id: linter_meta
+        run: |
+          version="$(sed -nE "/^[[:space:]]*GOLANGCI_LINT_VERSION[[:space:]]*[?:]?[[:space:]]*=/ { s/^[^=]*=//; s/#.*//; s/^[[:space:]\"']+//; s/[[:space:]\"']+$//; p; q; }" Makefile)"
+          if [ -z "$version" ]; then
+            echo "Makefile GOLANGCI_LINT_VERSION must be nonempty" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "gopath=$(go env GOPATH)" >> "$GITHUB_OUTPUT"
 
       - name: Prepare SQLite header
         run: |
           make sqlite-vec-header
           echo "CGO_CFLAGS=-O2 -g -I$GITHUB_WORKSPACE/.sqlite-include" >> "$GITHUB_ENV"
 
+      - name: Restore custom golangci-lint binary
+        id: linter_bin_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            custom-gcl
+            ${{ steps.linter_meta.outputs.gopath }}/bin/golangci-lint
+          key: custom-gcl-${{ runner.os }}-${{ runner.arch }}-${{ steps.linter_meta.outputs.version }}-${{ hashFiles('.custom-gcl.yml') }}-${{ steps.setup_go.outputs.go-version }}
+
+      - name: Restore golangci-lint analysis cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .golangci-cache
+          key: golangci-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.linter }}-${{ steps.linter_meta.outputs.version }}-${{ hashFiles('.golangci.yml', '.golangci.nilaway.yml', '.custom-gcl.yml', 'go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            golangci-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.linter }}-${{ steps.linter_meta.outputs.version }}-${{ hashFiles('.golangci.yml', '.golangci.nilaway.yml', '.custom-gcl.yml', 'go.sum') }}-
+            golangci-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.linter }}-${{ steps.linter_meta.outputs.version }}-
+
       # Builds ./custom-gcl, golangci-lint with the kit and NilAway plugins
-      # pinned in .custom-gcl.yml.
+      # pinned in .custom-gcl.yml, unless restored from the cache above.
       - name: Install lint tools
         run: |
+          gopath="${{ steps.linter_meta.outputs.gopath }}"
+          echo "$gopath/bin" >> "$GITHUB_PATH"
+          if [ -x ./custom-gcl ] && [ -x "$gopath/bin/golangci-lint" ]; then
+            # Refresh mtime so Makefile's `-nt .custom-gcl.yml` check reuses the cached binary.
+            touch ./custom-gcl
+            exit 0
+          fi
           kit-retry 3 5 make lint-tools nilaway-golangci-build
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Fetch Go checkers
         if: matrix.linter == 'golangci'
@@ -174,6 +210,9 @@ jobs:
           - name: Sync
             package: ./internal/sync
             timeout: 35
+          - name: CLI
+            package: ./cmd/agentsview
+            timeout: 30
           - name: Other packages
             testSet: other
             timeout: 40
@@ -220,7 +259,7 @@ jobs:
       - name: Run other Go tests
         if: matrix.testSet == 'other'
         run: |
-          packages="$(go list -tags fts5 ./... | grep -vE '/(cmd/perfsim|internal/sync)$')"
+          packages="$(go list -tags fts5 ./... | grep -vE '/(cmd/agentsview|cmd/perfsim|internal/sync)$')"
           export CGO_CFLAGS="$CGO_CFLAGS -DSQLITE_NO_SYNC"
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages "$packages" -- -tags "fts5" -count=1 -timeout=20m
         env:
@@ -231,12 +270,20 @@ jobs:
         run: make test-evalingest
 
   go-windows:
-    name: Go Test (Windows)
+    name: Go Test (Windows, ${{ matrix.name }})
     if: github.repository != 'kenn-io/agentsview'
     runs-on: windows-latest
     timeout-minutes: 45
     env:
       DOWNLOAD_RETRY: kit-retry 3 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Server
+            package: ./internal/server
+          - name: Other packages
+            testSet: other
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -278,8 +325,20 @@ jobs:
         run: kit-retry 3 5 go run ./internal/pricing/cmd/litellm-snapshot -restore
 
       # ci.yml tests the packages excluded here in separate Windows jobs. The
-      # fork leaves them to the Linux jobs to keep this job short.
+      # fork leaves them to the Linux jobs to keep these jobs short, and splits
+      # internal/server into its own Windows shard alongside SQLITE_NO_SYNC so
+      # Windows no longer dominates pull-request wall time.
+      - name: Run Go tests (single package)
+        if: matrix.package != ''
+        shell: pwsh
+        run: |
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages "${{ matrix.package }}" -- -tags "fts5" -count=1 -timeout=20m
+        env:
+          CGO_ENABLED: "1"
+          CGO_CFLAGS: "-O2 -g -DSQLITE_NO_SYNC"
+
       - name: Run Go tests
+        if: matrix.testSet == 'other'
         shell: pwsh
         run: |
           $packages = @(go list ./...)
@@ -292,12 +351,14 @@ jobs:
             'go.kenn.io/agentsview/internal/capture'
             'go.kenn.io/agentsview/internal/db'
             'go.kenn.io/agentsview/internal/parser'
+            'go.kenn.io/agentsview/internal/server'
             'go.kenn.io/agentsview/internal/sync'
           )
           $packages = $packages | Where-Object { $_ -notin $isolatedPackages }
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages ($packages -join ' ') -- -tags "fts5" -count=1 -timeout=20m
         env:
           CGO_ENABLED: "1"
+          CGO_CFLAGS: "-O2 -g -DSQLITE_NO_SYNC"
 
   frontend:
     name: Frontend
@@ -363,10 +424,14 @@ jobs:
         working-directory: frontend
 
   e2e:
-    name: E2E (chromium)
+    name: E2E (chromium, shard ${{ matrix.shard }}/2)
     if: github.repository != 'kenn-io/agentsview'
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     env:
       # Playwright drives Chromium in Microsoft's image through the browser
       # server started below, as ci.yml does, so the job installs no browser
@@ -444,7 +509,7 @@ jobs:
         working-directory: frontend
 
       - name: Run E2E tests
-        run: npx playwright test --reporter=list --project=chromium
+        run: npx playwright test --reporter=list --project=chromium --shard=${{ matrix.shard }}/2
         working-directory: frontend
         env:
           E2E_PREBUILT_FIXTURE: /tmp/testfixture
