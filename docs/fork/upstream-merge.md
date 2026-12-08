@@ -199,7 +199,7 @@ Fork Checks 的命令照搬 `ci.yml`：
 | Lint (nilaway)              | `make nilaway`；两条 lint 合起来等于 `make lint-ci`                                                                                                 |
 | Shell scripts               | `ci.yml` 的 "Docs and scripts" job 跑的脚本测试，加上 `install_rolling_test.sh`、`rolling_sidecar_test.sh` 和 `desktop/scripts/test-prepare-sidecar.sh` |
 | Rolling installer (Windows) | `scripts/install_rolling_test.ps1`                                                                                                          |
-| Go Test (Linux, …)          | Sync、CLI（`./cmd/agentsview`）、Other packages、Simulator 和 Eval ingest 五组：`gotestsum --rerun-fails=2`，`-tags fts5`，测试构建加 `-DSQLITE_NO_SYNC`     |
+| Go Test (Linux, …)          | Sync、DB（`./internal/db`）、CLI（`./cmd/agentsview` 按测试列表轮询分 2 个 shard）、Other packages、Simulator 和 Eval ingest 七组：`gotestsum --rerun-fails=2`，`-tags fts5`，测试构建加 `-DSQLITE_NO_SYNC` |
 | Go Test (Windows, …)        | Server（`./internal/server`）与 Other packages（除 CLI、simulator、capture、db、parser、server 和 sync 以外的包）两组，测试构建加 `-DSQLITE_NO_SYNC` |
 | Frontend                    | `npm ci`、`npm run check:vp`、`npm run check`、`npm run check:kit-ui`、`npm test` 和 `npm run build`                                             |
 | E2E (chromium, shard …/2)   | 预先构建 `testfixture` 和 `agentsview`，通过 Microsoft 镜像里的 Playwright browser server 分 2 个 shard 并行跑 `npx playwright test --project=chromium` |
