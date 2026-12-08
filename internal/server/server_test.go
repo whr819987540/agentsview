@@ -6366,9 +6366,12 @@ func TestSettingsAgentHomesPersistAndRoundTrip(t *testing.T) {
 		return byID
 	}
 
-	w := put(`{"agent_homes":{"codex":["~/.codex-work","/srv/codex"],"pi":["~/.pi-work/agent","~/.pi-personal/agent"]}}`)
+	w := put(`{"agent_homes":{"antigravity-cli":["~/.agy-work"],"codex":["~/.codex-work","/srv/codex"],"pi":["~/.pi-work/agent","~/.pi-personal/agent"]}}`)
 	assertStatus(t, w, http.StatusOK)
 	providers := decode(w)
+	assert.True(t, providers[parser.AgentAntigravityCLI].HomesSupported)
+	assert.Equal(t, []string{"~/.agy-work"},
+		providers[parser.AgentAntigravityCLI].Homes)
 	assert.True(t, providers[parser.AgentCodex].HomesSupported)
 	assert.Equal(t, []string{"~/.codex-work", "/srv/codex"},
 		providers[parser.AgentCodex].Homes)
@@ -6383,6 +6386,7 @@ func TestSettingsAgentHomesPersistAndRoundTrip(t *testing.T) {
 	}
 	_, err := toml.DecodeFile(filepath.Join(te.dataDir, "config.toml"), &persisted)
 	require.NoError(t, err)
+	assert.Equal(t, []string{"~/.agy-work"}, persisted.Agents["antigravity-cli"].Homes)
 	assert.Equal(t, []string{"~/.codex-work", "/srv/codex"}, persisted.Agents["codex"].Homes)
 	assert.Equal(t, []string{"~/.pi-work/agent", "~/.pi-personal/agent"}, persisted.Agents["pi"].Homes)
 	assert.Equal(t, []string{"/sessions/pi"}, persisted.Agents["pi"].Dirs)
@@ -6391,14 +6395,17 @@ func TestSettingsAgentHomesPersistAndRoundTrip(t *testing.T) {
 	assertStatus(t, w, http.StatusBadRequest)
 	assertBodyContains(t, w, "does not support alternate homes")
 
-	w = put(`{"agent_homes":{"codex":[],"pi":[]}}`)
+	w = put(`{"agent_homes":{"antigravity-cli":[],"codex":[],"pi":[]}}`)
 	assertStatus(t, w, http.StatusOK)
-	assert.Equal(t, []string{}, decode(w)[parser.AgentCodex].Homes)
+	cleared := decode(w)
+	assert.Equal(t, []string{}, cleared[parser.AgentAntigravityCLI].Homes)
+	assert.Equal(t, []string{}, cleared[parser.AgentCodex].Homes)
 	raw, err := os.ReadFile(filepath.Join(te.dataDir, "config.toml"))
 	require.NoError(t, err)
 	persisted.Agents = nil
 	_, err = toml.Decode(string(raw), &persisted)
 	require.NoError(t, err)
+	assert.Empty(t, persisted.Agents["antigravity-cli"].Homes)
 	assert.Empty(t, persisted.Agents["codex"].Homes)
 	assert.Empty(t, persisted.Agents["pi"].Homes)
 	assert.Equal(t, []string{"/sessions/pi"}, persisted.Agents["pi"].Dirs)

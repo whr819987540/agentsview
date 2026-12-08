@@ -1831,11 +1831,14 @@ default, and an empty array clears it. With no overrides, Pi uses
 
 ### Alternate Agent Homes
 
-Claude Code, Codex, Junie, and Pi support alternate homes. Each one can hold a
-separate account or settings profile. List the home directories themselves in
-`homes`, and AgentsView derives their native session directories:
+Antigravity CLI, Claude Code, Codex, Junie, and Pi support alternate homes. Each
+one can hold a separate account or settings profile. List the home directories
+themselves in `homes`, and AgentsView derives their native session directories:
 
 ```toml
+[agents.antigravity-cli]
+homes = ["~/.antigravity-cli-work", "~/.antigravity-cli-personal"]
+
 [agents.claude]
 homes = ["~/.claude-work", "~/.t3code/instances/alpha/claude"]
 
@@ -1849,20 +1852,24 @@ homes = ["~/.junie-work", "~/.junie-personal"]
 homes = ["~/.pi-work/agent", "~/.pi-personal/agent"]
 ```
 
-| Agent       | Home variable         | Transcripts scanned                             | Sidecars read from each home           |
-| ----------- | --------------------- | ----------------------------------------------- | -------------------------------------- |
-| Claude Code | `CLAUDE_CONFIG_DIR`   | `<home>/projects/`                              | none                                   |
-| Codex       | `CODEX_HOME`          | `<home>/sessions/`, `<home>/archived_sessions/` | `history.jsonl`, `session_index.jsonl` |
-| Junie       | `JUNIE_HOME`          | `<home>/sessions/*/events.jsonl`                | `sessions/index.jsonl`                |
-| Pi          | `PI_CODING_AGENT_DIR` | `<home>/sessions/`                              | none                                   |
+| Agent           | Home variable         | Transcripts scanned                                                         | Sidecars read from each home                                                          |
+| --------------- | --------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Antigravity CLI | `ANTIGRAVITY_CLI_DIR` | `<home>/conversations/`, `<home>/implicit/`, or expanded container profiles | `history.jsonl`, `cache/last_conversations.json`, `conversation_summaries.db`, `brain/` |
+| Claude Code     | `CLAUDE_CONFIG_DIR`   | `<home>/projects/`                                                          | none                                                                                  |
+| Codex           | `CODEX_HOME`          | `<home>/sessions/`, `<home>/archived_sessions/`                             | `history.jsonl`, `session_index.jsonl`                                                |
+| Junie           | `JUNIE_HOME`          | `<home>/sessions/*/events.jsonl`                                            | `sessions/index.jsonl`                                                                |
+| Pi              | `PI_CODING_AGENT_DIR` | `<home>/sessions/`                                                          | none                                                                                  |
 
 Homes add to defaults, environment overrides, the same table's `dirs`, and
 `[[session_sources]]`. To scan only the listed homes, set `dirs = []` and leave
 directory environment overrides and `session_sources` entries unset. Homes must
 be local directories; use `dirs` for `s3://` roots on providers that support S3.
-Sessions from each home appear under their native provider. For Pi, `homes`
-values match `PI_CODING_AGENT_DIR`, not its parent `.pi` directory or a direct
-session directory.
+Sessions from each home appear under their native provider. For Antigravity CLI,
+each home can be a direct profile directory (such as an `ANTIGRAVITY_CLI_DIR`
+app-data directory), a `--gemini-dir` profile containing `antigravity-cli` or
+`antigravity-acp`, or a container directory holding per-instance profiles. For
+Pi, `homes` values match `PI_CODING_AGENT_DIR`, not its parent `.pi` directory
+or a direct session directory.
 
 Homes added or removed on the **Settings** page apply to the running daemon
 right away, and sessions already in an added home arrive on the next sync. If

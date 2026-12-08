@@ -6,6 +6,7 @@
   import { settings, type SessionProvider } from "../../stores/settings.svelte.js";
 
   const HOME_ENV_VARS: Record<string, string> = {
+    "antigravity-cli": "ANTIGRAVITY_CLI_DIR",
     claude: "CLAUDE_CONFIG_DIR",
     codex: "CODEX_HOME",
     pi: "PI_CODING_AGENT_DIR",
