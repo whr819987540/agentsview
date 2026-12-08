@@ -128,7 +128,7 @@ func reconcileAntigravityCLIHistory(
 	}
 	var prompts []int
 	for i, m := range msgs {
-		if m.Role == RoleUser && !m.IsSystem {
+		if m.Role == RoleUser && !m.IsSystem && !isAntigravityToolResultCarrier(m) {
 			prompts = append(prompts, i)
 		}
 	}
@@ -288,7 +288,7 @@ func placeAntigravityHistoryLeftovers(
 	// step order.
 	kept := make([]int, 0, len(msgs))
 	for i := range msgs {
-		if i < len(steps) && steps[i] >= 0 {
+		if i < len(steps) && steps[i] >= 0 && !isAntigravityToolResultCarrier(msgs[i]) {
 			kept = append(kept, i)
 		}
 	}
