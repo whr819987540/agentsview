@@ -210,8 +210,18 @@ jobs:
           - name: Sync
             package: ./internal/sync
             timeout: 35
-          - name: CLI
+          - name: DB
+            package: ./internal/db
+            timeout: 30
+          - name: CLI (shard 1/2)
             package: ./cmd/agentsview
+            shard: 1
+            shards: 2
+            timeout: 30
+          - name: CLI (shard 2/2)
+            package: ./cmd/agentsview
+            shard: 2
+            shards: 2
             timeout: 30
           - name: Other packages
             testSet: other
@@ -251,15 +261,35 @@ jobs:
       # SQLite files, and the flag only gives up durability after an OS crash,
       # which no test checks. See docs/agents/build.md.
       - name: Run Go tests (single package)
-        if: matrix.package != ''
+        if: matrix.package != '' && !matrix.shards
         run: CGO_CFLAGS="$CGO_CFLAGS -DSQLITE_NO_SYNC" go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages "${{ matrix.package }}" -- -tags "fts5" -count=1 -timeout=20m
+        env:
+          CGO_ENABLED: "1"
+
+      # Round-robin sharding over the sorted top-level test list mirrors
+      # scripts/test-postgres-shards.sh so every test runs in exactly one shard
+      # and slow test families spread evenly across runners.
+      - name: Run Go tests (sharded package)
+        if: matrix.package != '' && matrix.shards
+        run: |
+          export CGO_CFLAGS="$CGO_CFLAGS -DSQLITE_NO_SYNC"
+          shard="${{ matrix.shard }}"
+          shards="${{ matrix.shards }}"
+          mapfile -t tests < <(go test -tags fts5 "${{ matrix.package }}" -list '^(Test|Example|Fuzz)' | awk '/^(Test|Example|Fuzz)/' | LC_ALL=C sort)
+          ((${#tests[@]} >= shards)) || { echo 'empty test list or shard' >&2; exit 1; }
+          names=()
+          for ((j=shard-1; j<${#tests[@]}; j+=shards)); do names+=("${tests[j]}"); done
+          ((${#names[@]} > 0)) || { echo 'empty shard' >&2; exit 1; }
+          printf 'running %s of %s tests in shard %s/%s\n' "${#names[@]}" "${#tests[@]}" "$shard" "$shards"
+          pattern="$(IFS='|'; echo "${names[*]}")"
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages "${{ matrix.package }}" -- -tags "fts5" -run "^($pattern)$" -count=1 -timeout=20m
         env:
           CGO_ENABLED: "1"
 
       - name: Run other Go tests
         if: matrix.testSet == 'other'
         run: |
-          packages="$(go list -tags fts5 ./... | grep -vE '/(cmd/agentsview|cmd/perfsim|internal/sync)$')"
+          packages="$(go list -tags fts5 ./... | grep -vE '/(cmd/agentsview|cmd/perfsim|internal/db|internal/sync)$')"
           export CGO_CFLAGS="$CGO_CFLAGS -DSQLITE_NO_SYNC"
           go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages "$packages" -- -tags "fts5" -count=1 -timeout=20m
         env:
