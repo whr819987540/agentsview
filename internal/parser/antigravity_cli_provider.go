@@ -509,8 +509,8 @@ func (s antigravityCLISourceSet) WatchPlan(context.Context) (WatchPlan, error) {
 			continue
 		}
 		roots = append(roots,
-			// brain/<id>/*.md and the plaintext transcript at
-			// brain/<id>/.system_generated/logs/transcript.jsonl are parsed.
+			// brain/<id>/*.md and the plaintext transcripts at
+			// brain/<id>/.system_generated/logs/transcript{_full,}.jsonl are parsed.
 			WatchRoot{
 				Path:      filepath.Join(root, "brain"),
 				Recursive: true,
@@ -521,6 +521,7 @@ func (s antigravityCLISourceSet) WatchPlan(context.Context) (WatchPlan, error) {
 				IncludeGlobs: []string{
 					"*.md",
 					"*.md.metadata.json",
+					antigravityBrainFullTranscriptName,
 					antigravityBrainTranscriptName,
 				},
 				DebounceKey: string(AgentAntigravityCLI) + ":brain:" + root,
@@ -601,6 +602,7 @@ func antigravityCLIContainerWatchRoot(root string) WatchRoot {
 			"*.trajectory.json",
 			"*.md",
 			"*.md.metadata.json",
+			antigravityBrainFullTranscriptName,
 			antigravityBrainTranscriptName,
 			"history.jsonl",
 			"last_conversations.json",

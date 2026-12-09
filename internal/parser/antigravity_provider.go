@@ -250,8 +250,10 @@ func (s antigravitySourceSet) DiscoverEach(ctx context.Context, yield func(Sourc
 				IsRegularFile(filepath.Join(root, "conversations", id+".db")) {
 				return nil
 			}
-			if source, ok := s.sourceRef(ctx, root, antigravityBrainTranscriptPath(root, id), false); ok {
-				return yield(source)
+			if preferred := preferredAntigravityBrainTranscriptPath(root, id); preferred != "" {
+				if source, ok := s.sourceRef(ctx, root, preferred, false); ok {
+					return yield(source)
+				}
 			}
 			return nil
 		})
@@ -304,6 +306,7 @@ func (s antigravitySourceSet) findSourceFile(root, id string) string {
 	}
 	for _, p := range []string{
 		filepath.Join(root, "conversations", id+".db"),
+		antigravityBrainFullTranscriptPath(root, id),
 		antigravityBrainTranscriptPath(root, id),
 	} {
 		if _, err := os.Stat(p); err == nil {
@@ -323,8 +326,8 @@ func (s antigravitySourceSet) WatchPlan(context.Context) (WatchPlan, error) {
 				IncludeGlobs: []string{"*.pbtxt"},
 				DebounceKey:  string(AgentAntigravity) + ":annotations:" + root,
 			},
-			// brain/<id>/*.md and the plaintext transcript at
-			// brain/<id>/.system_generated/logs/transcript.jsonl are parsed.
+			// brain/<id>/*.md and the plaintext transcripts at
+			// brain/<id>/.system_generated/logs/transcript{_full,}.jsonl are parsed.
 			// The other generated trees (.git, scratch, and the rest of
 			// .system_generated) stay unwatched so they cannot exhaust the
 			// recursive-watch budget.
@@ -338,6 +341,7 @@ func (s antigravitySourceSet) WatchPlan(context.Context) (WatchPlan, error) {
 				IncludeGlobs: []string{
 					"*.md",
 					"*.md.metadata.json",
+					antigravityBrainFullTranscriptName,
 					antigravityBrainTranscriptName,
 				},
 				DebounceKey: string(AgentAntigravity) + ":brain:" + root,
@@ -527,7 +531,10 @@ func (s antigravitySourceSet) resolveSource(
 		if IsRegularFile(dbPath) {
 			return antigravitySource{Root: root, Path: dbPath, ID: id}, true
 		}
-		if !allowMissing && !IsRegularFile(path) {
+		if preferred := preferredAntigravityBrainTranscriptPath(root, id); preferred != "" {
+			return antigravitySource{Root: root, Path: preferred, ID: id}, true
+		}
+		if !allowMissing {
 			return antigravitySource{}, false
 		}
 		return antigravitySource{Root: root, Path: path, ID: id}, true
@@ -538,8 +545,7 @@ func (s antigravitySourceSet) resolveSource(
 	}
 	// A removed database hands the same conversation back to its transcript.
 	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
-		transcript := antigravityBrainTranscriptPath(root, id)
-		if IsRegularFile(transcript) {
+		if transcript := preferredAntigravityBrainTranscriptPath(root, id); transcript != "" {
 			return antigravitySource{Root: root, Path: transcript, ID: id}, true
 		}
 	}

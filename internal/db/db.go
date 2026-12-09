@@ -767,7 +767,10 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // preceding PLANNER_RESPONSE tool calls, normalize JSON-encoded tool args,
 // deduplicate rewound step_index entries, and keep full fidelity when SQLite
 // leads transcript.jsonl with in-progress steps. Unscoped like 198 and 199.)
-const dataVersion = 200
+// (201: prefer Antigravity's untruncated brain transcript_full.jsonl over the
+// compact transcript.jsonl so long replies, tables, and tool outputs are not
+// truncated mid-message. Unscoped like 198-200.)
+const dataVersion = 201
 
 const archiveOnlyVersionBase = 1 << 20
 

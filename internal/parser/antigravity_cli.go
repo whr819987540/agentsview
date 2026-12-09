@@ -137,8 +137,8 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 	// stays empty for legacy .pb and sidecar-only sessions where no schema
 	// is available, so SourceVersion is never fabricated.
 	var sourceVersion string
-	brainTranscriptSteps, brainTranscriptErr := collectAntigravityBrainTranscriptSteps(
-		antigravityBrainTranscriptPath(root, id),
+	brainTranscriptSteps, brainTranscriptErr := collectPreferredAntigravityBrainTranscriptSteps(
+		root, id,
 	)
 	if brainTranscriptErr != nil && !os.IsNotExist(brainTranscriptErr) {
 		return nil, nil, nil, status, brainTranscriptErr
@@ -1153,8 +1153,8 @@ func antigravityCLICompanionPaths(path string) []string {
 			historyPath,
 			path + "-wal",
 			base + ".trajectory.json",
-			antigravityBrainTranscriptPath(root, id),
 		}
+		companions = append(companions, antigravityBrainTranscriptPaths(root, id)...)
 		return append(companions, antigravityBrainCompanions(
 			filepath.Join(root, "brain", id),
 		)...)
@@ -1164,8 +1164,8 @@ func antigravityCLICompanionPaths(path string) []string {
 	companions := []string{
 		historyPath,
 		strings.TrimSuffix(path, ".pb") + ".trajectory.json",
-		antigravityBrainTranscriptPath(root, id),
 	}
+	companions = append(companions, antigravityBrainTranscriptPaths(root, id)...)
 	return append(companions, antigravityBrainCompanions(
 		filepath.Join(root, "brain", id),
 	)...)

@@ -98,3 +98,74 @@ func TestAntigravityCLIBrainTranscriptSyncPairsToolResultsAndKeepsLiveFullFideli
 	assert.Equal(t, "git status -sb", cmdArgs["CommandLine"])
 	assert.Equal(t, "Command exited with code 0.\n\nCommand output:\n## main", planner.ToolCalls[1].ResultContent)
 }
+
+func TestAntigravityCLIBrainTranscriptSyncPrefersFullOverCompact(t *testing.T) {
+	t.Parallel()
+	const (
+		convID        = "c4c4c4c4-0000-4000-8000-000000000004"
+		sessionID     = "antigravity-cli:" + convID
+		wantFullReply = "| arm | tok/s | p50 |\n|---|---:|---:|\n| arm_a | 82.9 | 17.0 |\n| arm_b | 82.4 | 27.0 |\n\nDone."
+	)
+
+	root := t.TempDir()
+	convDir := filepath.Join(root, "conversations")
+	require.NoError(t, os.MkdirAll(convDir, 0o755))
+
+	dbPath := filepath.Join(convDir, convID+".db")
+	copyAntigravityCLITestSchemaTemplate(t, dbPath)
+	conn := openAntigravityCLITestDB(t, dbPath)
+	defer conn.Close()
+	_, err := conn.ExecContext(t.Context(),
+		`ALTER TABLE steps ADD COLUMN status INTEGER NOT NULL DEFAULT 0`)
+	require.NoError(t, err)
+	for _, row := range []struct {
+		idx      int
+		stepType int
+		text     string
+	}{
+		{0, 14, "show benchmark table"},
+		{1, 15, "sqlite fallback reply"},
+	} {
+		insertAntigravityCLIStep(t, conn, row.idx, row.stepType, row.text)
+		_, err := conn.ExecContext(t.Context(),
+			`UPDATE steps SET status = 3 WHERE idx = ?`, row.idx)
+		require.NoError(t, err)
+	}
+	require.NoError(t, conn.Close())
+
+	logsDir := filepath.Join(root, "brain", convID, ".system_generated", "logs")
+	require.NoError(t, os.MkdirAll(logsDir, 0o755))
+	compact := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"show benchmark table"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:05Z","content":"| arm | tok/s | p50 |\n|---|---:|---:|\n| arm_a | 82.9 | 17.0 |\n| arm_b | 82.4 \n<truncated 128 bytes>\n Done.","truncated_fields":["content"]}`,
+	}, "\n") + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(logsDir, "transcript.jsonl"), []byte(compact), 0o600))
+
+	archivePath := filepath.Join(t.TempDir(), "archive.db")
+	database, err := db.Open(t.Context(), archivePath)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, database.Close()) }()
+
+	engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{
+		AgentDirs: map[parser.AgentType][]string{parser.AgentAntigravityCLI: {root}},
+		Machine:   "local",
+	})
+	defer engine.Close()
+
+	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced)
+	beforeMsgs := fetchMessages(t, database, sessionID)
+	require.Len(t, beforeMsgs, 2)
+	assert.Contains(t, beforeMsgs[1].Content, "<truncated 128 bytes>")
+
+	full := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"show benchmark table"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:05Z","content":"| arm | tok/s | p50 |\n|---|---:|---:|\n| arm_a | 82.9 | 17.0 |\n| arm_b | 82.4 | 27.0 |\n\nDone."}`,
+	}, "\n") + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(logsDir, "transcript_full.jsonl"), []byte(full), 0o600))
+
+	require.Equal(t, 1, engine.SyncAll(t.Context(), nil).Synced,
+		"writing transcript_full.jsonl must invalidate the companion fingerprint and reparse")
+	afterMsgs := fetchMessages(t, database, sessionID)
+	require.Len(t, afterMsgs, 2)
+	assert.Equal(t, wantFullReply, afterMsgs[1].Content)
+}

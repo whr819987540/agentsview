@@ -561,3 +561,276 @@ func TestAntigravityCLIBrainTranscriptCoversInProgressDBSteps(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravityBrainTranscriptPrefersFullOverCompact(t *testing.T) {
+	const (
+		compactBody = `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"summarize the 3-arm benchmark"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:05Z","content":"| arm | tok/s | p50 |\n|---|---:|---:|\n| arm_a | 82.9 | 17.0 |\n| arm_b | 82.4 \n<truncated 128 bytes>\n Summary complete.","truncated_fields":["content"]}
+`
+		fullBody = `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T10:00:00Z","content":"summarize the 3-arm benchmark"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T10:00:05Z","content":"| arm | tok/s | p50 |\n|---|---:|---:|\n| arm_a | 82.9 | 17.0 |\n| arm_b | 82.4 | 27.0 |\n| arm_c | 83.5 | 17.9 |\n\nSummary complete."}
+`
+		wantFullReply = "| arm | tok/s | p50 |\n|---|---:|---:|\n| arm_a | 82.9 | 17.0 |\n| arm_b | 82.4 | 27.0 |\n| arm_c | 83.5 | 17.9 |\n\nSummary complete."
+	)
+
+	t.Run("antigravity-cli prefers transcript_full.jsonl over truncated transcript.jsonl", func(t *testing.T) {
+		root := t.TempDir()
+		id := "33334444-5555-6666-7777-888899990000"
+		dbPath := filepath.Join(root, "conversations", id+".db")
+		require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
+
+		conn, err := sql.Open("sqlite3", dbPath)
+		require.NoError(t, err)
+		defer conn.Close()
+		_, err = conn.ExecContext(t.Context(), `
+			CREATE TABLE steps (
+				idx INTEGER PRIMARY KEY,
+				step_type INTEGER NOT NULL DEFAULT 0,
+				status INTEGER NOT NULL DEFAULT 0,
+				step_payload BLOB
+			);`)
+		require.NoError(t, err)
+		for _, row := range []struct {
+			idx      int
+			stepType int
+			text     string
+		}{
+			{0, 14, "summarize the 3-arm benchmark"},
+			{1, 15, "sqlite fallback reply"},
+		} {
+			var payload []byte
+			if row.stepType == 14 {
+				payload = encodePB([]pbField{
+					{num: 1, wire: pbWireVarint, varint: 14},
+					{num: 4, wire: pbWireVarint, varint: 3},
+					{num: 19, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 2, wire: pbWireBytes, bytes: []byte(row.text)},
+					})},
+				})
+			} else {
+				payload = encodePB([]pbField{
+					{num: 1, wire: pbWireVarint, varint: 15},
+					{num: 4, wire: pbWireVarint, varint: 3},
+					{num: 20, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 1, wire: pbWireBytes, bytes: []byte(row.text)},
+					})},
+				})
+			}
+			_, err = conn.ExecContext(t.Context(),
+				"INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, ?, 3, ?)",
+				row.idx, row.stepType, payload,
+			)
+			require.NoError(t, err)
+		}
+		require.NoError(t, conn.Close())
+
+		testjsonl.WriteAntigravityBrainTranscript(t, root, id, compactBody)
+		beforeInfo, err := AntigravityCLIFileInfo(dbPath)
+		require.NoError(t, err)
+
+		fullPath := testjsonl.WriteAntigravityBrainFullTranscript(t, root, id, fullBody)
+		afterInfo, err := AntigravityCLIFileInfo(dbPath)
+		require.NoError(t, err)
+		assert.NotEqual(t, beforeInfo.Size(), afterInfo.Size(),
+			"adding transcript_full.jsonl must change the composite file size")
+
+		sess, msgs, _, status, err := parseAntigravityCLITestSessionWithStatus(
+			t, dbPath, "", "devbox",
+		)
+		require.NoError(t, err)
+		assert.False(t, status.NeedsRetry)
+		assert.Equal(t, TranscriptFidelityFull, sess.TranscriptFidelity)
+		require.Len(t, msgs, 2)
+		assert.Equal(t, wantFullReply, msgs[1].Content)
+
+		provider, ok := NewProvider(AgentAntigravityCLI, ProviderConfig{
+			Roots: []string{root}, Machine: "devbox",
+		})
+		require.True(t, ok)
+
+		changed, err := provider.SourcesForChangedPath(t.Context(),
+			ChangedPathRequest{Path: fullPath, EventKind: "write"})
+		require.NoError(t, err)
+		require.Len(t, changed, 1)
+		assert.Equal(t, dbPath, changed[0].DisplayPath)
+
+		plan, err := provider.WatchPlan(t.Context())
+		require.NoError(t, err)
+		var globs []string
+		for _, watch := range plan.Roots {
+			if watch.Path == filepath.Join(root, "brain") {
+				globs = watch.IncludeGlobs
+			}
+		}
+		assert.Contains(t, globs, "transcript_full.jsonl")
+		assert.Contains(t, globs, "transcript.jsonl")
+	})
+
+	t.Run("antigravity-cli falls back to transcript.jsonl when transcript_full.jsonl is empty", func(t *testing.T) {
+		root := t.TempDir()
+		id := "44445555-6666-7777-8888-999900001111"
+		dbPath := filepath.Join(root, "conversations", id+".db")
+		require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
+
+		conn, err := sql.Open("sqlite3", dbPath)
+		require.NoError(t, err)
+		defer conn.Close()
+		_, err = conn.ExecContext(t.Context(), `
+			CREATE TABLE steps (
+				idx INTEGER PRIMARY KEY,
+				step_type INTEGER NOT NULL DEFAULT 0,
+				status INTEGER NOT NULL DEFAULT 0,
+				step_payload BLOB
+			);`)
+		require.NoError(t, err)
+		for _, row := range []struct {
+			idx      int
+			stepType int
+			text     string
+		}{
+			{0, 14, "summarize the 3-arm benchmark"},
+			{1, 15, "sqlite fallback reply"},
+		} {
+			var payload []byte
+			if row.stepType == 14 {
+				payload = encodePB([]pbField{
+					{num: 1, wire: pbWireVarint, varint: 14},
+					{num: 4, wire: pbWireVarint, varint: 3},
+					{num: 19, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 2, wire: pbWireBytes, bytes: []byte(row.text)},
+					})},
+				})
+			} else {
+				payload = encodePB([]pbField{
+					{num: 1, wire: pbWireVarint, varint: 15},
+					{num: 4, wire: pbWireVarint, varint: 3},
+					{num: 20, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 1, wire: pbWireBytes, bytes: []byte(row.text)},
+					})},
+				})
+			}
+			_, err = conn.ExecContext(t.Context(),
+				"INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, ?, 3, ?)",
+				row.idx, row.stepType, payload,
+			)
+			require.NoError(t, err)
+		}
+		require.NoError(t, conn.Close())
+
+		testjsonl.WriteAntigravityBrainTranscript(t, root, id, compactBody)
+		testjsonl.WriteAntigravityBrainFullTranscript(t, root, id, "")
+
+		sess, msgs, _, status, err := parseAntigravityCLITestSessionWithStatus(
+			t, dbPath, "", "devbox",
+		)
+		require.NoError(t, err)
+		assert.False(t, status.NeedsRetry)
+		assert.Equal(t, TranscriptFidelityFull, sess.TranscriptFidelity)
+		require.Len(t, msgs, 2)
+		assert.Contains(t, msgs[1].Content, "<truncated 128 bytes>")
+	})
+
+	t.Run("antigravity IDE standalone session prefers transcript_full.jsonl without duplicates", func(t *testing.T) {
+		root := t.TempDir()
+		id := "55556666-7777-8888-9999-000011112222"
+		compactPath := testjsonl.WriteAntigravityBrainTranscript(t, root, id, compactBody)
+		fullPath := testjsonl.WriteAntigravityBrainFullTranscript(t, root, id, fullBody)
+		provider := newAntigravityProviderForRoots(t, root)
+
+		sources, err := provider.Discover(t.Context())
+		require.NoError(t, err)
+		require.Len(t, sources, 1, "both transcript files must yield a single session source")
+		assert.Equal(t, fullPath, sources[0].DisplayPath)
+
+		var streamed []SourceRef
+		err = provider.(StreamingDiscoverer).DiscoverEach(t.Context(), func(source SourceRef) error {
+			streamed = append(streamed, source)
+			return nil
+		})
+		require.NoError(t, err)
+		assert.Equal(t, sources, streamed)
+
+		results := parseAntigravitySources(t, provider, sources)
+		require.Len(t, results, 1)
+		require.Len(t, results[0].Messages, 2)
+		assert.Equal(t, wantFullReply, results[0].Messages[1].Content)
+
+		found, ok, err := provider.FindSource(t.Context(), FindSourceRequest{RawSessionID: id})
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Equal(t, fullPath, found.DisplayPath)
+
+		gotRoot, ok := AntigravitySessionRoot(fullPath)
+		require.True(t, ok)
+		assert.Equal(t, root, gotRoot)
+
+		// Watch events on either file route canonically to transcript_full.jsonl.
+		for _, changed := range []string{fullPath, compactPath} {
+			routed, err := provider.SourcesForChangedPath(t.Context(),
+				ChangedPathRequest{Path: changed, EventKind: "write"})
+			require.NoError(t, err)
+			require.Len(t, routed, 1)
+			assert.Equal(t, fullPath, routed[0].DisplayPath, "changed=%s", changed)
+		}
+
+		// Removing transcript_full.jsonl falls back to transcript.jsonl.
+		require.NoError(t, os.Remove(fullPath))
+		routedAfterRemove, err := provider.SourcesForChangedPath(t.Context(),
+			ChangedPathRequest{Path: fullPath, EventKind: "remove"})
+		require.NoError(t, err)
+		require.Len(t, routedAfterRemove, 1)
+		assert.Equal(t, compactPath, routedAfterRemove[0].DisplayPath)
+
+		plan, err := provider.WatchPlan(t.Context())
+		require.NoError(t, err)
+		var globs []string
+		for _, watch := range plan.Roots {
+			if watch.Path == filepath.Join(root, "brain") {
+				globs = watch.IncludeGlobs
+			}
+		}
+		assert.Contains(t, globs, "transcript_full.jsonl")
+		assert.Contains(t, globs, "transcript.jsonl")
+	})
+
+	t.Run("antigravity IDE DB session folds transcript_full.jsonl and tracks its fingerprint", func(t *testing.T) {
+		root := t.TempDir()
+		id := "66667777-8888-9999-0000-111122223333"
+		writeAntigravityIDEProviderFixture(t, root, id)
+		dbPath := filepath.Join(root, "conversations", id+".db")
+		testjsonl.WriteAntigravityBrainTranscript(t, root, id, compactBody)
+		beforeInfo, err := AntigravityFileInfo(dbPath)
+		require.NoError(t, err)
+
+		fullPath := testjsonl.WriteAntigravityBrainFullTranscript(t, root, id, fullBody)
+		afterInfo, err := AntigravityFileInfo(dbPath)
+		require.NoError(t, err)
+		assert.NotEqual(t, beforeInfo.Size(), afterInfo.Size())
+
+		provider := newAntigravityProviderForRoots(t, root)
+		changed, err := provider.SourcesForChangedPath(t.Context(),
+			ChangedPathRequest{Path: fullPath, EventKind: "write"})
+		require.NoError(t, err)
+		require.Len(t, changed, 1)
+		assert.Equal(t, dbPath, changed[0].DisplayPath)
+
+		results := parseAntigravitySources(t, provider, mustDiscoverAntigravity(t, provider))
+		require.Len(t, results, 1)
+		var contents []string
+		for _, m := range results[0].Messages {
+			contents = append(contents, m.Content)
+		}
+		assert.Contains(t, contents, wantFullReply)
+		for _, c := range contents {
+			assert.NotContains(t, c, "<truncated 128 bytes>")
+		}
+	})
+
+	t.Run("antigravity-cli container watch plan includes transcript_full.jsonl", func(t *testing.T) {
+		container := filepath.Join(t.TempDir(), ".t3", "userdata", "providers", "antigravity")
+		require.NoError(t, os.MkdirAll(container, 0o755))
+		watch := antigravityCLIContainerWatchRoot(container)
+		assert.Contains(t, watch.IncludeGlobs, "transcript_full.jsonl")
+		assert.Contains(t, watch.IncludeGlobs, "transcript.jsonl")
+	})
+}

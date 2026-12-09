@@ -20,6 +20,14 @@ func WriteAntigravityBrainTranscript(t *testing.T, root, id, body string) string
 	return path
 }
 
+func WriteAntigravityBrainFullTranscript(t *testing.T, root, id, body string) string {
+	t.Helper()
+	path := filepath.Join(root, "brain", id, ".system_generated", "logs", "transcript_full.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o644))
+	return path
+}
+
 // AntigravitySummary is one conversation's row in the summary store, in the
 // shape Antigravity records it: WorkspaceURIs is a JSON array of folder URIs.
 type AntigravitySummary struct {
