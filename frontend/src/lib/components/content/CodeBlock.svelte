@@ -81,7 +81,7 @@
 </script>
 
 <!-- kit-ui-check-ignore: controlled clipboard behavior and a search attachment on pre require the app-owned code block. -->
-<div class="code-block">
+<div class="code-block" data-code-block data-language={language ?? ""}>
   <CopyButton
     class="code-copy"
     revealOnHover

@@ -109,6 +109,7 @@
   import { LIVE_SESSION_API_VERSION } from "./lib/api/remoteVersion.js";
   import { reportTelemetry, setupTelemetryReporting } from "./lib/utils/telemetry.js";
   import { registerShortcuts } from "./lib/utils/keyboard.js";
+  import { registerMarkdownSelectionCopy } from "./lib/utils/selection-markdown.js";
   import { shouldAutoSwitchTranscriptModeToNormal } from "./lib/utils/transcript-mode.js";
   import {
     filterParamsEqual,
@@ -865,6 +866,7 @@
     });
 
     window.addEventListener("show-about", showAbout);
+    const copyCleanup = registerMarkdownSelectionCopy(document);
     const cleanup = registerShortcuts({
       navigateMessage,
       navigateUserPrompt,
@@ -872,6 +874,7 @@
     return () => {
       healthCleanup();
       cleanup();
+      copyCleanup();
       window.removeEventListener("show-about", showAbout);
       sync.stopPolling();
       sync.unwatchSession();
