@@ -1,0 +1,2 @@
+{"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-08T10:00:00Z", "content": "summarize the 3-arm benchmark"}
+{"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-08T10:00:05Z", "content": "| arm | tok/s | p50 |\n|---|---:|---:|\n| arm_a | 82.9 | 17.0 |\n| arm_b | 82.4 \n<truncated 128 bytes>\n Summary complete.", "truncated_fields": ["content"]}
