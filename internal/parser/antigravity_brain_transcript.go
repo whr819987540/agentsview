@@ -3,6 +3,7 @@ package parser
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,11 +16,15 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Antigravity's agent brain writes a plaintext transcript of a conversation to
+// Antigravity's agent brain writes plaintext transcripts of a conversation to
 //
+//	brain/<uuid>/.system_generated/logs/transcript_full.jsonl
 //	brain/<uuid>/.system_generated/logs/transcript.jsonl
 //
-// one JSON object per line, one line per step:
+// where transcript.jsonl is a compact log that truncates long fields in the
+// middle with "<truncated N bytes>" markers and transcript_full.jsonl holds
+// the complete untruncated steps. Both use one JSON object per line, one line
+// per step:
 //
 //	step_index  number  step order, with gaps where a step logged nothing
 //	source      string  USER_EXPLICIT, MODEL, or SYSTEM
@@ -44,18 +49,34 @@ import (
 // any outbound channel.
 
 const (
-	// antigravityBrainTranscriptName is the transcript's file name; the two
-	// directories above it are fixed by the brain's own layout.
-	antigravityBrainTranscriptName = "transcript.jsonl"
-	antigravityBrainGeneratedDir   = ".system_generated"
-	antigravityBrainLogsDir        = "logs"
+	// antigravityBrainFullTranscriptName holds the untruncated brain
+	// transcript; antigravityBrainTranscriptName is the compact fallback
+	// written beside it. The two directories above them are fixed by the
+	// brain's own layout.
+	antigravityBrainFullTranscriptName = "transcript_full.jsonl"
+	antigravityBrainTranscriptName     = "transcript.jsonl"
+	antigravityBrainGeneratedDir       = ".system_generated"
+	antigravityBrainLogsDir            = "logs"
 
 	// maxAntigravityBrainTranscriptBytes caps the transcript read, matching
 	// the cap on the trajectory sidecar next door.
 	maxAntigravityBrainTranscriptBytes = maxTrajectorySidecarBytes
 )
 
-// antigravityBrainTranscriptPath returns where conversation id's brain
+var errAntigravityBrainTranscriptTooLarge = errors.New("antigravity brain transcript exceeds byte cap")
+
+// antigravityBrainFullTranscriptPath returns where conversation id's full
+// untruncated brain transcript lives under root.
+func antigravityBrainFullTranscriptPath(root, id string) string {
+	return filepath.Join(
+		root, "brain", id,
+		antigravityBrainGeneratedDir,
+		antigravityBrainLogsDir,
+		antigravityBrainFullTranscriptName,
+	)
+}
+
+// antigravityBrainTranscriptPath returns where conversation id's compact brain
 // transcript lives under root.
 func antigravityBrainTranscriptPath(root, id string) string {
 	return filepath.Join(
@@ -66,13 +87,39 @@ func antigravityBrainTranscriptPath(root, id string) string {
 	)
 }
 
+// antigravityBrainTranscriptPaths returns both candidate brain transcript
+// paths for conversation id under root, full first.
+func antigravityBrainTranscriptPaths(root, id string) []string {
+	return []string{
+		antigravityBrainFullTranscriptPath(root, id),
+		antigravityBrainTranscriptPath(root, id),
+	}
+}
+
+// preferredAntigravityBrainTranscriptPath returns the best existing brain
+// transcript for conversation id under root, preferring transcript_full.jsonl
+// over the compact transcript.jsonl, or "" when neither exists.
+func preferredAntigravityBrainTranscriptPath(root, id string) string {
+	for _, candidate := range antigravityBrainTranscriptPaths(root, id) {
+		if IsRegularFile(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func isAntigravityBrainTranscriptFileName(name string) bool {
+	return name == antigravityBrainFullTranscriptName ||
+		name == antigravityBrainTranscriptName
+}
+
 // antigravityBrainTranscriptConversation reports whether path is a brain
-// transcript and, if so, returns the root it sits under and the conversation
-// id it belongs to. The shape is checked segment by segment so a file that
-// merely shares the name is not mistaken for one.
+// transcript (full or compact) and, if so, returns the root it sits under and
+// the conversation id it belongs to. The shape is checked segment by segment
+// so a file that merely shares the name is not mistaken for one.
 func antigravityBrainTranscriptConversation(path string) (string, string, bool) {
 	clean := filepath.Clean(path)
-	if filepath.Base(clean) != antigravityBrainTranscriptName {
+	if !isAntigravityBrainTranscriptFileName(filepath.Base(clean)) {
 		return "", "", false
 	}
 	logs := filepath.Dir(clean)
@@ -99,7 +146,9 @@ func antigravityBrainTranscriptConversation(path string) (string, string, bool) 
 // that are sessions in their own right: those whose conversation has no
 // conversations/<uuid>.db. A transcript whose conversation does have one is
 // left out here and folded into that database's session instead, so one
-// conversation never becomes two sessions.
+// conversation never becomes two sessions. When both transcript_full.jsonl and
+// transcript.jsonl exist for a conversation, only transcript_full.jsonl is
+// returned.
 func antigravityBrainTranscriptSources(root string) []string {
 	if root == "" {
 		return nil
@@ -117,8 +166,8 @@ func antigravityBrainTranscriptSources(root string) []string {
 		if !IsValidSessionID(id) {
 			continue
 		}
-		path := antigravityBrainTranscriptPath(root, id)
-		if !IsRegularFile(path) {
+		path := preferredAntigravityBrainTranscriptPath(root, id)
+		if path == "" {
 			continue
 		}
 		if IsRegularFile(filepath.Join(root, "conversations", id+".db")) {
@@ -167,7 +216,8 @@ func readAntigravityBrainTranscript(
 	}
 	if int64(len(data)) > maxAntigravityBrainTranscriptBytes {
 		return nil, fmt.Errorf(
-			"antigravity brain transcript %s exceeds %d-byte cap",
+			"%w: %s exceeds %d-byte cap",
+			errAntigravityBrainTranscriptTooLarge,
 			path, int64(maxAntigravityBrainTranscriptBytes),
 		)
 	}
@@ -450,6 +500,52 @@ func collectAntigravityBrainTranscriptSteps(
 		steps = append(steps, carriers...)
 	}
 	return steps, nil
+}
+
+// collectPreferredAntigravityBrainTranscriptSteps reads transcript_full.jsonl
+// when present and non-empty within the byte cap, falling back to the compact
+// transcript.jsonl otherwise.
+func collectPreferredAntigravityBrainTranscriptSteps(
+	root, id string,
+) ([]antigravityBrainTranscriptStep, error) {
+	fullPath := antigravityBrainFullTranscriptPath(root, id)
+	fullSteps, fullErr := collectAntigravityBrainTranscriptSteps(fullPath)
+	if fullErr == nil && len(fullSteps) > 0 {
+		return fullSteps, nil
+	}
+	if fullErr != nil && !os.IsNotExist(fullErr) && !errors.Is(fullErr, errAntigravityBrainTranscriptTooLarge) {
+		return nil, fullErr
+	}
+	compactSteps, compactErr := collectAntigravityBrainTranscriptSteps(
+		antigravityBrainTranscriptPath(root, id),
+	)
+	if compactErr == nil {
+		return compactSteps, nil
+	}
+	if os.IsNotExist(compactErr) {
+		if fullErr == nil {
+			return fullSteps, nil
+		}
+		return nil, fullErr
+	}
+	return nil, compactErr
+}
+
+// collectPreferredAntigravityBrainTranscriptMessages renders messages from the
+// preferred brain transcript (transcript_full.jsonl with fallback to
+// transcript.jsonl).
+func collectPreferredAntigravityBrainTranscriptMessages(
+	root, id string,
+) ([]ParsedMessage, error) {
+	steps, err := collectPreferredAntigravityBrainTranscriptSteps(root, id)
+	if err != nil {
+		return nil, err
+	}
+	messages := make([]ParsedMessage, len(steps))
+	for i, s := range steps {
+		messages[i] = s.msg
+	}
+	return messages, nil
 }
 
 // collectAntigravityBrainTranscriptMessages renders one message per logged

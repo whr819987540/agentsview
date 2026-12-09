@@ -5576,8 +5576,9 @@ schemas keep their existing ordering behavior.
 
 - **Format:** Per-session SQLite databases, optionally supplemented by
   trajectory JSON sidecars, plus the agent brain's plaintext
-  `brain/<uuid>/.system_generated/logs/transcript.jsonl`, which is the session
-  itself for a conversation with no database.
+  `brain/<uuid>/.system_generated/logs/transcript_full.jsonl` (with fallback to
+  the compact `transcript.jsonl`), which is the session itself for a
+  conversation with no database.
 
 - **Evidence:** `no-public-source`.
 
@@ -5814,7 +5815,9 @@ schemas keep their existing ordering behavior.
   `internal/parser/antigravity_crypto.go`,
   `internal/parser/antigravity_brain_transcript.go`, and
   `internal/parser/antigravity_cli_provider.go`. Plaintext brain transcripts
-  at `brain/<uuid>/.system_generated/logs/transcript.jsonl` are folded into
+  at `brain/<uuid>/.system_generated/logs/transcript_full.jsonl` (falling back
+  to the compact `transcript.jsonl` when absent, empty, or over the 64 MiB read
+  cap) are folded into
   CLI sessions alongside `.db` `gen_metadata` token usage. A brain transcript
   replaces the SQLite decode only when every completed SQLite step the
   conversation owns (a fork's copied steps and in-progress SQLite steps with
@@ -5829,11 +5832,17 @@ schemas keep their existing ordering behavior.
   JSON literals inside strings, and logs each tool output at
   `step_index == planner.step_index + 1 + callIndex` as `source: "MODEL"`,
   `type: "GENERIC"` with one or two leading `Created At:` / `Completed At:`
-  RFC3339 lines. Agentsview unwraps JSON-encoded tool arguments, pairs those
-  `GENERIC` outputs with their preceding tool calls via synthetic tool-result
-  carriers, strips the leading RFC3339 timestamp lines, and excludes synthetic
-  carriers from user prompt counts and history/rewind anchors. Data version 200
-  rebuilds the archive so stored Antigravity sessions are reparsed. Generation
+  RFC3339 lines. Checked 2026-12-08 on 15 local Antigravity CLI conversations:
+  `transcript.jsonl` truncates long `content`, `thinking`, and `tool_calls`
+  fields mid-text with `<truncated N bytes>` markers and a `truncated_fields`
+  list (which can split Markdown tables), while sibling `transcript_full.jsonl`
+  carries the same `step_index` sequence without field truncation. Agentsview
+  prefers `transcript_full.jsonl`, unwraps JSON-encoded tool arguments, pairs
+  those `GENERIC` outputs with their preceding tool calls via synthetic
+  tool-result carriers, strips the leading RFC3339 timestamp lines, and
+  excludes synthetic carriers from user prompt counts and history/rewind
+  anchors. Data version 201 rebuilds the archive so stored Antigravity sessions
+  are reparsed from `transcript_full.jsonl`. Generation
   metadata moves only onto the model's own transcript entries. Checkpointed WAL databases on read-only mounts without
   `.db-shm` or framed `-wal` sidecars fall back to `immutable=1`. An
   unreadable database fails the parse and keeps the archived session unless a

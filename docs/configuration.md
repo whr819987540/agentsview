@@ -692,7 +692,7 @@ keeps the default directories.
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Aider                 | No default; opt in with `AIDER_DIR` or `agents.aider.dirs`                                                                                                       | `.aider.chat.history.md` Markdown history files                                                                                                               |
 | Amp (deprecated)      | `~/.local/share/amp/threads/`                                                                                                                                    | Historical local JSON thread files                                                                                                                            |
-| Antigravity (IDE)     | `~/.gemini/antigravity/`, `~/.gemini/antigravity-ide/`                                                                                                           | SQLite database per session, or the plaintext `brain/<uuid>/.system_generated/logs/transcript.jsonl` for a conversation with no database                      |
+| Antigravity (IDE)     | `~/.gemini/antigravity/`, `~/.gemini/antigravity-ide/`                                                                                                           | SQLite database per session, or the plaintext `brain/<uuid>/.system_generated/logs/transcript_full.jsonl` (falling back to `transcript.jsonl`) when no database exists |
 | Antigravity CLI       | `~/.gemini/antigravity-cli/`, `~/.t3/userdata/providers/antigravity/` (or `$T3CODE_HOME/userdata/providers/antigravity/`)                                        | SQLite `conversations/<uuid>.db`, `<uuid>.trajectory.json` sidecars, or encrypted `.pb` files plus `brain/` and `history.jsonl`                               |
 | Augure Code           | `~/.augure/sessions/`                                                                                                                                            | Codex-format JSONL per session                                                                                                                                |
 | Augure Desktop 3 beta | (platform-specific, see below)                                                                                                                                   | Hermes-format `state.db` and `sessions/` transcripts                                                                                                          |
@@ -1240,7 +1240,9 @@ richest, in this order:
    reads the resulting plain JSON as untrusted input and needs no
    `ANTIGRAVITY_KEY` in this mode.
 1. **Plaintext brain transcript.** Since 0.46.1, AgentsView reads
-   `brain/<uuid>/.system_generated/logs/transcript.jsonl`. For SQLite sessions,
+   `brain/<uuid>/.system_generated/logs/transcript_full.jsonl` when present
+   (falling back to the compact `transcript.jsonl` when the full log is absent,
+   empty, or exceeds the 64 MiB read cap). For SQLite sessions,
    it uses this transcript when it covers every completed database step
    (in-progress steps still streaming into SQLite do not force a fallback to
    summary mode), attaching model and token usage from the database to the

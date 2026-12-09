@@ -73,8 +73,8 @@ func antigravityIDECompanionPaths(path string) []string {
 		// The brain transcript is folded into this session's messages (see
 		// parseSession), so a transcript write must reparse the session even
 		// when the database files are untouched.
-		antigravityBrainTranscriptPath(root, id),
 	}
+	companions = append(companions, antigravityBrainTranscriptPaths(root, id)...)
 	return append(companions, antigravityBrainCompanions(
 		filepath.Join(root, "brain", id),
 	)...)
@@ -178,8 +178,8 @@ func (p *antigravityProvider) parseSession(ctx context.Context,
 	// The brain's own transcript of this conversation, when it wrote one. It is
 	// folded in here rather than stored as a second session so one conversation
 	// stays one session.
-	brainMessages, err := collectAntigravityBrainTranscriptMessages(
-		antigravityBrainTranscriptPath(root, id),
+	brainMessages, err := collectPreferredAntigravityBrainTranscriptMessages(
+		root, id,
 	)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, nil, nil, err
