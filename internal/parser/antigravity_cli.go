@@ -291,6 +291,9 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 				dbResult.exactPromptSteps, historyRows,
 			)
 			hasTrajectory = true
+			if dbResult.hasFullStructuredCoverage(fork) {
+				transcriptFidelity = TranscriptFidelityFull
+			}
 		case sidecarOK:
 			// Partial sidecar and an undecodable DB: store the best
 			// available transcript but leave the row stale so the next
@@ -420,7 +423,16 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 
 	historyPath := filepath.Join(root, "history.jsonl")
 	if cwd == "" {
-		workspace := buildAntigravityCLIProjectMap(root)[id]
+		projects := buildAntigravityCLIProjectMap(root)
+		workspace := projects[id]
+		if workspace == "" && fork.ok() {
+			workspace, _ = resolveAntigravityCLIForkWorkspace(
+				ctx, root, id, fork.parentID,
+				func(parentID string) (string, error) {
+					return projects[parentID], nil
+				},
+			)
+		}
 		if workspace == "" {
 			workspace = inferAntigravityProjectFromHistoryFallback(
 				historyPath, messages, info.ModTime(),
@@ -657,7 +669,7 @@ func antigravityBrainTranscriptCoversDB(
 			) || len(bs.msg.ToolResults) > 0
 	}
 	for _, step := range dbSteps {
-		if fork.inherited(step.idx) {
+		if fork.inherited(step.idx) || step.sideQuestionBoundary {
 			continue
 		}
 		hasContent, logged := displayable[step.idx]

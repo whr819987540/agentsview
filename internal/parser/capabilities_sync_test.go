@@ -194,11 +194,13 @@ func TestProviderSyncSemanticsDeclarations(t *testing.T) {
 		agent := factory.Definition().Type
 		t.Run(string(agent), func(t *testing.T) {
 			// The behavior-only fields are excluded from this declaration
-			// comparison; see the Hermes/Augure Desktop comment above.
+			// comparison; see the Hermes/Augure Desktop comment above and
+			// cmd/agentsview TestAntigravityCLIEphemeralChangesBypassBackgroundInterval.
 			got := factory.Capabilities().Sync
 			got.BatchFingerprintCache = false
 			got.PartialDiscovery = false
 			got.MemberFreshnessOverridesFileForce = false
+			got.EphemeralSources = false
 			assert.Equal(t, wantSync[agent], got)
 		})
 	}

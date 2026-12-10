@@ -56,7 +56,13 @@ type ProviderSyncSemantics struct {
 	// SkipCacheFreshWithoutStoredRow permits a matching skip-cache entry to
 	// remain fresh before this provider has persisted a row for the source.
 	SkipCacheFreshWithoutStoredRow bool
-	UnchangedResults               UnchangedResultPolicy
+	// EphemeralSources means the provider produces short-lived session files
+	// (such as Antigravity CLI /btw side-question databases) that the producer
+	// may unlink before a long background sync floor elapses. Its watched
+	// roots keep the live dispatch pace even while no client holds an interval
+	// override.
+	EphemeralSources bool
+	UnchangedResults UnchangedResultPolicy
 }
 
 // SourceCapabilities declares optional source mechanics implemented by a

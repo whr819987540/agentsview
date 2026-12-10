@@ -1,0 +1,9 @@
+{
+  "version": 202,
+  "digest": "b31dfde810d82642b234add16c6f14f808a4a845e6af45a121a497cba5fb98be",
+  "providers": {
+    "antigravity-cli": {
+      "conversations/b0b0b0b0-2222-4000-8000-555555555555.db": "050ace10c164818c9d9afb37417ec9c2c546b3da4b815628888fd18dc5d1bb3c"
+    }
+  }
+}
