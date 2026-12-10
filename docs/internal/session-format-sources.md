@@ -5842,7 +5842,19 @@ schemas keep their existing ordering behavior.
   tool-result carriers, strips the leading RFC3339 timestamp lines, and
   excludes synthetic carriers from user prompt counts and history/rewind
   anchors. Data version 201 rebuilds the archive so stored Antigravity sessions
-  are reparsed from `transcript_full.jsonl`. Generation
+  are reparsed from `transcript_full.jsonl`. Checked 2026-12-09 on 7 local
+  conversations: SQLite `step_type` 17 is `CORTEX_STEP_TYPE_ERROR_MESSAGE` (in
+  the 3 that have a reader sidecar, its 9 rows sit at the same step indexes as
+  the sidecar's `ERROR_MESSAGE` steps), and its payload keeps the error under
+  field 24, with the user-facing text in 3.1 and the model-facing text in 3.2.
+  The brain transcript logs an error raised inside a model execution (step
+  metadata with an execution ID, such as a failed API request) as a `SYSTEM`
+  `ERROR_MESSAGE` line without content, and logs no line for a quota (HTTP 429)
+  rejection raised without one (CLI 1.5.27). Either gap used to fail coverage,
+  so Agentsview fills those steps' text from the SQLite decode as system
+  messages before the check, skipping a fork's copied steps and leaving out an
+  unlogged step with no creation time. Data version 202 rebuilds the archive so
+  stored conversations that fell back to summary mode are reparsed. Generation
   metadata moves only onto the model's own transcript entries. Checkpointed WAL databases on read-only mounts without
   `.db-shm` or framed `-wal` sidecars fall back to `immutable=1`. An
   unreadable database fails the parse and keeps the archived session unless a

@@ -201,6 +201,13 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		// metadata pass below keeps the events' order.
 		usageEventMaxSteps := dbResult.usageEventMaxSteps
 		if brainTranscriptOK && dbErr == nil {
+			brainTranscriptSteps = fillAntigravityBrainErrorSteps(
+				brainTranscriptSteps, dbResult.steps, fork,
+			)
+			brainTranscriptStepIdx = make([]int, len(brainTranscriptSteps))
+			for i, bs := range brainTranscriptSteps {
+				brainTranscriptStepIdx[i] = bs.stepIndex
+			}
 			brainTranscriptMsgs, usageEvents = applyAntigravityBrainStepMetadata(
 				brainTranscriptSteps, dbResult,
 			)
@@ -671,6 +678,72 @@ func antigravityBrainTranscriptCoversDB(
 		}
 	}
 	return true
+}
+
+// fillAntigravityBrainErrorSteps gives the brain transcript the text of each
+// error step the conversation owns, taken from the SQLite decode. The CLI logs
+// an error raised inside a model execution, such as a failed API request, as
+// a SYSTEM ERROR_MESSAGE line without content, and logs no line at all for one
+// raised outside any execution, such as a quota (HTTP 429) rejection. Without
+// the text the transcript cannot cover the step, and the whole conversation
+// falls back to the SQLite decode in summary mode. A filled line stays the
+// system message the CLI logged. A missing line is added in the same shape at
+// the SQLite step's creation time, which places it among the logged steps; a
+// step without one is left out, so coverage fails as before instead of the
+// message sorting to the start. A fork's copied steps are left alone, as in
+// antigravityBrainTranscriptCoversDB.
+func fillAntigravityBrainErrorSteps(
+	brainSteps []antigravityBrainTranscriptStep,
+	dbSteps []antigravityLoadedStep,
+	fork antigravityCLIFork,
+) []antigravityBrainTranscriptStep {
+	const errorMessageType = "ERROR_MESSAGE"
+	logged := make(map[int]int, len(brainSteps))
+	for i, bs := range brainSteps {
+		if _, seen := logged[bs.stepIndex]; !seen {
+			logged[bs.stepIndex] = i
+		}
+	}
+	var added []antigravityBrainTranscriptStep
+	for _, step := range dbSteps {
+		if step.kind != antigravityStepKindErrorMessage || !step.decoded ||
+			fork.inherited(step.idx) {
+			continue
+		}
+		pos, ok := logged[step.idx]
+		if !ok {
+			if step.msg.Timestamp.IsZero() {
+				continue
+			}
+			added = append(added, antigravityBrainTranscriptStep{
+				stepIndex: step.idx,
+				msg: ParsedMessage{
+					Role:          RoleSystem,
+					IsSystem:      true,
+					Content:       step.msg.Content,
+					ContentLength: len(step.msg.Content),
+					Timestamp:     step.msg.Timestamp,
+					SourceType:    errorMessageType,
+				},
+			})
+			continue
+		}
+		msg := &brainSteps[pos].msg
+		if msg.SourceType != errorMessageType ||
+			hasDisplayableAntigravityCLITrajectoryMessage([]ParsedMessage{*msg}) {
+			continue
+		}
+		msg.Content = step.msg.Content
+		msg.ContentLength = len(msg.Content)
+	}
+	if len(added) == 0 {
+		return brainSteps
+	}
+	out := slices.Concat(brainSteps, added)
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].stepIndex < out[j].stepIndex
+	})
+	return out
 }
 
 func applyAntigravityBrainStepMetadata(
