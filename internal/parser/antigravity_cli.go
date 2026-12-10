@@ -698,43 +698,45 @@ func fillAntigravityBrainErrorSteps(
 	fork antigravityCLIFork,
 ) []antigravityBrainTranscriptStep {
 	const errorMessageType = "ERROR_MESSAGE"
-	logged := make(map[int]int, len(brainSteps))
-	for i, bs := range brainSteps {
-		if _, seen := logged[bs.stepIndex]; !seen {
-			logged[bs.stepIndex] = i
+	errorText := make(map[int]string)
+	for _, step := range dbSteps {
+		if step.kind == antigravityStepKindErrorMessage && step.decoded &&
+			!fork.inherited(step.idx) {
+			errorText[step.idx] = step.msg.Content
 		}
 	}
-	var added []antigravityBrainTranscriptStep
-	for _, step := range dbSteps {
-		if step.kind != antigravityStepKindErrorMessage || !step.decoded ||
-			fork.inherited(step.idx) {
-			continue
-		}
-		pos, ok := logged[step.idx]
-		if !ok {
-			if step.msg.Timestamp.IsZero() {
-				continue
-			}
-			added = append(added, antigravityBrainTranscriptStep{
-				stepIndex: step.idx,
-				msg: ParsedMessage{
-					Role:          RoleSystem,
-					IsSystem:      true,
-					Content:       step.msg.Content,
-					ContentLength: len(step.msg.Content),
-					Timestamp:     step.msg.Timestamp,
-					SourceType:    errorMessageType,
-				},
-			})
-			continue
-		}
-		msg := &brainSteps[pos].msg
-		if msg.SourceType != errorMessageType ||
+	if len(errorText) == 0 {
+		return brainSteps
+	}
+	logged := make(map[int]bool, len(brainSteps))
+	for i := range brainSteps {
+		msg := &brainSteps[i].msg
+		logged[brainSteps[i].stepIndex] = true
+		text, isError := errorText[brainSteps[i].stepIndex]
+		if !isError || msg.SourceType != errorMessageType ||
 			hasDisplayableAntigravityCLITrajectoryMessage([]ParsedMessage{*msg}) {
 			continue
 		}
-		msg.Content = step.msg.Content
-		msg.ContentLength = len(msg.Content)
+		msg.Content = text
+		msg.ContentLength = len(text)
+	}
+	var added []antigravityBrainTranscriptStep
+	for _, step := range dbSteps {
+		if _, isError := errorText[step.idx]; !isError || logged[step.idx] ||
+			step.msg.Timestamp.IsZero() {
+			continue
+		}
+		added = append(added, antigravityBrainTranscriptStep{
+			stepIndex: step.idx,
+			msg: ParsedMessage{
+				Role:          RoleSystem,
+				IsSystem:      true,
+				Content:       step.msg.Content,
+				ContentLength: len(step.msg.Content),
+				Timestamp:     step.msg.Timestamp,
+				SourceType:    errorMessageType,
+			},
+		})
 	}
 	if len(added) == 0 {
 		return brainSteps
