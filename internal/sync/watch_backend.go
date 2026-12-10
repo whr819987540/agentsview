@@ -28,7 +28,12 @@ type WatchRoot struct {
 	// directory name. Ignored when MaxDepth is zero.
 	ExtraDirectories []string
 	Exists           bool
-	Scopes           []WatchScope
+	// LivePace keeps changes under this root paced at LiveInterval rather
+	// than BackgroundSyncInterval even when no client holds an interval
+	// override, so short-lived session files are synced before the producer
+	// unlinks them.
+	LivePace bool
+	Scopes   []WatchScope
 }
 
 // MergeExtraDirectories unions the extra-directory lists of two plans for the
@@ -99,6 +104,7 @@ func (w *Watcher) RegisterRoots(
 			}
 			w.SetRootAgents(root.Path, agents)
 			w.setRootScopes(root.Path, root.Scopes)
+			w.setRootLivePace(root.Path, root.LivePace)
 		}
 		return backend.RegisterRoots(roots, recursiveBudget)
 	}
@@ -113,6 +119,7 @@ func (w *Watcher) RegisterRoots(
 		}
 		w.SetRootAgents(root.Path, agents)
 		w.setRootScopes(root.Path, root.Scopes)
+		w.setRootLivePace(root.Path, root.LivePace)
 		if !root.Exists {
 			continue
 		}

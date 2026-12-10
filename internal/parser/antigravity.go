@@ -411,12 +411,16 @@ func newAntigravityStep(
 
 	kind := antigravityStepKindFromProto(fields, stepType)
 	role := roleForAntigravityStepKind(kind)
+	ts := antigravityStepMetadataTimestamp(fields)
+	if ts.IsZero() {
+		ts = earliestAntigravityTimestamp(fields)
+	}
 
 	return antigravityStep{
 		idx:       idx,
 		kind:      kind,
 		fields:    fields,
-		timestamp: earliestAntigravityTimestamp(fields),
+		timestamp: ts,
 		role:      role,
 	}, true
 }
@@ -508,14 +512,15 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 		}
 		parsedStep, parsed := newAntigravityStep(idx, stepType, payload)
 		var msg ParsedMessage
-		var decoded bool
+		var decoded, structured, sideQuestionBoundary bool
 		kind := antigravityStepKind(stepType)
 		stepStatus := antigravityStepStatus(status)
 		if parsed {
 			kind = parsedStep.kind
 			stepStatus = antigravityStepStatusFromProto(parsedStep.fields, status)
 			var exact bool
-			msg, decoded, exact = decodeAntigravityParsedStepExact(parsedStep)
+			msg, decoded, exact, structured, sideQuestionBoundary =
+				decodeAntigravityParsedStepWithStatus(parsedStep, stepStatus)
 			// A typed item text is the prompt as typed too, so history
 			// must not overwrite it either.
 			if exact || msg.antigravityTypedPrompt {
@@ -527,7 +532,13 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 		}
 		stepPositions[idx] = len(steps)
 		steps = append(steps, antigravityLoadedStep{
-			idx: idx, kind: kind, status: stepStatus, msg: msg, decoded: decoded,
+			idx:                  idx,
+			kind:                 kind,
+			status:               stepStatus,
+			msg:                  msg,
+			decoded:              decoded,
+			structured:           structured,
+			sideQuestionBoundary: sideQuestionBoundary,
 		})
 		result.rawStepCount++
 	}
@@ -583,11 +594,13 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 }
 
 type antigravityLoadedStep struct {
-	idx     int
-	kind    antigravityStepKind
-	status  antigravityStepStatus
-	msg     ParsedMessage
-	decoded bool
+	idx                  int
+	kind                 antigravityStepKind
+	status               antigravityStepStatus
+	msg                  ParsedMessage
+	decoded              bool
+	structured           bool
+	sideQuestionBoundary bool
 }
 
 type antigravityGenerationMetadata struct {
@@ -1384,20 +1397,28 @@ func decodeAntigravityParsedStep(
 func decodeAntigravityParsedStepExact(
 	step antigravityStep,
 ) (ParsedMessage, bool, bool) {
-	// A user step carries its prompt in user_input.user_response. Read it
-	// exactly: the string heuristics below drop prompts shorter than 20
-	// runes and can pick up configuration strings from the same step.
-	if step.role == RoleUser {
-		if prompt, ok := antigravityUserResponse(step.fields); ok {
-			return ParsedMessage{
-				Role:          RoleUser,
-				Content:       prompt,
-				ContentLength: len(prompt),
-				Timestamp:     step.timestamp,
-			}, true, true
-		}
-	}
+	msg, decoded, exact, _, _ := decodeAntigravityParsedStepWithStatus(
+		step, antigravityStepStatusFromProto(step.fields, 0),
+	)
+	return msg, decoded, exact
+}
 
+func decodeAntigravityParsedStepWithStatus(
+	step antigravityStep,
+	stepStatus antigravityStepStatus,
+) (ParsedMessage, bool, bool, bool, bool) {
+	if msg, decoded, exact, structured, boundary := decodeAntigravityStructuredStep(
+		step, stepStatus,
+	); structured {
+		return msg, decoded, exact, true, boundary
+	}
+	msg, decoded := decodeAntigravityParsedStepHeuristic(step)
+	return msg, decoded, false, false, false
+}
+
+func decodeAntigravityParsedStepHeuristic(
+	step antigravityStep,
+) (ParsedMessage, bool) {
 	// Extract tool calls for assistant steps before the content guard
 	// so that tool-only steps (no displayable text) are not silently
 	// dropped.
@@ -1429,7 +1450,7 @@ func decodeAntigravityParsedStepExact(
 	// Emit the message if it has displayable content OR tool calls.
 	// Tool-only assistant steps (empty prose) are valid.
 	if len(strs) == 0 && len(calls) == 0 {
-		return ParsedMessage{}, false, false
+		return ParsedMessage{}, false
 	}
 
 	content := strings.Join(strs, "\n\n")
@@ -1444,7 +1465,7 @@ func decodeAntigravityParsedStepExact(
 		msg.ToolCalls = calls
 		msg.HasToolUse = true
 	}
-	return msg, true, false
+	return msg, true
 }
 
 // antigravityUserResponse returns the prompt a user step recorded in

@@ -772,3 +772,629 @@ func TestAntigravityCLIForkBrainTranscriptLeavesCopiedErrorSteps(t *testing.T) {
 		[]string{agyForkChildID + ":4", agyForkChildID + ":5"},
 		agyForkSourceUUIDs(msgs))
 }
+
+func agyStepMetadataPB(offset int, source uint64, execID string, tc *pbChatToolCall) []byte {
+	fields := []pbField{
+		{
+			num: 1, wire: pbWireBytes,
+			bytes: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: uint64(agyForkBaseEpoch + offset)},
+			}),
+		},
+	}
+	if source != 0 {
+		fields = append(fields, pbField{num: 3, wire: pbWireVarint, varint: source})
+	}
+	if tc != nil {
+		fields = append(fields, pbField{
+			num: 4, wire: pbWireBytes,
+			bytes: agyChatToolCallPB(*tc),
+		})
+	}
+	if execID != "" {
+		fields = append(fields, pbField{num: 12, wire: pbWireBytes, bytes: []byte(execID)})
+	}
+	return encodePB(fields)
+}
+
+type pbChatToolCall struct {
+	id   string
+	name string
+	args string
+}
+
+func agyChatToolCallPB(tc pbChatToolCall) []byte {
+	var fields []pbField
+	if tc.id != "" {
+		fields = append(fields, pbField{num: 1, wire: pbWireBytes, bytes: []byte(tc.id)})
+	}
+	if tc.name != "" {
+		fields = append(fields, pbField{num: 2, wire: pbWireBytes, bytes: []byte(tc.name)})
+	}
+	if tc.args != "" {
+		fields = append(fields, pbField{num: 3, wire: pbWireBytes, bytes: []byte(tc.args)})
+	}
+	return encodePB(fields)
+}
+
+func agyCustomExtensionsMisalignmentPB() []byte {
+	return encodePB([]pbField{{
+		num: 113, wire: pbWireBytes,
+		bytes: encodePB([]pbField{{
+			num: 1, wire: pbWireBytes,
+			bytes: encodePB([]pbField{{
+				num: 1, wire: pbWireBytes,
+				bytes: encodePB([]pbField{
+					{num: 1, wire: pbWireBytes, bytes: []byte("agent_misalignment_response_generation")},
+					{num: 2, wire: pbWireBytes, bytes: []byte("agent_misalignment_response")},
+				}),
+			}}),
+		}}),
+	}})
+}
+
+type rawSQLiteStepRow struct {
+	idx      int
+	stepType int
+	status   int
+	payload  []byte
+}
+
+func writeRawAntigravitySQLiteStepsDB(
+	t *testing.T, root, id string,
+	rows []rawSQLiteStepRow, refs [][]byte,
+) string {
+	t.Helper()
+	dir := filepath.Join(root, "conversations")
+	mustMkdir(t, dir)
+	path := filepath.Join(dir, id+".db")
+	db, err := sql.Open("sqlite3", path)
+	require.NoError(t, err)
+	defer db.Close()
+	mustExec(t, db, `CREATE TABLE steps (
+		idx INTEGER PRIMARY KEY,
+		step_type INTEGER NOT NULL DEFAULT 0,
+		status INTEGER NOT NULL DEFAULT 0,
+		step_payload BLOB
+	)`)
+	if refs != nil {
+		mustExec(t, db, `CREATE TABLE parent_references (
+			idx INTEGER PRIMARY KEY, data BLOB
+		)`)
+		for i, ref := range refs {
+			mustExec(t, db,
+				`INSERT INTO parent_references (idx, data) VALUES (?, ?)`,
+				i, ref)
+		}
+	}
+	for _, row := range rows {
+		mustExec(t, db,
+			`INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)`,
+			row.idx, row.stepType, row.status, row.payload)
+	}
+	return path
+}
+
+func TestAntigravityCLISideQuestionStructuredDBDecode(t *testing.T) {
+	root := t.TempDir()
+	const boundaryGuidance = "Above is the conversation history from the parent conversation; what follows is a side question (/btw) branched from that conversation."
+	const readArgs = `{"EndLine":20,"Path":"/workspace/alpha/config.env","StartLine":1}`
+	const editArgs = `{"Path":"/workspace/alpha/missing.txt","Replacement":"b","Target":"a"}`
+	const readOutput = "Showing lines 1-2 of 2\n1: MODE=auto\n2: PORT=8080"
+
+	rows := []rawSQLiteStepRow{
+		{
+			idx: 0, stepType: 14, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 14},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(0, 4, "exec-parent", nil)},
+				{num: 19, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 2, wire: pbWireBytes, bytes: []byte("parent prompt")},
+				})},
+			}),
+		},
+		{
+			idx: 1, stepType: 15, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 15},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(5, 2, "exec-parent", nil)},
+				{num: 20, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 1, wire: pbWireBytes, bytes: []byte("parent reply")},
+				})},
+			}),
+		},
+		{
+			// Step 2: /btw side_question_boundary SYSTEM_MESSAGE.
+			idx: 2, stepType: 101, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 101},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(10, 5, "", nil)},
+				{num: 114, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 1, wire: pbWireBytes, bytes: []byte(boundaryGuidance)},
+					{num: 2, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 1, wire: pbWireVarint, varint: 1},
+					})},
+					{num: 3, wire: pbWireBytes, bytes: []byte("side_question_boundary")},
+				})},
+			}),
+		},
+		{
+			// Step 3: user's /btw question.
+			idx: 3, stepType: 14, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 14},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(11, 4, "exec-btw", nil)},
+				{num: 19, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 2, wire: pbWireBytes, bytes: []byte("what changed in config.env?")},
+				})},
+			}),
+		},
+		{
+			// Step 4: PLANNER_RESPONSE with custom_extensions, thinking, and two tool calls.
+			idx: 4, stepType: 15, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 15},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(12, 2, "exec-btw", nil)},
+				{num: 20, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 3, wire: pbWireBytes, bytes: []byte("Inspecting config.env and checking missing.txt.")},
+					{num: 7, wire: pbWireBytes, bytes: agyChatToolCallPB(pbChatToolCall{
+						id: "call_read_1", name: "read_file", args: readArgs,
+					})},
+					{num: 7, wire: pbWireBytes, bytes: agyChatToolCallPB(pbChatToolCall{
+						id: "call_edit_2", name: "edit_file", args: editArgs,
+					})},
+				})},
+				{num: 158, wire: pbWireBytes, bytes: agyCustomExtensionsMisalignmentPB()},
+			}),
+		},
+		{
+			// Step 5: GENERIC tool output for call_read_1 (with google.protobuf.Any type URL).
+			idx: 5, stepType: 132, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 132},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(13, 2, "exec-btw", &pbChatToolCall{
+					id: "call_read_1", name: "read_file", args: readArgs,
+				})},
+				{num: 140, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 1, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 1, wire: pbWireBytes, bytes: []byte("Path")},
+						{num: 2, wire: pbWireBytes, bytes: []byte(`"/workspace/alpha/config.env"`)},
+					})},
+					{num: 2, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 1, wire: pbWireBytes, bytes: []byte(readOutput)},
+						{num: 6, wire: pbWireBytes, bytes: encodePB([]pbField{
+							{num: 1, wire: pbWireBytes, bytes: []byte("type.googleapis.com/exa.cortex.core.tools.ReadFile")},
+							{num: 2, wire: pbWireBytes, bytes: []byte("/workspace/alpha/config.env")},
+						})},
+					})},
+				})},
+			}),
+		},
+		{
+			// Step 6: GENERIC errored tool step (status=7) carrying error text in Step.error (field 31).
+			idx: 6, stepType: 132, status: 7,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 132},
+				{num: 4, wire: pbWireVarint, varint: 7},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(14, 2, "exec-btw", &pbChatToolCall{
+					id: "call_edit_2", name: "edit_file", args: editArgs,
+				})},
+				{num: 31, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 2, wire: pbWireBytes, bytes: []byte("file does not exist")},
+				})},
+				{num: 140, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 2, wire: pbWireBytes, bytes: encodePB(nil)},
+				})},
+			}),
+		},
+		{
+			// Step 7: Final PLANNER_RESPONSE with both thinking and prose answer.
+			idx: 7, stepType: 15, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 15},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(15, 2, "exec-btw", nil)},
+				{num: 20, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 1, wire: pbWireBytes, bytes: []byte("`MODE=auto` and `PORT=8080` are set.")},
+					{num: 3, wire: pbWireBytes, bytes: []byte("Summarizing the config differences concisely.")},
+				})},
+				{num: 158, wire: pbWireBytes, bytes: agyCustomExtensionsMisalignmentPB()},
+			}),
+		},
+	}
+
+	childPath := writeRawAntigravitySQLiteStepsDB(t, root, agyForkChildID, rows, [][]byte{
+		agyForkReference(agyForkParentID, 1, agTrajectoryReferenceTypeFork),
+	})
+
+	sess, msgs, _, status, err := parseAntigravityCLITestSessionWithStatus(
+		t, childPath, "", "m",
+	)
+	require.NoError(t, err)
+	assert.False(t, status.NeedsRetry)
+	assert.Equal(t, TranscriptFidelityFull, sess.TranscriptFidelity)
+	assert.Equal(t, 1, sess.UserMessageCount)
+	assert.Equal(t, "what changed in config.env?", sess.FirstMessage)
+	require.NotNil(t, sess.ForkPointUUID)
+	assert.Equal(t, agyForkParentID+":1", *sess.ForkPointUUID)
+
+	// Steps 2..7 produce: system boundary, user prompt, planner tool call, two synthetic tool-result carriers, final planner answer.
+	require.Len(t, msgs, 6)
+
+	assert.Equal(t, RoleSystem, msgs[0].Role)
+	assert.True(t, msgs[0].IsSystem)
+	assert.Equal(t, boundaryGuidance, msgs[0].Content)
+	assert.NotContains(t, msgs[0].Content, "side_question_boundary")
+
+	assert.Equal(t, RoleUser, msgs[1].Role)
+	assert.False(t, msgs[1].IsSystem)
+	assert.Equal(t, "what changed in config.env?", msgs[1].Content)
+
+	assert.Equal(t, RoleAssistant, msgs[2].Role)
+	assert.Equal(t, "[Read: config.env]\n[Edit: missing.txt]", msgs[2].Content)
+	assert.True(t, msgs[2].HasThinking)
+	assert.Equal(t, "Inspecting config.env and checking missing.txt.", msgs[2].ThinkingText)
+	assert.NotContains(t, msgs[2].Content, "agent_misalignment")
+	assert.NotContains(t, msgs[2].Content, readArgs)
+	require.Len(t, msgs[2].ToolCalls, 2)
+	assert.Equal(t, "call_read_1", msgs[2].ToolCalls[0].ToolUseID)
+	assert.Equal(t, "read_file", msgs[2].ToolCalls[0].ToolName)
+	assert.Equal(t, readArgs, msgs[2].ToolCalls[0].InputJSON)
+	assert.Equal(t, "call_edit_2", msgs[2].ToolCalls[1].ToolUseID)
+	assert.Equal(t, "edit_file", msgs[2].ToolCalls[1].ToolName)
+	assert.Equal(t, editArgs, msgs[2].ToolCalls[1].InputJSON)
+
+	assert.True(t, isAntigravityToolResultCarrier(msgs[3]))
+	require.Len(t, msgs[3].ToolResults, 1)
+	assert.Equal(t, "call_read_1", msgs[3].ToolResults[0].ToolUseID)
+	assert.Empty(t, msgs[3].ToolResults[0].Status)
+	assert.Equal(t, readOutput, msgs[3].ToolResults[0].DecodedContent())
+
+	assert.True(t, isAntigravityToolResultCarrier(msgs[4]))
+	require.Len(t, msgs[4].ToolResults, 1)
+	assert.Equal(t, "call_edit_2", msgs[4].ToolResults[0].ToolUseID)
+	assert.Equal(t, "errored", msgs[4].ToolResults[0].Status)
+	assert.Equal(t, "file does not exist", msgs[4].ToolResults[0].DecodedContent())
+
+	assert.Equal(t, RoleAssistant, msgs[5].Role)
+	assert.Equal(t, "`MODE=auto` and `PORT=8080` are set.", msgs[5].Content)
+	assert.True(t, msgs[5].HasThinking)
+	assert.Equal(t, "Summarizing the config differences concisely.", msgs[5].ThinkingText)
+	assert.NotContains(t, msgs[5].Content, "Summarizing the config differences")
+	assert.NotContains(t, msgs[5].Content, "agent_misalignment")
+}
+
+func TestAntigravityCLISideQuestionBrainTranscriptSkipsBoundaryStep(t *testing.T) {
+	root := t.TempDir()
+	rows := []rawSQLiteStepRow{
+		{
+			idx: 0, stepType: 14, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 14},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(0, 4, "exec-p", nil)},
+				{num: 19, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 2, wire: pbWireBytes, bytes: []byte("parent prompt")},
+				})},
+			}),
+		},
+		{
+			idx: 1, stepType: 15, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 15},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(5, 2, "exec-p", nil)},
+				{num: 20, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 1, wire: pbWireBytes, bytes: []byte("parent reply")},
+				})},
+			}),
+		},
+		{
+			idx: 2, stepType: 101, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 101},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(10, 5, "", nil)},
+				{num: 114, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 1, wire: pbWireBytes, bytes: []byte("side question system prompt")},
+					{num: 3, wire: pbWireBytes, bytes: []byte("side_question_boundary")},
+				})},
+			}),
+		},
+		{
+			idx: 3, stepType: 14, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 14},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(11, 4, "exec-c", nil)},
+				{num: 19, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 2, wire: pbWireBytes, bytes: []byte("side question")},
+				})},
+			}),
+		},
+		{
+			idx: 4, stepType: 15, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 15},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(12, 2, "exec-c", nil)},
+				{num: 20, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 1, wire: pbWireBytes, bytes: []byte("sqlite answer")},
+				})},
+			}),
+		},
+	}
+	childPath := writeRawAntigravitySQLiteStepsDB(t, root, agyForkChildID, rows, [][]byte{
+		agyForkReference(agyForkParentID, 1, agTrajectoryReferenceTypeFork),
+	})
+	brainLines := strings.Join([]string{
+		`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-10T10:00:11Z","content":"side question"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-10T10:00:12Z","content":"brain answer"}`,
+	}, "\n") + "\n"
+	logsDir := filepath.Join(root, "brain", agyForkChildID, ".system_generated", "logs")
+	mustMkdir(t, logsDir)
+	mustWrite(t, filepath.Join(logsDir, "transcript_full.jsonl"), []byte(brainLines))
+
+	sess, msgs, _, status, err := parseAntigravityCLITestSessionWithStatus(
+		t, childPath, "", "m",
+	)
+	require.NoError(t, err)
+	assert.False(t, status.NeedsRetry)
+	assert.Equal(t, TranscriptFidelityFull, sess.TranscriptFidelity)
+	require.Len(t, msgs, 2)
+	assert.Equal(t, "brain answer", msgs[1].Content)
+}
+
+func TestAntigravityStructuredTypedStepsDecode(t *testing.T) {
+	root := t.TempDir()
+	rows := []rawSQLiteStepRow{
+		{
+			idx: 0, stepType: 14, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 14},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(0, 4, "exec-1", nil)},
+				{num: 19, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 2, wire: pbWireBytes, bytes: []byte("check files and run tests")},
+				})},
+			}),
+		},
+		{
+			idx: 1, stepType: 15, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 15},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(1, 2, "exec-1", nil)},
+				{num: 20, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 7, wire: pbWireBytes, bytes: agyChatToolCallPB(pbChatToolCall{
+						id: "call_view", name: "view_file", args: `{"AbsolutePathURI":"file:///workspace/app.go"}`,
+					})},
+					{num: 7, wire: pbWireBytes, bytes: agyChatToolCallPB(pbChatToolCall{
+						id: "call_cmd", name: "run_command", args: `{"CommandLine":"go test ./..."}`,
+					})},
+				})},
+			}),
+		},
+		{
+			// Typed VIEW_FILE step (step_type=8, field 14).
+			idx: 2, stepType: 8, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 8},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(2, 2, "exec-1", &pbChatToolCall{
+					id: "call_view", name: "view_file",
+				})},
+				{num: 14, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 1, wire: pbWireBytes, bytes: []byte("file:///workspace/app.go")},
+					{num: 4, wire: pbWireBytes, bytes: []byte("package main\n")},
+				})},
+			}),
+		},
+		{
+			// Typed RUN_COMMAND step (step_type=21, field 28).
+			idx: 3, stepType: 21, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 21},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(3, 2, "exec-1", &pbChatToolCall{
+					id: "call_cmd", name: "run_command",
+				})},
+				{num: 28, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 23, wire: pbWireBytes, bytes: []byte("go test ./...")},
+					{num: 4, wire: pbWireBytes, bytes: []byte("ok  \tworkspace/app\t0.1s\n")},
+				})},
+			}),
+		},
+		{
+			// CHECKPOINT step (step_type=23, field 30) with internal background_tasks blob (field 26).
+			idx: 4, stepType: 23, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 23},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(4, 5, "exec-1", nil)},
+				{num: 30, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 5, wire: pbWireBytes, bytes: []byte("Summary of completed work.")},
+					{num: 19, wire: pbWireBytes, bytes: []byte("check files and run tests")},
+					{num: 26, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 1, wire: pbWireBytes, bytes: []byte("background_tasks_internal_section_that_must_not_leak")},
+					})},
+				})},
+			}),
+		},
+		{
+			// EPHEMERAL_MESSAGE step (step_type=90, field 103).
+			idx: 5, stepType: 90, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 90},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(5, 5, "exec-1", nil)},
+				{num: 103, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 1, wire: pbWireBytes, bytes: []byte("Reminder: run lint before committing.")},
+					{num: 3, wire: pbWireBytes, bytes: []byte("triggered_heuristic_internal_name")},
+				})},
+			}),
+		},
+		{
+			// Standalone ERROR_MESSAGE step (step_type=17, field 24) with HTTP trace in field 3.
+			idx: 6, stepType: 17, status: 3,
+			payload: encodePB([]pbField{
+				{num: 1, wire: pbWireVarint, varint: 17},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(6, 5, "exec-1", nil)},
+				{num: 24, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 3, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 1, wire: pbWireBytes, bytes: []byte("Individual quota reached.")},
+						{num: 2, wire: pbWireBytes, bytes: []byte("RESOURCE_EXHAUSTED (code 429)")},
+						{num: 3, wire: pbWireBytes, bytes: []byte("HTTP 429 Too Many Requests\nHeaders: internal-trace")},
+						{num: 9, wire: pbWireBytes, bytes: []byte("RESOURCE_EXHAUSTED (code 429)")},
+					})},
+				})},
+			}),
+		},
+	}
+
+	dbPath := writeRawAntigravitySQLiteStepsDB(t, root, agyForkParentID, rows, nil)
+	sess, msgs, _, status, err := parseAntigravityCLITestSessionWithStatus(
+		t, dbPath, "", "m",
+	)
+	require.NoError(t, err)
+	assert.False(t, status.NeedsRetry)
+	assert.Equal(t, TranscriptFidelityFull, sess.TranscriptFidelity)
+	require.Len(t, msgs, 7)
+
+	assert.True(t, isAntigravityToolResultCarrier(msgs[2]))
+	require.Len(t, msgs[2].ToolResults, 1)
+	assert.Equal(t, "call_view", msgs[2].ToolResults[0].ToolUseID)
+	assert.Equal(t, "package main\n", msgs[2].ToolResults[0].DecodedContent())
+
+	assert.True(t, isAntigravityToolResultCarrier(msgs[3]))
+	require.Len(t, msgs[3].ToolResults, 1)
+	assert.Equal(t, "call_cmd", msgs[3].ToolResults[0].ToolUseID)
+	assert.Equal(t, "ok  \tworkspace/app\t0.1s\n", msgs[3].ToolResults[0].DecodedContent())
+
+	assert.Equal(t, RoleSystem, msgs[4].Role)
+	assert.True(t, msgs[4].IsSystem)
+	assert.Contains(t, msgs[4].Content, "[Checkpoint]")
+	assert.Contains(t, msgs[4].Content, "Summary of completed work.")
+	assert.NotContains(t, msgs[4].Content, "background_tasks_internal_section")
+
+	assert.Equal(t, RoleSystem, msgs[5].Role)
+	assert.True(t, msgs[5].IsSystem)
+	assert.Equal(t, "Reminder: run lint before committing.", msgs[5].Content)
+	assert.NotContains(t, msgs[5].Content, "triggered_heuristic_internal_name")
+
+	assert.Equal(t, RoleSystem, msgs[6].Role)
+	assert.True(t, msgs[6].IsSystem)
+	assert.Equal(t, "Individual quota reached.\n\nRESOURCE_EXHAUSTED (code 429)", msgs[6].Content)
+	assert.NotContains(t, msgs[6].Content, "Headers: internal-trace")
+}
+
+func TestAntigravityCLIForkInheritsParentWorkspace(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "alpha-repo")
+	mustMkdir(t, workspace)
+
+	parentSteps := agyForkParentSteps()
+	_ = writeAgyForkTestDB(t, root, agyForkParentID, parentSteps, nil, nil)
+
+	// Child is forked from parent; grandchild (/btw) is forked from child.
+	childSteps := append(agyForkParentSteps(),
+		agyForkUser("child turn", 40),
+		agyForkPlanner("child reply", 50),
+	)
+	childPath := writeAgyForkTestDB(t, root, agyForkChildID, childSteps, [][]byte{
+		agyForkReference(agyForkParentID, 3, agTrajectoryReferenceTypeFork),
+	}, nil)
+	grandchildSteps := append(childSteps,
+		agyForkUser("side question turn", 60),
+		agyForkPlanner("side question reply", 70),
+	)
+	grandchildPath := writeAgyForkTestDB(t, root, agyForkOtherID, grandchildSteps, [][]byte{
+		agyForkReference(agyForkChildID, 5, agTrajectoryReferenceTypeFork),
+	}, nil)
+
+	// Only the root parent has a workspace recorded in history.jsonl (plus a /btw slash command on parent).
+	history := strings.Join([]string{
+		`{"display":"parent first prompt about the build","timestamp":1795970000000,"workspace":"` + workspace + `","conversationId":"` + agyForkParentID + `"}`,
+		`{"display":"/btw side question turn","timestamp":1795970059000,"workspace":"` + workspace + `","conversationId":"` + agyForkChildID + `","type":"slash_command"}`,
+	}, "\n") + "\n"
+	mustWrite(t, filepath.Join(root, "history.jsonl"), []byte(history))
+
+	// Note: child has a /btw slash_command row in history.jsonl, and even if child had NO row at all,
+	// grandchild must resolve workspace across parent_references. Remove child from history to test 2-hop inheritance.
+	mustWrite(t, filepath.Join(root, "history.jsonl"),
+		[]byte(`{"display":"parent first prompt about the build","timestamp":1795970000000,"workspace":"`+workspace+`","conversationId":"`+agyForkParentID+`"}`+"\n"))
+
+	for _, tc := range []struct {
+		name string
+		id   string
+		path string
+	}{
+		{name: "direct fork child", id: agyForkChildID, path: childPath},
+		{name: "two-hop /btw grandchild", id: agyForkOtherID, path: grandchildPath},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sess, _, _, _, err := parseAntigravityCLITestSessionWithStatus(
+				t, tc.path, "", "m",
+			)
+			require.NoError(t, err)
+			assert.Equal(t, workspace, sess.Cwd)
+			assert.Equal(t, "alpha_repo", sess.Project)
+		})
+	}
+
+	factory, ok := ProviderFactoryByType(AgentAntigravityCLI)
+	require.True(t, ok)
+	provider := factory.NewProvider(ProviderConfig{
+		Roots:   []string{root},
+		Machine: "m",
+	})
+
+	discovered, err := provider.Discover(t.Context())
+	require.NoError(t, err)
+	require.Len(t, discovered, 3)
+	for _, src := range discovered {
+		assert.Equal(t, workspace, src.ProjectHint, "source %s", src.Key)
+		assert.Equal(t, SourceCwdResolution{
+			State: SourceCwdResolved,
+			Path:  workspace,
+		}, src.CwdResolution, "source %s", src.Key)
+	}
+
+	var streamed []SourceRef
+	require.NoError(t, provider.(*antigravityCLIProvider).DiscoverEach(t.Context(), func(src SourceRef) error {
+		streamed = append(streamed, src)
+		return nil
+	}))
+	require.Len(t, streamed, 3)
+	for _, src := range streamed {
+		assert.Equal(t, workspace, src.ProjectHint, "streamed %s", src.Key)
+		assert.Equal(t, SourceCwdResolution{
+			State: SourceCwdResolved,
+			Path:  workspace,
+		}, src.CwdResolution, "streamed %s", src.Key)
+	}
+
+	changed, err := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{
+		Path: grandchildPath + "-wal",
+	})
+	require.NoError(t, err)
+	require.Len(t, changed, 1)
+	assert.Equal(t, workspace, changed[0].ProjectHint)
+	assert.Equal(t, SourceCwdResolved, changed[0].CwdResolution.State)
+	assert.Equal(t, workspace, changed[0].CwdResolution.Path)
+
+	found, ok, err := provider.FindSource(t.Context(), FindSourceRequest{
+		FullSessionID: "antigravity-cli:" + agyForkOtherID,
+	})
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, workspace, found.ProjectHint)
+	assert.Equal(t, workspace, found.CwdResolution.Path)
+}

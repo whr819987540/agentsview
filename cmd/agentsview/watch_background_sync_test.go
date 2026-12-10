@@ -1,9 +1,12 @@
 package main
 
 import (
+	"database/sql"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -123,4 +126,118 @@ func TestIdleWakeSyncsCollectedChangesWithoutDiscovery(t *testing.T) {
 	}, 20*time.Second, 100*time.Millisecond, "the wake syncs the change collected during the pause")
 	ingestion.applying.Wait()
 	assert.Zero(t, lists.Load(), "the wake reads the changed file and does not rediscover every source")
+}
+
+func writeWatchAntigravityCLISessionDB(t *testing.T, root, id, prompt, reply string) string {
+	t.Helper()
+	dbPath := filepath.Join(root, "conversations", id+".db")
+	require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
+	conn, err := sql.Open("sqlite3", dbPath)
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = conn.ExecContext(t.Context(), `
+		CREATE TABLE IF NOT EXISTS steps (
+			idx INTEGER PRIMARY KEY,
+			step_type INTEGER NOT NULL DEFAULT 0,
+			status INTEGER NOT NULL DEFAULT 0,
+			step_payload BLOB
+		)`)
+	require.NoError(t, err)
+	encodeBytesField := func(fieldNum byte, s string) []byte {
+		out := []byte{(fieldNum << 3) | 2, byte(len(s))}
+		return append(out, s...)
+	}
+	userPayload := append([]byte{0x08, 14, 0x20, 3, 0x9a, 0x01, byte(len(prompt) + 2)}, encodeBytesField(2, prompt)...)
+	plannerInner := encodeBytesField(1, reply)
+	plannerPayload := append([]byte{0x08, 15, 0x20, 3, 0xa2, 0x01, byte(len(plannerInner))}, plannerInner...)
+	_, err = conn.ExecContext(t.Context(),
+		`INSERT OR REPLACE INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?), (1, 15, 3, ?)`,
+		userPayload, plannerPayload,
+	)
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	return dbPath
+}
+
+func TestAntigravityCLIEphemeralChangesBypassBackgroundInterval(t *testing.T) {
+	const btwID = "b7b7b7b7-0000-4000-8000-000000000007"
+	const sessionID = "antigravity-cli:" + btwID
+
+	database := dbtest.OpenTestDB(t)
+	geminiRoot := t.TempDir()
+	agyRoot := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(agyRoot, "conversations"), 0o755))
+	writeReloadGeminiSession(t, geminiRoot, "before")
+
+	cfg := config.Config{
+		Host: "127.0.0.1",
+		AgentDirs: map[parser.AgentType][]string{
+			parser.AgentGemini:         {geminiRoot},
+			parser.AgentAntigravityCLI: {agyRoot},
+		},
+		SyncInterval:           time.Second,
+		BackgroundSyncInterval: time.Hour,
+	}
+	engine := agentsync.NewEngine(t.Context(), database, agentsync.EngineConfig{
+		AgentDirs: cfg.AgentDirs,
+		Machine:   "test-machine",
+	})
+	t.Cleanup(engine.Close)
+	engine.SyncAll(t.Context(), nil)
+
+	ingestion := newDaemonIngestion(
+		t.Context(), cfg, engine, database, server.NewIdleTracker(0, func() {}), nil,
+	)
+	t.Cleanup(ingestion.Stop)
+	ingestion.mu.Lock()
+	ingestion.readHold = time.Second
+	ingestion.mu.Unlock()
+	ingestion.OpenWatcherDispatch()
+
+	// Prime one archive read and let its live hold expire so the 1-hour
+	// background sync floor is active.
+	writeReloadGeminiSession(t, geminiRoot, "first")
+	require.Eventually(t, func() bool {
+		ingestion.EnsureFresh(t.Context())
+		return sessionImported(t, database, "gemini:first")
+	}, 20*time.Second, 100*time.Millisecond)
+	require.Eventually(t, func() bool {
+		return ingestion.SyncIntervalOverride().Value() == 0
+	}, 20*time.Second, 50*time.Millisecond, "the read's live hold lapses")
+
+	// Persistent providers remain held by BackgroundSyncInterval.
+	writeReloadGeminiSession(t, geminiRoot, "held")
+	require.Never(t, func() bool {
+		return sessionImported(t, database, "gemini:held")
+	}, 2*time.Second, 50*time.Millisecond, "persistent session waits for a reader")
+
+	// Antigravity CLI ephemeral /btw conversations must still sync at LiveInterval
+	// while nobody is reading the UI, so the final answer is archived before agy
+	// unlinks the .db on /btw dismiss.
+	dbPath := writeWatchAntigravityCLISessionDB(
+		t, agyRoot, btwID, "side question", "streaming half reply",
+	)
+	require.Eventually(t, func() bool {
+		return sessionImported(t, database, sessionID)
+	}, 10*time.Second, 100*time.Millisecond, "initial /btw write syncs without reader")
+
+	writeWatchAntigravityCLISessionDB(
+		t, agyRoot, btwID, "side question", "completed side question answer",
+	)
+	require.Eventually(t, func() bool {
+		msgs, err := database.GetMessages(t.Context(), sessionID, 0, 10, true)
+		if err != nil || len(msgs) < 2 {
+			return false
+		}
+		return msgs[1].Content == "completed side question answer"
+	}, 10*time.Second, 100*time.Millisecond, "final /btw answer syncs before dismiss")
+
+	// Dismissing /btw in agy removes the .db before the user opens AgentsView.
+	require.NoError(t, os.Remove(dbPath))
+	ingestion.EnsureFresh(t.Context())
+
+	msgs, err := database.GetMessages(t.Context(), sessionID, 0, 10, true)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	assert.Equal(t, "completed side question answer", msgs[1].Content)
 }

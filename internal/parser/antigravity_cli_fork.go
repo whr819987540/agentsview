@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -162,6 +163,94 @@ func decodeAntigravityForkReference(data []byte) (string, int, bool) {
 // maxAntigravityForkStep bounds the step index a reference may name, so a
 // hostile varint cannot overflow int on 32-bit builds.
 const maxAntigravityForkStep = 1<<31 - 1
+
+// maxAntigravityForkHops bounds how many FORK parent_references links
+// workspace inheritance traverses when nested forks or /btw side questions
+// carry no history.jsonl workspace entry of their own.
+const maxAntigravityForkHops = 8
+
+func loadAntigravityCLIForkFromPath(
+	ctx context.Context, path, id string,
+) (antigravityCLIFork, error) {
+	fork, err := loadAntigravityCLIForkWithOptions(ctx, path, id, sqliteReadOptions{})
+	if err != nil && !sqliteWALHasFrames(path+"-wal") {
+		if retry, retryErr := loadAntigravityCLIForkWithOptions(
+			ctx, path, id, sqliteReadOptions{stableSnapshot: true},
+		); retryErr == nil {
+			return retry, nil
+		}
+	}
+	return fork, err
+}
+
+func loadAntigravityCLIForkWithOptions(
+	ctx context.Context, path, id string, opts sqliteReadOptions,
+) (antigravityCLIFork, error) {
+	db, err := openSQLiteReadOnly(path, opts)
+	if err != nil {
+		return antigravityCLIFork{}, err
+	}
+	defer db.Close()
+	return loadAntigravityCLIFork(ctx, db, id)
+}
+
+// resolveAntigravityCLIForkWorkspace walks FORK parent_references starting at
+// startParentID (or reading conversations/<id>.db when startParentID is empty)
+// until lookup reports a non-empty workspace for an ancestor. It opens parent
+// databases only when lookup misses, so direct children of a mapped parent do
+// no extra SQLite reads during parse.
+func resolveAntigravityCLIForkWorkspace(
+	ctx context.Context,
+	root, id, startParentID string,
+	lookup func(string) (string, error),
+) (string, error) {
+	if root == "" || lookup == nil {
+		return "", nil
+	}
+	seen := make(map[string]bool, maxAntigravityForkHops+1)
+	if self := canonicalAgyCascadeID(id); self != "" {
+		seen[self] = true
+	}
+	cur := canonicalAgyCascadeID(startParentID)
+	if cur == "" {
+		self := canonicalAgyCascadeID(id)
+		if self == "" {
+			return "", nil
+		}
+		selfPath := filepath.Join(root, "conversations", self+".db")
+		if !IsRegularFile(selfPath) {
+			return "", nil
+		}
+		fork, err := loadAntigravityCLIForkFromPath(ctx, selfPath, self)
+		if err != nil || !fork.ok() {
+			return "", nil //nolint:nilerr // Unreadable or non-fork DB leaves workspace unset.
+		}
+		cur = fork.parentID
+	}
+	for range maxAntigravityForkHops {
+		if cur == "" || seen[cur] {
+			return "", nil
+		}
+		seen[cur] = true
+		ws, err := lookup(cur)
+		if err != nil {
+			return "", err
+		}
+		if ws != "" {
+			return ws, nil
+		}
+		parentPath := filepath.Join(root, "conversations", cur+".db")
+		if !IsRegularFile(parentPath) {
+			return "", nil
+		}
+		fork, err := loadAntigravityCLIForkFromPath(ctx, parentPath, cur)
+		if err != nil || !fork.ok() {
+			return "", nil //nolint:nilerr // Unreadable ancestor DB stops fork-workspace lookup cleanly.
+		}
+		cur = fork.parentID
+	}
+	return "", nil
+}
 
 // antigravityCLIStepSourceUUID is the source identity of the message a
 // conversation's step produced. It is scoped by conversation ID because

@@ -774,7 +774,12 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // brain transcript leaves out or logs without text from the SQLite decode, so
 // such a conversation keeps its full transcript instead of falling back to
 // summary mode. Unscoped like 198-201.)
-const dataVersion = 202
+// (203: decode structured Antigravity CortexStep protobuf submessages directly
+// from SQLite steps.step_payload with tool-result pairing, thinking, and full
+// fidelity when every own step carries structured fields and timestamps; skip
+// /btw side_question_boundary steps in brain-transcript coverage; and inherit
+// fork and /btw workspaces across parent_references. Unscoped like 198-202.)
+const dataVersion = 203
 
 const archiveOnlyVersionBase = 1 << 20
 

@@ -1249,8 +1249,11 @@ richest, in this order:
    matching model replies. Consecutive `GENERIC` tool-result steps are paired
    with the preceding `PLANNER_RESPONSE` tool calls, their leading timestamp
    lines are stripped, and JSON-encoded tool arguments are unwrapped. A
-   conversation made with `/fork` or `/branch` starts its transcript after the
-   steps it copied from its parent, so only its own steps need to be covered.
+   conversation made with `/fork`, `/branch`, or `/btw` starts its transcript
+   after the steps it copied from its parent (and omits the hidden `/btw`
+   `side_question_boundary` step), so only its own logged turns need to be
+   covered; forks and `/btw` side questions without their own `history.jsonl`
+   row inherit their parent conversation's workspace across `parent_references`.
    The transcript leaves out some error steps, such as a quota (HTTP 429)
    rejection, and logs others, such as a failed API request, without text.
    AgentsView takes those errors' text from the database and shows them as
@@ -1261,13 +1264,18 @@ richest, in this order:
    decryption key.
 1. **SQLite trajectory database.** Newer Antigravity CLI releases write
    `conversations/<uuid>.db`. Without a covering sidecar or brain transcript,
-   AgentsView opens the database read-only and decodes the trajectory steps
-   directly. That heuristic decode recovers prompts and tool-call names but not
-   full structured tool results, reasoning, or diffs, producing a degraded
-   **summary mode** transcript. If both `conversations/<uuid>.db` and
+   AgentsView opens the database read-only and decodes structured `CortexStep`
+   protobuf fields directly—preserving assistant replies, reasoning, tool calls,
+   paired `GENERIC` and typed tool results (including tool error status), and
+   system/checkpoint/error steps in full mode whenever every step the
+   conversation owns carries structured fields and timestamps. Payloads that
+   lack structured submessages or step timestamps fall back to the heuristic
+   string decode in **summary mode**. If both `conversations/<uuid>.db` and
    `conversations/<uuid>.pb` exist, the SQLite database wins. Change detection
-   tracks data-bearing `<uuid>.db-wal` changes, while SQLite's temporary
-   `<uuid>.db-shm` index does not trigger a re-import.
+   tracks data-bearing `<uuid>.db-wal` changes, ignores SQLite's temporary
+   `<uuid>.db-shm` index, and keeps Antigravity CLI watched roots at the live
+   sync pace so short-lived `/btw` databases are archived before the CLI removes
+   them on dismiss.
 1. **In-process `.pb` decryption.** When no sidecar is present, set
    `ANTIGRAVITY_KEY` (a base64-encoded AES key of 16, 24, or 32 bytes after
    decoding) before you start AgentsView so it can decrypt `.pb` payloads
@@ -1287,10 +1295,11 @@ writes have been checkpointed into the database; AgentsView does not ignore
 uncheckpointed writes to make a read succeed. The 0.46.1 upgrade reprocesses
 existing Antigravity CLI sessions to recover missing repeated turns.
 
-Heuristic `.db` decode, in-process `.pb` decryption, and plaintext summary mode
-all show a "Summary mode" badge in the detail header, while covering trajectory
-sidecars and brain transcripts show the full transcript. If you need a
-structured trajectory sidecar for `.db` or `.pb` sessions, install `agy-reader`:
+Heuristic `.db` fallback, in-process `.pb` decryption, and plaintext summary
+mode all show a "Summary mode" badge in the detail header, while structured
+`.db` sessions, covering trajectory sidecars, and brain transcripts show the
+full transcript. If you need a structured trajectory sidecar for legacy `.db`
+or `.pb` sessions, install `agy-reader`:
 
 ```bash
 go install github.com/mjacobs/agy-reader@latest

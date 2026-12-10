@@ -152,6 +152,8 @@ type pendingWatchBatch struct {
 	lostEvents       bool
 	preparedRecovery *Engine
 	immediate        bool // Keep control urgency with the batch it belongs to.
+	livePace         bool // Keep ephemeral-source pacing with the batch it belongs to.
+	isLivePace       func(root, path string) bool
 	onOverflow       func(WatchBatchPromotionReason)
 }
 
@@ -203,8 +205,14 @@ func (p *pendingWatchBatch) AddCreatedSubtreePath(path, root string) bool {
 		return true
 	}
 	if root == "" || p.canRetainStrings(path, root) {
+		if p.isLivePace != nil && p.isLivePace(root, path) {
+			p.livePace = true
+		}
 		p.Add(path)
 		return !p.fullSync
+	}
+	if p.isLivePace != nil && p.isLivePace(root, path) {
+		p.livePace = true
 	}
 	p.AddReconcileRoot(root)
 	return false
@@ -246,6 +254,9 @@ func (p *pendingWatchBatch) AddBackendEvent(event backendEvent) bool {
 	p.preparedRecovery = nil
 	if event.Op == backendOpUnknown {
 		return !p.fullSync
+	}
+	if p.isLivePace != nil && p.isLivePace(event.Root, event.Path) {
+		p.livePace = true
 	}
 	wasFullSync := p.fullSync
 	// Lifecycle acknowledgement remains necessary after a batch has already
@@ -333,6 +344,7 @@ func (p *pendingWatchBatch) merge(other *pendingWatchBatch) {
 		}
 	}()
 	p.immediate = p.immediate || other.immediate
+	p.livePace = p.livePace || other.livePace
 	if other.fullSync {
 		p.makeFullSync(other.lostEvents)
 	}
@@ -431,6 +443,7 @@ func (p *pendingWatchBatch) TakeWithRootAgents(
 		return WatchBatch{}, false
 	}
 	p.immediate = false
+	p.livePace = false
 	if p.fullSync {
 		p.preparedRecovery = nil
 		p.fullSync = false
@@ -528,10 +541,11 @@ type watchEventSink struct {
 	pending *pendingWatchBatch
 	// retry holds failed work apart from pending so fresh events neither wait
 	// for nor reset the failed work's backoff.
-	retry     *pendingWatchBatch
-	handoff   atomic.Pointer[pendingWatchBatch]
-	overflows boundedCounter
-	wake      chan struct{}
+	retry      *pendingWatchBatch
+	handoff    atomic.Pointer[pendingWatchBatch]
+	overflows  boundedCounter
+	wake       chan struct{}
+	isLivePace func(root, path string) bool
 }
 
 type boundedCounter struct {
@@ -566,8 +580,17 @@ func newWatchEventSink(maxEntries, maxPathBytes int) *watchEventSink {
 	return sink
 }
 
+func (s *watchEventSink) bindLivePace(fn func(root, path string) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.isLivePace = fn
+	s.pending.isLivePace = fn
+	s.retry.isLivePace = fn
+}
+
 func (s *watchEventSink) resetRetry() {
 	s.retry = newPendingWatchBatch(s.pending.maxEntries, s.pending.maxPathBytes)
+	s.retry.isLivePace = s.isLivePace
 	s.retry.onOverflow = func(WatchBatchPromotionReason) { s.overflows.Inc() }
 }
 
@@ -575,6 +598,7 @@ func (s *watchEventSink) TryAccumulate(
 	accumulate func(add func(backendEvent) bool) bool,
 ) bool {
 	batch := newPendingWatchBatch(s.pending.maxEntries, s.pending.maxPathBytes)
+	batch.isLivePace = s.isLivePace
 	batch.onOverflow = func(WatchBatchPromotionReason) { s.overflows.Inc() }
 	meaningful := accumulate(batch.AddBackendEvent)
 	if batch.Empty() {
@@ -747,6 +771,13 @@ func (s *watchEventSink) immediatePending() bool {
 	return s.pending.immediate && !s.pending.Empty()
 }
 
+func (s *watchEventSink) livePacePending() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.absorbHandoff()
+	return s.pending.livePace && !s.pending.Empty()
+}
+
 // Watcher schedules backend changes into serialized callbacks with short-burst
 // batching and a dispatch floor.
 type Watcher struct {
@@ -771,6 +802,7 @@ type Watcher struct {
 	// this to emit PollingScope{Root: scope.SyncDir} rather than the physical
 	// path, so the coordinator's overlap check can match the configured dir.
 	rootScopes          map[string][]WatchScope
+	livePaceRoots       map[string]bool
 	registeredSyncRoots []string
 	stopping            bool
 	lifecycleMu         sync.Mutex
@@ -910,10 +942,12 @@ func newWatcherWithBackendOptions(
 		maxEntries:         maxEntries,
 		rootAgents:         make(map[string][]string),
 		rootScopes:         make(map[string][]WatchScope),
+		livePaceRoots:      make(map[string]bool),
 		stop:               make(chan struct{}),
 		done:               make(chan struct{}),
 		flushRequests:      make(chan flushRequest),
 	}
+	w.eventSink.bindLivePace(w.isLivePaceEvent)
 	if direct, ok := backend.(directEventBackend); ok {
 		direct.bindEventSink(w.eventSink)
 	}
@@ -958,6 +992,46 @@ func (w *Watcher) setRootScopes(root string, scopes []WatchScope) {
 	defer w.rootAgentsMu.Unlock()
 	stored := append([]WatchScope(nil), scopes...)
 	w.rootScopes[filepath.Clean(root)] = stored
+}
+
+func (w *Watcher) setRootLivePace(root string, livePace bool) {
+	if !livePace || root == "" {
+		return
+	}
+	w.rootAgentsMu.Lock()
+	defer w.rootAgentsMu.Unlock()
+	w.livePaceRoots[filepath.Clean(root)] = true
+}
+
+func (w *Watcher) isLivePaceEvent(root, path string) bool {
+	if path != "" && strings.HasSuffix(path, "-shm") {
+		return false
+	}
+	w.rootAgentsMu.RLock()
+	defer w.rootAgentsMu.RUnlock()
+	if len(w.livePaceRoots) == 0 {
+		return false
+	}
+	if root != "" && w.livePaceRoots[filepath.Clean(root)] {
+		return true
+	}
+	if path == "" {
+		return false
+	}
+	cleanPath := filepath.Clean(path)
+	if w.livePaceRoots[cleanPath] {
+		return true
+	}
+	for lpRoot := range w.livePaceRoots {
+		prefix := lpRoot
+		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+			prefix += string(filepath.Separator)
+		}
+		if strings.HasPrefix(cleanPath, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // WatchRecursive walks a directory tree and adds all
@@ -1351,7 +1425,11 @@ func (w *Watcher) loop() {
 			return
 		}
 		if !lastDispatch.IsZero() {
-			floor := lastDispatch.Add(minInterval)
+			interval := minInterval
+			if w.liveInterval > 0 && w.eventSink.livePacePending() {
+				interval = min(interval, w.liveInterval)
+			}
+			floor := lastDispatch.Add(interval)
 			if floor.After(deadline) {
 				deadline = floor
 			}
@@ -1464,6 +1542,7 @@ func (w *Watcher) loop() {
 				(event.Path == "" && event.Op&backendOpFullSync == 0) {
 				continue
 			}
+			wasLivePace := w.eventSink.livePacePending()
 			if w.eventSink.PendingEmpty() {
 				firstPendingAt = time.Now()
 				pendingDelay = w.batchDelay
@@ -1472,6 +1551,11 @@ func (w *Watcher) loop() {
 				stopTimer()
 			}
 			w.accumulateBackendEvent(event)
+			if !wasLivePace && w.eventSink.livePacePending() {
+				// An ephemeral-source write joining a batch held by the
+				// background floor shortens the wait to LiveInterval.
+				stopTimer()
+			}
 			schedule()
 
 		case <-w.eventSink.wake:

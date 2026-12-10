@@ -111,7 +111,7 @@ func (p *antigravityCLIProvider) Parse(
 	if err := ctx.Err(); err != nil {
 		return ParseOutcome{}, err
 	}
-	src, ok := p.sources.sourceFromRef(req.Source)
+	src, ok := p.sources.sourceFromRef(ctx, req.Source)
 	if !ok {
 		return ParseOutcome{}, errors.New("antigravity cli source path unavailable")
 	}
@@ -287,12 +287,12 @@ func (s antigravityCLISourceSet) Discover(ctx context.Context) ([]SourceRef, err
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		files, projects := s.discoverSessionsAndProjects(root)
+		files, projects := s.discoverSessionsAndProjects(ctx, root)
 		for _, file := range files {
 			// Thread the prebuilt project map so per-source resolution does not
 			// re-read and re-parse history.jsonl for every project-less source.
 			source, ok := s.sourceRefWithProjects(
-				root, file.Path, file.Project, projects, false,
+				ctx, root, file.Path, file.Project, projects, false,
 			)
 			if ok {
 				addJSONLSource(source, &sources, seen)
@@ -386,12 +386,32 @@ func (s antigravityCLISourceSet) discoverRootEach(
 			if !ok {
 				return nil
 			}
-			project, _, err := projects.get(ctx, strings.TrimPrefix(rawID, antigravityImplicitTag))
+			bareID := strings.TrimPrefix(rawID, antigravityImplicitTag)
+			project, _, err := projects.get(ctx, bareID)
 			if err != nil {
 				callbackErr = err
 				return err
 			}
-			if err := yield(s.newSourceRef(root, path, rawID, project, project)); err != nil {
+			if project == "" && subdir == "conversations" && ext == ".db" {
+				project, err = resolveAntigravityCLIForkWorkspace(
+					ctx, root, bareID, "",
+					func(parentID string) (string, error) {
+						ws, _, getErr := projects.get(ctx, parentID)
+						return ws, getErr
+					},
+				)
+				if err != nil {
+					callbackErr = err
+					return err
+				}
+				if project != "" {
+					if putErr := projects.put(ctx, bareID, project, false); putErr != nil {
+						callbackErr = putErr
+						return putErr
+					}
+				}
+			}
+			if err := yield(s.newSourceRef(ctx, root, path, rawID, project, project)); err != nil {
 				callbackErr = err
 				return err
 			}
@@ -416,8 +436,8 @@ func (s antigravityCLISourceSet) discoverRootEach(
 // DiscoverAntigravityCLISessions free function used to provide. The result
 // keeps the legacy DiscoveredFile shape so the project hint travels with each
 // path.
-func (s antigravityCLISourceSet) discoverSessions(root string) []DiscoveredFile {
-	files, _ := s.discoverSessionsAndProjects(root)
+func (s antigravityCLISourceSet) discoverSessions(ctx context.Context, root string) []DiscoveredFile {
+	files, _ := s.discoverSessionsAndProjects(ctx, root)
 	return files
 }
 
@@ -425,6 +445,7 @@ func (s antigravityCLISourceSet) discoverSessions(root string) []DiscoveredFile 
 // map it built from the current cache plus legacy history, so callers can
 // thread the same map into per-source resolution instead of rebuilding it.
 func (s antigravityCLISourceSet) discoverSessionsAndProjects(
+	ctx context.Context,
 	root string,
 ) ([]DiscoveredFile, map[string]string) {
 	if root == "" {
@@ -456,6 +477,16 @@ func (s antigravityCLISourceSet) discoverSessionsAndProjects(
 			}
 		}
 		for id, path := range byID {
+			if projects[id] == "" && sub == "conversations" && strings.HasSuffix(path, ".db") {
+				if ws, _ := resolveAntigravityCLIForkWorkspace(
+					ctx, root, id, "",
+					func(parentID string) (string, error) {
+						return projects[parentID], nil
+					},
+				); ws != "" {
+					projects[id] = ws
+				}
+			}
 			files = append(files, DiscoveredFile{
 				Path:    path,
 				Project: projects[id],
@@ -629,7 +660,7 @@ func (s antigravityCLISourceSet) SourcesForChangedPath(
 		} else if req.WatchRoot != "" && !antigravityCLIWatchRootMatches(root, req.WatchRoot) {
 			continue
 		}
-		if sources := s.sourcesForChangedPath(sessionRoot, req); len(sources) > 0 {
+		if sources := s.sourcesForChangedPath(ctx, sessionRoot, req); len(sources) > 0 {
 			return sources, nil
 		}
 	}
@@ -660,7 +691,7 @@ func (s antigravityCLISourceSet) FindSource(
 		}
 		for _, root := range roots {
 			if source, ok := s.storedSourceRef(
-				root, path, req.RawSessionID, req.RequireFreshSource,
+				ctx, root, path, req.RawSessionID, req.RequireFreshSource,
 			); ok {
 				return source, true, nil
 			}
@@ -678,13 +709,24 @@ func (s antigravityCLISourceSet) FindSource(
 		if path == "" {
 			continue
 		}
-		var project string
 		id := strings.TrimPrefix(req.RawSessionID, antigravityImplicitTag)
 		if projects[root] == nil {
 			projects[root] = buildAntigravityCLIProjectMap(root)
 		}
-		project = projects[root][id]
-		if source, ok := s.sourceRef(root, path, project, false); ok {
+		project := projects[root][id]
+		if project == "" && !strings.HasPrefix(req.RawSessionID, antigravityImplicitTag) &&
+			strings.HasSuffix(path, ".db") {
+			if ws, _ := resolveAntigravityCLIForkWorkspace(
+				ctx, root, id, "",
+				func(parentID string) (string, error) {
+					return projects[root][parentID], nil
+				},
+			); ws != "" {
+				projects[root][id] = ws
+				project = ws
+			}
+		}
+		if source, ok := s.sourceRefWithProjects(ctx, root, path, project, projects[root], false); ok {
 			return source, true, nil
 		}
 	}
@@ -698,7 +740,7 @@ func (s antigravityCLISourceSet) Fingerprint(
 	if err := ctx.Err(); err != nil {
 		return SourceFingerprint{}, err
 	}
-	src, ok := s.sourceFromRef(source)
+	src, ok := s.sourceFromRef(ctx, source)
 	if !ok {
 		return SourceFingerprint{}, errors.New("antigravity cli source path unavailable")
 	}
@@ -723,6 +765,7 @@ func (s antigravityCLISourceSet) Fingerprint(
 }
 
 func (s antigravityCLISourceSet) sourceFromRef(
+	ctx context.Context,
 	source SourceRef,
 ) (antigravityCLISource, bool) {
 	switch src := source.Opaque.(type) {
@@ -736,7 +779,7 @@ func (s antigravityCLISourceSet) sourceFromRef(
 	roots, _ := s.expandedRoots()
 	for _, candidate := range []string{source.DisplayPath, source.FingerprintKey, source.Key} {
 		for _, root := range roots {
-			if ref, ok := s.sourceRef(root, candidate, source.ProjectHint, true); ok {
+			if ref, ok := s.sourceRef(ctx, root, candidate, source.ProjectHint, true); ok {
 				src := ref.Opaque.(antigravityCLISource)
 				return src, true
 			}
@@ -746,19 +789,20 @@ func (s antigravityCLISourceSet) sourceFromRef(
 }
 
 func (s antigravityCLISourceSet) sourcesForChangedPath(
+	ctx context.Context,
 	root string,
 	req ChangedPathRequest,
 ) []SourceRef {
 	root = filepath.Clean(root)
 	path := filepath.Clean(req.Path)
 	if samePath(path, filepath.Join(root, "history.jsonl")) {
-		return s.sourcesForHistoryChange(root, req)
+		return s.sourcesForHistoryChange(ctx, root, req)
 	}
 	if samePath(path, filepath.Join(root, "cache", "last_conversations.json")) {
-		return s.sourcesForHistoryChange(root, req)
+		return s.sourcesForHistoryChange(ctx, root, req)
 	}
-	if sourcePath, id, ok := antigravityCLISourcePathForEvent(root, path); ok {
-		if source, ok := s.sourceRef(root, sourcePath, s.projectForID(root, id), true); ok {
+	if sourcePath, _, ok := antigravityCLISourcePathForEvent(root, path); ok {
+		if source, ok := s.sourceRef(ctx, root, sourcePath, "", true); ok {
 			return []SourceRef{source}
 		}
 	}
@@ -779,7 +823,7 @@ func (s antigravityCLISourceSet) sourcesForChangedPath(
 			if sourcePath == "" || !IsRegularFile(sourcePath) {
 				continue
 			}
-			source, ok := s.sourceRef(root, sourcePath, s.projectForID(root, id), false)
+			source, ok := s.sourceRef(ctx, root, sourcePath, "", false)
 			if ok {
 				sources = append(sources, source)
 			}
@@ -791,19 +835,22 @@ func (s antigravityCLISourceSet) sourcesForChangedPath(
 }
 
 func (s antigravityCLISourceSet) sourcesForHistoryChange(
+	ctx context.Context,
 	root string,
 	_ ChangedPathRequest,
 ) []SourceRef {
-	return s.sourcesForUntaggedHistoryChange(root)
+	return s.sourcesForUntaggedHistoryChange(ctx, root)
 }
 
-func (s antigravityCLISourceSet) sourcesForUntaggedHistoryChange(root string) []SourceRef {
+func (s antigravityCLISourceSet) sourcesForUntaggedHistoryChange(
+	ctx context.Context, root string,
+) []SourceRef {
 	var sources []SourceRef
 	seen := make(map[string]struct{})
-	files, projects := s.discoverSessionsAndProjects(root)
+	files, projects := s.discoverSessionsAndProjects(ctx, root)
 	for _, file := range files {
 		source, ok := s.sourceRefWithProjects(
-			root, file.Path, file.Project, projects, false,
+			ctx, root, file.Path, file.Project, projects, false,
 		)
 		if ok {
 			addJSONLSource(source, &sources, seen)
@@ -814,6 +861,7 @@ func (s antigravityCLISourceSet) sourcesForUntaggedHistoryChange(root string) []
 }
 
 func (s antigravityCLISourceSet) storedSourceRef(
+	ctx context.Context,
 	root, path, rawSessionID string,
 	requireFresh bool,
 ) (SourceRef, bool) {
@@ -824,17 +872,17 @@ func (s antigravityCLISourceSet) storedSourceRef(
 	if rawSessionID != "" && id != rawSessionID {
 		return SourceRef{}, false
 	}
-	projectID := strings.TrimPrefix(id, antigravityImplicitTag)
 	if currentPath := s.findSourceFile(root, id); currentPath != "" {
-		return s.sourceRef(root, currentPath, s.projectForID(root, projectID), false)
+		return s.sourceRef(ctx, root, currentPath, "", false)
 	}
 	if requireFresh {
 		return SourceRef{}, false
 	}
-	return s.sourceRef(root, path, s.projectForID(root, projectID), true)
+	return s.sourceRef(ctx, root, path, "", true)
 }
 
 func (s antigravityCLISourceSet) sourceRef(
+	ctx context.Context,
 	root, path, project string,
 	allowMissing bool,
 ) (SourceRef, bool) {
@@ -847,17 +895,18 @@ func (s antigravityCLISourceSet) sourceRef(
 	if !allowMissing && !IsRegularFile(path) {
 		return SourceRef{}, false
 	}
-	workspace := s.projectForID(root, strings.TrimPrefix(id, antigravityImplicitTag))
+	workspace := s.projectForID(ctx, root, strings.TrimPrefix(id, antigravityImplicitTag))
 	if project == "" {
 		project = workspace
 	}
-	return s.newSourceRef(root, path, id, project, workspace), true
+	return s.newSourceRef(ctx, root, path, id, project, workspace), true
 }
 
 // sourceRefWithProjects is sourceRef but resolves a missing project from a
 // prebuilt project map instead of rebuilding it from history.jsonl per call.
 // Discovery builds the map once per root and threads it for every source.
 func (s antigravityCLISourceSet) sourceRefWithProjects(
+	ctx context.Context,
 	root, path, project string,
 	projects map[string]string,
 	allowMissing bool,
@@ -875,10 +924,11 @@ func (s antigravityCLISourceSet) sourceRefWithProjects(
 	if project == "" {
 		project = workspace
 	}
-	return s.newSourceRef(root, path, id, project, workspace), true
+	return s.newSourceRef(ctx, root, path, id, project, workspace), true
 }
 
 func (s antigravityCLISourceSet) newSourceRef(
+	ctx context.Context,
 	root, path, id, project, workspace string,
 ) SourceRef {
 	cwd := normalizeAntigravityCLIWorkspace(workspace)
@@ -889,7 +939,7 @@ func (s antigravityCLISourceSet) newSourceRef(
 		resolution.State = SourceCwdAmbiguous
 	} else if cwd != "" {
 		resolution = SourceCwdResolution{State: SourceCwdResolved, Path: cwd}
-	} else if loadAntigravitySummaries(context.Background(), root).err != nil {
+	} else if loadAntigravitySummaries(ctx, root).err != nil {
 		// The summary store may hold the only workspace for this
 		// conversation, so an unreadable store must not clear a stored one.
 		resolution.State = SourceCwdUnavailable
@@ -911,8 +961,20 @@ func (s antigravityCLISourceSet) newSourceRef(
 	}
 }
 
-func (s antigravityCLISourceSet) projectForID(root, id string) string {
-	return buildAntigravityCLIProjectMap(root)[id]
+func (s antigravityCLISourceSet) projectForID(
+	ctx context.Context, root, id string,
+) string {
+	projects := buildAntigravityCLIProjectMap(root)
+	if ws := projects[id]; ws != "" {
+		return ws
+	}
+	ws, _ := resolveAntigravityCLIForkWorkspace(
+		ctx, root, id, "",
+		func(parentID string) (string, error) {
+			return projects[parentID], nil
+		},
+	)
+	return ws
 }
 
 func antigravityCLISourcePathForEvent(root, path string) (string, string, bool) {
@@ -1045,6 +1107,7 @@ func antigravityCLIProviderCapabilities() Capabilities {
 			FingerprintHashInCacheKey:           true,
 			FingerprintHashRequiredForFreshness: true,
 			PartialDiscovery:                    true,
+			EphemeralSources:                    true,
 		},
 	}
 }

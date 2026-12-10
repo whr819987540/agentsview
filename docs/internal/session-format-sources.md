@@ -5766,7 +5766,21 @@ schemas keep their existing ordering behavior.
   when the brain transcript holds none of them, the fork point comes from the
   copied SQLite steps. A brain transcript that does log copied steps has them
   dropped the same way. Data version 199 rebuilds the archive so stored forks
-  are reparsed.
+  are reparsed. Checked 2026-12-10 on CLI 1.5.28: `/btw` side questions also
+  create a forked `conversations/<uuid>.db` with a `FORK` reference in
+  `parent_references`, append a `CORTEX_STEP_TYPE_SYSTEM_MESSAGE`
+  (`step_type` = 101, field 114: `message` = 1, `render_info` = 2,
+  `event_type` = 3 `"side_question_boundary"`) before the side-question
+  `USER_INPUT`, record the `/btw ...` entry in `history.jsonl` as
+  `"type": "slash_command"` under the parent's `conversationId` rather than the
+  child's, omit both `brain/<uuid>/` (or omit `side_question_boundary` if a
+  brain log exists) and child workspace metadata, and unlink
+  `conversations/<uuid>.db` when `/btw` is dismissed. Agentsview skips
+  `side_question_boundary` during brain-transcript coverage, inherits missing
+  workspaces across up to 8 `FORK` `parent_references` hops in discovery,
+  changed-path routing, lookup, and parsing, and marks `antigravity-cli` with
+  `EphemeralSources` so watched changes dispatch at `LiveInterval` instead of
+  waiting for `BackgroundSyncInterval`.
   `SUBAGENT_FORK` and the other reference types have no observed sample and
   are ignored. No observed fork has a parent with references of its own, so
   whether `/fork` copies them is unverified.
@@ -5810,6 +5824,7 @@ schemas keep their existing ordering behavior.
   brain transcript dates steps in whole seconds, and each logged prompt is
   dated less than 1 s before or after its history row.
 - **Agentsview:** `internal/parser/antigravity_cli.go`,
+  `internal/parser/antigravity_steps.go`,
   `internal/parser/antigravity_cli_fork.go`,
   `internal/parser/antigravity_cli_history.go`,
   `internal/parser/antigravity_crypto.go`,
@@ -5854,7 +5869,30 @@ schemas keep their existing ordering behavior.
   so Agentsview fills those steps' text from the SQLite decode as system
   messages before the check, skipping a fork's copied steps and leaving out an
   unlogged step with no creation time. Data version 202 rebuilds the archive so
-  stored conversations that fell back to summary mode are reparsed. Generation
+  stored conversations that fell back to summary mode are reparsed. Checked
+  2026-12-10 against the `FileDescriptorProto` descriptors embedded in the CLI
+  1.5.28 binary (`exa.cortex_pb` and `exa.codeium_common_pb`) and local SQLite
+  conversations: `steps.step_payload` stores `exa.cortex_pb.CortexStep` with
+  `type` (1), `status` (4), `metadata` (5: `created_at` 1, `source` 3,
+  `tool_call` 4, `execution_id` 12, `modified_tool_call` 29), `code_action`
+  (10), `grep_search` (13), `view_file` (14), `list_directory` (15),
+  `user_input` (19), `planner_response` (20: `response` 1, `thinking` 3,
+  `tool_calls` 7 `ChatToolCall` [`id` 1, `name` 2, `arguments_json` 3],
+  `modified_response` 8, `stop_reason` 12, `raw_thinking` 16), `error_message`
+  (24 -> `error` 3 `CortexErrorDetails` [`user_error_message` 1,
+  `short_error` 2, `full_error` 3, `model_error_message` 9]), `run_command`
+  (28), `checkpoint` (30: `session_summary` 5, `user_requests` 19), `error`
+  (31 `CortexErrorDetails`, populated on `CORTEX_STEP_STATUS_ERROR` = 7 tool
+  steps), `ephemeral_message` (103: `content` 1, `triggered_heuristics` 3),
+  `system_message` (114: `message` 1, `event_type` 3), `generic` (140 ->
+  `result` 2 -> `result` 1), and `custom_extensions` (158, carrying internal
+  alignment-hook names that structured decoding ignores). Agentsview decodes
+  these structured submessages directly, pairs `GENERIC` and typed tool outputs
+  with their `ChatToolCall` IDs (preserving `"errored"` status), renders
+  system/ephemeral/checkpoint/error rows with `IsSystem: true`, marks SQLite
+  sessions full-fidelity when every own step decodes via structured fields with
+  timestamps (retaining heuristic summary mode as a fallback), and bumps data
+  version 203 (unscoped). Generation
   metadata moves only onto the model's own transcript entries. Checkpointed WAL databases on read-only mounts without
   `.db-shm` or framed `-wal` sidecars fall back to `immutable=1`. An
   unreadable database fails the parse and keeps the archived session unless a

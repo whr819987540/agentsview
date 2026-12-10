@@ -110,7 +110,7 @@ func parseAntigravityTestSession(
 // the provider, replacing the removed DiscoverAntigravityCLISessions.
 func discoverAntigravityCLITestSessions(t *testing.T, root string) []DiscoveredFile {
 	t.Helper()
-	return newAntigravityCLITestProvider(t, root).sources.discoverSessions(root)
+	return newAntigravityCLITestProvider(t, root).sources.discoverSessions(t.Context(), root)
 }
 
 // findAntigravityCLITestSourceFile resolves a CLI session id to a source path

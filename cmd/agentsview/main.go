@@ -3166,6 +3166,7 @@ type watchRoot struct {
 	maxDepth              int
 	extraDirectories      []string
 	exists                bool
+	livePace              bool
 	scopes                []watchScope
 	pendingPollingDirs    []string
 	persistentPollingDirs []string
@@ -3185,6 +3186,7 @@ func (r watchRoot) registeredRoot() sync.WatchRoot {
 		MaxDepth:         r.maxDepth,
 		ExtraDirectories: append([]string(nil), r.extraDirectories...),
 		Exists:           r.exists,
+		LivePace:         r.livePace,
 		Scopes:           scopes,
 	}
 }
@@ -3260,7 +3262,7 @@ func collectWatchRoots(cfg config.Config) (
 	}
 	addRoot := func(
 		agent parser.AgentType, dir, path string,
-		recursive bool, maxDepth int, extra []string, exists bool,
+		recursive bool, maxDepth int, extra []string, exists, livePace bool,
 	) {
 		path = filepath.Clean(path)
 		scope := watchScope{agent: agent, syncDir: dir}
@@ -3273,6 +3275,7 @@ func collectWatchRoots(cfg config.Config) (
 			)
 			roots[idx].recursive = roots[idx].recursive || recursive
 			roots[idx].exists = roots[idx].exists || exists
+			roots[idx].livePace = roots[idx].livePace || livePace
 			if !slices.Contains(roots[idx].scopes, scope) {
 				roots[idx].scopes = append(roots[idx].scopes, scope)
 			}
@@ -3285,16 +3288,18 @@ func collectWatchRoots(cfg config.Config) (
 			maxDepth:         sync.MergeWatchDepth(recursive, maxDepth, false, 0),
 			extraDirectories: sync.MergeExtraDirectories(nil, extra),
 			exists:           exists,
+			livePace:         livePace,
 			scopes:           []watchScope{scope},
 		})
 	}
 	for _, factory := range cfg.LocalProviderFactories() {
 		def := factory.Definition()
+		livePace := factory.Capabilities().Sync.EphemeralSources
 		for _, d := range cfg.ResolveDirs(def.Type) {
 			addAgentRoot := func(
 				dir, root string, recursive bool, maxDepth int, extra []string, exists bool,
 			) {
-				addRoot(def.Type, dir, root, recursive, maxDepth, extra, exists)
+				addRoot(def.Type, dir, root, recursive, maxDepth, extra, exists, livePace)
 			}
 			if providerWatched, polling := collectProviderWatchRoots(factory, d, addAgentRoot); providerWatched {
 				if polling.persistent {
