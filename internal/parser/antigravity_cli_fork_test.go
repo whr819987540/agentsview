@@ -19,8 +19,9 @@ const (
 	agyForkBaseEpoch = 1795970000
 )
 
-// agyForkTestStep is one synthetic steps-table row: a user prompt (step type
-// 14) or a planner response (15) whose text the heuristic decode recovers.
+// agyForkTestStep is one synthetic steps-table row, such as a user prompt
+// (step type 14) or a planner response (15), whose text the heuristic decode
+// recovers.
 // An empty text writes an empty payload, which does not decode.
 type agyForkTestStep struct {
 	stepType int
@@ -732,4 +733,42 @@ func TestAntigravityCLIImplicitSourceUUIDsAreScopedToImplicitID(t *testing.T) {
 	assert.Equal(t, []string{"implicit-" + agyForkChildID + ":0"},
 		agyForkSourceUUIDs(msgs),
 		"the regular conversation with this UUID owns the bare identities")
+}
+
+// A fork copies its parent's error steps with the rest of the history, and
+// its brain transcript logs none of them. Filling error steps from SQLite
+// leaves the copy alone, so the fork point stays the last copied step.
+func TestAntigravityCLIForkBrainTranscriptLeavesCopiedErrorSteps(t *testing.T) {
+	root := t.TempDir()
+	childSteps := []agyForkTestStep{
+		agyForkUser("parent first prompt about the build", 0),
+		{stepType: 17, text: "Individual quota reached.", offset: 5},
+		agyForkUser("parent second prompt about the tests", 20),
+		agyForkPlanner("parent second answer about the tests", 30),
+		agyForkUser("child prompt that branches away", 100),
+		agyForkPlanner("child answer on the new branch", 110),
+	}
+	childPath := writeAgyForkTestDB(t, root, agyForkChildID, childSteps,
+		[][]byte{agyForkReference(
+			agyForkParentID, 3, agTrajectoryReferenceTypeFork,
+		)},
+		nil,
+	)
+	writeAgyForkBrainTranscript(t, root, agyForkChildID, childSteps, 4)
+
+	child, msgs, _, status, err := parseAntigravityCLITestSessionWithStatus(
+		t, childPath, "", "m",
+	)
+	require.NoError(t, err)
+	assert.False(t, status.NeedsRetry)
+	assert.Equal(t, TranscriptFidelityFull, child.TranscriptFidelity)
+	require.NotNil(t, child.ForkPointUUID)
+	assert.Equal(t, agyForkParentID+":3", *child.ForkPointUUID)
+	assert.Equal(t, []string{
+		"brain child prompt that branches away",
+		"brain child answer on the new branch",
+	}, agyForkContents(msgs))
+	assert.Equal(t,
+		[]string{agyForkChildID + ":4", agyForkChildID + ":5"},
+		agyForkSourceUUIDs(msgs))
 }

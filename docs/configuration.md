@@ -1251,6 +1251,10 @@ richest, in this order:
    lines are stripped, and JSON-encoded tool arguments are unwrapped. A
    conversation made with `/fork` or `/branch` starts its transcript after the
    steps it copied from its parent, so only its own steps need to be covered.
+   The transcript leaves out some error steps, such as a quota (HTTP 429)
+   rejection, and logs others, such as a failed API request, without text.
+   AgentsView takes those errors' text from the database and shows them as
+   system messages, so they do not force summary mode either.
    Prompts from `history.jsonl` that the transcript has not recorded yet are
    added back, and repeated prompts stay separate turns. For older `.pb`
    sessions, a brain transcript can supply the conversation without a

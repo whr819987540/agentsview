@@ -324,6 +324,9 @@ type antigravityStepKind int
 const (
 	antigravityStepKindUserInput       antigravityStepKind = 14
 	antigravityStepKindPlannerResponse antigravityStepKind = 15
+	// antigravityStepKindErrorMessage is CORTEX_STEP_TYPE_ERROR_MESSAGE,
+	// the step that records a failed model request.
+	antigravityStepKindErrorMessage antigravityStepKind = 17
 )
 
 // antigravityStepStatus matches exa.cortex_pb.CortexStepStatus values stored

@@ -770,7 +770,11 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (201: prefer Antigravity's untruncated brain transcript_full.jsonl over the
 // compact transcript.jsonl so long replies, tables, and tool outputs are not
 // truncated mid-message. Unscoped like 198-200.)
-const dataVersion = 201
+// (202: fill Antigravity CLI error steps, such as quota rejections, that the
+// brain transcript leaves out or logs without text from the SQLite decode, so
+// such a conversation keeps its full transcript instead of falling back to
+// summary mode. Unscoped like 198-201.)
+const dataVersion = 202
 
 const archiveOnlyVersionBase = 1 << 20
 

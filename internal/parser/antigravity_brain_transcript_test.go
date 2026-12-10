@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -558,6 +560,161 @@ func TestAntigravityCLIBrainTranscriptCoversInProgressDBSteps(t *testing.T) {
 				require.Len(t, msgs[2].ToolResults, 1)
 				assert.Equal(t, "1: hello", msgs[2].ToolResults[0].DecodedContent())
 			}
+		})
+	}
+}
+
+// TestAntigravityCLIBrainTranscriptFillsErrorSteps covers the two ways the
+// Antigravity CLI leaves an error step's text out of the brain transcript:
+// a quota rejection raised before any model execution gets no line at all,
+// and a failed API request inside an execution gets an empty SYSTEM line.
+// Either gap used to fail coverage and store the whole conversation from the
+// SQLite decode in summary mode. An unlogged step without a creation time
+// cannot be placed among the logged steps, so it still fails coverage.
+func TestAntigravityCLIBrainTranscriptFillsErrorSteps(t *testing.T) {
+	const (
+		userError  = "Individual quota reached. Resets in 2h53m25s."
+		modelError = "RESOURCE_EXHAUSTED (code 429): Individual quota reached."
+	)
+	errorAt := time.Date(2026, 12, 7, 12, 0, 2, 0, time.UTC)
+	tests := []struct {
+		name string
+		// errorLine is the brain transcript line for the error step, or
+		// "" when the CLI logged none.
+		errorLine string
+		// untimed leaves the creation time out of the SQLite error step.
+		untimed      bool
+		wantFidelity string
+	}{
+		{
+			name:         "quota error the CLI did not log",
+			wantFidelity: TranscriptFidelityFull,
+		},
+		{
+			name:         "API error the CLI logged without text",
+			errorLine:    `{"step_index":2,"source":"SYSTEM","type":"ERROR_MESSAGE","status":"DONE","created_at":"2026-12-07T12:00:02Z"}`,
+			wantFidelity: TranscriptFidelityFull,
+		},
+		{
+			name:         "unlogged error without a creation time stays in summary mode",
+			untimed:      true,
+			wantFidelity: TranscriptFidelitySummary,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			id := "33334444-5555-6666-7777-888899990000"
+			dbPath := filepath.Join(root, "conversations", id+".db")
+			require.NoError(t, os.MkdirAll(filepath.Dir(dbPath), 0o755))
+
+			db, err := sql.Open("sqlite3", dbPath)
+			require.NoError(t, err)
+			defer db.Close()
+			_, err = db.ExecContext(t.Context(), `
+				CREATE TABLE steps (
+					idx INTEGER PRIMARY KEY,
+					step_type INTEGER NOT NULL DEFAULT 0,
+					status INTEGER NOT NULL DEFAULT 0,
+					step_payload BLOB
+				);`)
+			require.NoError(t, err)
+
+			insertStep := func(idx, stepType int, payload []byte) {
+				t.Helper()
+				_, err := db.ExecContext(t.Context(),
+					"INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, ?, 3, ?)",
+					idx, stepType, payload,
+				)
+				require.NoError(t, err)
+			}
+			userStep := func(text string) []byte {
+				return encodePB([]pbField{
+					{num: 1, wire: pbWireVarint, varint: 14},
+					{num: 4, wire: pbWireVarint, varint: 3},
+					{num: 19, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 2, wire: pbWireBytes, bytes: []byte(text)},
+					})},
+				})
+			}
+			plannerStep := func(text string) []byte {
+				return encodePB([]pbField{
+					{num: 1, wire: pbWireVarint, varint: 15},
+					{num: 4, wire: pbWireVarint, varint: 3},
+					{num: 20, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 1, wire: pbWireBytes, bytes: []byte(text)},
+					})},
+				})
+			}
+			// The error step's layout follows a real quota rejection:
+			// metadata (5) holds the creation time, and the error message
+			// (24) holds the user-facing and model-facing texts in its
+			// error details (3).
+			errorFields := []pbField{
+				{num: 1, wire: pbWireVarint, varint: 17},
+				{num: 4, wire: pbWireVarint, varint: 3},
+				{num: 5, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 1, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 1, wire: pbWireVarint, varint: uint64(errorAt.Unix())},
+					})},
+				})},
+				{num: 24, wire: pbWireBytes, bytes: encodePB([]pbField{
+					{num: 3, wire: pbWireBytes, bytes: encodePB([]pbField{
+						{num: 1, wire: pbWireBytes, bytes: []byte(userError)},
+						{num: 2, wire: pbWireBytes, bytes: []byte(modelError)},
+					})},
+				})},
+			}
+			if tt.untimed {
+				errorFields = slices.Delete(errorFields, 2, 3)
+			}
+			errorStep := encodePB(errorFields)
+			insertStep(0, 14, userStep("summarize the notes"))
+			insertStep(1, 15, plannerStep("sqlite fallback first reply"))
+			insertStep(2, 17, errorStep)
+			insertStep(3, 14, userStep("continue"))
+			insertStep(4, 15, plannerStep("sqlite fallback second reply"))
+			require.NoError(t, db.Close())
+
+			lines := []string{
+				`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-07T12:00:00Z","content":"summarize the notes"}`,
+				`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:00:01Z","content":"brain first reply"}`,
+			}
+			if tt.errorLine != "" {
+				lines = append(lines, tt.errorLine)
+			}
+			lines = append(lines,
+				`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-07T12:00:03Z","content":"continue"}`,
+				`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:00:04Z","content":"brain second reply"}`,
+			)
+			testjsonl.WriteAntigravityBrainFullTranscript(
+				t, root, id, strings.Join(lines, "\n")+"\n",
+			)
+
+			sess, msgs, _, status, err := parseAntigravityCLITestSessionWithStatus(
+				t, dbPath, "", "devbox",
+			)
+			require.NoError(t, err)
+			assert.False(t, status.NeedsRetry)
+			assert.Equal(t, tt.wantFidelity, sess.TranscriptFidelity)
+			assert.Equal(t, 2, sess.UserMessageCount)
+			if tt.wantFidelity != TranscriptFidelityFull {
+				return
+			}
+			require.Len(t, msgs, 5)
+			assert.Equal(t, "brain first reply", msgs[1].Content)
+			assert.Equal(t, "brain second reply", msgs[4].Content)
+
+			errMsg := msgs[2]
+			assert.Equal(t, RoleSystem, errMsg.Role)
+			assert.True(t, errMsg.IsSystem)
+			assert.Equal(t, "ERROR_MESSAGE", errMsg.SourceType)
+			assert.Contains(t, errMsg.Content, userError)
+			assert.Contains(t, errMsg.Content, modelError)
+			assert.Equal(t, len(errMsg.Content), errMsg.ContentLength)
+			assert.True(t, errorAt.Equal(errMsg.Timestamp),
+				"error timestamp %v, want %v", errMsg.Timestamp, errorAt)
 		})
 	}
 }
