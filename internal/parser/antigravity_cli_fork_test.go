@@ -3,6 +3,7 @@ package parser
 import (
 	"database/sql"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1311,10 +1312,10 @@ func TestAntigravityCLIForkInheritsParentWorkspace(t *testing.T) {
 	childPath := writeAgyForkTestDB(t, root, agyForkChildID, childSteps, [][]byte{
 		agyForkReference(agyForkParentID, 3, agTrajectoryReferenceTypeFork),
 	}, nil)
-	grandchildSteps := append(childSteps,
+	grandchildSteps := slices.Concat(childSteps, []agyForkTestStep{
 		agyForkUser("side question turn", 60),
 		agyForkPlanner("side question reply", 70),
-	)
+	})
 	grandchildPath := writeAgyForkTestDB(t, root, agyForkOtherID, grandchildSteps, [][]byte{
 		agyForkReference(agyForkChildID, 5, agTrajectoryReferenceTypeFork),
 	}, nil)

@@ -519,8 +519,9 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 			kind = parsedStep.kind
 			stepStatus = antigravityStepStatusFromProto(parsedStep.fields, status)
 			var exact bool
-			msg, decoded, exact, structured, sideQuestionBoundary =
-				decodeAntigravityParsedStepWithStatus(parsedStep, stepStatus)
+			msg, decoded, exact, structured, sideQuestionBoundary = decodeAntigravityParsedStepWithStatus(
+				parsedStep, stepStatus,
+			)
 			// A typed item text is the prompt as typed too, so history
 			// must not overwrite it either.
 			if exact || msg.antigravityTypedPrompt {

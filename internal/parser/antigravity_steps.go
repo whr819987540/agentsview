@@ -736,7 +736,7 @@ func formatAntigravityErrorDetails(errFields []agProtoField) string {
 // is a structured non-emitting step such as an in-progress placeholder).
 // Heuristic loose-string fallbacks and untimed synthetic payloads return false
 // so they stay in summary mode.
-func (r antigravityStepLoadResult) hasFullStructuredCoverage(
+func (r *antigravityStepLoadResult) hasFullStructuredCoverage(
 	fork antigravityCLIFork,
 ) bool {
 	if len(r.steps) == 0 {

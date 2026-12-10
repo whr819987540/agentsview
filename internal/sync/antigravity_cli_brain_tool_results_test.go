@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -256,12 +257,13 @@ func TestAntigravityCLISideQuestionDBSyncPairsToolResultsAndInheritsProject(t *t
 		return step
 	}
 
-	parentSteps := []struct {
+	type syncStepRow struct {
 		idx      int
 		stepType int
 		status   int
 		payload  []byte
-	}{
+	}
+	parentSteps := []syncStepRow{
 		{0, 14, 3, userStepPB(1795970000, "parent setup question")},
 		{1, 15, 3, plannerTextStepPB(1795970005, "parent setup answer", "")},
 	}
@@ -324,44 +326,14 @@ func TestAntigravityCLISideQuestionDBSyncPairsToolResultsAndInheritsProject(t *t
 	genErrStep = appendSyncProtoBytesField(genErrStep, 31, errDetails)
 	genErrStep = appendSyncProtoBytesField(genErrStep, 140, emptyGenBody)
 
-	childSteps := append(parentSteps,
-		struct {
-			idx      int
-			stepType int
-			status   int
-			payload  []byte
-		}{2, 101, 3, boundaryStep},
-		struct {
-			idx      int
-			stepType int
-			status   int
-			payload  []byte
-		}{3, 14, 3, userStepPB(1795970011, "what port is configured?")},
-		struct {
-			idx      int
-			stepType int
-			status   int
-			payload  []byte
-		}{4, 15, 3, toolCallStep},
-		struct {
-			idx      int
-			stepType int
-			status   int
-			payload  []byte
-		}{5, 132, 3, genOKStep},
-		struct {
-			idx      int
-			stepType int
-			status   int
-			payload  []byte
-		}{6, 132, 7, genErrStep},
-		struct {
-			idx      int
-			stepType int
-			status   int
-			payload  []byte
-		}{7, 15, 3, plannerTextStepPB(1795970015, "Port 9000 on 127.0.0.1.", "Answering concisely.")},
-	)
+	childSteps := slices.Concat(parentSteps, []syncStepRow{
+		{2, 101, 3, boundaryStep},
+		{3, 14, 3, userStepPB(1795970011, "what port is configured?")},
+		{4, 15, 3, toolCallStep},
+		{5, 132, 3, genOKStep},
+		{6, 132, 7, genErrStep},
+		{7, 15, 3, plannerTextStepPB(1795970015, "Port 9000 on 127.0.0.1.", "Answering concisely.")},
+	})
 
 	var forkRef []byte
 	forkRef = appendSyncProtoVarintField(forkRef, 2, 1)
