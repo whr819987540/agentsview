@@ -268,6 +268,13 @@ func TestOpenReadOnlyWriteMethodsReturnErrReadOnly(t *testing.T) {
 		)
 		return err
 	})
+	requireReadOnlyOp(t, "SetSessionContinuation", func() error {
+		_, err := readonly.SetSessionContinuation(t.Context(), "s2", "s1")
+		return err
+	})
+	requireReadOnlyOp(t, "ClearSessionContinuation", func() error {
+		return readonly.ClearSessionContinuation(t.Context(), "s2")
+	})
 }
 
 func TestOpenReadOnlyRejectsMissingMigratedColumn(t *testing.T) {
@@ -315,6 +322,7 @@ func TestReadOnlySchemaCompatibilityRejectsMissingReadColumn(t *testing.T) {
 		{"insight", "insights", "template_id"},
 		{"pinned message", "pinned_messages", "note"},
 		{"starred session", "starred_sessions", "created_at"},
+		{"session continuation", "session_continuations", "updated_at"},
 		{"excluded session", "excluded_sessions", "created_at"},
 		{"worktree mapping", "worktree_project_mappings", "updated_at"},
 		{"pg sync state", "pg_sync_state", "value"},
@@ -355,6 +363,7 @@ func TestOpenReadOnlyRejectsMissingReadTable(t *testing.T) {
 		{"usage_events", "id"},
 		{"session_plan_usage", "session_id"},
 		{"pinned_messages", "id"},
+		{"session_continuations", "session_id"},
 		{"session_project_assignments", "session_id"},
 		{"secret_findings", "id"},
 		{"pg_sync_state", "key"},

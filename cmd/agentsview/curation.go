@@ -181,6 +181,7 @@ func printCurationImportResult(w io.Writer, r *db.CurationImportResult) {
 	printCurationCounts(w, "Stars", r.Stars)
 	printCurationCounts(w, "End marks", r.EndMarks)
 	printCurationCounts(w, "Folder members", r.FolderMembers)
+	printCurationCounts(w, "Continuations", r.Continuations)
 	fmt.Fprintf(w, "%-16s %d\n", "Folders created:", r.FoldersCreated)
 	printCurationIDs(w, "Not found here", r.Unmatched)
 	printCurationIDs(w, "Matched more than one session", r.Ambiguous)

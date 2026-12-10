@@ -4,6 +4,7 @@ interface PrimaryCandidate {
   session_kind?: string | null;
   parent_session_id?: string | null;
   parent_session_ids?: string[];
+  logical_parent_id?: string | null;
   relationship_type?: string | null;
   started_at?: string | null;
   ended_at?: string | null;
@@ -25,7 +26,8 @@ function recencyKey(s: PrimaryCandidate): string {
 }
 
 function parentIds(s: PrimaryCandidate): string[] {
-  return s.parent_session_id ? [s.parent_session_id] : (s.parent_session_ids ?? []);
+  const effectiveParent = s.parent_session_id || s.logical_parent_id;
+  return effectiveParent ? [effectiveParent] : (s.parent_session_ids ?? []);
 }
 
 function indexById<T extends PrimaryCandidate>(

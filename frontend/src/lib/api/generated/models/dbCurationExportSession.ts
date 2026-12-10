@@ -6,6 +6,8 @@ import type { DbCurationEndMark } from "./dbCurationEndMark.ts";
 export interface DbCurationExportSession {
   /** Session agent; the import only matches sessions of the same agent */
   agent?: string;
+  /** ID of the session this one logically continues in the exporting archive */
+  continued_from?: string;
   /** The session's end mark, when one is in effect */
   end_mark?: DbCurationEndMark;
   /** Name of the session's folder within its project */

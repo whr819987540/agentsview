@@ -4,6 +4,7 @@ import { SessionEndMarksService } from "../api/generated/index";
 export interface EndMarkSession {
   id: string;
   parent_session_id?: string | null;
+  logical_parent_id?: string | null;
   ended_at?: string | null;
   started_at?: string | null;
   created_at?: string;
@@ -64,7 +65,7 @@ export function branchSessions<T extends EndMarkSession>(shown: T, group?: T[]):
   if (!group) return [shown];
   const children = new Map<string, T[]>();
   for (const s of group) {
-    const parent = s.parent_session_id;
+    const parent = s.parent_session_id || s.logical_parent_id;
     if (!parent || s.id === shown.id) continue;
     const list = children.get(parent);
     if (list) list.push(s);

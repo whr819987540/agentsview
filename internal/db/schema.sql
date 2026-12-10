@@ -864,6 +864,19 @@ CREATE TABLE IF NOT EXISTS session_end_marks (
     state       TEXT NOT NULL DEFAULT 'done'
 );
 
+-- User-specified logical continuations between independent sessions (e.g. a
+-- planning session followed by an execution window). Kept separate from
+-- parser-derived parent_session_id / fork relationships.
+CREATE TABLE IF NOT EXISTS session_continuations (
+    session_id          TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    previous_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    updated_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_continuations_previous
+    ON session_continuations(previous_session_id);
+
 -- Session labels: user- or tool-supplied tags. Like project assignments,
 -- rows are keyed by session id without a foreign key so a launcher can
 -- label a session before sync imports it, and parser writes never touch

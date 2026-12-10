@@ -75,11 +75,12 @@ type VersionInfo struct {
 
 // APIVersion is shared by HTTP version reporting and local daemon discovery.
 // Bump it when a client-visible contract cannot be decoded safely by an older
-// CLI or daemon. Versions 36 and 37 are this fork's: 36 adds its end mark,
+// CLI or daemon. Versions 36-38 are this fork's: 36 adds its end mark,
 // folder, curation, input outline and tree, branch point, and fork context
-// routes on top of upstream 35, and 37 adds hidden session directories.
+// routes on top of upstream 35, 37 adds hidden session directories, and 38
+// adds user-specified session logical continuations.
 const (
-	APIVersion = 37
+	APIVersion = 38
 	// SyncPendingAPIVersion reports catch-up in sync status.
 	SyncPendingAPIVersion = 15
 	// UsageWaitAPIVersion supports bounded usage waits and safe refresh retries.

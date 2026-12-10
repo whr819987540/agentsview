@@ -7,6 +7,7 @@
   import { ui } from "../../stores/ui.svelte.js";
   import { starred } from "../../stores/starred.svelte.js";
   import { sessionFolders } from "../../stores/sessionFolders.svelte.js";
+  import { sessionContinuations } from "../../stores/sessionContinuations.svelte.js";
   import { sessionEndMarks } from "../../stores/sessionEndMarks.svelte.js";
   import SessionItem from "./SessionItem.svelte";
   import SessionFolderRow from "./SessionFolderRow.svelte";
@@ -46,6 +47,7 @@
     findStart,
     subagentDescendantMatcher,
     subagentGroupKeyOf,
+    visualTreeDepth,
   } from "./session-list-utils.js";
   import { endSidebarDrag, isFolderDrag, sidebarDragFor } from "./session-drag.js";
   import TreeGuides from "../shared/TreeGuides.svelte";
@@ -98,6 +100,7 @@
 
   onMount(() => {
     void sessionFolders.load();
+    void sessionContinuations.load();
     detachSidebar = sessions.attachSidebar();
     const element = containerRef;
     if (!element) return;
@@ -368,6 +371,15 @@
         node.remove();
       },
     };
+  }
+
+  function handleContinuationLinked(parentId: string) {
+    void tick().then(() => {
+      const owner = groups.find((g) => g.sessions.some((s) => s.id === parentId));
+      if (owner && !expandedGroups.has(owner.key)) {
+        expandedGroups = new Set([...expandedGroups, owner.key]);
+      }
+    });
   }
 
   function toggleChainExpand(groupKey: string) {
@@ -949,7 +961,7 @@
           {@const subExpanded = expandedGroups.has(subKey)}
           <button
             class="sub-group-header"
-            style:padding-left="{8 + (item.depth ?? 1) * 16 + (item.inset ?? 0) * 14}px"
+            style:padding-left="{8 + visualTreeDepth(item.depth ?? 1) * 16 + (item.inset ?? 0) * 14}px"
             onclick={() => toggleChainExpand(subKey)}
             title={groupToggleLabel(subExpanded, m.sidebar_subagents())}
             aria-label={groupToggleLabel(subExpanded, m.sidebar_subagents())}
@@ -971,7 +983,7 @@
           {@const teamExpanded = expandedGroups.has(teamKey)}
           <button
             class="sub-group-header"
-            style:padding-left="{8 + (item.depth ?? 1) * 16 + (item.inset ?? 0) * 14}px"
+            style:padding-left="{8 + visualTreeDepth(item.depth ?? 1) * 16 + (item.inset ?? 0) * 14}px"
             onclick={() => toggleChainExpand(teamKey)}
             title={groupToggleLabel(teamExpanded, m.sidebar_team())}
             aria-label={groupToggleLabel(teamExpanded, m.sidebar_team())}
@@ -999,6 +1011,7 @@
             hideProject={groupMode === "project"}
             compact
             branch={item.branch ?? false}
+            logicalContinuation={item.logicalContinuation ?? false}
             alignSession={item.group?.sessions.find(
               (s) => s.id === item.group!.primarySessionId,
             ) ?? item.group?.sessions[0]}
@@ -1008,6 +1021,7 @@
             selectMode={sessions.selectMode}
             selected={sessions.selectedIds.has(item.session.id)}
             onRangeSelect={selectRangeTo}
+            onContinuationLinked={handleContinuationLinked}
           />
         {:else if item.group}
           {@const primary = item.group.sessions.find(
@@ -1047,6 +1061,7 @@
               selectMode={sessions.selectMode}
               selected={primary ? sessions.selectedIds.has(primary.id) : false}
               onRangeSelect={selectRangeTo}
+              onContinuationLinked={handleContinuationLinked}
             />
           {/if}
         {/if}

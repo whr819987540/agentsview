@@ -35,6 +35,7 @@ func (s *Server) registerTypedAPIRoutes() {
 	s.registerSettingsRoutes()
 	s.registerStarredRoutes()
 	s.registerSessionFolderRoutes()
+	s.registerSessionContinuationRoutes()
 	s.registerSessionEndMarkRoutes()
 	s.registerCurationRoutes()
 	s.registerPinRoutes()

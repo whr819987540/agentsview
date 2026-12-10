@@ -30332,8 +30332,11 @@ func (d DBCurationExportFolder) Validate() error {
 
 type DBCurationExportSession struct {
 	// Agent Session agent; the import only matches sessions of the same agent
-	Agent   *string            `json:"agent,omitempty"`
-	EndMark *DBCurationEndMark `json:"end_mark,omitempty"`
+	Agent *string `json:"agent,omitempty"`
+
+	// ContinuedFrom ID of the session this one logically continues in the exporting archive
+	ContinuedFrom *string            `json:"continued_from,omitempty"`
+	EndMark       *DBCurationEndMark `json:"end_mark,omitempty"`
 
 	// Folder Name of the session's folder within its project
 	Folder *string `json:"folder,omitempty"`

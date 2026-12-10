@@ -6,6 +6,7 @@ export interface SessionGroupInput {
   id: string;
   parent_session_id?: string | null;
   parent_session_ids?: string[];
+  logical_parent_id?: string | null;
   relationship_type?: string | null;
   project: string;
   project_assigned?: boolean;
@@ -82,8 +83,8 @@ function findRoot(
     if (visited.has(cur)) break; // cycle guard
     visited.add(cur);
     const s = byId.get(cur);
-    if (!s?.parent_session_id) break;
-    const parent = s.parent_session_id;
+    const parent = s?.parent_session_id || s?.logical_parent_id;
+    if (!parent) break;
     if (!byId.has(parent)) break; // missing link
     cur = parent;
   }
@@ -106,11 +107,12 @@ function findPublicRoots(id: string, byId: Map<string, SessionGroupInput>): stri
     if (visited.has(current)) continue;
     visited.add(current);
     const row = byId.get(current);
+    const effectiveParent = row?.parent_session_id || row?.logical_parent_id;
     const parents = (
       row?.parent_session_ids?.length
         ? row.parent_session_ids
-        : row?.parent_session_id
-          ? [row.parent_session_id]
+        : effectiveParent
+          ? [effectiveParent]
           : []
     ).filter((parent) => byId.has(parent));
     if (!parents.length) roots.add(current);
@@ -198,7 +200,7 @@ export function groupSessions(sessions: SessionGroupInput[]): SessionGroup[] {
   for (const [key, group] of groupMap) {
     const root = group.sessions.find((s) => s.id === key) ?? group.sessions[0]!;
     if (!isTeammateSession(root)) continue;
-    if (root.parent_session_id) continue; // linked but parent not loaded — leave as-is
+    if (root.parent_session_id || root.logical_parent_id) continue; // linked but parent not loaded — leave as-is
     orphanGroups.push({
       key,
       group,

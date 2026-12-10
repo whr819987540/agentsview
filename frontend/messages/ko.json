@@ -638,7 +638,9 @@
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "사용자 메시지 {countLabel}개" }
+      "match": {
+        "countPlural=other": "사용자 메시지 {countLabel}개"
+      }
     }
   ],
   "sidebar_row_open_in_new_tab": "새 탭에서 열기",
@@ -3378,7 +3380,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "다이제스트 {countNumber}개를 생성했습니다" }
+      "match": {
+        "countPlural=other": "다이제스트 {countNumber}개를 생성했습니다"
+      }
     }
   ],
   "friction_build_nothing": "완료된 모든 날에 이미 다이제스트가 있습니다.",
@@ -3448,7 +3452,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "세션 {countNumber}개 검사" }
+      "match": {
+        "countPlural=other": "세션 {countNumber}개 검사"
+      }
     }
   ],
   "friction_headline_title": "확인 필요",
@@ -3463,7 +3469,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber}회 발생" }
+      "match": {
+        "countPlural=other": "{countNumber}회 발생"
+      }
     }
   ],
   "friction_pattern_sessions": [
@@ -3474,7 +3482,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "세션 {countNumber}개" }
+      "match": {
+        "countPlural=other": "세션 {countNumber}개"
+      }
     }
   ],
   "friction_pattern_first_seen": "처음 발견 {date}",
@@ -3495,7 +3505,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "중단 {countNumber}회" }
+      "match": {
+        "countPlural=other": "중단 {countNumber}회"
+      }
     }
   ],
   "friction_kind_correction": "수정 지시",
@@ -3561,7 +3573,10 @@
     {
       "declarations": ["input count", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "텍스트 구간", "countPlural=other": "텍스트 구간" }
+      "match": {
+        "countPlural=one": "텍스트 구간",
+        "countPlural=other": "텍스트 구간"
+      }
     }
   ],
   "empty_archive_title": "아직 세션이 없습니다",
@@ -3579,5 +3594,36 @@
   "session_toc_search": "프롬프트 검색",
   "session_toc_no_match": "일치하는 프롬프트가 없습니다",
   "shortcuts_toggle_session_toc": "프롬프트로 이동",
-  "session_diagnostics_hide": "진단 숨기기"
+  "session_diagnostics_hide": "진단 숨기기",
+  "sidebar_logical_continuation_marker": "논리 이어짐",
+  "continuation_menu_set_previous": "이전 세션 연결…",
+  "continuation_menu_change_previous": "이전 세션 변경…",
+  "continuation_menu_clear_previous": "이어짐 연결 해제",
+  "continuation_menu_add_next": "후속 세션 추가…",
+  "continuation_linked_flash": "논리 이어짐을 연결했습니다.",
+  "continuation_link_failed": "논리 이어짐 연결을 저장할 수 없습니다.",
+  "continuation_unlinked_flash": "논리 이어짐 연결을 해제했습니다.",
+  "continuation_unlink_failed": "논리 이어짐 연결을 해제할 수 없습니다.",
+  "continuation_picker_set_previous_heading": "이전 세션 선택",
+  "continuation_picker_add_next_heading": "후속 세션 선택",
+  "continuation_picker_close": "이어짐 선택기 닫기",
+  "continuation_picker_search_placeholder": "세션 검색…",
+  "continuation_picker_scope_label": "세션 범위",
+  "continuation_picker_scope_project": "현재 프로젝트",
+  "continuation_picker_scope_all": "전체 프로젝트",
+  "continuation_picker_empty": "선택할 수 있는 세션이 없습니다.",
+  "continuation_picker_untitled": "제목 없는 세션",
+  "continuation_banner_from": "{title}에서 이어짐",
+  "continuation_banner_open": "열기",
+  "continuation_banner_unlink": "해제",
+  "continuation_banner_next_label": "후속 세션",
+  "continuation_banner_trashed": "휴지통",
+  "continuation_tree_title": "논리 이어짐",
+  "continuation_tree_truncated": "일부 체인",
+  "continuation_tree_role_origin": "시작",
+  "continuation_tree_role_continuation": "이어짐",
+  "continuation_tree_action_set_previous": "이전 세션 설정 또는 변경",
+  "continuation_tree_action_add_next": "후속 세션 추가",
+  "continuation_tree_action_unlink": "현재 세션의 이전 연결 해제",
+  "settings_curation_row_continuations": "논리 이어짐"
 }

@@ -12,6 +12,11 @@
   import { starred } from "../../stores/starred.svelte.js";
   import { sessionFolders } from "../../stores/sessionFolders.svelte.js";
   import {
+    buildCombinedLinkGraph,
+    isSubagentHierarchy,
+    sessionContinuations,
+  } from "../../stores/sessionContinuations.svelte.js";
+  import {
     branchSessions,
     rowSessions,
     sessionEndMarks,
@@ -33,6 +38,7 @@
     ChevronRightIcon,
     CircleCheckIcon,
     ClockIcon,
+    CornerDownRightIcon,
     GitForkIcon,
     StarIcon,
     UserRoundIcon,
@@ -45,6 +51,9 @@
   import { sync } from "../../stores/sync.svelte.js";
   import ProjectTypeahead from "../layout/ProjectTypeahead.svelte";
   import SessionFolderPicker from "./SessionFolderPicker.svelte";
+  import SessionContinuationPicker from "./SessionContinuationPicker.svelte";
+  import type { ContinuationPickerMode } from "./session-continuation-picker.js";
+  import { visualTreeDepth } from "./session-list-utils.js";
   import TreeGuides from "../shared/TreeGuides.svelte";
   import { endSidebarDrag, startSessionDrag } from "./session-drag.js";
 
@@ -81,6 +90,10 @@
      * holds its own star and end mark; other child rows, such as subagents,
      * hold neither. */
     branch?: boolean;
+    /** True when this child row is linked via a manual logical continuation. */
+    logicalContinuation?: boolean;
+    /** Callback invoked after linking a logical continuation from the picker. */
+    onContinuationLinked?: (parentId: string, childId: string) => void;
     /** The session the group's row shows. A compact branch row keeps room
      * for that row's agent and machine tags, unseen, so its star and end
      * mark line up with the group row's. */
@@ -124,6 +137,8 @@
     hideProject = false,
     compact = false,
     branch = false,
+    logicalContinuation = false,
+    onContinuationLinked,
     alignSession,
     expanded = false,
     onToggleExpand,
@@ -139,6 +154,23 @@
   }: Props = $props();
 
   let canFile = $derived(!!folderSessionIds && sessionFolders.editable);
+  let visualDepth = $derived(visualTreeDepth(depth));
+  let canSetLogicalPrevious = $derived(
+    sessionContinuations.editable &&
+      !session.parent_session_id &&
+      session.relationship_type !== "subagent",
+  );
+  let hasLogicalPrevious = $derived(sessionContinuations.previousBySession.has(session.id));
+  let canAddLogicalNext = $derived.by(() => {
+    if (!sessionContinuations.editable) return false;
+    if (session.relationship_type === "subagent") return false;
+    const pool = endMarkGroup ?? groupSessions ?? sessions.sessions;
+    const { byId, parentById } = buildCombinedLinkGraph(
+      pool,
+      sessionContinuations.previousBySession,
+    );
+    return !isSubagentHierarchy(session.id, byId, parentById);
+  });
 
   let sessionStatus = $derived(
     getSessionStatus(statusSession ?? session, groupSessions),
@@ -196,6 +228,15 @@
       (!hideAgent || hasMachineTag(alignSession))
       ? alignSession
       : undefined,
+  );
+
+  // Show a compact agent tag on cross-agent logical continuation child rows so
+  // switching agents (e.g. Claude plan -> Codex execution) stays visible.
+  let showCrossAgentTag = $derived(
+    compact &&
+      logicalContinuation &&
+      !!alignSession &&
+      session.agent !== alignSession.agent,
   );
 
   let hasUnread = $derived.by(() => {
@@ -304,6 +345,7 @@
   let sessionLinkRef: HTMLAnchorElement | undefined = $state(undefined);
   let contextMenu: { x: number; y: number } | null = $state(null);
   let folderPicker: { x: number; y: number } | null = $state(null);
+  let continuationPicker: { x: number; y: number; mode: ContinuationPickerMode } | null = $state(null);
   let projectEditor: { x: number; y: number } | null = $state(null);
   let targetProject = $state("");
   let projectSaving = $state(false);
@@ -473,6 +515,24 @@
     if (!origin) return;
     folderPicker = { x: origin.x, y: origin.y };
     closeContextMenu();
+  }
+
+  function openContinuationPicker(e: MouseEvent, mode: ContinuationPickerMode) {
+    e.stopPropagation();
+    const origin = contextMenu;
+    if (!origin) return;
+    continuationPicker = { x: origin.x, y: origin.y, mode };
+    closeContextMenu();
+  }
+
+  async function clearLogicalContinuation() {
+    closeContextMenu();
+    try {
+      await sessionContinuations.clearPrevious(session.id);
+      showFlash(m.continuation_unlinked_flash(), { tone: "success" });
+    } catch {
+      showFlash(m.continuation_unlink_failed(), { tone: "danger" });
+    }
   }
 
   function handleDragStart(e: DragEvent) {
@@ -664,7 +724,7 @@
   class:orphaned-teammate={isOrphanedTeammate}
   data-session-id={session.id}
   aria-current={isActive ? "page" : undefined}
-  style:padding-left="{8 + depth * 16 + inset * 14}px"
+  style:padding-left="{8 + visualDepth * 16 + inset * 14}px"
   draggable={canFile && !renaming ? "true" : undefined}
   ondragstart={handleDragStart}
   ondragend={endSidebarDrag}
@@ -767,7 +827,12 @@
               title={m.sidebar_fork_marker()}
               aria-label={m.sidebar_fork_marker()}
               role="img"
-            ><GitForkIcon size="11" strokeWidth="2.2" aria-hidden="true" /></span>{/if}{#if displayLabel.isShell}<code
+            ><GitForkIcon size="11" strokeWidth="2.2" aria-hidden="true" /></span>{:else if logicalContinuation}<span
+              class="continuation-mark"
+              title={m.sidebar_logical_continuation_marker()}
+              aria-label={m.sidebar_logical_continuation_marker()}
+              role="img"
+            ><CornerDownRightIcon size="11" strokeWidth="2.2" aria-hidden="true" /></span>{/if}{#if displayLabel.isShell}<code
               >{displayLabel.text}</code
             >{:else}{displayLabel.text}{/if}
         </div>
@@ -894,6 +959,25 @@
     <div class="side-meta">
       {@render sideTags(session, agentColor, showMachine)}
     </div>
+  {:else if showCrossAgentTag}
+    <div class="side-meta side-meta--cross-agent">
+      {#if tagRoomSession}
+        <span class="side-meta-sizer" aria-hidden="true">
+          {@render sideTags(
+            tagRoomSession,
+            getAgentColor(tagRoomSession.agent),
+            hasMachineTag(tagRoomSession),
+          )}
+        </span>
+      {/if}
+      <span class="side-meta-visible">
+        <span
+          class="agent-tag"
+          style:color={agentColor}
+          title={agentLabel(session.agent, session.agent_label)}
+        >{agentLabel(session.agent, session.agent_label)}</span>
+      </span>
+    </div>
   {:else if tagRoomSession}
     <div class="side-meta tag-room" aria-hidden="true">
       {@render sideTags(
@@ -927,6 +1011,45 @@
     {#if canFile}
       <button type="button" role="menuitem" class="context-menu-item" onclick={openFolderPicker}>
         {m.sidebar_row_move_to_folder()}
+      </button>
+    {/if}
+    {#if canSetLogicalPrevious}
+      {#if !hasLogicalPrevious}
+        <button
+          type="button"
+          role="menuitem"
+          class="context-menu-item"
+          onclick={(e) => openContinuationPicker(e, "set-previous")}
+        >
+          {m.continuation_menu_set_previous()}
+        </button>
+      {:else}
+        <button
+          type="button"
+          role="menuitem"
+          class="context-menu-item"
+          onclick={(e) => openContinuationPicker(e, "set-previous")}
+        >
+          {m.continuation_menu_change_previous()}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="context-menu-item"
+          onclick={() => void clearLogicalContinuation()}
+        >
+          {m.continuation_menu_clear_previous()}
+        </button>
+      {/if}
+    {/if}
+    {#if canAddLogicalNext}
+      <button
+        type="button"
+        role="menuitem"
+        class="context-menu-item"
+        onclick={(e) => openContinuationPicker(e, "add-next")}
+      >
+        {m.continuation_menu_add_next()}
       </button>
     {/if}
     {#if hasMarks && sessionEndMarks.editable}
@@ -971,6 +1094,17 @@
     project={session.project}
     sessionIds={folderSessionIds}
     onclose={() => (folderPicker = null)}
+  />
+{/if}
+
+{#if continuationPicker}
+  <SessionContinuationPicker
+    x={continuationPicker.x}
+    y={continuationPicker.y}
+    {session}
+    mode={continuationPicker.mode}
+    onclose={() => (continuationPicker = null)}
+    onlinked={onContinuationLinked}
   />
 {/if}
 
@@ -1098,6 +1232,13 @@
     color: var(--accent-blue);
   }
 
+  .continuation-mark {
+    display: inline-flex;
+    vertical-align: -1px;
+    margin-right: 4px;
+    color: var(--accent-teal-ink, var(--accent-teal));
+  }
+
   /* Orphaned teammate at root level — dim it slightly */
   .session-item.orphaned-teammate {
     opacity: 0.6;
@@ -1157,6 +1298,27 @@
   /* Room a branch row keeps for its group row's tags; see tagRoomSession. */
   .side-meta.tag-room {
     visibility: hidden;
+  }
+
+  .side-meta--cross-agent {
+    display: grid;
+    align-items: center;
+    justify-items: end;
+  }
+
+  .side-meta--cross-agent .side-meta-sizer {
+    grid-area: 1 / 1;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--space-1);
+    visibility: hidden;
+  }
+
+  .side-meta--cross-agent .side-meta-visible {
+    grid-area: 1 / 1;
+    display: flex;
+    align-items: center;
   }
 
   /* Agent tag on the right side */

@@ -37,19 +37,20 @@ type CurationExport struct {
 	// sync gives sessions it imports the ID <origin>~<id>, so the importing
 	// archive prefers that copy when several prefixed copies exist.
 	ArtifactOrigin string                  `json:"artifact_origin,omitempty" doc:"Artifact origin of the exporting archive, when it has one"`
-	Sessions       []CurationExportSession `json:"sessions" doc:"Sessions with a star, an end mark in effect, or a folder"`
+	Sessions       []CurationExportSession `json:"sessions" doc:"Sessions with a star, an end mark in effect, a folder, or a logical continuation"`
 	Folders        []CurationExportFolder  `json:"folders" doc:"Every folder, so empty folders come along too"`
 }
 
 // CurationExportSession holds one session's curation.
 type CurationExportSession struct {
-	ID        string           `json:"id" doc:"Session ID in the exporting archive"`
-	Agent     string           `json:"agent,omitempty" doc:"Session agent; the import only matches sessions of the same agent"`
-	Project   string           `json:"project,omitempty" doc:"Session project in the exporting archive"`
-	Starred   bool             `json:"starred,omitempty" doc:"Whether the session is starred"`
-	StarredAt string           `json:"starred_at,omitempty" doc:"When the session was starred (RFC 3339)"`
-	EndMark   *CurationEndMark `json:"end_mark,omitempty" doc:"The session's end mark, when one is in effect"`
-	Folder    string           `json:"folder,omitempty" doc:"Name of the session's folder within its project"`
+	ID            string           `json:"id" doc:"Session ID in the exporting archive"`
+	Agent         string           `json:"agent,omitempty" doc:"Session agent; the import only matches sessions of the same agent"`
+	Project       string           `json:"project,omitempty" doc:"Session project in the exporting archive"`
+	Starred       bool             `json:"starred,omitempty" doc:"Whether the session is starred"`
+	StarredAt     string           `json:"starred_at,omitempty" doc:"When the session was starred (RFC 3339)"`
+	EndMark       *CurationEndMark `json:"end_mark,omitempty" doc:"The session's end mark, when one is in effect"`
+	Folder        string           `json:"folder,omitempty" doc:"Name of the session's folder within its project"`
+	ContinuedFrom string           `json:"continued_from,omitempty" doc:"ID of the session this one logically continues in the exporting archive"`
 }
 
 // CurationEndMark is an exported end mark. ActivityAt keeps the exporting
@@ -103,6 +104,7 @@ type CurationImportResult struct {
 	Stars           CurationImportCounts `json:"stars"`
 	EndMarks        CurationImportCounts `json:"end_marks"`
 	FolderMembers   CurationImportCounts `json:"folder_members"`
+	Continuations   CurationImportCounts `json:"continuations"`
 	FoldersCreated  int                  `json:"folders_created" doc:"Folders the import created"`
 }
 
@@ -142,16 +144,19 @@ func (db *DB) ExportCuration(ctx context.Context) (CurationExport, error) {
 			SELECT session_id FROM starred_sessions
 			UNION SELECT session_id FROM session_end_marks
 			UNION SELECT session_id FROM session_folder_members
+			UNION SELECT session_id FROM session_continuations
 		)
 		SELECT s.id, s.agent, s.project,
 			ss.session_id IS NOT NULL, COALESCE(ss.created_at, ''),
-			COALESCE(f.name, '')
+			COALESCE(f.name, ''),
+			COALESCE(sc.previous_session_id, '')
 		FROM curated c
 		JOIN sessions s ON s.id = c.id
 		LEFT JOIN starred_sessions ss ON ss.session_id = s.id
 		LEFT JOIN session_folder_members fm ON fm.session_id = s.id
 		LEFT JOIN session_folders f
 			ON f.id = fm.folder_id AND f.project = s.project
+		LEFT JOIN session_continuations sc ON sc.session_id = s.id
 		ORDER BY s.id`)
 	if err != nil {
 		return CurationExport{}, fmt.Errorf("listing curated sessions: %w", err)
@@ -162,6 +167,7 @@ func (db *DB) ExportCuration(ctx context.Context) (CurationExport, error) {
 		if err := rows.Scan(
 			&entry.ID, &entry.Agent, &entry.Project,
 			&entry.Starred, &entry.StarredAt, &entry.Folder,
+			&entry.ContinuedFrom,
 		); err != nil {
 			return CurationExport{}, fmt.Errorf("scanning curated session: %w", err)
 		}
@@ -170,7 +176,7 @@ func (db *DB) ExportCuration(ctx context.Context) (CurationExport, error) {
 				Kind: mark.Kind, State: mark.State, ActivityAt: mark.ActivityAt,
 			}
 		}
-		if !entry.Starred && entry.EndMark == nil && entry.Folder == "" {
+		if !entry.Starred && entry.EndMark == nil && entry.Folder == "" && entry.ContinuedFrom == "" {
 			// Only an outdated end mark or a hidden folder membership.
 			continue
 		}
@@ -236,6 +242,11 @@ func ValidateCurationExport(doc *CurationExport) error {
 				return fmt.Errorf("%w: session %s: %w", ErrCurationImportInvalid, entry.ID, err)
 			}
 			entry.Folder = name
+		}
+		entry.ContinuedFrom = strings.TrimSpace(entry.ContinuedFrom)
+		if entry.ContinuedFrom != "" && entry.ContinuedFrom == strings.TrimSpace(entry.ID) {
+			return fmt.Errorf("%w: session %s cannot continue from itself",
+				ErrCurationImportInvalid, entry.ID)
 		}
 	}
 	for i := range doc.Folders {
@@ -342,6 +353,12 @@ func (db *DB) ImportCuration(
 			return err
 		}
 		withMembers := map[curationFolderKey]bool{}
+		matchedByExportID := map[string]string{}
+		type pendingContinuation struct {
+			sessionID          string
+			exportedPreviousID string
+		}
+		var pendingContinuations []pendingContinuation
 		for _, entry := range doc.Sessions {
 			if entry.Folder != "" {
 				withMembers[curationFolderKey{entry.Project, entry.Folder}] = true
@@ -359,7 +376,27 @@ func (db *DB) ImportCuration(
 			case curationExact:
 			}
 			result.Matched++
+			matchedByExportID[entry.ID] = target.id
 			if err := imp.apply(entry, target); err != nil {
+				return err
+			}
+			if entry.ContinuedFrom != "" {
+				pendingContinuations = append(pendingContinuations, pendingContinuation{
+					sessionID:          target.id,
+					exportedPreviousID: entry.ContinuedFrom,
+				})
+			}
+		}
+		for _, pending := range pendingContinuations {
+			previousID, ok := matchedByExportID[pending.exportedPreviousID]
+			if !ok {
+				prevTarget, outcome := matcher.match(pending.exportedPreviousID, "")
+				if outcome != curationExact && outcome != curationPrefixed {
+					continue
+				}
+				previousID = prevTarget.id
+			}
+			if err := imp.continuation(pending.sessionID, previousID); err != nil {
 				return err
 			}
 		}
@@ -597,6 +634,40 @@ func (imp *curationImporter) folderMember(
 		return fmt.Errorf("moving session %s to folder %q: %w", target.id, name, err)
 	}
 	imp.result.FolderMembers.Added++
+	return nil
+}
+
+func (imp *curationImporter) continuation(sessionID, previousID string) error {
+	var existing string
+	err := imp.tx.QueryRowContext(imp.ctx,
+		`SELECT previous_session_id FROM session_continuations WHERE session_id = ?`,
+		sessionID,
+	).Scan(&existing)
+	switch {
+	case err == nil:
+		if existing == previousID {
+			imp.result.Continuations.Unchanged++
+		} else {
+			imp.result.Continuations.Kept++
+		}
+		return nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("reading continuation of session %s: %w", sessionID, err)
+	}
+	if err := validateSessionContinuationTx(imp.ctx, imp.tx, sessionID, previousID); err != nil {
+		if errors.Is(err, ErrSessionContinuationInvalid) || errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	if _, err := imp.tx.ExecContext(imp.ctx, `
+		INSERT INTO session_continuations (session_id, previous_session_id)
+		VALUES (?, ?)`,
+		sessionID, previousID,
+	); err != nil {
+		return fmt.Errorf("linking continuation %s -> %s: %w", sessionID, previousID, err)
+	}
+	imp.result.Continuations.Added++
 	return nil
 }
 

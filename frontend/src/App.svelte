@@ -57,6 +57,7 @@
   import SessionList from "./lib/components/sidebar/SessionList.svelte";
   import MessageList from "./lib/components/content/MessageList.svelte";
   import SessionRelationshipTree from "./lib/components/content/SessionRelationshipTree.svelte";
+  import SessionContinuationTree from "./lib/components/content/SessionContinuationTree.svelte";
   import StateNotice from "./lib/components/shared/StateNotice.svelte";
   import SessionVitals from "./lib/components/content/SessionVitals.svelte";
   import { sessionActivity } from "./lib/stores/sessionActivity.svelte.js";
@@ -91,6 +92,7 @@
   import { parseScrollCall, ui, type ScrollCall } from "./lib/stores/ui.svelte.js";
   import { router } from "./lib/stores/router.svelte.js";
   import { starred } from "./lib/stores/starred.svelte.js";
+  import { sessionContinuations } from "./lib/stores/sessionContinuations.svelte.js";
   import { sessionEndMarks } from "./lib/stores/sessionEndMarks.svelte.js";
   import { pins } from "./lib/stores/pins.svelte.js";
   import { settings } from "./lib/stores/settings.svelte.js";
@@ -855,6 +857,7 @@
     settings.load();
     starred.load();
     void sessionEndMarks.load();
+    void sessionContinuations.load();
     sync.loadStatus();
     sync.loadStats();
     sync.loadVersion();
@@ -1011,6 +1014,10 @@
     {#snippet vitals()}
       {#if sessions.activeSessionId}
         <SessionRelationshipTree sessionId={sessions.activeSessionId} />
+        <SessionContinuationTree
+          sessionId={sessions.activeSessionId}
+          session={sessions.activeSession}
+        />
         <SessionVitals
           sessionId={sessions.activeSessionId}
           session={sessions.activeSession}

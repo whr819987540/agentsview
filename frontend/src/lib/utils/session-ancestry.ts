@@ -2,6 +2,7 @@ interface SessionParents {
   id: string;
   parent_session_id?: string | null;
   parent_session_ids?: string[];
+  logical_parent_id?: string | null;
 }
 
 /** Share indexed parent lookups and settled answers across one session pool. */
@@ -40,9 +41,8 @@ function ancestryMatcher<T extends SessionParents>(
         return true;
       }
       // Child-list reads supply the specific parent whose view is being shown.
-      const parents = current.parent_session_id
-        ? [current.parent_session_id]
-        : (current.parent_session_ids ?? []);
+      const effectiveParent = current.parent_session_id || current.logical_parent_id;
+      const parents = effectiveParent ? [effectiveParent] : (current.parent_session_ids ?? []);
       for (const id of parents) {
         const parent = findParent(id);
         if (parent) pending.push([parent, current.id]);
