@@ -60,7 +60,9 @@ func TestPGPushProgressLoggerThrottlesAndReportsPhases(t *testing.T) {
 	logProgress(storage.PushProgress{SessionsDone: 1, SessionsTotal: 10, MessagesDone: 5})
 	logProgress(storage.PushProgress{SessionsDone: 2, SessionsTotal: 10, MessagesDone: 9})
 	assert.Contains(t, buf.String(), "pg push: 1/10 session(s), 5 messages")
-	assert.NotContains(t, buf.String(), "2/10",
+	assert.NotContains(t, buf.String(), "pg push: 2/10 session(s)",
+		"second report inside the throttle window must not log")
+	assert.Equal(t, 1, strings.Count(buf.String(), "pg push:"),
 		"second report inside the throttle window must not log")
 
 	pushProgressLogInterval = 0
