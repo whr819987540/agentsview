@@ -1446,7 +1446,7 @@ components:
           description: Always agentsview-curation
           type: string
         sessions:
-          description: Sessions with a star, an end mark in effect, or a folder
+          description: Sessions with a star, an end mark in effect, a folder, or a logical continuation
           items:
             $ref: "#/components/schemas/DbCurationExportSession"
           type: array
@@ -1481,6 +1481,9 @@ components:
       properties:
         agent:
           description: Session agent; the import only matches sessions of the same agent
+          type: string
+        continued_from:
+          description: ID of the session this one logically continues in the exporting archive
           type: string
         end_mark:
           $ref: "#/components/schemas/DbCurationEndMark"
@@ -1531,6 +1534,8 @@ components:
           items:
             type: string
           type: array
+        continuations:
+          $ref: "#/components/schemas/DbCurationImportCounts"
         dry_run:
           type: boolean
         end_marks:
@@ -1570,6 +1575,7 @@ components:
         - stars
         - end_marks
         - folder_members
+        - continuations
         - folders_created
       type: object
     DbCursorAttributionMetrics:
@@ -3097,6 +3103,89 @@ components:
           type: array
       required:
         - commits
+      type: object
+    DbSessionContinuation:
+      additionalProperties: false
+      properties:
+        created_at:
+          type: string
+        previous_session_id:
+          type: string
+        session_id:
+          type: string
+        updated_at:
+          type: string
+      required:
+        - session_id
+        - previous_session_id
+        - created_at
+        - updated_at
+      type: object
+    DbSessionContinuationChain:
+      additionalProperties: false
+      properties:
+        active_session_id:
+          type: string
+        next:
+          items:
+            $ref: "#/components/schemas/DbSessionContinuationNode"
+          type: array
+        previous:
+          $ref: "#/components/schemas/DbSessionContinuationNode"
+        root:
+          $ref: "#/components/schemas/DbSessionContinuationNode"
+        truncated:
+          type: boolean
+      required:
+        - active_session_id
+        - next
+      type: object
+    DbSessionContinuationNode:
+      additionalProperties: false
+      properties:
+        agent:
+          type: string
+        agent_label:
+          type: string
+        children:
+          items:
+            $ref: "#/components/schemas/DbSessionContinuationNode"
+          type: array
+        created_at:
+          type: string
+        deleted_at:
+          type: string
+        depth:
+          format: int64
+          type: integer
+        display_name:
+          type: string
+        ended_at:
+          type: string
+        first_message:
+          type: string
+        id:
+          type: string
+        is_active:
+          type: boolean
+        message_count:
+          format: int64
+          type: integer
+        previous_session_id:
+          type: string
+        project:
+          type: string
+        started_at:
+          type: string
+      required:
+        - id
+        - project
+        - agent
+        - message_count
+        - created_at
+        - depth
+        - is_active
+        - children
       type: object
     DbSessionEndMark:
       additionalProperties: false
@@ -8482,6 +8571,28 @@ components:
         - cacheReadTokens
         - totalTokens
         - sessionCount
+      type: object
+    SessionContinuationSetInputBody:
+      additionalProperties: false
+      properties:
+        previous_session_id:
+          description: ID of the session this one logically continues
+          type: string
+      required:
+        - previous_session_id
+      type: object
+    SessionContinuationsResponse:
+      additionalProperties: false
+      properties:
+        continuations:
+          items:
+            $ref: "#/components/schemas/DbSessionContinuation"
+          type: array
+        editable:
+          type: boolean
+      required:
+        - continuations
+        - editable
       type: object
     SessionDirectoryResponse:
       additionalProperties: false
@@ -21099,6 +21210,79 @@ paths:
       summary: Scan secrets
       tags:
         - Secrets
+  /api/v1/session-continuations:
+    get:
+      operationId: get-api-v1-session-continuations
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionContinuationsResponse"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Not Implemented
+        "502":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Bad Gateway
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Service Unavailable
+        "504":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Gateway Timeout
+      summary: List session logical continuations
+      tags:
+        - SessionContinuations
   /api/v1/session-end-marks:
     get:
       operationId: get-api-v1-session-end-marks
@@ -23471,6 +23655,268 @@ paths:
       summary: List session commits
       tags:
         - Sessions
+  /api/v1/sessions/{id}/continuation:
+    delete:
+      operationId: delete-api-v1-sessions-id-continuation
+      parameters:
+        - description: Session ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Session ID
+            type: string
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Conflict
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Not Implemented
+        "502":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Bad Gateway
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Service Unavailable
+        "504":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Gateway Timeout
+      summary: Clear session logical predecessor
+      tags:
+        - SessionContinuations
+    put:
+      operationId: put-api-v1-sessions-id-continuation
+      parameters:
+        - description: Session ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Session ID
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionContinuationSetInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DbSessionContinuation"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Conflict
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Not Implemented
+        "502":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Bad Gateway
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Service Unavailable
+        "504":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Gateway Timeout
+      summary: Set session logical predecessor
+      tags:
+        - SessionContinuations
+  /api/v1/sessions/{id}/continuation-chain:
+    get:
+      operationId: get-api-v1-sessions-id-continuation-chain
+      parameters:
+        - description: Session ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Session ID
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DbSessionContinuationChain"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Conflict
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Not Implemented
+        "502":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Bad Gateway
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Service Unavailable
+        "504":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Gateway Timeout
+      summary: Get session logical continuation chain
+      tags:
+        - SessionContinuations
   /api/v1/sessions/{id}/directory:
     get:
       operationId: get-api-v1-sessions-id-directory

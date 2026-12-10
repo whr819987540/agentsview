@@ -4,6 +4,7 @@ import { flushSync, mount, unmount, tick } from "svelte";
 import { createClassComponent } from "svelte/legacy";
 import SessionItem from "./SessionItem.svelte";
 import { sessions } from "../../stores/sessions.svelte.js";
+import { sessionContinuations } from "../../stores/sessionContinuations.svelte.js";
 import { sessionEndMarks } from "../../stores/sessionEndMarks.svelte.js";
 import { starred } from "../../stores/starred.svelte.js";
 import { ui } from "../../stores/ui.svelte.js";
@@ -752,5 +753,143 @@ describe("SessionItem branch row marks", () => {
     expect(document.querySelector(".end-slot")).toBeNull();
     expect(document.querySelector(".later-slot")).toBeNull();
     expect(document.querySelector(".status-slot .kit-status-dot--quiet")).toBeNull();
+  });
+});
+
+describe("SessionItem logical continuations", () => {
+  const plan = {
+    id: "plan",
+    project: "alpha",
+    machine: "local",
+    agent: "claude",
+    display_name: "Plan",
+    first_message: "Plan the work",
+    started_at: "2026-10-01T10:00:00Z",
+    ended_at: "2026-10-01T10:30:00Z",
+    created_at: "2026-10-01T10:00:00Z",
+    message_count: 6,
+    user_message_count: 3,
+  };
+  const exec = {
+    ...plan,
+    id: "exec",
+    agent: "codex",
+    display_name: "Execute",
+    logical_parent_id: "plan",
+    started_at: "2026-10-01T11:00:00Z",
+    ended_at: "2026-10-01T11:30:00Z",
+  };
+  const nativeFork = {
+    ...plan,
+    id: "native-fork",
+    parent_session_id: "plan",
+    relationship_type: "fork",
+  };
+
+  afterEach(() => {
+    sessionContinuations.editable = false;
+    sessionContinuations.continuations = [];
+    vi.restoreAllMocks();
+  });
+
+  function openMenu() {
+    document.querySelector<HTMLElement>(".session-item")!.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 20,
+        clientY: 20,
+      }),
+    );
+    flushSync();
+  }
+
+  function menuLabels(): string[] {
+    return Array.from(document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(
+      (b) => b.textContent?.trim() ?? "",
+    );
+  }
+
+  it("renders a distinct logical continuation mark, cross-agent tag, and capped indent", () => {
+    component = mount(SessionItem, {
+      target: document.body,
+      props: {
+        session: exec,
+        compact: true,
+        branch: true,
+        logicalContinuation: true,
+        alignSession: plan,
+        depth: 6,
+        guides: [false, false, false, false],
+      },
+    });
+    flushSync();
+
+    expect(document.querySelector(".continuation-mark")).not.toBeNull();
+    expect(document.querySelector(".fork-mark")).toBeNull();
+    expect(
+      document.querySelector(".side-meta--cross-agent .side-meta-visible .agent-tag")?.textContent,
+    ).toBe("Codex");
+    // Depth 6 caps at visual depth 4: 8 + 4 * 16 = 72px.
+    expect(document.querySelector<HTMLElement>(".session-item")!.style.paddingLeft).toBe("72px");
+  });
+
+  it("shows logical continuation menu items based on editability and native parent rules", () => {
+    // Non-editable archive hides all continuation menu actions.
+    sessionContinuations.editable = false;
+    component = mount(SessionItem, { target: document.body, props: { session: plan } });
+    flushSync();
+    openMenu();
+    expect(menuLabels()).not.toContain("Set continued from…");
+    expect(menuLabels()).not.toContain("Add follow-up session…");
+
+    // Editable top-level session without predecessor shows Set continued from + Add follow-up.
+    unmount(component);
+    document.body.innerHTML = "";
+    sessionContinuations.editable = true;
+    component = mount(SessionItem, { target: document.body, props: { session: plan } });
+    flushSync();
+    openMenu();
+    expect(menuLabels()).toContain("Set continued from…");
+    expect(menuLabels()).toContain("Add follow-up session…");
+    expect(menuLabels()).not.toContain("Unlink continuation");
+
+    // Editable native fork can add a follow-up but cannot set a logical predecessor.
+    unmount(component);
+    document.body.innerHTML = "";
+    component = mount(SessionItem, {
+      target: document.body,
+      props: { session: nativeFork, compact: true, branch: true, depth: 1 },
+    });
+    flushSync();
+    openMenu();
+    expect(menuLabels()).not.toContain("Set continued from…");
+    expect(menuLabels()).toContain("Add follow-up session…");
+
+    // Editable linked session shows Change previous + Unlink continuation and invokes clearPrevious.
+    unmount(component);
+    document.body.innerHTML = "";
+    sessionContinuations.continuations = [
+      {
+        session_id: "exec",
+        previous_session_id: "plan",
+        created_at: "2026-10-01T11:00:00Z",
+        updated_at: "2026-10-01T11:00:00Z",
+      },
+    ];
+    const clearSpy = vi.spyOn(sessionContinuations, "clearPrevious").mockResolvedValue();
+    component = mount(SessionItem, {
+      target: document.body,
+      props: { session: exec, compact: true, branch: true, logicalContinuation: true, depth: 1 },
+    });
+    flushSync();
+    openMenu();
+    expect(menuLabels()).toContain("Change previous session…");
+    expect(menuLabels()).toContain("Unlink continuation");
+    const unlinkBtn = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((b) => b.textContent?.trim() === "Unlink continuation")!;
+    unlinkBtn.click();
+    expect(clearSpy).toHaveBeenCalledWith("exec");
   });
 });

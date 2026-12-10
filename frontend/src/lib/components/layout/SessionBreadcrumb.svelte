@@ -44,6 +44,13 @@
   import SessionPromptPicker from "./SessionPromptPicker.svelte";
   import { sessions } from "../../stores/sessions.svelte.js";
   import {
+    buildCombinedLinkGraph,
+    isSubagentHierarchy,
+    sessionContinuations,
+  } from "../../stores/sessionContinuations.svelte.js";
+  import SessionContinuationPicker from "../sidebar/SessionContinuationPicker.svelte";
+  import type { ContinuationPickerMode } from "../sidebar/session-continuation-picker.js";
+  import {
     branchSessions,
     rowSessions,
     sessionEndMarks,
@@ -68,6 +75,55 @@
   }
 
   let { session, onBack }: Props = $props();
+
+  let continuationPicker = $state<{
+    x: number;
+    y: number;
+    mode: ContinuationPickerMode;
+  } | null>(null);
+
+  let canSetLogicalPrevious = $derived(
+    sessionContinuations.editable &&
+      !!session &&
+      !session.parent_session_id &&
+      session.relationship_type !== "subagent",
+  );
+
+  let hasLogicalPrevious = $derived(
+    !!session && sessionContinuations.previousBySession.has(session.id),
+  );
+
+  let canAddLogicalNext = $derived.by(() => {
+    if (!sessionContinuations.editable || !session) return false;
+    if (session.relationship_type === "subagent") return false;
+    const { byId, parentById } = buildCombinedLinkGraph(
+      sessions.sessions,
+      sessionContinuations.previousBySession,
+    );
+    return !isSubagentHierarchy(session.id, byId, parentById);
+  });
+
+  function openContinuationPicker(mode: ContinuationPickerMode) {
+    const rect = menuBtnEl?.getBoundingClientRect();
+    continuationPicker = {
+      x: rect ? rect.right - 320 : 120,
+      y: rect ? rect.bottom + 4 : 60,
+      mode,
+    };
+    closeMenu();
+  }
+
+  async function clearLogicalContinuation() {
+    if (!session) return;
+    const id = session.id;
+    closeMenu();
+    try {
+      await sessionContinuations.clearPrevious(id);
+      showFlash(m.continuation_unlinked_flash(), { tone: "success" });
+    } catch {
+      showFlash(m.continuation_unlink_failed(), { tone: "danger" });
+    }
+  }
   let copiedSessionId = $state("");
   let menuOpen = $state(false);
   let renaming = $state(false);
@@ -880,6 +936,37 @@
                 {ended ? m.session_end_mark_unmark() : m.session_end_mark_mark()}
               </button>
             {/if}
+            {#if canSetLogicalPrevious}
+              {#if !hasLogicalPrevious}
+                <button
+                  class="actions-menu-item"
+                  onclick={() => openContinuationPicker("set-previous")}
+                >
+                  {m.continuation_menu_set_previous()}
+                </button>
+              {:else}
+                <button
+                  class="actions-menu-item"
+                  onclick={() => openContinuationPicker("set-previous")}
+                >
+                  {m.continuation_menu_change_previous()}
+                </button>
+                <button
+                  class="actions-menu-item"
+                  onclick={() => void clearLogicalContinuation()}
+                >
+                  {m.continuation_menu_clear_previous()}
+                </button>
+              {/if}
+            {/if}
+            {#if canAddLogicalNext}
+              <button
+                class="actions-menu-item"
+                onclick={() => openContinuationPicker("add-next")}
+              >
+                {m.continuation_menu_add_next()}
+              </button>
+            {/if}
             {#if insightGenerationAvailable}
               <button
                 class="actions-menu-item"
@@ -907,6 +994,16 @@
   <!-- The fork's diagnostics panel has no heading or close button; the
        grade chip opens and closes it. -->
   <SessionSignalPanels {session} />
+{/if}
+
+{#if continuationPicker && session}
+  <SessionContinuationPicker
+    x={continuationPicker.x}
+    y={continuationPicker.y}
+    {session}
+    mode={continuationPicker.mode}
+    onclose={() => (continuationPicker = null)}
+  />
 {/if}
 
 <style>

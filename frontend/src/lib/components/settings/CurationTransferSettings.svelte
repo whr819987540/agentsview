@@ -13,6 +13,7 @@
   import { settings } from "../../stores/settings.svelte.js";
   import { starred } from "../../stores/starred.svelte.js";
   import { sessionFolders } from "../../stores/sessionFolders.svelte.js";
+  import { sessionContinuations } from "../../stores/sessionContinuations.svelte.js";
   import { sessionEndMarks } from "../../stores/sessionEndMarks.svelte.js";
   import {
     CURATION_ID_PREVIEW_LIMIT,
@@ -142,6 +143,7 @@
       await Promise.allSettled([
         starred.refresh(),
         sessionFolders.refresh(),
+        sessionContinuations.refresh(),
         sessionEndMarks.refresh(),
       ]);
     } catch (e) {
@@ -156,7 +158,12 @@
 
   function addsNothing(r: DbCurationImportResult): boolean {
     return (
-      r.stars.added + r.end_marks.added + r.folder_members.added + r.folders_created === 0
+      r.stars.added +
+        r.end_marks.added +
+        r.folder_members.added +
+        r.continuations.added +
+        r.folders_created ===
+      0
     );
   }
 
@@ -171,6 +178,11 @@
             key: "folder-members",
             label: m.settings_curation_row_folder_members(),
             counts: shown.folder_members,
+          },
+          {
+            key: "continuations",
+            label: m.settings_curation_row_continuations(),
+            counts: shown.continuations,
           },
         ],
   );

@@ -651,7 +651,9 @@
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "ユーザーメッセージ {countLabel} 件" }
+      "match": {
+        "countPlural=other": "ユーザーメッセージ {countLabel} 件"
+      }
     }
   ],
   "sidebar_row_open_in_new_tab": "新しいタブで開く",
@@ -2975,7 +2977,10 @@
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "+{countLabel} 件", "countPlural=other": "+{countLabel} 件" }
+      "match": {
+        "countPlural=one": "+{countLabel} 件",
+        "countPlural=other": "+{countLabel} 件"
+      }
     }
   ],
   "tool_sequences_calls_hidden_between": [
@@ -3426,7 +3431,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 件のダイジェストを作成しました" }
+      "match": {
+        "countPlural=other": "{countNumber} 件のダイジェストを作成しました"
+      }
     }
   ],
   "friction_build_nothing": "完了済みの日にはすべてダイジェストがあります。",
@@ -3496,7 +3503,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 件のセッションをスキャン" }
+      "match": {
+        "countPlural=other": "{countNumber} 件のセッションをスキャン"
+      }
     }
   ],
   "friction_headline_title": "要確認",
@@ -3511,7 +3520,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 回発生" }
+      "match": {
+        "countPlural=other": "{countNumber} 回発生"
+      }
     }
   ],
   "friction_pattern_sessions": [
@@ -3522,7 +3533,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 件のセッション" }
+      "match": {
+        "countPlural=other": "{countNumber} 件のセッション"
+      }
     }
   ],
   "friction_pattern_first_seen": "初回検出 {date}",
@@ -3543,7 +3556,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 回の中断" }
+      "match": {
+        "countPlural=other": "{countNumber} 回の中断"
+      }
     }
   ],
   "friction_kind_correction": "修正指示",
@@ -3609,7 +3624,10 @@
     {
       "declarations": ["input count", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "テキスト区間", "countPlural=other": "テキスト区間" }
+      "match": {
+        "countPlural=one": "テキスト区間",
+        "countPlural=other": "テキスト区間"
+      }
     }
   ],
   "empty_archive_title": "まだセッションがありません",
@@ -3627,5 +3645,36 @@
   "session_toc_search": "プロンプトを検索",
   "session_toc_no_match": "一致するプロンプトはありません",
   "shortcuts_toggle_session_toc": "プロンプトへ移動",
-  "session_diagnostics_hide": "診断を非表示"
+  "session_diagnostics_hide": "診断を非表示",
+  "sidebar_logical_continuation_marker": "論理継続",
+  "continuation_menu_set_previous": "継続元を設定…",
+  "continuation_menu_change_previous": "継続元を変更…",
+  "continuation_menu_clear_previous": "継続リンクを解除",
+  "continuation_menu_add_next": "後続セッションを追加…",
+  "continuation_linked_flash": "論理継続をリンクしました。",
+  "continuation_link_failed": "論理継続リンクを保存できませんでした。",
+  "continuation_unlinked_flash": "論理継続を解除しました。",
+  "continuation_unlink_failed": "論理継続を解除できませんでした。",
+  "continuation_picker_set_previous_heading": "継続元セッションを選択",
+  "continuation_picker_add_next_heading": "後続セッションを選択",
+  "continuation_picker_close": "継続ピッカーを閉じる",
+  "continuation_picker_search_placeholder": "セッションを検索…",
+  "continuation_picker_scope_label": "セッション範囲",
+  "continuation_picker_scope_project": "このプロジェクト",
+  "continuation_picker_scope_all": "すべてのプロジェクト",
+  "continuation_picker_empty": "選択できるセッションがありません。",
+  "continuation_picker_untitled": "無題のセッション",
+  "continuation_banner_from": "「{title}」から継続",
+  "continuation_banner_open": "開く",
+  "continuation_banner_unlink": "解除",
+  "continuation_banner_next_label": "後続セッション",
+  "continuation_banner_trashed": "ゴミ箱",
+  "continuation_tree_title": "論理継続",
+  "continuation_tree_truncated": "一部のみ表示",
+  "continuation_tree_role_origin": "起点",
+  "continuation_tree_role_continuation": "継続",
+  "continuation_tree_action_set_previous": "継続元セッションを設定または変更",
+  "continuation_tree_action_add_next": "後続セッションを追加",
+  "continuation_tree_action_unlink": "現在のセッションの継続リンクを解除",
+  "settings_curation_row_continuations": "論理継続"
 }

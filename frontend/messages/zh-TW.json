@@ -8,7 +8,9 @@
         "local savedNumber = saved: number",
         "local countNumber = count: number"
       ],
-      "match": { "*": "正在儲存：{savedNumber}/{countNumber}…" }
+      "match": {
+        "*": "正在儲存：{savedNumber}/{countNumber}…"
+      }
     }
   ],
   "data_candidate_worktree_prefix": "工作樹前綴",
@@ -636,7 +638,9 @@
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countLabel} 則使用者訊息" }
+      "match": {
+        "countPlural=other": "{countLabel} 則使用者訊息"
+      }
     }
   ],
   "sidebar_row_open_in_new_tab": "在新分頁開啟",
@@ -1119,7 +1123,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 個專案" }
+      "match": {
+        "countPlural=other": "{countNumber} 個專案"
+      }
     }
   ],
   "data_summary_sessions": [
@@ -1130,7 +1136,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 個會話" }
+      "match": {
+        "countPlural=other": "{countNumber} 個會話"
+      }
     }
   ],
   "data_summary_machines": [
@@ -1141,7 +1149,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 台機器" }
+      "match": {
+        "countPlural=other": "{countNumber} 台機器"
+      }
     }
   ],
   "data_summary_folder_suggestions": [
@@ -1152,7 +1162,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 個資料夾建議" }
+      "match": {
+        "countPlural=other": "{countNumber} 個資料夾建議"
+      }
     }
   ],
   "data_summary_governed": [
@@ -1163,7 +1175,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 個會話受規則管理" }
+      "match": {
+        "countPlural=other": "{countNumber} 個會話受規則管理"
+      }
     }
   ],
   "data_selection_hint": "點選一個專案，然後按住 Shift 點選以選取一個範圍。",
@@ -1175,7 +1189,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "已選取 {countNumber} 個專案" }
+      "match": {
+        "countPlural=other": "已選取 {countNumber} 個專案"
+      }
     }
   ],
   "data_selection_clear": "清除",
@@ -1188,7 +1204,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "已選取 {countNumber} 個專案" }
+      "match": {
+        "countPlural=other": "已選取 {countNumber} 個專案"
+      }
     }
   ],
   "data_batch_label": "批次",
@@ -1206,7 +1224,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 個資料夾" }
+      "match": {
+        "countPlural=other": "{countNumber} 個資料夾"
+      }
     }
   ],
   "data_batch_target_project": "將所選資料夾對應到",
@@ -1219,7 +1239,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "儲存 {countNumber} 項更正" }
+      "match": {
+        "countPlural=other": "儲存 {countNumber} 項更正"
+      }
     }
   ],
   "data_batch_partial_save": "已儲存 {saved}/{count} 項。",
@@ -1241,7 +1263,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 條已啟用的規則以此專案為目標" }
+      "match": {
+        "countPlural=other": "{countNumber} 條已啟用的規則以此專案為目標"
+      }
     }
   ],
   "data_recorded_original": "已記錄為規則的原始標籤",
@@ -1272,7 +1296,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 個工作階段" }
+      "match": {
+        "countPlural=other": "{countNumber} 個工作階段"
+      }
     }
   ],
   "data_reclassify_cwd_unavailable": "此資料夾無法安全對應，因為它無法使用或代表檔案系統根目錄。",
@@ -1291,7 +1317,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "符合 {countNumber} 個工作階段" }
+      "match": {
+        "countPlural=other": "符合 {countNumber} 個工作階段"
+      }
     }
   ],
   "data_reclassify_sessions_changing": [
@@ -1302,7 +1330,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "將變更 {countNumber} 個工作階段" }
+      "match": {
+        "countPlural=other": "將變更 {countNumber} 個工作階段"
+      }
     }
   ],
   "data_reclassify_projects_affected": [
@@ -1313,7 +1343,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 個項目" }
+      "match": {
+        "countPlural=other": "{countNumber} 個項目"
+      }
     }
   ],
   "data_reclassify_normalized_target": "將儲存為 {project}",
@@ -1326,7 +1358,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 個工作階段" }
+      "match": {
+        "countPlural=other": "{countNumber} 個工作階段"
+      }
     }
   ],
   "data_reclassify_session_preview_count": [
@@ -2888,7 +2922,10 @@
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "+{countLabel} 次", "countPlural=other": "+{countLabel} 次" }
+      "match": {
+        "countPlural=one": "+{countLabel} 次",
+        "countPlural=other": "+{countLabel} 次"
+      }
     }
   ],
   "tool_sequences_calls_hidden_between": [
@@ -3338,7 +3375,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "已產生 {countNumber} 份摘要" }
+      "match": {
+        "countPlural=other": "已產生 {countNumber} 份摘要"
+      }
     }
   ],
   "friction_build_nothing": "每個完整日期都已有摘要。",
@@ -3408,7 +3447,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "已掃描 {countNumber} 個對話" }
+      "match": {
+        "countPlural=other": "已掃描 {countNumber} 個對話"
+      }
     }
   ],
   "friction_headline_title": "需要關注",
@@ -3423,7 +3464,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "出現 {countNumber} 次" }
+      "match": {
+        "countPlural=other": "出現 {countNumber} 次"
+      }
     }
   ],
   "friction_pattern_sessions": [
@@ -3434,7 +3477,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 個對話" }
+      "match": {
+        "countPlural=other": "{countNumber} 個對話"
+      }
     }
   ],
   "friction_pattern_first_seen": "首次出現於 {date}",
@@ -3455,7 +3500,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "中斷 {countNumber} 次" }
+      "match": {
+        "countPlural=other": "中斷 {countNumber} 次"
+      }
     }
   ],
   "friction_kind_correction": "糾正",
@@ -3521,7 +3568,10 @@
     {
       "declarations": ["input count", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "文字片段", "countPlural=other": "文字片段" }
+      "match": {
+        "countPlural=one": "文字片段",
+        "countPlural=other": "文字片段"
+      }
     }
   ],
   "empty_archive_title": "尚無對話",
@@ -3539,5 +3589,36 @@
   "session_toc_search": "搜尋提示",
   "session_toc_no_match": "沒有相符的提示",
   "shortcuts_toggle_session_toc": "跳至提示",
-  "session_diagnostics_hide": "隱藏診斷"
+  "session_diagnostics_hide": "隱藏診斷",
+  "sidebar_logical_continuation_marker": "邏輯續接",
+  "continuation_menu_set_previous": "設為續接自…",
+  "continuation_menu_change_previous": "變更前序工作階段…",
+  "continuation_menu_clear_previous": "取消續接",
+  "continuation_menu_add_next": "新增後續工作階段…",
+  "continuation_linked_flash": "已建立邏輯續接。",
+  "continuation_link_failed": "無法儲存邏輯續接關係。",
+  "continuation_unlinked_flash": "已取消邏輯續接。",
+  "continuation_unlink_failed": "無法取消邏輯續接。",
+  "continuation_picker_set_previous_heading": "選擇前序工作階段",
+  "continuation_picker_add_next_heading": "選擇後續工作階段",
+  "continuation_picker_close": "關閉續接選擇器",
+  "continuation_picker_search_placeholder": "搜尋工作階段…",
+  "continuation_picker_scope_label": "工作階段範圍",
+  "continuation_picker_scope_project": "目前專案",
+  "continuation_picker_scope_all": "所有專案",
+  "continuation_picker_empty": "沒有可選的工作階段。",
+  "continuation_picker_untitled": "未命名工作階段",
+  "continuation_banner_from": "續接自「{title}」",
+  "continuation_banner_open": "開啟",
+  "continuation_banner_unlink": "解除",
+  "continuation_banner_next_label": "後續續接",
+  "continuation_banner_trashed": "回收桶",
+  "continuation_tree_title": "邏輯續接",
+  "continuation_tree_truncated": "部分鏈路",
+  "continuation_tree_role_origin": "起點",
+  "continuation_tree_role_continuation": "續接",
+  "continuation_tree_action_set_previous": "設定或變更前序工作階段",
+  "continuation_tree_action_add_next": "新增後續工作階段",
+  "continuation_tree_action_unlink": "解除目前工作階段的前序續接",
+  "settings_curation_row_continuations": "邏輯續接"
 }

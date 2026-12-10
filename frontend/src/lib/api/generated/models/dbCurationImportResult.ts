@@ -6,6 +6,7 @@ import type { DbCurationImportCounts } from "./dbCurationImportCounts.ts";
 export interface DbCurationImportResult {
   /** Exported session IDs that match more than one session here */
   ambiguous: string[];
+  continuations: DbCurationImportCounts;
   dry_run: boolean;
   end_marks: DbCurationImportCounts;
   folder_members: DbCurationImportCounts;

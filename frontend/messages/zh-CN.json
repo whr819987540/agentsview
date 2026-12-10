@@ -8,7 +8,9 @@
         "local savedNumber = saved: number",
         "local countNumber = count: number"
       ],
-      "match": { "*": "正在保存：{savedNumber}/{countNumber}…" }
+      "match": {
+        "*": "正在保存：{savedNumber}/{countNumber}…"
+      }
     }
   ],
   "data_candidate_worktree_prefix": "工作树前缀",
@@ -636,7 +638,9 @@
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countLabel} 条用户消息" }
+      "match": {
+        "countPlural=other": "{countLabel} 条用户消息"
+      }
     }
   ],
   "sidebar_row_open_in_new_tab": "在新标签页打开",
@@ -1119,7 +1123,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 个项目" }
+      "match": {
+        "countPlural=other": "{countNumber} 个项目"
+      }
     }
   ],
   "data_summary_sessions": [
@@ -1130,7 +1136,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 个会话" }
+      "match": {
+        "countPlural=other": "{countNumber} 个会话"
+      }
     }
   ],
   "data_summary_machines": [
@@ -1141,7 +1149,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 台机器" }
+      "match": {
+        "countPlural=other": "{countNumber} 台机器"
+      }
     }
   ],
   "data_summary_folder_suggestions": [
@@ -1152,7 +1162,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 个文件夹建议" }
+      "match": {
+        "countPlural=other": "{countNumber} 个文件夹建议"
+      }
     }
   ],
   "data_summary_governed": [
@@ -1163,7 +1175,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 个会话受规则管理" }
+      "match": {
+        "countPlural=other": "{countNumber} 个会话受规则管理"
+      }
     }
   ],
   "data_selection_hint": "点击一个项目，然后按住 Shift 点击以选择一个范围。",
@@ -1175,7 +1189,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "已选择 {countNumber} 个项目" }
+      "match": {
+        "countPlural=other": "已选择 {countNumber} 个项目"
+      }
     }
   ],
   "data_selection_clear": "清除",
@@ -1188,7 +1204,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "已选择 {countNumber} 个项目" }
+      "match": {
+        "countPlural=other": "已选择 {countNumber} 个项目"
+      }
     }
   ],
   "data_batch_label": "批量",
@@ -1206,7 +1224,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 个文件夹" }
+      "match": {
+        "countPlural=other": "{countNumber} 个文件夹"
+      }
     }
   ],
   "data_batch_target_project": "将所选文件夹映射到",
@@ -1219,7 +1239,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "保存 {countNumber} 项更正" }
+      "match": {
+        "countPlural=other": "保存 {countNumber} 项更正"
+      }
     }
   ],
   "data_batch_partial_save": "已保存 {saved}/{count} 项。",
@@ -1241,7 +1263,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 条已启用的规则以此项目为目标" }
+      "match": {
+        "countPlural=other": "{countNumber} 条已启用的规则以此项目为目标"
+      }
     }
   ],
   "data_recorded_original": "已记录为规则的原始标签",
@@ -1272,7 +1296,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 个会话" }
+      "match": {
+        "countPlural=other": "{countNumber} 个会话"
+      }
     }
   ],
   "data_reclassify_cwd_unavailable": "此文件夹无法安全映射，因为它不可用或表示文件系统根目录。",
@@ -1291,7 +1317,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "匹配 {countNumber} 个会话" }
+      "match": {
+        "countPlural=other": "匹配 {countNumber} 个会话"
+      }
     }
   ],
   "data_reclassify_sessions_changing": [
@@ -1302,7 +1330,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "将更改 {countNumber} 个会话" }
+      "match": {
+        "countPlural=other": "将更改 {countNumber} 个会话"
+      }
     }
   ],
   "data_reclassify_projects_affected": [
@@ -1313,7 +1343,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 个项目" }
+      "match": {
+        "countPlural=other": "{countNumber} 个项目"
+      }
     }
   ],
   "data_reclassify_normalized_target": "将保存为 {project}",
@@ -1326,7 +1358,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 个会话" }
+      "match": {
+        "countPlural=other": "{countNumber} 个会话"
+      }
     }
   ],
   "data_reclassify_session_preview_count": [
@@ -2834,7 +2868,10 @@
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "{countLabel} 字节", "countPlural=other": "{countLabel} 字节" }
+      "match": {
+        "countPlural=one": "{countLabel} 字节",
+        "countPlural=other": "{countLabel} 字节"
+      }
     }
   ],
   "tool_sequences_result": "结果",
@@ -2885,7 +2922,10 @@
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "+{countLabel} 次", "countPlural=other": "+{countLabel} 次" }
+      "match": {
+        "countPlural=one": "+{countLabel} 次",
+        "countPlural=other": "+{countLabel} 次"
+      }
     }
   ],
   "tool_sequences_calls_hidden_between": [
@@ -3335,7 +3375,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "已生成 {countNumber} 份摘要" }
+      "match": {
+        "countPlural=other": "已生成 {countNumber} 份摘要"
+      }
     }
   ],
   "friction_build_nothing": "每个完整日期都已有摘要。",
@@ -3405,7 +3447,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "已扫描 {countNumber} 个会话" }
+      "match": {
+        "countPlural=other": "已扫描 {countNumber} 个会话"
+      }
     }
   ],
   "friction_headline_title": "需要关注",
@@ -3420,7 +3464,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "出现 {countNumber} 次" }
+      "match": {
+        "countPlural=other": "出现 {countNumber} 次"
+      }
     }
   ],
   "friction_pattern_sessions": [
@@ -3431,7 +3477,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "{countNumber} 个会话" }
+      "match": {
+        "countPlural=other": "{countNumber} 个会话"
+      }
     }
   ],
   "friction_pattern_first_seen": "首次出现于 {date}",
@@ -3452,7 +3500,9 @@
         "local countNumber = count: number"
       ],
       "selectors": ["countPlural"],
-      "match": { "countPlural=other": "中断 {countNumber} 次" }
+      "match": {
+        "countPlural=other": "中断 {countNumber} 次"
+      }
     }
   ],
   "friction_kind_correction": "纠正",
@@ -3518,7 +3568,10 @@
     {
       "declarations": ["input count", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "文本片段", "countPlural=other": "文本片段" }
+      "match": {
+        "countPlural=one": "文本片段",
+        "countPlural=other": "文本片段"
+      }
     }
   ],
   "empty_archive_title": "暂无会话",
@@ -3536,5 +3589,36 @@
   "session_toc_search": "搜索提示",
   "session_toc_no_match": "没有匹配的提示",
   "shortcuts_toggle_session_toc": "跳转到提示",
-  "session_diagnostics_hide": "隐藏诊断"
+  "session_diagnostics_hide": "隐藏诊断",
+  "sidebar_logical_continuation_marker": "逻辑续接",
+  "continuation_menu_set_previous": "设为续接自…",
+  "continuation_menu_change_previous": "修改前序会话…",
+  "continuation_menu_clear_previous": "取消续接",
+  "continuation_menu_add_next": "添加后续会话…",
+  "continuation_linked_flash": "已建立逻辑续接。",
+  "continuation_link_failed": "无法保存逻辑续接关系。",
+  "continuation_unlinked_flash": "已取消逻辑续接。",
+  "continuation_unlink_failed": "无法取消逻辑续接。",
+  "continuation_picker_set_previous_heading": "选择前序会话",
+  "continuation_picker_add_next_heading": "选择后续会话",
+  "continuation_picker_close": "关闭续接选择器",
+  "continuation_picker_search_placeholder": "搜索会话…",
+  "continuation_picker_scope_label": "会话范围",
+  "continuation_picker_scope_project": "当前项目",
+  "continuation_picker_scope_all": "全部项目",
+  "continuation_picker_empty": "没有可选会话。",
+  "continuation_picker_untitled": "未命名会话",
+  "continuation_banner_from": "续接自「{title}」",
+  "continuation_banner_open": "打开",
+  "continuation_banner_unlink": "解除",
+  "continuation_banner_next_label": "后续续接",
+  "continuation_banner_trashed": "回收站",
+  "continuation_tree_title": "逻辑续接",
+  "continuation_tree_truncated": "部分链路",
+  "continuation_tree_role_origin": "起点",
+  "continuation_tree_role_continuation": "续接",
+  "continuation_tree_action_set_previous": "设置或修改前序会话",
+  "continuation_tree_action_add_next": "添加后续会话",
+  "continuation_tree_action_unlink": "解除当前会话的前序续接",
+  "settings_curation_row_continuations": "逻辑续接"
 }

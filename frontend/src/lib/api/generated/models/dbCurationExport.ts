@@ -13,7 +13,7 @@ export interface DbCurationExport {
   folders: DbCurationExportFolder[];
   /** Always agentsview-curation */
   format: string;
-  /** Sessions with a star, an end mark in effect, or a folder */
+  /** Sessions with a star, an end mark in effect, a folder, or a logical continuation */
   sessions: DbCurationExportSession[];
   /** Document version; this build reads version 1 */
   version: number;

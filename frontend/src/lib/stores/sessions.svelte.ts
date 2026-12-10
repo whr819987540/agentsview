@@ -19,6 +19,7 @@ import { sync } from "./sync.svelte.js";
 import { events } from "./events.svelte.js";
 import { starred } from "./starred.svelte.js";
 import { sessionEndMarks } from "./sessionEndMarks.svelte.js";
+import { sessionContinuations } from "./sessionContinuations.svelte.js";
 import { yokedDates } from "./yokedDates.svelte.js";
 import {
   SESSION_ANALYTICS_WINDOW_PARAM,
@@ -170,7 +171,17 @@ class SessionsStore {
       : undefined;
   });
 
-  private groups = $derived(groupSessions(this.sessions));
+  private sessionsWithContinuations = $derived.by((): SessionGroupInput[] => {
+    const map = sessionContinuations.previousBySession;
+    if (map.size === 0) return this.sessions;
+    return this.sessions.map((s) => {
+      if (s.parent_session_id) return s;
+      const logicalParentId = map.get(s.id);
+      if (!logicalParentId) return s;
+      return { ...s, logical_parent_id: logicalParentId };
+    });
+  });
+  private groups = $derived(groupSessions(this.sessionsWithContinuations));
   private tiers = $derived(statusTiers(this.groups));
   groupedSessions = $derived(orderSessionGroups(this.groups, this.tiers));
 

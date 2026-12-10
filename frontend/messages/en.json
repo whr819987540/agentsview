@@ -8,7 +8,9 @@
         "local savedNumber = saved: number",
         "local countNumber = count: number"
       ],
-      "match": { "*": "Saving {savedNumber} of {countNumber}…" }
+      "match": {
+        "*": "Saving {savedNumber} of {countNumber}…"
+      }
     }
   ],
   "data_candidate_worktree_prefix": "Worktree prefix",
@@ -2948,7 +2950,10 @@
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "{countLabel} byte", "countPlural=other": "{countLabel} bytes" }
+      "match": {
+        "countPlural=one": "{countLabel} byte",
+        "countPlural=other": "{countLabel} bytes"
+      }
     }
   ],
   "tool_sequences_result": "Result",
@@ -3658,7 +3663,10 @@
     {
       "declarations": ["input count", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "text section", "countPlural=other": "text sections" }
+      "match": {
+        "countPlural=one": "text section",
+        "countPlural=other": "text sections"
+      }
     }
   ],
   "empty_archive_title": "No sessions yet",
@@ -3676,5 +3684,36 @@
   "session_toc_search": "Search prompts",
   "session_toc_no_match": "No prompts match",
   "shortcuts_toggle_session_toc": "Jump to a prompt",
-  "session_diagnostics_hide": "Hide diagnostics"
+  "session_diagnostics_hide": "Hide diagnostics",
+  "sidebar_logical_continuation_marker": "Logical continuation",
+  "continuation_menu_set_previous": "Set continued from…",
+  "continuation_menu_change_previous": "Change previous session…",
+  "continuation_menu_clear_previous": "Unlink continuation",
+  "continuation_menu_add_next": "Add follow-up session…",
+  "continuation_linked_flash": "Linked continuation.",
+  "continuation_link_failed": "Could not save continuation link.",
+  "continuation_unlinked_flash": "Unlinked continuation.",
+  "continuation_unlink_failed": "Could not unlink continuation.",
+  "continuation_picker_set_previous_heading": "Set previous session",
+  "continuation_picker_add_next_heading": "Add follow-up session",
+  "continuation_picker_close": "Close continuation picker",
+  "continuation_picker_search_placeholder": "Search sessions…",
+  "continuation_picker_scope_label": "Session scope",
+  "continuation_picker_scope_project": "This project",
+  "continuation_picker_scope_all": "All projects",
+  "continuation_picker_empty": "No eligible sessions found.",
+  "continuation_picker_untitled": "Untitled session",
+  "continuation_banner_from": "Continued from {title}",
+  "continuation_banner_open": "Open",
+  "continuation_banner_unlink": "Unlink",
+  "continuation_banner_next_label": "Continued in",
+  "continuation_banner_trashed": "In trash",
+  "continuation_tree_title": "Logical continuations",
+  "continuation_tree_truncated": "Partial chain",
+  "continuation_tree_role_origin": "Origin",
+  "continuation_tree_role_continuation": "Continuation",
+  "continuation_tree_action_set_previous": "Set or change previous session",
+  "continuation_tree_action_add_next": "Add follow-up session",
+  "continuation_tree_action_unlink": "Unlink current session from previous",
+  "settings_curation_row_continuations": "Logical continuations"
 }

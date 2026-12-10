@@ -13,6 +13,14 @@ export const HEADER_HEIGHT = 28;
 export const FOLDER_HEADER_HEIGHT = 28;
 export const FOLDER_GAP_HEIGHT = 10;
 export const OVERSCAN = 10;
+/** Cap visual indent and guide columns so deep chains keep readable titles in
+ *  narrow sidebars while keeping TreeGuides aligned with padding-left. */
+export const MAX_VISUAL_TREE_DEPTH = 4;
+
+export function visualTreeDepth(depth: number | undefined): number {
+  if (!depth || depth <= 0) return 0;
+  return Math.min(depth, MAX_VISUAL_TREE_DEPTH);
+}
 const STORAGE_KEY = "agentsview-group-by-agent";
 export const STORAGE_KEY_GROUP = "agentsview-group-mode";
 
@@ -110,6 +118,9 @@ export interface DisplayItem {
    *  a continuation, rather than a subagent or teammate. A branch row holds
    *  its own star and end mark. */
   branch?: boolean;
+  /** True when this child row is linked via a manual logical continuation
+   *  rather than a native parent_session_id. */
+  logicalContinuation?: boolean;
   /** Nesting depth: 0 = root, 1 = child or sub-group header, 2 = sub-group
    *  member or a branch row's Subagents header, 3 = a branch's subagent.
    *  A run that a listed subagent launched sits one level below it. */
@@ -308,8 +319,9 @@ function subagentCaller(
   const seen = new Set([s.id]);
   let current = s;
   for (;;) {
+    const effectiveParent = current.parent_session_id || current.logical_parent_id;
     const parentIds = new Set(
-      current.parent_session_id ? [current.parent_session_id] : (current.parent_session_ids ?? []),
+      effectiveParent ? [effectiveParent] : (current.parent_session_ids ?? []),
     );
     const parents = [...parentIds].flatMap((id) => byId.get(id) ?? []);
     if (parents.length !== 1) return undefined;
@@ -510,11 +522,37 @@ function emitGroupItems(
   teammates.sort(byRecencyDesc);
   for (const members of branchSubagents.values()) members.sort(byRecencyDesc);
 
-  // Continuations render inline at depth 1 (no sub-group header). A
-  // branch that started subagents lists them in its own Subagents
-  // header at depth 2.
-  for (let i = 0; i < continuations.length; i++) {
-    const s = continuations[i]!;
+  // Build parent -> children tree over continuations (forks, native
+  // continuations, and logical continuations) in O(N). Siblings at every level
+  // preserve the most-recent-first order from `byRecencyDesc`.
+  const contById = new Map<string, SessionGroupInput>();
+  for (const s of continuations) {
+    if (!contById.has(s.id)) contById.set(s.id, s);
+  }
+  const contChildren = new Map<string, SessionGroupInput[]>();
+  for (const s of continuations) {
+    const effectiveParent = s.parent_session_id || s.logical_parent_id;
+    const candidates = effectiveParent ? [effectiveParent] : (s.parent_session_ids ?? []);
+    let parentId = "";
+    for (const cand of candidates) {
+      if (cand !== s.id && contById.has(cand)) {
+        parentId = cand;
+        break;
+      }
+    }
+    let list = contChildren.get(parentId);
+    if (!list) {
+      list = [];
+      contChildren.set(parentId, list);
+    }
+    list.push(s);
+  }
+
+  const emittedCont = new Set<string>();
+  const emitContinuation = (s: SessionGroupInput, level: number) => {
+    if (emittedCont.has(s.id)) return;
+    emittedCont.add(s.id);
+    const logicalContinuation = !s.parent_session_id && !!s.logical_parent_id;
     items.push({
       id: `child:${g.key}:${s.id}`,
       type: "session",
@@ -524,15 +562,39 @@ function emitGroupItems(
       session: s,
       isChild: true,
       branch: true,
-      depth: 1,
+      logicalContinuation,
+      depth: level,
       height: childHeight,
       top: y.value,
     });
     y.value += childHeight;
 
+    for (const child of contChildren.get(s.id) ?? []) {
+      emitContinuation(child, level + 1);
+    }
+
     const branchMembers = branchSubagents.get(s.id);
     if (branchMembers) {
-      emitSubagentGroup(g, label, branchMembers, 2, s.id, expandedGroups, items, y, childHeight);
+      emitSubagentGroup(
+        g,
+        label,
+        branchMembers,
+        level + 1,
+        s.id,
+        expandedGroups,
+        items,
+        y,
+        childHeight,
+      );
+    }
+  };
+  for (const s of contChildren.get("") ?? []) {
+    emitContinuation(s, 1);
+  }
+  // Cycle guard fallback: emit any unvisited cycle members directly under root.
+  for (const s of continuations) {
+    if (!emittedCont.has(s.id)) {
+      emitContinuation(s, 1);
     }
   }
 
@@ -592,7 +654,7 @@ function withGuides(items: DisplayItem[]): DisplayItem[] {
   const follows: boolean[] = [];
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!;
-    const depth = item.depth ?? 0;
+    const depth = visualTreeDepth(item.depth);
     if (depth > 0) {
       item.guides = Array.from({ length: depth }, (_, k) => follows[k + 1] ?? false);
     }

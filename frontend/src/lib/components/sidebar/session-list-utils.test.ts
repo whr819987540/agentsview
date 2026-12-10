@@ -5,6 +5,7 @@ import {
   ITEM_HEIGHT,
   HEADER_HEIGHT,
   FOLDER_GAP_HEIGHT,
+  MAX_VISUAL_TREE_DEPTH,
   adjacentVisibleSessionId,
   assignGroupFolders,
   buildGroupSections,
@@ -19,8 +20,10 @@ import {
   subagentDescendantMatcher,
   selectPrimaryId,
   subagentGroupKeyOf,
+  visualTreeDepth,
 } from "./session-list-utils.js";
 import type { DisplayItem, FolderView, SidebarFolder } from "./session-list-utils.js";
+import { branchSessions } from "../../stores/sessionEndMarks.svelte.js";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -716,7 +719,14 @@ describe("ancestry classification across a group", () => {
     expect(items.filter((item) => item.isChild).map((item) => item.session?.id)).toEqual(
       chain.slice(1, 50).map((session) => session.id),
     );
-    expect(items.filter((item) => item.isChild).every((item) => item.depth === 1)).toBe(true);
+    expect(items.filter((item) => item.isChild).map((item) => item.depth)).toEqual(
+      Array.from({ length: 49 }, (_, i) => i + 1),
+    );
+    expect(
+      items
+        .filter((item) => item.isChild)
+        .every((item) => (item.guides?.length ?? 0) <= MAX_VISUAL_TREE_DEPTH),
+    ).toBe(true);
     expect(items.find((item) => item.type === "subagent-group")?.memberSessionIds).toEqual(
       chain.slice(50).map((session) => session.id),
     );
@@ -1728,5 +1738,140 @@ describe("nested subagent rows", () => {
     },
   ])("renders $name", ({ run, expected }) => {
     expect(run()).toEqual(expected);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Logical continuations
+// ---------------------------------------------------------------------------
+
+describe("logical continuations in sidebar grouping and display tree", () => {
+  it("nests multi-hop logical chains, sorts siblings newest-first, and distinguishes forks", () => {
+    const plan = makeSession({
+      id: "plan",
+      agent: "claude",
+      ended_at: "2026-10-01T10:00:00Z",
+    });
+    const fork = makeSession({
+      id: "plan-fork",
+      agent: "claude",
+      parent_session_id: "plan",
+      relationship_type: "fork",
+      ended_at: "2026-10-01T10:30:00Z",
+    });
+    const execOld = {
+      ...makeSession({
+        id: "exec-old",
+        agent: "codex",
+        ended_at: "2026-10-01T11:00:00Z",
+      }),
+      logical_parent_id: "plan",
+    };
+    const execNew = {
+      ...makeSession({
+        id: "exec-new",
+        agent: "gemini",
+        ended_at: "2026-10-01T12:00:00Z",
+      }),
+      logical_parent_id: "plan",
+    };
+    const execFollowup = {
+      ...makeSession({
+        id: "exec-followup",
+        agent: "codex",
+        ended_at: "2026-10-01T13:00:00Z",
+      }),
+      logical_parent_id: "exec-old",
+    };
+    const execSub = makeSession({
+      id: "exec-sub",
+      agent: "codex",
+      parent_session_id: "exec-old",
+      relationship_type: "subagent",
+      ended_at: "2026-10-01T11:30:00Z",
+    });
+
+    const groups = buildSessionGroups([plan, fork, execOld, execNew, execFollowup, execSub]);
+    expect(groups).toHaveLength(1);
+    const group = groups[0]!;
+    expect(group.primarySessionId).toBe("plan");
+    expect(bulkExpandKeys(group)).toEqual(["plan"]);
+
+    const expanded = new Set(["plan", "subagent:plan:exec-old"]);
+    const items = buildDisplayItems([group], [], "none", new Set(), expanded);
+
+    expect(
+      items.map((i) => ({
+        id:
+          i.type === "subagent-group" ? i.expandKey : (i.session?.id ?? i.group?.primarySessionId),
+        depth: i.depth,
+        logical: i.logicalContinuation ?? false,
+      })),
+    ).toEqual([
+      { id: "plan", depth: 0, logical: false },
+      { id: "exec-new", depth: 1, logical: true },
+      { id: "exec-old", depth: 1, logical: true },
+      { id: "exec-followup", depth: 2, logical: true },
+      { id: "subagent:plan:exec-old", depth: 2, logical: false },
+      { id: "exec-sub", depth: 3, logical: false },
+      { id: "plan-fork", depth: 1, logical: false },
+    ]);
+  });
+
+  it("treats logical continuations as main-line for liveSessionId while forks stay off-main-line", () => {
+    const plan = makeSession({ id: "plan", ended_at: "2026-10-01T10:00:00Z" });
+    const exec = {
+      ...makeSession({ id: "exec", ended_at: "2026-10-01T11:00:00Z" }),
+      logical_parent_id: "plan",
+    };
+    const fork = makeSession({
+      id: "fork",
+      parent_session_id: "plan",
+      relationship_type: "fork",
+      ended_at: "2026-10-01T12:00:00Z",
+    });
+    const [group] = buildSessionGroups([plan, exec, fork]);
+    expect(group!.primarySessionId).toBe("plan");
+    expect(group!.liveSessionId).toBe("exec");
+  });
+
+  it("caps visual tree depth and guide columns on deep logical chains", () => {
+    const chain = Array.from({ length: 7 }, (_, i) => ({
+      ...makeSession({
+        id: `s${i}`,
+        ended_at: `2026-10-01T1${i}:00:00Z`,
+      }),
+      ...(i > 0 ? { logical_parent_id: `s${i - 1}` } : {}),
+    }));
+    const [group] = buildSessionGroups(chain);
+    const items = buildDisplayItems([group!], [], "none", new Set(), new Set(["s0"]));
+    const children = items.filter((i) => i.isChild);
+    expect(children.map((c) => c.depth)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(children.map((c) => visualTreeDepth(c.depth))).toEqual([1, 2, 3, 4, 4, 4]);
+    expect(children.map((c) => c.guides)).toEqual([
+      [false],
+      [false, false],
+      [false, false, false],
+      [false, false, false, true],
+      [false, false, false, true],
+      [false, false, false, false],
+    ]);
+  });
+
+  it("keeps logical groups in the primary session's folder and includes logical descendants in branchSessions", () => {
+    const plan = makeSession({ id: "plan", project: "alpha", ended_at: "2026-10-01T10:00:00Z" });
+    const exec1 = {
+      ...makeSession({ id: "exec1", project: "alpha", ended_at: "2026-10-01T11:00:00Z" }),
+      logical_parent_id: "plan",
+    };
+    const exec2 = {
+      ...makeSession({ id: "exec2", project: "alpha", ended_at: "2026-10-01T12:00:00Z" }),
+      logical_parent_id: "exec1",
+    };
+    const [group] = buildSessionGroups([plan, exec1, exec2]);
+    const assigned = assignGroupFolders([group!], new Map([["plan", 7]]), new Map([[7, "alpha"]]));
+    expect(assigned.get("plan")).toBe(7);
+
+    expect(branchSessions(exec1, group!.sessions).map((s) => s.id)).toEqual(["exec1", "exec2"]);
   });
 });

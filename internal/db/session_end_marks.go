@@ -53,20 +53,25 @@ type SessionEndMark struct {
 
 // endMarkLatestCTE computes, for each session that marked(mark_id, kind)
 // yields, the latest activity of the sessions its mark covers. A row mark
-// covers the topmost ancestor reachable through parent_session_id and every
-// descendant with messages; a branch mark covers the marked session and its
-// descendants with messages. Trashed sessions count, since their activity
-// still happened after any mark made before it. A parent cycle has no top,
-// so the marked session seeds its own row. latest(mark_id, at) holds the
-// newest activity time as stored, compared by instant rather than by text.
+// covers the topmost ancestor reachable through parent_session_id or
+// session_continuations.previous_session_id and every descendant with
+// messages; a branch mark covers the marked session and its descendants with
+// messages. Trashed sessions count, since their activity still happened after
+// any mark made before it. A parent cycle has no top, so the marked session
+// seeds its own row. latest(mark_id, at) holds the newest activity time as
+// stored, compared by instant rather than by text.
 const endMarkLatestCTE = `
 	up(mark_id, id, parent_id) AS (
-		SELECT m.mark_id, s.id, s.parent_session_id
-		FROM marked m JOIN sessions s ON s.id = m.mark_id
+		SELECT m.mark_id, s.id, COALESCE(NULLIF(s.parent_session_id, ''), sc.previous_session_id)
+		FROM marked m
+		JOIN sessions s ON s.id = m.mark_id
+		LEFT JOIN session_continuations sc ON sc.session_id = s.id
 		WHERE m.kind = 'row'
 		UNION
-		SELECT u.mark_id, p.id, p.parent_session_id
-		FROM up u JOIN sessions p ON p.id = u.parent_id
+		SELECT u.mark_id, p.id, COALESCE(NULLIF(p.parent_session_id, ''), psc.previous_session_id)
+		FROM up u
+		JOIN sessions p ON p.id = u.parent_id
+		LEFT JOIN session_continuations psc ON psc.session_id = p.id
 	),
 	seeds(mark_id, id) AS (
 		SELECT mark_id, id FROM up
@@ -81,6 +86,13 @@ const endMarkLatestCTE = `
 		SELECT f.mark_id, s.id
 		FROM family f JOIN sessions s ON s.parent_session_id = f.id
 		WHERE s.message_count > 0
+		UNION
+		SELECT f.mark_id, s.id
+		FROM family f
+		JOIN session_continuations sc ON sc.previous_session_id = f.id
+		JOIN sessions s ON s.id = sc.session_id
+		WHERE COALESCE(s.parent_session_id, '') = ''
+		  AND s.message_count > 0
 	),
 	activity(mark_id, at) AS (
 		SELECT f.mark_id, ` + sidebarActivityExprSQLiteS + `

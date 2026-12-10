@@ -13,7 +13,8 @@ import (
 	"go.kenn.io/agentsview/internal/db"
 )
 
-// curateArchive stars s1 and files s2 in alpha's Docs folder.
+// curateArchive stars s1, files s2 in alpha's Docs folder, and links s2 as a
+// logical continuation of s1.
 func curateArchive(t *testing.T, dataDir string) {
 	t.Helper()
 	d, err := db.Open(t.Context(), sessionsDBPath(dataDir))
@@ -24,9 +25,11 @@ func curateArchive(t *testing.T, dataDir string) {
 	folder, err := d.CreateSessionFolder(t.Context(), "alpha", "Docs", nil)
 	require.NoError(t, err)
 	require.NoError(t, d.MoveSessionsToFolder(t.Context(), folder.ID, []string{"s2"}))
+	_, err = d.SetSessionContinuation(t.Context(), "s2", "s1")
+	require.NoError(t, err)
 }
 
-func archiveCuration(t *testing.T, dataDir string) ([]string, map[string][]string) {
+func archiveCuration(t *testing.T, dataDir string) ([]string, map[string][]string, map[string]string) {
 	t.Helper()
 	d, err := db.OpenReadOnly(t.Context(), sessionsDBPath(dataDir))
 	require.NoError(t, err)
@@ -39,7 +42,13 @@ func archiveCuration(t *testing.T, dataDir string) ([]string, map[string][]strin
 	for _, f := range folders {
 		members[f.Project+"/"+f.Name] = f.SessionIDs
 	}
-	return starred, members
+	continuations, err := d.ListSessionContinuations(t.Context())
+	require.NoError(t, err)
+	contMap := map[string]string{}
+	for _, c := range continuations {
+		contMap[c.SessionID] = c.PreviousSessionID
+	}
+	return starred, members, contMap
 }
 
 func TestCurationMovesBetweenMachinesThroughDaemons(t *testing.T) {
@@ -78,11 +87,13 @@ func TestCurationMovesBetweenMachinesThroughDaemons(t *testing.T) {
 		"Stars:           added 1, already here 0, kept existing 0\n"+
 		"End marks:       added 0, already here 0, kept existing 0\n"+
 		"Folder members:  added 1, already here 0, kept existing 0\n"+
+		"Continuations:   added 1, already here 0, kept existing 0\n"+
 		"Folders created: 1\n"+
 		"Dry run: nothing was written.\n", out)
-	starred, members := archiveCuration(t, newDir)
+	starred, members, contMap := archiveCuration(t, newDir)
 	assert.Empty(t, starred)
 	assert.Empty(t, members)
+	assert.Empty(t, contMap)
 
 	out, err = executeCommand(newRootCommand(), "curation", "import", exportPath, "--json")
 	require.NoError(t, err)
@@ -91,9 +102,11 @@ func TestCurationMovesBetweenMachinesThroughDaemons(t *testing.T) {
 	assert.False(t, result.DryRun)
 	assert.Equal(t, db.CurationImportCounts{Added: 1}, result.Stars)
 	assert.Equal(t, db.CurationImportCounts{Added: 1}, result.FolderMembers)
-	starred, members = archiveCuration(t, newDir)
+	assert.Equal(t, db.CurationImportCounts{Added: 1}, result.Continuations)
+	starred, members, contMap = archiveCuration(t, newDir)
 	assert.Equal(t, []string{"s1"}, starred)
 	assert.Equal(t, map[string][]string{"alpha/Docs": {"laptop~s2"}}, members)
+	assert.Equal(t, map[string]string{"laptop~s2": "s1"}, contMap)
 }
 
 func TestCurationImportReportListsUnmatchedSessions(t *testing.T) {
@@ -109,6 +122,7 @@ func TestCurationImportReportListsUnmatchedSessions(t *testing.T) {
 		"Stars:           added 1, already here 0, kept existing 0\n"+
 		"End marks:       added 0, already here 0, kept existing 0\n"+
 		"Folder members:  added 0, already here 0, kept existing 0\n"+
+		"Continuations:   added 0, already here 0, kept existing 0\n"+
 		"Folders created: 0\n"+
 		"Not found here (11): u01, u02, u03, u04, u05, u06, u07, u08, u09, u10, and 1 more (use --json to list all)\n"+
 		"Matched more than one session (1): a1\n", out.String())
@@ -147,7 +161,8 @@ func TestCurationImportWithoutDaemonWritesTheArchiveDirectly(t *testing.T) {
 
 	_, err := executeCommand(newRootCommand(), "curation", "import", path)
 	require.NoError(t, err)
-	starred, members := archiveCuration(t, dataDir)
+	starred, members, contMap := archiveCuration(t, dataDir)
 	assert.Equal(t, []string{"s1"}, starred)
 	assert.Equal(t, map[string][]string{"alpha/Docs": {"s1"}}, members)
+	assert.Empty(t, contMap)
 }

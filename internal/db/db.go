@@ -2383,6 +2383,7 @@ var readOnlyRequiredTables = []string{
 	"session_folders",
 	"session_folder_members",
 	"session_end_marks",
+	"session_continuations",
 	"excluded_sessions",
 	"worktree_project_mappings",
 	"session_project_assignments",

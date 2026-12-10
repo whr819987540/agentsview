@@ -8,6 +8,7 @@ import { ApiError } from "../../api/runtime.js";
 import { settings } from "../../stores/settings.svelte.js";
 import { starred } from "../../stores/starred.svelte.js";
 import { sessionFolders } from "../../stores/sessionFolders.svelte.js";
+import { sessionContinuations } from "../../stores/sessionContinuations.svelte.js";
 import { sessionEndMarks } from "../../stores/sessionEndMarks.svelte.js";
 import { saveCurationExport } from "./curationTransfer.js";
 
@@ -29,6 +30,9 @@ vi.mock("../../stores/starred.svelte.js", () => ({ starred: { refresh: vi.fn() }
 vi.mock("../../stores/sessionFolders.svelte.js", () => ({
   sessionFolders: { refresh: vi.fn() },
 }));
+vi.mock("../../stores/sessionContinuations.svelte.js", () => ({
+  sessionContinuations: { refresh: vi.fn() },
+}));
 vi.mock("../../stores/sessionEndMarks.svelte.js", () => ({
   sessionEndMarks: { refresh: vi.fn() },
 }));
@@ -43,9 +47,12 @@ const curation = CurationService as unknown as {
   getApiV1CurationExport: ReturnType<typeof vi.fn>;
   postApiV1CurationImport: ReturnType<typeof vi.fn>;
 };
-const refreshes = [starred.refresh, sessionFolders.refresh, sessionEndMarks.refresh] as Array<
-  ReturnType<typeof vi.fn>
->;
+const refreshes = [
+  starred.refresh,
+  sessionFolders.refresh,
+  sessionContinuations.refresh,
+  sessionEndMarks.refresh,
+] as Array<ReturnType<typeof vi.fn>>;
 
 const exportDoc = {
   format: "agentsview-curation",
@@ -73,6 +80,7 @@ function result(overrides: Record<string, unknown> = {}) {
     stars: counts(1, 0, 0),
     end_marks: counts(0, 1, 0),
     folder_members: counts(0, 0, 1),
+    continuations: counts(0, 0, 0),
     folders_created: 1,
     ...overrides,
   };
@@ -198,6 +206,7 @@ describe("CurationTransferSettings", () => {
     expect(rowCells("stars")).toEqual(["Stars", "1", "0", "0"]);
     expect(rowCells("end-marks")).toEqual(["Ended marks", "0", "1", "0"]);
     expect(rowCells("folder-members")).toEqual(["Sessions in folders", "0", "0", "1"]);
+    expect(rowCells("continuations")).toEqual(["Logical continuations", "0", "0", "0"]);
     const unmatched = document.body.querySelector('[data-group="unmatched"]');
     expect(unmatched?.textContent).toContain("Not found here (1)");
     expect(unmatched?.querySelector("li")?.textContent).toBe("gone");
@@ -255,6 +264,7 @@ describe("CurationTransferSettings", () => {
         stars: counts(0, 2, 0),
         end_marks: counts(0, 1, 0),
         folder_members: counts(0, 0, 1),
+        continuations: counts(0, 0, 0),
         folders_created: 0,
       }),
     );

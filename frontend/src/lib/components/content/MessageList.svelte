@@ -18,8 +18,14 @@
   import ForkBoundaryDivider from "./ForkBoundaryDivider.svelte";
   import BranchLeaveCard from "./BranchLeaveCard.svelte";
   import BranchPointMarker from "./BranchPointMarker.svelte";
+  import LogicalContinuationBanner from "./LogicalContinuationBanner.svelte";
   import { fetchBranchPoints } from "../../api/branchPoints.js";
-  import type { ServiceBranchPoints as BranchPoints } from "../../api/generated/index.js";
+  import { fetchSessionContinuationChain } from "../../api/continuationChain.js";
+  import type {
+    DbSessionContinuationChain,
+    ServiceBranchPoints as BranchPoints,
+  } from "../../api/generated/index.js";
+  import { sessionContinuations } from "../../stores/sessionContinuations.svelte.js";
   import { attachBranchPoints } from "../../utils/branch-points.js";
   import {
     countInheritedMessages,
@@ -182,6 +188,37 @@
       });
     return () => controller.abort();
   });
+
+  // Logical continuation banners at the top and bottom of the transcript.
+  // Only fetched when the active session has a logical continuation edge.
+  let continuationChain = $state<DbSessionContinuationChain | null>(null);
+  $effect(() => {
+    const sid = sessions.activeSessionId;
+    void sessionContinuations.revision;
+    if (!sid || !sessionContinuations.hasRelation(sid)) {
+      continuationChain = null;
+      return;
+    }
+    const controller = new AbortController();
+    fetchSessionContinuationChain(sid, controller.signal)
+      .then((next) => {
+        if (!controller.signal.aborted && sessions.activeSessionId === sid) {
+          continuationChain = next;
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        if (sessions.activeSessionId === sid) continuationChain = null;
+        console.warn("failed to load logical continuation chain", err);
+      });
+    return () => controller.abort();
+  });
+
+  let activeContinuationChain = $derived(
+    continuationChain && continuationChain.active_session_id === sessions.activeSessionId
+      ? continuationChain
+      : null,
+  );
 
   let hasForkBoundary = $derived(
     messages.messages.some((msg) => msg.source_subtype === "fork_boundary"),
@@ -1517,6 +1554,26 @@
     <div
       style="height: {virtualizer.instance?.getTotalSize() ?? 0}px; width: 100%; position: relative;"
     >
+      {#if displayItemsAsc.length === 0 && activeContinuationChain && sessions.activeSessionId}
+        <div class="virtual-row">
+          {#if activeContinuationChain.previous}
+            <LogicalContinuationBanner
+              position="top"
+              sessionId={sessions.activeSessionId}
+              previous={activeContinuationChain.previous}
+              editable={sessionContinuations.editable}
+            />
+          {/if}
+          {#if activeContinuationChain.next.length > 0}
+            <LogicalContinuationBanner
+              position="bottom"
+              sessionId={sessions.activeSessionId}
+              next={activeContinuationChain.next}
+              editable={sessionContinuations.editable}
+            />
+          {/if}
+        </div>
+      {/if}
       {#each virtualizer.instance?.getVirtualItems() ?? [] as row (row.key)}
         {@const item = itemAt(row.index)}
         {@const ascIndex = ui.sortNewestFirst ? displayItemsAsc.length - 1 - row.index : row.index}
@@ -1532,12 +1589,23 @@
             style="position: absolute; top: 0; left: 0; width: 100%; transform: translateY({row.start}px);"
             use:measureElement={virtualizer.instance}
             onclick={(event) => {
+              if (event.target instanceof Element && event.target.closest(".logical-continuation-banner")) {
+                return;
+              }
               const sel = window.getSelection();
               if (sel && sel.toString().length > 0) return;
               ui.selectOrdinal(clickedEmptyMemberOrdinal(item, event.target) ?? primaryOrdinal(item));
             }}
           >
             {#if !ui.sortNewestFirst}
+              {#if ascIndex === 0 && activeContinuationChain?.previous && sessions.activeSessionId}
+                <LogicalContinuationBanner
+                  position="top"
+                  sessionId={sessions.activeSessionId}
+                  previous={activeContinuationChain.previous}
+                  editable={sessionContinuations.editable}
+                />
+              {/if}
               {#if ascIndex === leaveRowIndex && branchPoints?.leaves}
                 <BranchLeaveCard leave={branchPoints.leaves} />
               {/if}
@@ -1545,6 +1613,14 @@
                 <BranchPointMarker {point} />
               {/each}
             {:else}
+              {#if ascIndex === displayItemsAsc.length - 1 && (activeContinuationChain?.next.length ?? 0) > 0 && sessions.activeSessionId}
+                <LogicalContinuationBanner
+                  position="bottom"
+                  sessionId={sessions.activeSessionId}
+                  next={activeContinuationChain?.next ?? []}
+                  editable={sessionContinuations.editable}
+                />
+              {/if}
               {#each markers?.after ?? [] as point, i (i)}
                 <BranchPointMarker {point} />
               {/each}
@@ -1599,12 +1675,28 @@
               {#each markers?.after ?? [] as point, i (i)}
                 <BranchPointMarker {point} />
               {/each}
+              {#if ascIndex === displayItemsAsc.length - 1 && (activeContinuationChain?.next.length ?? 0) > 0 && sessions.activeSessionId}
+                <LogicalContinuationBanner
+                  position="bottom"
+                  sessionId={sessions.activeSessionId}
+                  next={activeContinuationChain?.next ?? []}
+                  editable={sessionContinuations.editable}
+                />
+              {/if}
             {:else}
               {#each markers?.before ?? [] as point, i (i)}
                 <BranchPointMarker {point} />
               {/each}
               {#if ascIndex === leaveRowIndex && branchPoints?.leaves}
                 <BranchLeaveCard leave={branchPoints.leaves} />
+              {/if}
+              {#if ascIndex === 0 && activeContinuationChain?.previous && sessions.activeSessionId}
+                <LogicalContinuationBanner
+                  position="top"
+                  sessionId={sessions.activeSessionId}
+                  previous={activeContinuationChain.previous}
+                  editable={sessionContinuations.editable}
+                />
               {/if}
             {/if}
           </div>

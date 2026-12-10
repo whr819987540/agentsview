@@ -3290,7 +3290,10 @@
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "{countLabel} cita", "countPlural=other": "{countLabel} citas" }
+      "match": {
+        "countPlural=one": "{countLabel} cita",
+        "countPlural=other": "{countLabel} citas"
+      }
     }
   ],
   "tool_effectiveness_message_label": "Mensaje",
@@ -3684,7 +3687,10 @@
     {
       "declarations": ["input count", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "sección de texto", "countPlural=other": "secciones de texto" }
+      "match": {
+        "countPlural=one": "sección de texto",
+        "countPlural=other": "secciones de texto"
+      }
     }
   ],
   "empty_archive_title": "Aún no hay sesiones",
@@ -3702,5 +3708,36 @@
   "session_toc_search": "Buscar prompts",
   "session_toc_no_match": "Ningún prompt coincide",
   "shortcuts_toggle_session_toc": "Ir a un prompt",
-  "session_diagnostics_hide": "Ocultar diagnósticos"
+  "session_diagnostics_hide": "Ocultar diagnósticos",
+  "sidebar_logical_continuation_marker": "Continuación lógica",
+  "continuation_menu_set_previous": "Establecer continuación de…",
+  "continuation_menu_change_previous": "Cambiar sesión anterior…",
+  "continuation_menu_clear_previous": "Desvincular continuación",
+  "continuation_menu_add_next": "Añadir sesión siguiente…",
+  "continuation_linked_flash": "Continuación vinculada.",
+  "continuation_link_failed": "No se pudo guardar el vínculo de continuación.",
+  "continuation_unlinked_flash": "Continuación desvinculada.",
+  "continuation_unlink_failed": "No se pudo desvincular la continuación.",
+  "continuation_picker_set_previous_heading": "Seleccionar sesión anterior",
+  "continuation_picker_add_next_heading": "Añadir sesión siguiente",
+  "continuation_picker_close": "Cerrar selector de continuación",
+  "continuation_picker_search_placeholder": "Buscar sesiones…",
+  "continuation_picker_scope_label": "Ámbito de sesiones",
+  "continuation_picker_scope_project": "Este proyecto",
+  "continuation_picker_scope_all": "Todos los proyectos",
+  "continuation_picker_empty": "No se encontraron sesiones elegibles.",
+  "continuation_picker_untitled": "Sesión sin título",
+  "continuation_banner_from": "Continúa de {title}",
+  "continuation_banner_open": "Abrir",
+  "continuation_banner_unlink": "Desvincular",
+  "continuation_banner_next_label": "Continúa en",
+  "continuation_banner_trashed": "En la papelera",
+  "continuation_tree_title": "Continuaciones lógicas",
+  "continuation_tree_truncated": "Cadena parcial",
+  "continuation_tree_role_origin": "Origen",
+  "continuation_tree_role_continuation": "Continuación",
+  "continuation_tree_action_set_previous": "Establecer o cambiar sesión anterior",
+  "continuation_tree_action_add_next": "Añadir sesión siguiente",
+  "continuation_tree_action_unlink": "Desvincular la sesión actual de la anterior",
+  "settings_curation_row_continuations": "Continuaciones lógicas"
 }

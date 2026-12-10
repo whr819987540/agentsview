@@ -1636,6 +1636,14 @@ func (d *DB) CopySessionMetadataFrom(
 		}
 	}
 
+	// Copy user-specified logical continuations whose endpoints the fresh DB
+	// still holds (table may not exist in older DBs).
+	if oldDBHasTable(ctx, tx, "session_continuations") {
+		if err := copySessionContinuationsTx(ctx, tx); err != nil {
+			return err
+		}
+	}
+
 	// Copy pinned messages (table may not exist in older DBs).
 	// Auto-increment message IDs differ between DBs, so old
 	// message_id must be re-resolved against the fresh rows.

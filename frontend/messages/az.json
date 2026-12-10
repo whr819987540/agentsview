@@ -2937,7 +2937,10 @@
     {
       "declarations": ["input count", "input countLabel", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "{countLabel} bayt", "countPlural=other": "{countLabel} bayt" }
+      "match": {
+        "countPlural=one": "{countLabel} bayt",
+        "countPlural=other": "{countLabel} bayt"
+      }
     }
   ],
   "tool_sequences_result": "Nəticə",
@@ -3647,7 +3650,10 @@
     {
       "declarations": ["input count", "local countPlural = count: plural"],
       "selectors": ["countPlural"],
-      "match": { "countPlural=one": "mətn hissəsi", "countPlural=other": "mətn hissəsi" }
+      "match": {
+        "countPlural=one": "mətn hissəsi",
+        "countPlural=other": "mətn hissəsi"
+      }
     }
   ],
   "empty_archive_title": "Hələ sessiya yoxdur",
@@ -3665,5 +3671,36 @@
   "session_toc_search": "Sorğularda axtar",
   "session_toc_no_match": "Uyğun sorğu yoxdur",
   "shortcuts_toggle_session_toc": "Sorğuya keç",
-  "session_diagnostics_hide": "Diaqnostikanı gizlət"
+  "session_diagnostics_hide": "Diaqnostikanı gizlət",
+  "sidebar_logical_continuation_marker": "Məntiqi davam",
+  "continuation_menu_set_previous": "Əvvəlki sessiyadan davam et…",
+  "continuation_menu_change_previous": "Əvvəlki sessiyanı dəyiş…",
+  "continuation_menu_clear_previous": "Davam əlaqəsini sil",
+  "continuation_menu_add_next": "Sonrakı sessiya əlavə et…",
+  "continuation_linked_flash": "Məntiqi davam əlaqələndirildi.",
+  "continuation_link_failed": "Davam əlaqəsi yadda saxlanıla bilmədi.",
+  "continuation_unlinked_flash": "Məntiqi davam əlaqəsi silindi.",
+  "continuation_unlink_failed": "Davam əlaqəsi silinə bilmədi.",
+  "continuation_picker_set_previous_heading": "Əvvəlki sessiyanı seç",
+  "continuation_picker_add_next_heading": "Sonrakı sessiya əlavə et",
+  "continuation_picker_close": "Davam seçicisini bağla",
+  "continuation_picker_search_placeholder": "Sessiyaları axtar…",
+  "continuation_picker_scope_label": "Sessiya əhatəsi",
+  "continuation_picker_scope_project": "Bu layihə",
+  "continuation_picker_scope_all": "Bütün layihələr",
+  "continuation_picker_empty": "Uyğun sessiya tapılmadı.",
+  "continuation_picker_untitled": "Adsız sessiya",
+  "continuation_banner_from": "{title} sessiyasından davam edir",
+  "continuation_banner_open": "Aç",
+  "continuation_banner_unlink": "Ayır",
+  "continuation_banner_next_label": "Davam sessiyaları",
+  "continuation_banner_trashed": "Zibil qutusunda",
+  "continuation_tree_title": "Məntiqi davamlar",
+  "continuation_tree_truncated": "Qismən zəncir",
+  "continuation_tree_role_origin": "Başlanğıc",
+  "continuation_tree_role_continuation": "Davam",
+  "continuation_tree_action_set_previous": "Əvvəlki sessiyanı təyin et və ya dəyiş",
+  "continuation_tree_action_add_next": "Sonrakı sessiya əlavə et",
+  "continuation_tree_action_unlink": "Cari sessiyanın əvvəlki əlaqəsini sil",
+  "settings_curation_row_continuations": "Məntiqi davamlar"
 }
