@@ -231,7 +231,7 @@ describe("SessionList expand all and collapse all", () => {
     expect(visibleSessionIds()).toEqual(["root-a", "cont-a", "sub-a", "root-b", "single"]);
   });
 
-  it("opens a fork's Subagents group with its chain and closes it on its own", async () => {
+  it("opens a fork's Subagents group when expanding the fork and closes it on its own", async () => {
     sessions.sessions = [
       makeSession({ id: "root", ended_at: "2026-10-05T01:00:00Z" }),
       makeSession({
@@ -256,9 +256,15 @@ describe("SessionList expand all and collapse all", () => {
     component = mount(SessionList, { target: document.body });
     await settle();
 
+    // Expanding root shows its own Subagents group and keeps fork collapsed.
     await toggleRow("root");
     const close = m.sidebar_collapse_group({ name: m.sidebar_subagents() });
     const open = m.sidebar_expand_group({ name: m.sidebar_subagents() });
+    expect(visibleSessionIds()).toEqual(["root", "fork", "root-sub"]);
+    expect(subGroupHeaders()).toEqual([close]);
+
+    // Expanding fork opens fork's Subagents group too.
+    await toggleRow("fork");
     expect(visibleSessionIds()).toEqual(["root", "fork", "fork-sub", "root-sub"]);
     expect(subGroupHeaders()).toEqual([close, close]);
 
@@ -268,10 +274,17 @@ describe("SessionList expand all and collapse all", () => {
     expect(visibleSessionIds()).toEqual(["root", "fork", "root-sub"]);
     expect(subGroupHeaders()).toEqual([open, close]);
 
-    // Closing and reopening the chain opens every Subagents group again.
-    await toggleRow("root");
-    await toggleRow("root");
+    // Closing and reopening fork opens its Subagents group again.
+    await toggleRow("fork");
+    expect(visibleSessionIds()).toEqual(["root", "fork", "root-sub"]);
+    expect(subGroupHeaders()).toEqual([close]);
+    await toggleRow("fork");
     expect(visibleSessionIds()).toEqual(["root", "fork", "fork-sub", "root-sub"]);
+
+    // Closing and reopening root resets nested fork back to collapsed.
+    await toggleRow("root");
+    await toggleRow("root");
+    expect(visibleSessionIds()).toEqual(["root", "fork", "root-sub"]);
   });
 
   it("draws the tree lines that join each child row to its parent", async () => {
@@ -299,6 +312,7 @@ describe("SessionList expand all and collapse all", () => {
     component = mount(SessionList, { target: document.body });
     await settle();
     await toggleRow("root");
+    await toggleRow("fork");
 
     const rows = Array.from(
       document.querySelectorAll<HTMLElement>(".session-item, .sub-group-header"),
@@ -319,6 +333,142 @@ describe("SessionList expand all and collapse all", () => {
       // └ from the root's line: nothing follows at that level.
       ["Subagents (1)", ["end@16px", "elbow@16px"]],
       ["root-sub", ["end@32px", "elbow@32px"]],
+    ]);
+  });
+
+  it("collapses and expands every nested level independently, including colon-prefixed IDs and nested subagents", async () => {
+    sessions.sessions = [
+      makeSession({ id: "antigravity-cli:root", ended_at: "2026-10-05T01:00:00Z" }),
+      makeSession({
+        id: "antigravity-cli:fork-deep",
+        parent_session_id: "antigravity-cli:root",
+        relationship_type: "fork",
+        ended_at: "2026-10-05T05:00:00Z",
+      }),
+      makeSession({
+        id: "antigravity-cli:cont-mid",
+        parent_session_id: "antigravity-cli:fork-deep",
+        relationship_type: "continuation",
+        ended_at: "2026-10-05T05:10:00Z",
+      }),
+      makeSession({
+        id: "antigravity-cli:cont-leaf",
+        parent_session_id: "antigravity-cli:cont-mid",
+        relationship_type: "continuation",
+        ended_at: "2026-10-05T05:20:00Z",
+      }),
+      makeSession({
+        id: "antigravity-cli:fork-sub-only",
+        parent_session_id: "antigravity-cli:root",
+        relationship_type: "fork",
+        ended_at: "2026-10-05T04:00:00Z",
+      }),
+      makeSession({
+        id: "antigravity-cli:sub-parent",
+        parent_session_id: "antigravity-cli:fork-sub-only",
+        relationship_type: "subagent",
+        ended_at: "2026-10-05T04:10:00Z",
+      }),
+      makeSession({
+        id: "antigravity-cli:sub-child",
+        parent_session_id: "antigravity-cli:sub-parent",
+        relationship_type: "subagent",
+        ended_at: "2026-10-05T04:20:00Z",
+      }),
+      makeSession({
+        id: "antigravity-cli:fork-leaf",
+        parent_session_id: "antigravity-cli:root",
+        relationship_type: "fork",
+        ended_at: "2026-10-05T03:00:00Z",
+      }),
+    ];
+    component = mount(SessionList, { target: document.body });
+    await settle();
+
+    expect(visibleSessionIds()).toEqual(["antigravity-cli:root"]);
+
+    // Level 0 -> 1
+    await toggleRow("antigravity-cli:root");
+    expect(visibleSessionIds()).toEqual([
+      "antigravity-cli:root",
+      "antigravity-cli:fork-deep",
+      "antigravity-cli:fork-sub-only",
+      "antigravity-cli:fork-leaf",
+    ]);
+    expect(
+      document.querySelector('[data-session-id="antigravity-cli:fork-leaf"] .tree-toggle'),
+    ).toBeNull();
+    expect(
+      document
+        .querySelector('[data-session-id="antigravity-cli:fork-deep"] .tree-toggle')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    // Level 1 -> 2 -> 3 on branch chain
+    await toggleRow("antigravity-cli:fork-deep");
+    expect(visibleSessionIds()).toEqual([
+      "antigravity-cli:root",
+      "antigravity-cli:fork-deep",
+      "antigravity-cli:cont-mid",
+      "antigravity-cli:fork-sub-only",
+      "antigravity-cli:fork-leaf",
+    ]);
+    await toggleRow("antigravity-cli:cont-mid");
+    expect(visibleSessionIds()).toEqual([
+      "antigravity-cli:root",
+      "antigravity-cli:fork-deep",
+      "antigravity-cli:cont-mid",
+      "antigravity-cli:cont-leaf",
+      "antigravity-cli:fork-sub-only",
+      "antigravity-cli:fork-leaf",
+    ]);
+
+    // Nested subagent inside a branch
+    await toggleRow("antigravity-cli:fork-sub-only");
+    expect(visibleSessionIds()).toEqual([
+      "antigravity-cli:root",
+      "antigravity-cli:fork-deep",
+      "antigravity-cli:cont-mid",
+      "antigravity-cli:cont-leaf",
+      "antigravity-cli:fork-sub-only",
+      "antigravity-cli:sub-parent",
+      "antigravity-cli:fork-leaf",
+    ]);
+    await toggleRow("antigravity-cli:sub-parent");
+    expect(visibleSessionIds()).toEqual([
+      "antigravity-cli:root",
+      "antigravity-cli:fork-deep",
+      "antigravity-cli:cont-mid",
+      "antigravity-cli:cont-leaf",
+      "antigravity-cli:fork-sub-only",
+      "antigravity-cli:sub-parent",
+      "antigravity-cli:sub-child",
+      "antigravity-cli:fork-leaf",
+    ]);
+
+    // Collapsing fork-deep hides its descendants without affecting fork-sub-only.
+    await toggleRow("antigravity-cli:fork-deep");
+    expect(visibleSessionIds()).toEqual([
+      "antigravity-cli:root",
+      "antigravity-cli:fork-deep",
+      "antigravity-cli:fork-sub-only",
+      "antigravity-cli:sub-parent",
+      "antigravity-cli:sub-child",
+      "antigravity-cli:fork-leaf",
+    ]);
+
+    // Collapse all then Expand all opens all branch levels, skipping subagent-only fork.
+    await clickBulk(m.sidebar_collapse_all());
+    expect(visibleSessionIds()).toEqual(["antigravity-cli:root"]);
+
+    await clickBulk(m.sidebar_expand_all());
+    expect(visibleSessionIds()).toEqual([
+      "antigravity-cli:root",
+      "antigravity-cli:fork-deep",
+      "antigravity-cli:cont-mid",
+      "antigravity-cli:cont-leaf",
+      "antigravity-cli:fork-sub-only",
+      "antigravity-cli:fork-leaf",
     ]);
   });
 

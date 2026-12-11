@@ -851,8 +851,16 @@ describe("SessionList visible hydration", () => {
       .click();
     await tick();
 
-    expect(rowIds()[0]).toBe("left");
-    expect(new Set(rowIds())).toEqual(new Set(["left", "moved", "early-fork", "late-fork"]));
+    expect(rowIds()).toEqual(["left", "moved", "early-fork"]);
+
+    document
+      .querySelector<HTMLButtonElement>(
+        `[data-session-id="moved"] button[aria-label="${m.sidebar_row_expand()}"]`,
+      )!
+      .click();
+    await tick();
+
+    expect(rowIds()).toEqual(["left", "moved", "late-fork", "early-fork"]);
   });
 
   it("reveals a directly opened fork in its collapsed group", async () => {
@@ -1855,6 +1863,138 @@ describe("SessionList visible hydration", () => {
     await tick();
 
     expect(loadMore).not.toHaveBeenCalled();
+  });
+
+  it("reveals a deep nested descendant, preserves manual child collapse, and highlights the collapsed ancestor", async () => {
+    sessions.sessions = [
+      makeSession({
+        id: "root",
+        display_name: "Root",
+        started_at: "2024-01-01T00:00:00Z",
+        ended_at: "2024-01-01T01:00:00Z",
+      }),
+      makeSession({
+        id: "fork-a",
+        parent_session_id: "root",
+        relationship_type: "fork",
+        display_name: "Fork A",
+        started_at: "2024-01-01T02:00:00Z",
+        ended_at: "2024-01-01T02:30:00Z",
+      }),
+      makeSession({
+        id: "cont-a",
+        parent_session_id: "fork-a",
+        relationship_type: "continuation",
+        display_name: "Cont A",
+        started_at: "2024-01-01T02:30:00Z",
+        ended_at: "2024-01-01T03:00:00Z",
+      }),
+      makeSession({
+        id: "leaf-a",
+        parent_session_id: "cont-a",
+        relationship_type: "fork",
+        display_name: "Leaf A",
+        started_at: "2024-01-01T03:00:00Z",
+        ended_at: "2024-01-01T03:30:00Z",
+      }),
+      makeSession({
+        id: "fork-b",
+        parent_session_id: "root",
+        relationship_type: "fork",
+        display_name: "Fork B",
+        started_at: "2024-01-01T01:10:00Z",
+        ended_at: "2024-01-01T01:20:00Z",
+      }),
+      makeSession({
+        id: "cont-b",
+        parent_session_id: "fork-b",
+        relationship_type: "continuation",
+        display_name: "Cont B",
+        started_at: "2024-01-01T01:20:00Z",
+        ended_at: "2024-01-01T01:30:00Z",
+      }),
+    ];
+    sessions.activeSessionId = "leaf-a";
+    vi.spyOn(sessions, "hydrateVisibleSessions").mockResolvedValue(undefined);
+
+    component = mount(SessionList, { target: document.body });
+    await tick();
+    await tick();
+
+    // Exact path to leaf-a opens while sibling fork-b stays collapsed.
+    const rowIds = () =>
+      [...document.querySelectorAll<HTMLElement>(".session-item[data-session-id]")].map(
+        (el) => el.dataset.sessionId,
+      );
+    expect(rowIds()).toEqual(["root", "fork-a", "cont-a", "leaf-a", "fork-b"]);
+    expect(document.querySelector('[data-session-id="leaf-a"]')?.classList.contains("active")).toBe(
+      true,
+    );
+
+    // Collapsing cont-a keeps it collapsed and highlights cont-a as active.
+    document.querySelector<HTMLButtonElement>('[data-session-id="cont-a"] .tree-toggle')!.click();
+    await tick();
+    await tick();
+
+    expect(rowIds()).toEqual(["root", "fork-a", "cont-a", "fork-b"]);
+    expect(document.querySelector('[data-session-id="cont-a"]')?.classList.contains("active")).toBe(
+      true,
+    );
+    expect(document.querySelector('[data-session-id="fork-a"]')?.classList.contains("active")).toBe(
+      false,
+    );
+  });
+
+  it("shows unread state on a collapsed nested child row and clears it when expanded", async () => {
+    sessions.sessions = [
+      makeSession({
+        id: "root",
+        display_name: "Root",
+        transcript_revision: "r1",
+        ended_at: "2024-01-01T01:00:00Z",
+        is_index_only: true,
+      }),
+      makeSession({
+        id: "fork",
+        parent_session_id: "root",
+        relationship_type: "fork",
+        display_name: "Fork",
+        transcript_revision: "f1",
+        ended_at: "2024-01-01T02:00:00Z",
+        is_index_only: true,
+      }),
+      makeSession({
+        id: "leaf",
+        parent_session_id: "fork",
+        relationship_type: "continuation",
+        display_name: "Leaf",
+        transcript_revision: "l2",
+        ended_at: "2024-01-01T03:00:00Z",
+        is_index_only: true,
+      }),
+    ];
+    readProgress.baseline("root", "r1", 0);
+    readProgress.baseline("fork", "f1", 0);
+    readProgress.baseline("leaf", "l1", 0);
+    vi.spyOn(sessions, "hydrateVisibleSessions").mockResolvedValue(undefined);
+
+    component = mount(SessionList, { target: document.body });
+    await tick();
+
+    // Open root: fork is collapsed and carries the unread dot for hidden leaf.
+    document.querySelector<HTMLButtonElement>('[data-session-id="root"] .tree-toggle')!.click();
+    await tick();
+
+    const unreadRows = () =>
+      [...document.querySelectorAll('[aria-label="Unread messages"]')].map(
+        (el) => el.closest<HTMLElement>(".session-item")?.dataset.sessionId,
+      );
+    expect(unreadRows()).toEqual(["fork"]);
+
+    // Open fork: leaf now shows its own unread dot, not fork.
+    document.querySelector<HTMLButtonElement>('[data-session-id="fork"] .tree-toggle')!.click();
+    await tick();
+    expect(unreadRows()).toEqual(["leaf"]);
   });
 });
 

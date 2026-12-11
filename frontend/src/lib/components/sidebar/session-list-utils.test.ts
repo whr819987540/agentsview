@@ -12,7 +12,9 @@ import {
   branchSubagentGroupKeys,
   buildDisplayItems,
   bulkExpandKeys,
+  childNodeKey,
   computeTotalSize,
+  expandKeysToReveal,
   filterGroupSessions,
   findStart,
   isBranchChild,
@@ -20,6 +22,7 @@ import {
   subagentDescendantMatcher,
   selectPrimaryId,
   subagentGroupKeyOf,
+  toggleExpandInSet,
   visualTreeDepth,
 } from "./session-list-utils.js";
 import type { DisplayItem, FolderView, SidebarFolder } from "./session-list-utils.js";
@@ -715,11 +718,15 @@ describe("ancestry classification across a group", () => {
       relationship_type: "continuation",
     });
     const groups = buildSessionGroups([...chain, teammate, continuation]);
-    const items = buildDisplayItems(groups, [], "none", new Set(), new Set(["session-0"]));
-    expect(items.filter((item) => item.isChild).map((item) => item.session?.id)).toEqual(
-      chain.slice(1, 50).map((session) => session.id),
-    );
-    expect(items.filter((item) => item.isChild).map((item) => item.depth)).toEqual(
+    const expanded = new Set([
+      ...bulkExpandKeys(groups[0]!),
+      childNodeKey("session-0", "session-49"),
+    ]);
+    const items = buildDisplayItems(groups, [], "none", new Set(), expanded);
+    expect(
+      items.filter((item) => item.isChild && item.branch).map((item) => item.session?.id),
+    ).toEqual(chain.slice(1, 50).map((session) => session.id));
+    expect(items.filter((item) => item.isChild && item.branch).map((item) => item.depth)).toEqual(
       Array.from({ length: 49 }, (_, i) => i + 1),
     );
     expect(
@@ -913,7 +920,13 @@ describe("child classification precedence", () => {
       first_message: "<teammate-message>hi</teammate-message>",
     });
     const [group] = buildSessionGroups([root, fork, cont, forkSub, teammate]);
-    const expanded = new Set(["root", "subagent:root", "subagent:root:fork", "team:root"]);
+    const expanded = new Set([
+      "root",
+      childNodeKey("root", "fork"),
+      "subagent:root",
+      "subagent:root:fork",
+      "team:root",
+    ]);
     const items = buildDisplayItems([group!], [], "none", new Set(), expanded);
 
     const rows = items
@@ -985,7 +998,13 @@ describe("child classification precedence", () => {
 
     it("lists a fork's subagents under the fork, not under the group's row", () => {
       const [group] = buildSessionGroups(family());
-      const expanded = new Set(["root", "subagent:root", "subagent:root:fork-b"]);
+      const expanded = new Set([
+        "root",
+        childNodeKey("root", "fork-b"),
+        "subagent:root",
+        "subagent:root:fork-b",
+        childNodeKey("root", "fork-b-sub"),
+      ]);
       const items = buildDisplayItems([group!], [], "none", new Set(), expanded);
 
       // Inside the header, a subagent that another subagent started sits
@@ -1010,7 +1029,7 @@ describe("child classification precedence", () => {
         [],
         "none",
         new Set(),
-        new Set(["root", "subagent:root"]),
+        new Set(["root", childNodeKey("root", "fork-b"), "subagent:root"]),
       );
 
       expect(layout(items)).toEqual([
@@ -1032,7 +1051,12 @@ describe("child classification precedence", () => {
       // A filter hid fork-b, so its subagents have no row to sit under.
       const [group] = buildSessionGroups(family());
       const [filtered] = filterGroupSessions([group!], (s) => s.id !== "fork-b");
-      const expanded = new Set(["root", "subagent:root", "subagent:root:fork-b"]);
+      const expanded = new Set([
+        "root",
+        "subagent:root",
+        "subagent:root:fork-b",
+        childNodeKey("root", "fork-b-sub"),
+      ]);
       const items = buildDisplayItems([filtered!], [], "none", new Set(), expanded);
 
       expect(layout(items)).toEqual([
@@ -1060,7 +1084,13 @@ describe("child classification precedence", () => {
       // level, whether that level's line runs past the row; at its own
       // level, whether a sibling follows (├) or not (└).
       const [group] = buildSessionGroups(family());
-      const expanded = new Set(["root", "subagent:root", "subagent:root:fork-b"]);
+      const expanded = new Set([
+        "root",
+        childNodeKey("root", "fork-b"),
+        "subagent:root",
+        "subagent:root:fork-b",
+        childNodeKey("root", "fork-b-sub"),
+      ]);
       const items = buildDisplayItems([group!], [], "none", new Set(), expanded);
 
       expect(
@@ -1090,7 +1120,7 @@ describe("child classification precedence", () => {
         [],
         "none",
         new Set(),
-        new Set(["root", "other"]),
+        new Set(["root", childNodeKey("root", "fork-b"), "other"]),
       );
 
       expect(items.map((i) => [i.session?.id ?? i.type, i.guides])).toEqual([
@@ -1668,8 +1698,8 @@ describe("nested subagent rows", () => {
   // The fork draws tree lines instead of upstream's isLastChild flag; the
   // last guide entry says whether a sibling follows, so a row is its
   // parent's last child when that entry is false.
-  function rows(group: SessionGroup) {
-    const expanded = new Set(["a", "subagent:a"]);
+  function rows(group: SessionGroup, extraKeys: string[] = []) {
+    const expanded = new Set(["a", "subagent:a", ...extraKeys]);
     return buildDisplayItems([group], [], "none", new Set(), expanded)
       .filter((item) => item.isChild)
       .map((item) => [item.session!.id, item.depth, item.guides?.at(-1) === false]);
@@ -1680,7 +1710,7 @@ describe("nested subagent rows", () => {
       name: "each run under its launcher at its depth",
       run: () => {
         const [group] = buildSessionGroups(launchedTree());
-        return rows(group!);
+        return rows(group!, [childNodeKey("a", "b")]);
       },
       expected: [
         ["d", 2, false],
@@ -1701,9 +1731,12 @@ describe("nested subagent rows", () => {
           sub("b2", ["a2"]),
           sub("c", ["b1", "b3", "b2"]),
         ]);
-        return ["a1", "a2"].map((key) => {
+        return [
+          ["a1", "b3"],
+          ["a2", "b2"],
+        ].map(([key, launcher]) => {
           const group = groups.find((g) => g.key === key)!;
-          const expanded = new Set([key, `subagent:${key}`]);
+          const expanded = new Set([key!, `subagent:${key}`, childNodeKey(key!, launcher!)]);
           return buildDisplayItems([group], [], "none", new Set(), expanded)
             .filter((item) => item.isChild)
             .map((item) => [item.session!.id, item.depth]);
@@ -1795,9 +1828,9 @@ describe("logical continuations in sidebar grouping and display tree", () => {
     expect(groups).toHaveLength(1);
     const group = groups[0]!;
     expect(group.primarySessionId).toBe("plan");
-    expect(bulkExpandKeys(group)).toEqual(["plan"]);
+    expect(bulkExpandKeys(group)).toEqual(["plan", childNodeKey("plan", "exec-old")]);
 
-    const expanded = new Set(["plan", "subagent:plan:exec-old"]);
+    const expanded = new Set(["plan", childNodeKey("plan", "exec-old"), "subagent:plan:exec-old"]);
     const items = buildDisplayItems([group], [], "none", new Set(), expanded);
 
     expect(
@@ -1844,7 +1877,13 @@ describe("logical continuations in sidebar grouping and display tree", () => {
       ...(i > 0 ? { logical_parent_id: `s${i - 1}` } : {}),
     }));
     const [group] = buildSessionGroups(chain);
-    const items = buildDisplayItems([group!], [], "none", new Set(), new Set(["s0"]));
+    const items = buildDisplayItems(
+      [group!],
+      [],
+      "none",
+      new Set(),
+      new Set(bulkExpandKeys(group!)),
+    );
     const children = items.filter((i) => i.isChild);
     expect(children.map((c) => c.depth)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(children.map((c) => visualTreeDepth(c.depth))).toEqual([1, 2, 3, 4, 4, 4]);
@@ -1873,5 +1912,288 @@ describe("logical continuations in sidebar grouping and display tree", () => {
     expect(assigned.get("plan")).toBe(7);
 
     expect(branchSessions(exec1, group!.sessions).map((s) => s.id)).toEqual(["exec1", "exec2"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Recursive collapsible child levels
+// ---------------------------------------------------------------------------
+
+describe("recursive collapsible child levels", () => {
+  // Mirrors a deep multi-branch tree with colon-prefixed IDs:
+  //   root
+  //   ├── fork-a
+  //   │   └── cont-a1
+  //   │       └── cont-a2
+  //   ├── fork-leaf
+  //   ├── fork-b
+  //   │   ├── cont-b1
+  //   │   │   ├── cont-b2
+  //   │   │   └── fork-b2
+  //   │   └── Subagents (fork-b-sub1 -> fork-b-sub2)
+  //   ├── fork-sub-only
+  //   │   └── Subagents (sub-only-1)
+  //   └── Subagents (root-sub1 -> root-sub2)
+  function deepTree() {
+    const root = makeSession({
+      id: "antigravity-cli:root",
+      ended_at: "2026-12-09T09:00:00Z",
+    });
+    const forkA = makeSession({
+      id: "antigravity-cli:fork-a",
+      parent_session_id: root.id,
+      relationship_type: "fork",
+      ended_at: "2026-12-09T14:00:00Z",
+    });
+    const contA1 = {
+      ...makeSession({ id: "antigravity-cli:cont-a1", ended_at: "2026-12-09T14:30:00Z" }),
+      logical_parent_id: forkA.id,
+    };
+    const contA2 = {
+      ...makeSession({ id: "antigravity-cli:cont-a2", ended_at: "2026-12-09T15:00:00Z" }),
+      logical_parent_id: contA1.id,
+    };
+    const forkLeaf = makeSession({
+      id: "antigravity-cli:fork-leaf",
+      parent_session_id: root.id,
+      relationship_type: "fork",
+      ended_at: "2026-12-09T13:00:00Z",
+    });
+    const forkB = makeSession({
+      id: "antigravity-cli:fork-b",
+      parent_session_id: root.id,
+      relationship_type: "fork",
+      ended_at: "2026-12-09T12:00:00Z",
+    });
+    const contB1 = {
+      ...makeSession({ id: "antigravity-cli:cont-b1", ended_at: "2026-12-09T12:30:00Z" }),
+      logical_parent_id: forkB.id,
+    };
+    const contB2 = {
+      ...makeSession({ id: "antigravity-cli:cont-b2", ended_at: "2026-12-09T12:50:00Z" }),
+      logical_parent_id: contB1.id,
+    };
+    const forkB2 = makeSession({
+      id: "antigravity-cli:fork-b2",
+      parent_session_id: contB1.id,
+      relationship_type: "fork",
+      ended_at: "2026-12-09T12:40:00Z",
+    });
+    const forkBSub1 = makeSession({
+      id: "antigravity-cli:fork-b-sub1",
+      parent_session_id: forkB.id,
+      relationship_type: "subagent",
+      ended_at: "2026-12-09T12:10:00Z",
+    });
+    const forkBSub2 = makeSession({
+      id: "antigravity-cli:fork-b-sub2",
+      parent_session_id: forkBSub1.id,
+      relationship_type: "subagent",
+      ended_at: "2026-12-09T12:15:00Z",
+    });
+    const forkSubOnly = makeSession({
+      id: "antigravity-cli:fork-sub-only",
+      parent_session_id: root.id,
+      relationship_type: "fork",
+      ended_at: "2026-12-09T11:00:00Z",
+    });
+    const subOnly1 = makeSession({
+      id: "antigravity-cli:sub-only-1",
+      parent_session_id: forkSubOnly.id,
+      relationship_type: "subagent",
+      ended_at: "2026-12-09T11:05:00Z",
+    });
+    const rootSub1 = makeSession({
+      id: "antigravity-cli:root-sub1",
+      parent_session_id: root.id,
+      relationship_type: "subagent",
+      ended_at: "2026-12-09T10:00:00Z",
+    });
+    const rootSub2 = makeSession({
+      id: "antigravity-cli:root-sub2",
+      parent_session_id: rootSub1.id,
+      relationship_type: "subagent",
+      ended_at: "2026-12-09T10:10:00Z",
+    });
+    const [group] = buildSessionGroups([
+      root,
+      forkA,
+      contA1,
+      contA2,
+      forkLeaf,
+      forkB,
+      contB1,
+      contB2,
+      forkB2,
+      forkBSub1,
+      forkBSub2,
+      forkSubOnly,
+      subOnly1,
+      rootSub1,
+      rootSub2,
+    ]);
+    return group!;
+  }
+
+  it("expands one level at a time and populates subtree metadata only on collapsible rows", () => {
+    const group = deepTree();
+    const gKey = group.key;
+
+    // Level 0 -> open root: only direct level-1 children and root's Subagents header appear.
+    let expanded = toggleExpandInSet(new Set(), group, { kind: "group" });
+    expect([...expanded]).toEqual([gKey, `subagent:${gKey}`]);
+
+    let items = buildDisplayItems([group], [], "none", new Set(), expanded);
+    expect(
+      items.map((i) => ({
+        id:
+          i.type === "subagent-group" ? i.expandKey : (i.session?.id ?? i.group?.primarySessionId),
+        depth: i.depth,
+        collapsible: Boolean(i.expandKey),
+      })),
+    ).toEqual([
+      { id: gKey, depth: 0, collapsible: false },
+      { id: "antigravity-cli:fork-a", depth: 1, collapsible: true },
+      { id: "antigravity-cli:fork-leaf", depth: 1, collapsible: false },
+      { id: "antigravity-cli:fork-b", depth: 1, collapsible: true },
+      { id: "antigravity-cli:fork-sub-only", depth: 1, collapsible: true },
+      { id: `subagent:${gKey}`, depth: 1, collapsible: true },
+      { id: "antigravity-cli:root-sub1", depth: 2, collapsible: true },
+    ]);
+
+    const collapsedForkB = items.find((i) => i.session?.id === "antigravity-cli:fork-b")!;
+    expect(collapsedForkB.memberSessionIds).toEqual([
+      "antigravity-cli:fork-b",
+      "antigravity-cli:cont-b1",
+      "antigravity-cli:cont-b2",
+      "antigravity-cli:fork-b2",
+      "antigravity-cli:fork-b-sub2",
+      "antigravity-cli:fork-b-sub1",
+    ]);
+
+    // Level 1 -> open fork-b: reveals cont-b1 (still collapsed) and fork-b's Subagents (open, fork-b-sub1 collapsed).
+    expanded = toggleExpandInSet(expanded, group, {
+      kind: "child",
+      sessionId: "antigravity-cli:fork-b",
+    });
+    items = buildDisplayItems([group], [], "none", new Set(), expanded);
+    const openForkB = items.find((i) => i.session?.id === "antigravity-cli:fork-b")!;
+    expect(openForkB.memberSessionIds).toBeUndefined();
+    expect(
+      items.filter((i) => i.isChild).map((i) => [i.session!.id, i.depth, Boolean(i.expandKey)]),
+    ).toEqual([
+      ["antigravity-cli:fork-a", 1, true],
+      ["antigravity-cli:fork-leaf", 1, false],
+      ["antigravity-cli:fork-b", 1, true],
+      ["antigravity-cli:cont-b1", 2, true],
+      ["antigravity-cli:fork-b-sub1", 3, true],
+      ["antigravity-cli:fork-sub-only", 1, true],
+      ["antigravity-cli:root-sub1", 2, true],
+    ]);
+
+    // Level 2 -> open cont-b1 and fork-b-sub1.
+    expanded = toggleExpandInSet(expanded, group, {
+      kind: "child",
+      sessionId: "antigravity-cli:cont-b1",
+    });
+    expanded = toggleExpandInSet(expanded, group, {
+      kind: "child",
+      sessionId: "antigravity-cli:fork-b-sub1",
+    });
+    items = buildDisplayItems([group], [], "none", new Set(), expanded);
+    expect(
+      items.filter((i) => i.isChild).map((i) => [i.session!.id, i.depth, Boolean(i.expandKey)]),
+    ).toEqual([
+      ["antigravity-cli:fork-a", 1, true],
+      ["antigravity-cli:fork-leaf", 1, false],
+      ["antigravity-cli:fork-b", 1, true],
+      ["antigravity-cli:cont-b1", 2, true],
+      ["antigravity-cli:cont-b2", 3, false],
+      ["antigravity-cli:fork-b2", 3, false],
+      ["antigravity-cli:fork-b-sub1", 3, true],
+      ["antigravity-cli:fork-b-sub2", 4, false],
+      ["antigravity-cli:fork-sub-only", 1, true],
+      ["antigravity-cli:root-sub1", 2, true],
+    ]);
+
+    // Collapsing fork-b clears its descendants' keys while keeping fork-a/root-sub untouched.
+    expanded = toggleExpandInSet(expanded, group, {
+      kind: "child",
+      sessionId: "antigravity-cli:fork-a",
+    });
+    expanded = toggleExpandInSet(expanded, group, {
+      kind: "child",
+      sessionId: "antigravity-cli:fork-b",
+    });
+    expect(expanded.has(childNodeKey(gKey, "antigravity-cli:fork-a"))).toBe(true);
+    expect(expanded.has(childNodeKey(gKey, "antigravity-cli:fork-b"))).toBe(false);
+    expect(expanded.has(childNodeKey(gKey, "antigravity-cli:cont-b1"))).toBe(false);
+    expect(expanded.has(`subagent:${gKey}:antigravity-cli:fork-b`)).toBe(false);
+    expect(expanded.has(childNodeKey(gKey, "antigravity-cli:fork-b-sub1"))).toBe(false);
+
+    // Collapsing root clears all nested branch and subagent keys in the group.
+    expanded = toggleExpandInSet(expanded, group, { kind: "group" });
+    expect([...expanded]).toEqual([]);
+  });
+
+  it("bulkExpandKeys expands all nested branch levels while skipping subagent-only branches and subagents", () => {
+    const group = deepTree();
+    const gKey = group.key;
+
+    expect(bulkExpandKeys(group)).toEqual([
+      gKey,
+      childNodeKey(gKey, "antigravity-cli:fork-a"),
+      childNodeKey(gKey, "antigravity-cli:cont-a1"),
+      childNodeKey(gKey, "antigravity-cli:fork-b"),
+      childNodeKey(gKey, "antigravity-cli:cont-b1"),
+    ]);
+  });
+
+  it("expandKeysToReveal opens the exact ancestor path for deeply nested branches and subagents", () => {
+    const group = deepTree();
+    const gKey = group.key;
+
+    expect(expandKeysToReveal(group, gKey)).toEqual([]);
+    expect(expandKeysToReveal(group, "antigravity-cli:missing")).toEqual([]);
+    expect(expandKeysToReveal(group, "antigravity-cli:cont-b2")).toEqual([
+      gKey,
+      childNodeKey(gKey, "antigravity-cli:fork-b"),
+      childNodeKey(gKey, "antigravity-cli:cont-b1"),
+    ]);
+    expect(expandKeysToReveal(group, "antigravity-cli:fork-b-sub2")).toEqual([
+      gKey,
+      childNodeKey(gKey, "antigravity-cli:fork-b"),
+      `subagent:${gKey}:antigravity-cli:fork-b`,
+      childNodeKey(gKey, "antigravity-cli:fork-b-sub1"),
+    ]);
+    expect(expandKeysToReveal(group, "antigravity-cli:root-sub2")).toEqual([
+      gKey,
+      `subagent:${gKey}`,
+      childNodeKey(gKey, "antigravity-cli:root-sub1"),
+    ]);
+  });
+
+  it("adjacentVisibleSessionId uses the collapsed child row as the active session's representative", () => {
+    const group = deepTree();
+    const gKey = group.key;
+
+    // fork-b is open, cont-b1 is collapsed hiding cont-b2.
+    const expanded = new Set([gKey, childNodeKey(gKey, "antigravity-cli:fork-b")]);
+    const items = buildDisplayItems([group], [], "none", new Set(), expanded);
+
+    expect(adjacentVisibleSessionId(items, "antigravity-cli:cont-b2", 1)).toBe(
+      "antigravity-cli:fork-sub-only",
+    );
+    expect(adjacentVisibleSessionId(items, "antigravity-cli:cont-b2", -1)).toBe(
+      "antigravity-cli:fork-b",
+    );
+
+    // Subagents header is open, root-sub1 is collapsed hiding root-sub2.
+    const subExpanded = new Set([gKey, `subagent:${gKey}`]);
+    const subItems = buildDisplayItems([group], [], "none", new Set(), subExpanded);
+    expect(adjacentVisibleSessionId(subItems, "antigravity-cli:root-sub2", -1)).toBe(
+      "antigravity-cli:fork-sub-only",
+    );
+    expect(adjacentVisibleSessionId(subItems, "antigravity-cli:root-sub2", 1)).toBeNull();
   });
 });
