@@ -69,9 +69,19 @@ function isDocumentedException(rule: string, target: string, html: string, theme
   // kit-ui's StatusDot puts aria-label on a role-less <span>. DESIGN.md tracks
   // it as a kit-ui gap; drop this once kit-ui gives the dot role="img".
   if (rule === "aria-prohibited-attr" && target.includes(".kit-status-dot")) return true;
-  // The fork keeps its compact 16px-wide tree toggle under 24px (merge-preferences
-  // V02). It is keyboard reachable, and the `s` shortcut stars the open session.
-  if (rule === "target-size" && /\.tree-toggle\b/.test(target)) return true;
+  // The fork keeps its compact sidebar row (merge-preferences V02 and V03):
+  // the 16px-wide tree toggle and the permanent 18px inline Line 2 row-action
+  // buttons (later, ended, star) stay under 24px so tool names and actions fit
+  // together on Line 2 across narrow 220px and 34px compact rows. Later and
+  // ended have full-size equivalents in the row context menu, all controls are
+  // keyboard reachable, and the `s` shortcut stars the open session.
+  if (
+    rule === "target-size" &&
+    (/\.tree-toggle\b/.test(target) ||
+      /\.session-meta(?:\.[^\s>]+)*\s*>\s*\.row-actions\b/.test(target))
+  ) {
+    return true;
+  }
   // fork keeps its own layout (docs/fork/merge-preferences.md)
   // The session header's 22px actions button sits beside the 22px find button (V04).
   if (rule === "target-size" && target.includes(".actions-btn")) return true;

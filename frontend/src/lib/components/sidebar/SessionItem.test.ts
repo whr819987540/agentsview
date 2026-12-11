@@ -158,7 +158,7 @@ describe("SessionItem identity", () => {
     expect(count?.title).toBe("1,200 user messages");
   });
 
-  it("hides the floating row actions while the title is being renamed", () => {
+  it("hides the inline row actions while the title is being renamed", () => {
     mountSession({ id: "rename-star" });
     expect(document.querySelector(".star-btn")).not.toBeNull();
 
@@ -167,7 +167,7 @@ describe("SessionItem identity", () => {
       .dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
     flushSync();
 
-    // The floating action overlay hides while renaming so the input and any
+    // Line 2 metadata and actions unmount while renaming so the input and any
     // inline error message stay clear across the full row width.
     expect(document.querySelector(".rename-input")).not.toBeNull();
     expect(document.querySelector(".row-actions")).toBeNull();
@@ -473,13 +473,15 @@ describe("SessionItem end mark", () => {
     expect(document.querySelector(".status-slot .kit-status-dot--quiet")).not.toBeNull();
   });
 
-  it("shows a read-only resting mark indicator when marks cannot change", () => {
+  it("shows a read-only inline mark indicator when marks cannot change", () => {
     sessionEndMarks.marks = new Map([
       ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const, state: "done" as const }],
     ]);
     mountRow();
 
-    const mark = document.querySelector<HTMLElement>(".row-mark--ended[role='img']");
+    const mark = document.querySelector<HTMLElement>(
+      ".session-meta .row-actions .end-slot.ended .end-indicator[role='img']",
+    );
     expect(mark?.getAttribute("aria-label")).toBe("Marked as ended");
     expect(document.querySelector(".end-slot button")).toBeNull();
     expect(document.querySelector(".status-slot svg")).toBeNull();
@@ -491,7 +493,6 @@ describe("SessionItem end mark", () => {
     ]);
     mountRow({ groupSessions: [root, continuation], statusSession: continuation });
 
-    expect(document.querySelector(".row-mark--ended")).toBeNull();
     expect(document.querySelector(".end-slot")).toBeNull();
     expect(document.querySelector(".status-slot .kit-status-dot--unclean")).not.toBeNull();
   });
@@ -542,7 +543,7 @@ describe("SessionItem end mark", () => {
     return document.querySelector<HTMLButtonElement>(`.session-item button[aria-label="${label}"]`);
   }
 
-  it("marks and unmarks the row from its hover button without opening it", () => {
+  it("marks and unmarks the row from its inline button without opening it", () => {
     sessionEndMarks.editable = true;
     const mark = vi.spyOn(sessionEndMarks, "mark").mockResolvedValue();
     const unmark = vi.spyOn(sessionEndMarks, "unmark").mockResolvedValue();
@@ -566,7 +567,7 @@ describe("SessionItem end mark", () => {
     expect(select).not.toHaveBeenCalled();
   });
 
-  it("leaves out the hover button when marks cannot change and on child rows", () => {
+  it("leaves out the end button when marks cannot change and on child rows", () => {
     mountRow();
     expect(rowButton("Mark as ended")).toBeNull();
 
@@ -602,7 +603,7 @@ describe("SessionItem end mark", () => {
     expect(order).toEqual(["later-slot", "end-slot", "star-btn"]);
   });
 
-  it("marks and unmarks the row later from its hover button", () => {
+  it("marks and unmarks the row later from its inline button", () => {
     sessionEndMarks.editable = true;
     const mark = vi.spyOn(sessionEndMarks, "mark").mockResolvedValue();
     const unmark = vi.spyOn(sessionEndMarks, "unmark").mockResolvedValue();
@@ -644,7 +645,9 @@ describe("SessionItem end mark", () => {
     ]);
     mountRow({ groupSessions: [root, continuation], statusSession: continuation });
 
-    const mark = document.querySelector<HTMLElement>(".row-mark--later[role='img']");
+    const mark = document.querySelector<HTMLElement>(
+      ".session-meta .row-actions .later-slot.later .end-indicator[role='img']",
+    );
     expect(mark?.getAttribute("aria-label")).toBe("Marked to come back to later");
     expect(document.querySelector(".later-slot button")).toBeNull();
   });
@@ -661,7 +664,7 @@ describe("SessionItem end mark", () => {
     expect(document.querySelector(".context-menu")).toBeNull();
   });
 
-  it("renders active resting marks at the right end of line 2 and leaves line 1 clean", () => {
+  it("places tool tags and inline action buttons together at the right end of line 2", () => {
     sessionEndMarks.editable = true;
     sessions.machines = ["local", "workstation"];
     starred.ids = new Set();
@@ -669,40 +672,38 @@ describe("SessionItem end mark", () => {
       starred.ids = new Set();
     });
 
-    // Unmarked rows render no resting marks anywhere.
+    // Multi-machine root row places machine and agent tags right before the
+    // permanent inline action buttons on Line 2, outside the Line 1 link.
     mountRow({ session: { ...root, machine: "workstation" } });
-    expect(document.querySelector(".row-marks")).toBeNull();
-
-    // Active marks appear inside Line 2 .meta-end after machine and agent tags.
-    sessionEndMarks.marks = new Map([
-      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const, state: "later" as const }],
-    ]);
-    starred.ids = new Set(["root"]);
-    flushSync();
-
-    expect(document.querySelector(".session-name-row .row-marks")).toBeNull();
+    const metaRight = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        ".session-meta > .meta-end, .session-meta > .row-actions",
+      ),
+    ).map((el) => el.className.split(" ")[0]);
+    expect(metaRight).toEqual(["meta-end", "row-actions"]);
     const metaEndChildren = Array.from(
       document.querySelectorAll<HTMLElement>(".session-meta .meta-end > *"),
     ).map((el) => el.className.split(" ")[0]);
-    expect(metaEndChildren).toEqual(["machine-tag", "agent-tag", "row-marks"]);
-    expect(document.querySelector(".session-meta .row-mark--later")).not.toBeNull();
-    expect(document.querySelector(".session-meta .row-mark--starred")).not.toBeNull();
+    expect(metaEndChildren).toEqual(["machine-tag", "agent-tag"]);
+    const actionChildren = Array.from(
+      document.querySelectorAll<HTMLElement>(".session-meta .row-actions > *"),
+    ).map((el) => el.className.split(" ")[0]);
+    expect(actionChildren).toEqual(["later-slot", "end-slot", "star-btn"]);
+    expect(document.querySelector(".row-actions")?.closest("a")).toBeNull();
+    expect(document.querySelector(".session-name-row .row-actions")).toBeNull();
 
-    // Agent-grouped single-machine rows omit .meta-end when unmarked and show
-    // a marks-only .meta-end once a mark is active.
+    // Agent-grouped single-machine rows omit .meta-end and flush the inline
+    // actions to the right edge of Line 2.
     unmount(component!);
     component = undefined;
     document.body.innerHTML = "";
     sessions.machines = ["local"];
-    sessionEndMarks.marks = new Map();
-    starred.ids = new Set();
     mountRow({ hideAgent: true });
     expect(document.querySelector(".session-meta .meta-end")).toBeNull();
-
-    starred.ids = new Set(["root"]);
-    flushSync();
-    expect(document.querySelector(".session-meta .meta-end.meta-end--marks-only")).not.toBeNull();
-    expect(document.querySelector(".session-meta .row-mark--starred")).not.toBeNull();
+    expect(document.querySelector(".session-meta .row-actions.row-actions--flush")).not.toBeNull();
+    expect(rowButton("Mark to do later")).not.toBeNull();
+    expect(rowButton("Mark as ended")).not.toBeNull();
+    expect(rowButton("Star session")).not.toBeNull();
   });
 });
 
@@ -820,9 +821,8 @@ describe("SessionItem branch row marks", () => {
     flushSync();
     expect(document.querySelector(".star-btn")?.classList.contains("starred")).toBe(true);
     expect(rowButton("Unstar session")).not.toBeNull();
-    expect(document.querySelector(".session-name-row .row-marks")).toBeNull();
     expect(
-      document.querySelector(".session-meta .meta-end.meta-end--marks-only .row-mark--starred"),
+      document.querySelector(".session-meta .row-actions.row-actions--flush .star-btn.starred"),
     ).not.toBeNull();
   });
 
