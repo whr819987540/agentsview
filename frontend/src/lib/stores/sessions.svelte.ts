@@ -2,6 +2,7 @@ import { SvelteMap } from "svelte/reactivity";
 import { showFlash } from "@kenn-io/kit-ui";
 import { m } from "../i18n/index.js";
 import { failureMessage } from "../utils/failure.js";
+import { hasMultipleCanonicalMachines } from "../utils/machines.js";
 import type { DataChangedEvent } from "../api/client.js";
 import {
   DataService,
@@ -91,6 +92,7 @@ class SessionsStore {
   agents: AgentInfo[] = $state([]);
   machines: string[] = $state([]);
   machineLabels: Record<string, string> = $state({});
+  machineAliases: Record<string, string> = $state({});
   activeSessionId: string | null = $state(null);
   // Lets the message pane explain a 404 instead of rendering blank.
   activeSessionNotFound: boolean = $state(false);
@@ -780,6 +782,7 @@ class SessionsStore {
   private applyMachineCatalog(res: Awaited<ReturnType<typeof MetadataService.getApiV1Machines>>) {
     this.machines = res.machines;
     this.machineLabels = res.machine_labels ?? {};
+    this.machineAliases = res.machine_aliases ?? {};
     this.machinesLoaded = true;
   }
 
@@ -817,6 +820,21 @@ class SessionsStore {
 
   machineLabel(machine: string): string {
     return this.machineLabels[machine] ?? machine;
+  }
+
+  /**
+   * True when the archive or loaded hosted sessions span more than one
+   * canonical machine. Single-machine setups suppress redundant per-row
+   * hostname tags in the sidebar.
+   */
+  get hasMultipleMachines(): boolean {
+    const sourceIds: string[] = [];
+    for (const s of this.sessions) {
+      if (s.source_machines?.length) {
+        sourceIds.push(...s.source_machines);
+      }
+    }
+    return hasMultipleCanonicalMachines(this.machines, this.machineAliases, sourceIds);
   }
 
   private setActiveSession(id: string | null) {

@@ -18,7 +18,10 @@ afterEach(() => {
   component = undefined;
   document.body.innerHTML = "";
   ui.alwaysShowYear = false;
+  sessions.sessions = [];
+  sessions.machines = [];
   sessions.machineLabels = {};
+  sessions.machineAliases = {};
   sessions.details.clear();
 });
 
@@ -92,7 +95,8 @@ describe("SessionItem identity", () => {
     expect(document.querySelector(".session-name")?.textContent).toBe("Loaded title");
   });
 
-  it("renders the session label with its entrypoint tag", () => {
+  it("renders the session label with its entrypoint in the tooltip and machine when multi-machine", () => {
+    sessions.machines = ["installation-a", "installation-b"];
     sessions.machineLabels = { "installation-a": "Workstation A" };
     mountSession({
       id: "custom-label",
@@ -104,15 +108,46 @@ describe("SessionItem identity", () => {
 
     const agentTag = document.querySelector<HTMLElement>(".agent-tag");
     expect(agentTag?.textContent).toBe("Claude Triage");
-    expect(agentTag?.title).toBe("Claude Triage");
-    // The fork keeps its sidebar look: the entrypoint shows as its own tag
-    // under the agent rather than only in the agent's tooltip.
-    expect(document.querySelector(".entrypoint-tag")?.textContent).toBe("sdk-cli");
+    expect(agentTag?.title).toBe("Claude Triage · sdk-cli");
+    expect(document.querySelector(".entrypoint-tag")).toBeNull();
     expect(document.querySelector<HTMLElement>(".session-name")?.title).toBe(
       "A session with a long title",
     );
     expect(document.querySelector<HTMLElement>(".session-project")?.title).toBe("project");
     expect(document.querySelector(".machine-tag")?.textContent).toBe("Workstation A");
+  });
+
+  it("hides the hostname when only a single machine is configured", () => {
+    sessions.machines = ["installation-a"];
+    sessions.machineLabels = { "installation-a": "my-host.local" };
+    mountSession({ id: "single-host", machine: "installation-a" });
+    expect(document.querySelector(".machine-tag")).toBeNull();
+
+    // Legacy "local" plus the local installation ID still represent one machine
+    // when machine_aliases maps local -> installation-a.
+    sessions.machines = ["local", "installation-a"];
+    sessions.machineAliases = { local: "installation-a" };
+    flushSync();
+    expect(document.querySelector(".machine-tag")).toBeNull();
+
+    // Adding a second canonical machine reveals the compact hostname with full tooltip.
+    sessions.machines = ["local", "installation-a", "installation-b"];
+    flushSync();
+    const tag = document.querySelector<HTMLElement>(".machine-tag");
+    expect(tag?.textContent).toBe("my-host");
+    expect(tag?.title).toBe("my-host.local (installation-a)");
+  });
+
+  it("uses compact agent labels in the row while preserving the full name in the tooltip", () => {
+    mountSession({
+      id: "agy-cli",
+      agent: "antigravity-cli",
+      entrypoint: "sdk-cli",
+    });
+
+    const agentTag = document.querySelector<HTMLElement>(".agent-tag");
+    expect(agentTag?.textContent).toBe("Agy CLI");
+    expect(agentTag?.title).toBe("Antigravity CLI · sdk-cli");
   });
 
   it("explains the message count on hover", () => {
@@ -123,7 +158,7 @@ describe("SessionItem identity", () => {
     expect(count?.title).toBe("1,200 user messages");
   });
 
-  it("keeps the star in its place while the title is being renamed", () => {
+  it("hides the floating row actions while the title is being renamed", () => {
     mountSession({ id: "rename-star" });
     expect(document.querySelector(".star-btn")).not.toBeNull();
 
@@ -132,10 +167,10 @@ describe("SessionItem identity", () => {
       .dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
     flushSync();
 
-    // The fork's star sits on the right of the row, clear of the rename
-    // input, so it stays rather than stepping aside as upstream's does.
+    // The floating action overlay sits over Line 1 right, so it steps aside
+    // while renaming so the input stays clear across the full row width.
     expect(document.querySelector(".rename-input")).not.toBeNull();
-    expect(document.querySelector(".star-btn")).not.toBeNull();
+    expect(document.querySelector(".row-actions")).toBeNull();
   });
 
   it("focuses the rename input with its text selected", () => {
@@ -307,11 +342,11 @@ describe("SessionItem identity", () => {
     expect(document.querySelector<HTMLElement>(".session-count")?.title).toBe("1 user message");
   });
 
-  it("uses the registry label when no override exists", () => {
+  it("uses the registry short label when no override exists and keeps full label in tooltip", () => {
     mountSession({ agent: "qwen" });
 
     const agentTag = document.querySelector<HTMLElement>(".agent-tag");
-    expect(agentTag?.textContent).toBe("Qwen Code");
+    expect(agentTag?.textContent).toBe("Qwen");
     expect(agentTag?.title).toBe("Qwen Code");
   });
 
@@ -323,11 +358,11 @@ describe("SessionItem identity", () => {
     expect(badge?.textContent).toBe("Laptop, Desktop");
   });
 
-  it("uses the registry label for a whitespace-only override", () => {
+  it("uses the registry short label for a whitespace-only override", () => {
     mountSession({ agent: "qwen", agent_label: "   " });
 
     const agentTag = document.querySelector<HTMLElement>(".agent-tag");
-    expect(agentTag?.textContent).toBe("Qwen Code");
+    expect(agentTag?.textContent).toBe("Qwen");
     expect(agentTag?.title).toBe("Qwen Code");
   });
 
@@ -359,6 +394,7 @@ describe("SessionItem identity", () => {
   });
 
   it("preserves compact and grouped metadata visibility", () => {
+    sessions.machines = ["local", "remote"];
     mountSession({ machine: "remote" }, { compact: true });
     expect(document.querySelector(".agent-tag")).toBeNull();
     expect(document.querySelector(".machine-tag")).toBeNull();
@@ -437,13 +473,13 @@ describe("SessionItem end mark", () => {
     expect(document.querySelector(".status-slot .kit-status-dot--quiet")).not.toBeNull();
   });
 
-  it("shows the mark in the end button's place when marks cannot change", () => {
+  it("shows a read-only resting mark indicator when marks cannot change", () => {
     sessionEndMarks.marks = new Map([
       ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const, state: "done" as const }],
     ]);
     mountRow();
 
-    const mark = document.querySelector<HTMLElement>(".end-slot.ended [role='img']");
+    const mark = document.querySelector<HTMLElement>(".row-mark--ended[role='img']");
     expect(mark?.getAttribute("aria-label")).toBe("Marked as ended");
     expect(document.querySelector(".end-slot button")).toBeNull();
     expect(document.querySelector(".status-slot svg")).toBeNull();
@@ -455,6 +491,7 @@ describe("SessionItem end mark", () => {
     ]);
     mountRow({ groupSessions: [root, continuation], statusSession: continuation });
 
+    expect(document.querySelector(".row-mark--ended")).toBeNull();
     expect(document.querySelector(".end-slot")).toBeNull();
     expect(document.querySelector(".status-slot .kit-status-dot--unclean")).not.toBeNull();
   });
@@ -607,7 +644,7 @@ describe("SessionItem end mark", () => {
     ]);
     mountRow({ groupSessions: [root, continuation], statusSession: continuation });
 
-    const mark = document.querySelector<HTMLElement>(".later-slot.later [role='img']");
+    const mark = document.querySelector<HTMLElement>(".row-mark--later[role='img']");
     expect(mark?.getAttribute("aria-label")).toBe("Marked to come back to later");
     expect(document.querySelector(".later-slot button")).toBeNull();
   });
@@ -827,9 +864,7 @@ describe("SessionItem logical continuations", () => {
 
     expect(document.querySelector(".continuation-mark")).not.toBeNull();
     expect(document.querySelector(".fork-mark")).toBeNull();
-    expect(
-      document.querySelector(".side-meta--cross-agent .side-meta-visible .agent-tag")?.textContent,
-    ).toBe("Codex");
+    expect(document.querySelector(".meta-end--cross-agent .agent-tag")?.textContent).toBe("Codex");
     // Depth 6 caps at visual depth 4: 8 + 4 * 16 = 72px.
     expect(document.querySelector<HTMLElement>(".session-item")!.style.paddingLeft).toBe("72px");
   });

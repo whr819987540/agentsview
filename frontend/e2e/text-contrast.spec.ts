@@ -281,12 +281,13 @@ for (const [mode, highContrast] of THEMES) {
           const row = sp.sessionItems.nth(i);
           const name = row.locator(".agent-tag");
           if ((await name.count()) === 0) continue;
-          const label = (await name.textContent())!;
+          // Sidebar rows show compact labels; the tooltip holds the full agent
+          // label shown in the session header.
+          const label = (await name.getAttribute("title"))!;
           if (seen.has(label)) continue;
           seen.add(label);
-          // The row's center can be its hover-revealed mark buttons in the
-          // fork's row, so open the session from its title link.
-          await row.locator(".session-info-link").click();
+          // Click the title link directly to open the session.
+          await row.locator(".session-name").click();
           await expect(row).toHaveClass(/\bactive\b/);
           await expect(header).toHaveText(label);
           const inHeader = await renderedContrast(header);

@@ -3179,6 +3179,26 @@ describe("SessionsStore", () => {
 
     expect(sessions.machines).toEqual(["host-a.example"]);
     expect(sessions.machineLabel("host-a.example")).toBe("host-a.example");
+    expect(sessions.hasMultipleMachines).toBe(false);
+  });
+
+  it("reports hasMultipleMachines only when distinct canonical machines exist", async () => {
+    api.getMachines.mockResolvedValueOnce({
+      machines: ["local", "inst-a"],
+      machine_labels: { "inst-a": "Workstation" },
+      machine_aliases: { local: "inst-a" },
+    });
+    await sessions.loadMachines();
+    expect(sessions.hasMultipleMachines).toBe(false);
+
+    api.getMachines.mockResolvedValueOnce({
+      machines: ["inst-a", "inst-b"],
+      machine_labels: { "inst-a": "Workstation", "inst-b": "Laptop" },
+      machine_aliases: { local: "inst-a" },
+    });
+    sessions.refreshFilterOptions();
+    await sessions.loadMachines();
+    expect(sessions.hasMultipleMachines).toBe(true);
   });
 
   it("canonicalizes saved alias lists with the server before picker edits", async () => {

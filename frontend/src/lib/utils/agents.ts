@@ -2,38 +2,53 @@ export interface AgentMeta {
   name: string;
   color: string;
   label?: string;
+  /** Compact label for narrow UI chrome such as sidebar rows; tooltips keep the full label. */
+  shortLabel?: string;
 }
 
 export const KNOWN_AGENTS: readonly AgentMeta[] = [
   { name: "claude", color: "var(--accent-blue)" },
-  { name: "cowork", color: "var(--accent-sky)", label: "Claude Cowork" },
+  { name: "cowork", color: "var(--accent-sky)", label: "Claude Cowork", shortLabel: "Cowork" },
   { name: "codex", color: "var(--accent-green)" },
   { name: "codex-cloud", color: "var(--accent-red)", label: "Codex Cloud" },
   { name: "traex", color: "var(--accent-coral)", label: "TraeX" },
-  { name: "augure-code", color: "var(--accent-lime)", label: "Augure Code" },
+  { name: "augure-code", color: "var(--accent-lime)", label: "Augure Code", shortLabel: "Augure" },
   {
     name: "open-interpreter",
     color: "var(--accent-pink)",
     label: "Open Interpreter",
+    shortLabel: "OpenInterp",
   },
   {
     name: "augure-desktop",
     color: "var(--accent-violet)",
     label: "Augure Desktop",
+    shortLabel: "Augure App",
   },
   { name: "copilot", color: "var(--accent-amber)" },
   { name: "devin", color: "var(--accent-red)", label: "Devin" },
   { name: "evener", color: "var(--accent-teal)", label: "Evener" },
   { name: "gemini", color: "var(--accent-rose)" },
-  { name: "gemini-apps", color: "var(--accent-rose)", label: "Gemini Apps" },
+  {
+    name: "gemini-apps",
+    color: "var(--accent-rose)",
+    label: "Gemini Apps",
+    shortLabel: "Gemini App",
+  },
   { name: "opencode", color: "var(--accent-purple)" },
   {
     name: "opencodereview",
     color: "var(--accent-indigo)",
     label: "Open Code Review",
+    shortLabel: "OC Review",
   },
   { name: "kilo", color: "var(--accent-purple)", label: "Kilo" },
-  { name: "kilo-legacy", color: "var(--accent-purple)", label: "Kilo (legacy)" },
+  {
+    name: "kilo-legacy",
+    color: "var(--accent-purple)",
+    label: "Kilo (legacy)",
+    shortLabel: "Kilo Old",
+  },
   { name: "cline", color: "var(--accent-violet)", label: "Cline" },
   { name: "openhands", color: "var(--accent-teal)", label: "OpenHands" },
   { name: "cursor", color: "var(--accent-black)" },
@@ -45,11 +60,13 @@ export const KNOWN_AGENTS: readonly AgentMeta[] = [
     name: "vscode-copilot",
     color: "var(--accent-teal)",
     label: "VS Code Copilot",
+    shortLabel: "VSC Copilot",
   },
   {
     name: "visualstudio-copilot",
     color: "var(--accent-blue)",
     label: "Visual Studio Copilot",
+    shortLabel: "VS Copilot",
   },
   { name: "pi", color: "var(--accent-indigo)", label: "Pi" },
   { name: "stepcode", color: "var(--accent-indigo)", label: "StepCode" },
@@ -60,18 +77,21 @@ export const KNOWN_AGENTS: readonly AgentMeta[] = [
     name: "prime-agent",
     color: "var(--accent-indigo)",
     label: "Prime Agent",
+    shortLabel: "Prime",
   },
-  { name: "qwen", color: "var(--accent-cyan)", label: "Qwen Code" },
+  { name: "qwen", color: "var(--accent-cyan)", label: "Qwen Code", shortLabel: "Qwen" },
   { name: "qwenpaw", color: "var(--accent-cyan)", label: "QwenPaw" },
   {
     name: "deepseek-tui",
     color: "var(--accent-cyan)",
     label: "DeepSeek TUI",
+    shortLabel: "DS TUI",
   },
   {
     name: "deepseek-harness",
     color: "var(--accent-cyan)",
     label: "DeepSeek Harness",
+    shortLabel: "DS Harness",
   },
   {
     name: "openclaw",
@@ -85,7 +105,7 @@ export const KNOWN_AGENTS: readonly AgentMeta[] = [
   },
   { name: "iflow", color: "var(--accent-sky)", label: "iFlow" },
   { name: "junie", color: "var(--accent-lime)", label: "Junie" },
-  { name: "factory", color: "var(--accent-orange)", label: "Factory Droid" },
+  { name: "factory", color: "var(--accent-orange)", label: "Factory Droid", shortLabel: "Droid" },
   { name: "kimi", color: "var(--accent-pink)", label: "Kimi" },
   {
     name: "kimi-work",
@@ -97,7 +117,7 @@ export const KNOWN_AGENTS: readonly AgentMeta[] = [
   { name: "grok-web", color: "var(--accent-black)", label: "Grok Web" },
   { name: "kiro", color: "var(--accent-lime)", label: "Kiro" },
   { name: "kiro-ide", color: "var(--accent-lime)", label: "Kiro IDE" },
-  { name: "cortex", color: "var(--accent-cyan)", label: "Cortex Code" },
+  { name: "cortex", color: "var(--accent-cyan)", label: "Cortex Code", shortLabel: "Cortex" },
   { name: "workbuddy", color: "var(--accent-violet)", label: "WorkBuddy" },
   { name: "codebuddy", color: "var(--accent-blue)", label: "CodeBuddy" },
   { name: "qoder", color: "var(--accent-cyan)", label: "Qoder" },
@@ -106,17 +126,20 @@ export const KNOWN_AGENTS: readonly AgentMeta[] = [
     name: "antigravity",
     color: "var(--accent-violet)",
     label: "Antigravity",
+    shortLabel: "Agy",
   },
   {
     name: "antigravity-cli",
     color: "var(--accent-violet)",
     label: "Antigravity CLI",
+    shortLabel: "Agy CLI",
   },
-  { name: "vibe", color: "var(--accent-orange)", label: "Mistral Vibe" },
+  { name: "vibe", color: "var(--accent-orange)", label: "Mistral Vibe", shortLabel: "Vibe" },
   {
     name: "posit-assistant",
     color: "var(--accent-indigo)",
     label: "Posit Assistant",
+    shortLabel: "Posit",
   },
   { name: "roocode", color: "var(--accent-rose)", label: "RooCode" },
   { name: "poolside", color: "var(--accent-cyan)", label: "Poolside" },
@@ -127,9 +150,15 @@ export const KNOWN_AGENTS: readonly AgentMeta[] = [
     name: "crush",
     color: "var(--accent-coral)",
     label: "Charm Crush",
+    shortLabel: "Crush",
   },
-  { name: "muse", color: "var(--accent-sky)", label: "Muse Code" },
-  { name: "muse-personal", color: "var(--accent-teal)", label: "Muse Personal" },
+  { name: "muse", color: "var(--accent-sky)", label: "Muse Code", shortLabel: "Muse" },
+  {
+    name: "muse-personal",
+    color: "var(--accent-teal)",
+    label: "Muse Personal",
+    shortLabel: "Muse Pers.",
+  },
 ];
 
 const agentColorMap = new Map(KNOWN_AGENTS.map((a) => [a.name, a.color]));
@@ -182,6 +211,18 @@ export function agentLabel(agent: string, override?: string | null): string {
   const meta = KNOWN_AGENTS.find((a) => a.name === agent);
   if (meta?.label) return meta.label;
   return agent.charAt(0).toUpperCase() + agent.slice(1);
+}
+
+/**
+ * Compact agent label for tight spaces like sidebar rows. Respects explicit
+ * per-session label overrides, otherwise prefers a registry shortLabel before
+ * falling back to agentLabel().
+ */
+export function agentShortLabel(agent: string, override?: string | null): string {
+  if (override?.trim()) return override;
+  const meta = KNOWN_AGENTS.find((a) => a.name === agent);
+  if (meta?.shortLabel) return meta.shortLabel;
+  return agentLabel(agent);
 }
 
 // Ordinary Claude CLI transcripts record entrypoint "cli" on nearly every

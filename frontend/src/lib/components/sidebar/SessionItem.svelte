@@ -25,10 +25,17 @@
     formatNumber,
     formatRelativeTime,
     formatTimestamp,
-    truncate,
   } from "../../utils/format.js";
-  import { sessionMachineDisplay } from "../../utils/machines.js";
-  import { agentColor as getAgentColor, agentLabel, entrypointBadge } from "../../utils/agents.js";
+  import {
+    hasMultipleCanonicalMachines,
+    sessionMachineDisplay,
+  } from "../../utils/machines.js";
+  import {
+    agentInk as getAgentInk,
+    agentLabel,
+    agentShortLabel,
+    entrypointBadge,
+  } from "../../utils/agents.js";
   import {
     normalizeMessagePreview,
     previewMessage,
@@ -94,9 +101,8 @@
     logicalContinuation?: boolean;
     /** Callback invoked after linking a logical continuation from the picker. */
     onContinuationLinked?: (parentId: string, childId: string) => void;
-    /** The session the group's row shows. A compact branch row keeps room
-     * for that row's agent and machine tags, unseen, so its star and end
-     * mark line up with the group row's. */
+    /** The session the group's row shows, used to detect cross-agent
+     * logical continuation child rows. */
     alignSession?: SessionGroupInput;
     /** Whether this item's continuation chain is expanded. */
     expanded?: boolean;
@@ -205,9 +211,7 @@
     return false;
   });
 
-  let agentColor = $derived(
-    getAgentColor(session.agent),
-  );
+  let agentInk = $derived(getAgentInk(session.agent));
 
   // Hosted copies can list several source machines for one session.
   function machineDisplay(s: SessionGroupInput) {
@@ -215,20 +219,19 @@
   }
 
   function hasMachineTag(s: SessionGroupInput): boolean {
-    return machineDisplay(s).ids.some((id) => id !== "local");
+    const { ids } = machineDisplay(s);
+    if (!ids.some((id) => id !== "local")) return false;
+    if (sessions.hasMultipleMachines) return true;
+    return hasMultipleCanonicalMachines([], sessions.machineAliases, ids);
+  }
+
+  function agentTitle(s: SessionGroupInput): string {
+    const label = agentLabel(s.agent, s.agent_label);
+    const entry = entrypointBadge(s.entrypoint);
+    return entry ? `${label} · ${entry}` : label;
   }
 
   let showMachine = $derived(!compact && hasMachineTag(session));
-
-  // A compact branch row holds a star and an end mark but no tags, so on its
-  // own those sit further right than the group row's, which end before its
-  // tags. It reserves room for the group row's tags instead.
-  let tagRoomSession = $derived(
-    compact && hasMarks && alignSession &&
-      (!hideAgent || hasMachineTag(alignSession))
-      ? alignSession
-      : undefined,
-  );
 
   // Show a compact agent tag on cross-agent logical continuation child rows so
   // switching agents (e.g. Claude plan -> Codex execution) stays visible.
@@ -814,33 +817,67 @@
         onclick={handleSessionClick}
         onkeydown={handleSessionKeydown}
       >
-        <div
-          class="session-name"
-          class:shell={displayLabel.isShell}
-          title={displayLabel.text}
-          ondblclick={handleDblClick}
-        >
-          <!-- Keep these blocks adjacent: whitespace between them would
-               become part of the name's text. -->
-          {#if session.relationship_type === "fork"}<span
-              class="fork-mark"
-              title={m.sidebar_fork_marker()}
-              aria-label={m.sidebar_fork_marker()}
-              role="img"
-            ><GitForkIcon size="11" strokeWidth="2.2" aria-hidden="true" /></span>{:else if logicalContinuation}<span
-              class="continuation-mark"
-              title={m.sidebar_logical_continuation_marker()}
-              aria-label={m.sidebar_logical_continuation_marker()}
-              role="img"
-            ><CornerDownRightIcon size="11" strokeWidth="2.2" aria-hidden="true" /></span>{/if}{#if displayLabel.isShell}<code
-              >{displayLabel.text}</code
-            >{:else}{displayLabel.text}{/if}
+        <div class="session-name-row">
+          <div
+            class="session-name"
+            class:shell={displayLabel.isShell}
+            title={displayLabel.text}
+            ondblclick={handleDblClick}
+          >
+            <!-- Keep these blocks adjacent: whitespace between them would
+                 become part of the name's text. -->
+            {#if session.relationship_type === "fork"}<span
+                class="fork-mark"
+                title={m.sidebar_fork_marker()}
+                aria-label={m.sidebar_fork_marker()}
+                role="img"
+              ><GitForkIcon size="11" strokeWidth="2.2" aria-hidden="true" /></span>{:else if logicalContinuation}<span
+                class="continuation-mark"
+                title={m.sidebar_logical_continuation_marker()}
+                aria-label={m.sidebar_logical_continuation_marker()}
+                role="img"
+              ><CornerDownRightIcon size="11" strokeWidth="2.2" aria-hidden="true" /></span>{/if}{#if displayLabel.isShell}<code
+                >{displayLabel.text}</code
+              >{:else}{displayLabel.text}{/if}
+          </div>
+          {#if hasMarks && (isLater || isEnded || isStarred)}
+            <span class="row-marks" aria-hidden={sessionEndMarks.editable ? "true" : undefined}>
+              {#if isLater}
+                <span
+                  class="row-mark row-mark--later"
+                  role={!sessionEndMarks.editable ? "img" : undefined}
+                  title={!sessionEndMarks.editable ? m.session_later_mark_label() : undefined}
+                  aria-label={!sessionEndMarks.editable ? m.session_later_mark_label() : undefined}
+                >
+                  <ClockIcon size="12" aria-hidden="true" />
+                </span>
+              {/if}
+              {#if isEnded}
+                <span
+                  class="row-mark row-mark--ended"
+                  role={!sessionEndMarks.editable ? "img" : undefined}
+                  title={!sessionEndMarks.editable ? m.session_end_mark_label() : undefined}
+                  aria-label={!sessionEndMarks.editable ? m.session_end_mark_label() : undefined}
+                >
+                  <CircleCheckIcon size="12" aria-hidden="true" />
+                </span>
+              {/if}
+              {#if isStarred}
+                <span class="row-mark row-mark--starred" aria-hidden="true">
+                  <StarIcon size="11" fill="currentColor" strokeWidth="0" aria-hidden="true" />
+                </span>
+              {/if}
+            </span>
+          {/if}
+          {#if !compact && !ui.alwaysShowYear}
+            <span class="session-time" title={fullTime}>{timeStr}</span>
+          {/if}
         </div>
         <div class="session-meta">
           {#if !hideProject}
             <span class="session-project" title={session.project}>{session.project}</span>
           {/if}
-          {#if !ui.alwaysShowYear}
+          {#if compact && !ui.alwaysShowYear}
             <span class="session-time" title={fullTime}>{timeStr}</span>
           {/if}
           {#if hasUnread}
@@ -872,6 +909,29 @@
               >{starred.errors[session.id]}</span
             >
           {/if}
+          {#if !compact && (!hideAgent || showMachine)}
+            <span class="meta-end">
+              {#if showMachine}
+                {@const machines = machineDisplay(session)}
+                <span class="machine-tag" title={machines.title}>{machines.shortLabel}</span>
+              {/if}
+              {#if !hideAgent}
+                <span
+                  class="agent-tag"
+                  style:--agent-ink={agentInk}
+                  title={agentTitle(session)}
+                >{agentShortLabel(session.agent, session.agent_label)}</span>
+              {/if}
+            </span>
+          {:else if showCrossAgentTag}
+            <span class="meta-end meta-end--cross-agent">
+              <span
+                class="agent-tag"
+                style:--agent-ink={agentInk}
+                title={agentTitle(session)}
+              >{agentShortLabel(session.agent, session.agent_label)}</span>
+            </span>
+          {/if}
         </div>
         <!-- A full date with its year takes a line of its own. -->
         {#if ui.alwaysShowYear}
@@ -883,108 +943,47 @@
     {/if}
   </div>
 
-  {#if hasMarks && sessionEndMarks.editable}
-    <span class="later-slot" class:later={isLater}>
-      <IconButton
-        size="sm"
-        tone="info"
-        ariaLabel={isLater ? m.session_later_mark_unmark() : m.session_later_mark_mark()}
-        onclick={handleLater}
-      >
-        <ClockIcon size="14" aria-hidden="true" />
-      </IconButton>
-    </span>
-  {:else if isLater}
-    <span class="later-slot later">
-      <span class="end-indicator" role="img" title={m.session_later_mark_label()} aria-label={m.session_later_mark_label()}>
-        <ClockIcon size="14" aria-hidden="true" />
-      </span>
-    </span>
-  {/if}
-  {#if hasMarks && sessionEndMarks.editable}
-    <span class="end-slot" class:ended={isEnded}>
-      <IconButton
-        size="sm"
-        tone="success"
-        ariaLabel={isEnded ? m.session_end_mark_unmark() : m.session_end_mark_mark()}
-        onclick={handleEnd}
-      >
-        <CircleCheckIcon size="14" aria-hidden="true" />
-      </IconButton>
-    </span>
-  {:else if isEnded}
-    <span class="end-slot ended">
-      <span class="end-indicator" role="img" title={m.session_end_mark_label()} aria-label={m.session_end_mark_label()}>
-        <CircleCheckIcon size="14" aria-hidden="true" />
-      </span>
-    </span>
-  {/if}
-  {#if hasMarks}
-    <button
-      class="star-btn"
-      class:starred={isStarred}
-      onclick={handleStar}
-      title={isStarred ? m.sidebar_row_unstar_session() : m.sidebar_row_star_session()}
-      aria-label={isStarred ? m.sidebar_row_unstar_session() : m.sidebar_row_star_session()}
-    >
-      {#if isStarred}
-        <StarIcon size="12" fill="currentColor" strokeWidth="0" aria-hidden="true" />
-      {:else}
-        <StarIcon size="12" strokeWidth="1.4" aria-hidden="true" />
-      {/if}
-    </button>
-  {/if}
-  {#snippet sideTags(s: SessionGroupInput, color: string, machine: boolean)}
-    {#if !hideAgent}
-      <span
-        class="agent-tag"
-        style:color={color}
-        title={agentLabel(s.agent, s.agent_label)}
-      >{agentLabel(s.agent, s.agent_label)}</span>
-      {#if entrypointBadge(s.entrypoint)}
-        <span
-          class="entrypoint-tag"
-          title={entrypointBadge(s.entrypoint)}
-        >{entrypointBadge(s.entrypoint)}</span>
-      {/if}
-    {/if}
-    {#if machine}
-      {@const machines = machineDisplay(s)}
-      <span class="machine-tag" title={machines.title}>
-        {truncate(machines.label, 18)}
-      </span>
-    {/if}
-  {/snippet}
-  {#if !compact && (!hideAgent || showMachine)}
-    <div class="side-meta">
-      {@render sideTags(session, agentColor, showMachine)}
-    </div>
-  {:else if showCrossAgentTag}
-    <div class="side-meta side-meta--cross-agent">
-      {#if tagRoomSession}
-        <span class="side-meta-sizer" aria-hidden="true">
-          {@render sideTags(
-            tagRoomSession,
-            getAgentColor(tagRoomSession.agent),
-            hasMachineTag(tagRoomSession),
-          )}
+  <!-- Floating hover/keyboard action bar anchored to Line 1 right so resting
+       rows spend zero width on inactive controls and Line 2 stays visible. -->
+  {#if hasMarks && !renaming}
+    <div class="row-actions">
+      {#if sessionEndMarks.editable}
+        <span class="later-slot" class:later={isLater}>
+          <IconButton
+            size="sm"
+            tone="info"
+            ariaLabel={isLater ? m.session_later_mark_unmark() : m.session_later_mark_mark()}
+            onclick={handleLater}
+          >
+            <ClockIcon size="14" aria-hidden="true" />
+          </IconButton>
         </span>
       {/if}
-      <span class="side-meta-visible">
-        <span
-          class="agent-tag"
-          style:color={agentColor}
-          title={agentLabel(session.agent, session.agent_label)}
-        >{agentLabel(session.agent, session.agent_label)}</span>
-      </span>
-    </div>
-  {:else if tagRoomSession}
-    <div class="side-meta tag-room" aria-hidden="true">
-      {@render sideTags(
-        tagRoomSession,
-        getAgentColor(tagRoomSession.agent),
-        hasMachineTag(tagRoomSession),
-      )}
+      {#if sessionEndMarks.editable}
+        <span class="end-slot" class:ended={isEnded}>
+          <IconButton
+            size="sm"
+            tone="success"
+            ariaLabel={isEnded ? m.session_end_mark_unmark() : m.session_end_mark_mark()}
+            onclick={handleEnd}
+          >
+            <CircleCheckIcon size="14" aria-hidden="true" />
+          </IconButton>
+        </span>
+      {/if}
+      <button
+        class="star-btn"
+        class:starred={isStarred}
+        onclick={handleStar}
+        title={isStarred ? m.sidebar_row_unstar_session() : m.sidebar_row_star_session()}
+        aria-label={isStarred ? m.sidebar_row_unstar_session() : m.sidebar_row_star_session()}
+      >
+        {#if isStarred}
+          <StarIcon size="12" fill="currentColor" strokeWidth="0" aria-hidden="true" />
+        {:else}
+          <StarIcon size="12" strokeWidth="1.4" aria-hidden="true" />
+        {/if}
+      </button>
     </div>
   {/if}
 </div>
@@ -1171,6 +1170,7 @@
 
 <style>
   .session-item {
+    --row-bg: var(--bg-surface);
     display: flex;
     align-items: center;
     gap: var(--space-2);
@@ -1197,11 +1197,13 @@
   }
 
   .session-item:hover {
-    background: var(--bg-surface-hover);
+    --row-bg: var(--bg-surface-hover);
+    background: var(--row-bg);
   }
 
   .session-item.active {
-    background: color-mix(in srgb, var(--accent-blue) 11%, var(--bg-surface-hover));
+    --row-bg: color-mix(in srgb, var(--accent-blue) 11%, var(--bg-surface-hover));
+    background: var(--row-bg);
     box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-blue) 28%, transparent);
   }
 
@@ -1221,7 +1223,8 @@
     font-weight: 600;
   }
 
-  .session-item.active .session-meta {
+  .session-item.active .session-meta,
+  .session-item.active .session-time {
     color: var(--text-secondary);
   }
 
@@ -1281,80 +1284,6 @@
     flex-shrink: 0;
   }
 
-  .side-meta {
-    /* Above the stretched session link, so the tags' tooltips show. */
-    position: relative;
-    z-index: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: var(--space-1);
-    min-width: 0;
-    flex-shrink: 0;
-    max-width: 40%;
-    margin-left: 4px;
-  }
-
-  /* Room a branch row keeps for its group row's tags; see tagRoomSession. */
-  .side-meta.tag-room {
-    visibility: hidden;
-  }
-
-  .side-meta--cross-agent {
-    display: grid;
-    align-items: center;
-    justify-items: end;
-  }
-
-  .side-meta--cross-agent .side-meta-sizer {
-    grid-area: 1 / 1;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: var(--space-1);
-    visibility: hidden;
-  }
-
-  .side-meta--cross-agent .side-meta-visible {
-    grid-area: 1 / 1;
-    display: flex;
-    align-items: center;
-  }
-
-  /* Agent tag on the right side */
-  .agent-tag {
-    font-size: 8px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
-    line-height: 1;
-    opacity: 0.7;
-    white-space: nowrap;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .entrypoint-tag {
-    opacity: 0.75;
-    font-size: 0.9em;
-    white-space: nowrap;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .machine-tag {
-    font-size: 9px;
-    line-height: 1;
-    color: var(--text-muted);
-    opacity: 0.9;
-    white-space: nowrap;
-    max-width: 74px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   /* The waiting bubble is 10px wide and the other status dots are 6px.
      One slot for both keeps the title in place when the status changes. */
   .status-slot {
@@ -1374,10 +1303,16 @@
   }
 
   .session-info-link {
-    display: block;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     color: inherit;
     text-decoration: none;
     min-width: 0;
+  }
+
+  .compact .session-info-link {
+    gap: 1px;
   }
 
   /* Stretch the link over the whole row (the nearest positioned
@@ -1402,20 +1337,30 @@
 
   /* The link's text sits above its stretched layer, so hover tooltips
      still show and a double-click can tell the title apart. */
+  .session-name-row,
   .session-name,
   .session-meta,
   .session-time-line {
     position: relative;
   }
 
+  .session-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
   .session-name {
+    flex: 1;
+    min-width: 0;
     font-size: 12px;
     font-weight: 450;
     color: var(--text-primary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    line-height: 1.3;
+    line-height: 16px;
     letter-spacing: -0.005em;
   }
 
@@ -1431,7 +1376,46 @@
 
   .compact .session-name {
     font-size: 11px;
+    line-height: 14px;
     color: var(--text-secondary);
+  }
+
+  /* Compact resting indicators for active marks on Line 1 right, spending zero
+     width on unmarked rows. */
+  .row-marks {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    flex-shrink: 0;
+  }
+
+  .row-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .row-mark--later {
+    color: var(--accent-blue);
+  }
+
+  .row-mark--ended {
+    color: var(--accent-green);
+  }
+
+  .row-mark--later :global(circle),
+  .row-mark--ended :global(circle) {
+    fill: currentColor;
+  }
+
+  .row-mark--later :global(path),
+  .row-mark--ended :global(path) {
+    stroke: var(--row-bg);
+  }
+
+  .row-mark--starred {
+    color: var(--accent-amber);
   }
 
   /* The row keeps its fixed height for the virtual list, so the error
@@ -1463,15 +1447,17 @@
   .session-meta {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--space-3);
+    min-width: 0;
     font-size: 10px;
     color: var(--text-muted);
-    line-height: 1.3;
+    line-height: 13px;
     letter-spacing: 0.01em;
   }
 
   .compact .session-meta {
     font-size: 9px;
+    line-height: 12px;
   }
 
   /* With "Always show year" on, the full date takes a third line. */
@@ -1486,12 +1472,13 @@
   .session-time-line {
     font-size: 10px;
     color: var(--text-muted);
-    line-height: 1.3;
+    line-height: 13px;
     letter-spacing: 0.01em;
   }
 
   .compact .session-time-line {
     font-size: 9px;
+    line-height: 12px;
   }
 
   .session-item.active .session-time-line {
@@ -1506,22 +1493,81 @@
     text-overflow: ellipsis;
   }
 
+  /* Project yields first so count, hostname, and agent stay legible. */
   .session-project {
+    min-width: 0;
+    flex: 0 100 auto;
+    color: var(--text-secondary);
+    font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 100px;
+  }
+
+  .meta-end {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    justify-content: flex-end;
+    margin-left: auto;
+    flex: 0 1 auto;
+    min-width: 3.5em;
+    max-width: 58%;
+  }
+
+  .meta-end--cross-agent {
+    min-width: 0;
+    max-width: 45%;
+  }
+
+  /* Hostname yields before the agent label and caps its width so long hostnames
+     stay compact; the full label remains in the tooltip. */
+  .machine-tag {
+    min-width: 0;
+    flex-shrink: 1000;
+    max-width: 68px;
+    font-size: 9.5px;
+    line-height: 13px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Agent label in its accent ink, normal case so it stays compact and meets
+     contrast without shouting over titles. */
+  .agent-tag {
+    min-width: 0;
+    flex-shrink: 1;
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 13px;
+    color: color-mix(in srgb, var(--agent-ink, var(--text-muted)) 82%, var(--text-primary));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .compact .agent-tag {
+    font-size: 9px;
+    line-height: 12px;
   }
 
   .session-time {
     white-space: nowrap;
     flex-shrink: 0;
+    font-size: 10px;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .compact .session-time {
+    font-size: 9px;
   }
 
   :global(.group-hint-icon) {
     flex-shrink: 0;
     color: var(--text-muted);
-    opacity: 0.5;
+    opacity: 0.7;
   }
 
   .session-count {
@@ -1540,8 +1586,11 @@
     flex-shrink: 0;
   }
 
-  .session-count::before {
-    content: "\2022 ";
+  /* A middle dot separates the count from the project or compact time before it. */
+  .session-project + .session-count::before,
+  .session-time + .session-count::before {
+    content: "\00b7";
+    margin-right: var(--space-3);
   }
 
   .continuation-badge {
@@ -1552,27 +1601,62 @@
     flex-shrink: 0;
   }
 
+  /* Floating hover/keyboard action overlay anchored to Line 1 right so all root
+     and branch rows align vertically and Line 2 stays visible while hovering. */
+  .row-actions {
+    position: absolute;
+    z-index: 2;
+    top: 1px;
+    right: 2px;
+    height: 24px;
+    padding: 0 4px 0 2px;
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    background: var(--row-bg);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s;
+  }
+
+  .compact .row-actions {
+    top: 5px;
+  }
+
+  .session-item.years.compact .row-actions {
+    top: 2px;
+  }
+
+  .row-actions::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 100%;
+    width: 14px;
+    background: linear-gradient(to right, transparent, var(--row-bg));
+    pointer-events: none;
+  }
+
+  .session-item:hover .row-actions,
+  .row-actions:has(:focus-visible),
+  .session-item:has(.session-info-link:focus-visible) .row-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   .star-btn {
-    /* Above the stretched session link. */
     position: relative;
-    z-index: 1;
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
     display: flex;
     align-items: center;
     justify-content: center;
     border-radius: var(--radius-sm);
     color: var(--text-muted);
     flex-shrink: 0;
-    opacity: 0;
-    transition: opacity 0.12s, color 0.12s, background 0.12s;
-  }
-
-  .session-item:hover .star-btn,
-  .session-item:focus-within .star-btn,
-  .star-btn:focus-visible,
-  .star-btn.starred {
-    opacity: 1;
+    transition: color 0.12s, background 0.12s;
   }
 
   .star-btn:hover {
@@ -1589,27 +1673,11 @@
     background: var(--bg-surface-hover);
   }
 
-  /* Like the star, the later and end buttons keep their place in the row:
-     they show on hover or focus, and stay shown, filled, while the row holds
-     their mark. Read-only servers show only the filled mark. */
   .later-slot,
   .end-slot {
-    /* Above the stretched session link. */
     position: relative;
-    z-index: 1;
     display: flex;
     flex-shrink: 0;
-    opacity: 0;
-    transition: opacity 0.12s;
-  }
-
-  .session-item:hover .later-slot,
-  .session-item:focus-within .later-slot,
-  .later-slot.later,
-  .session-item:hover .end-slot,
-  .session-item:focus-within .end-slot,
-  .end-slot.ended {
-    opacity: 1;
   }
 
   .later-slot.later :global(svg) {
@@ -1621,7 +1689,7 @@
   }
 
   .later-slot.later :global(path) {
-    stroke: var(--bg-surface);
+    stroke: var(--row-bg);
   }
 
   .end-slot.ended :global(svg) {
@@ -1633,15 +1701,7 @@
   }
 
   .end-slot.ended :global(path) {
-    stroke: var(--bg-surface);
-  }
-
-  .end-indicator {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
+    stroke: var(--row-bg);
   }
 
   :global(.context-menu) {
