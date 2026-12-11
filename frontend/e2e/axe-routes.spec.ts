@@ -69,13 +69,9 @@ function isDocumentedException(rule: string, target: string, html: string, theme
   // kit-ui's StatusDot puts aria-label on a role-less <span>. DESIGN.md tracks
   // it as a kit-ui gap; drop this once kit-ui gives the dot role="img".
   if (rule === "aria-prohibited-attr" && target.includes(".kit-status-dot")) return true;
-  // The fork keeps its compact sidebar row (merge-preferences V02 and V03):
-  // the 20px star button and the 16px-wide tree toggle stay under 24px. The
-  // fork's row context menu has no Star or Expand item, so this is a known
-  // gap kept for the fork's row design, not WCAG 2.5.8's equivalent-control
-  // exception. The tree toggle is keyboard reachable, and the `s` shortcut
-  // stars the open session.
-  if (rule === "target-size" && /\.(star-btn|tree-toggle)\b/.test(target)) return true;
+  // The fork keeps its compact 16px-wide tree toggle under 24px (merge-preferences
+  // V02). It is keyboard reachable, and the `s` shortcut stars the open session.
+  if (rule === "target-size" && /\.tree-toggle\b/.test(target)) return true;
   // fork keeps its own layout (docs/fork/merge-preferences.md)
   // The session header's 22px actions button sits beside the 22px find button (V04).
   if (rule === "target-size" && target.includes(".actions-btn")) return true;
@@ -85,10 +81,7 @@ function isDocumentedException(rule: string, target: string, html: string, theme
   if (rule === "target-size" && /^<div class="rail-row\b/.test(html)) return true;
   // fork keeps its own colors (docs/fork/merge-preferences.md)
   // Light muted text sits at about 2.8-3.3:1; text-contrast.spec.ts checks the other themes.
-  if (rule === "color-contrast" && theme === "light") return true;
-  // fork keeps its own colors (docs/fork/merge-preferences.md)
-  // Sidebar rows paint agent and machine tags in their identity hues (V02).
-  return rule === "color-contrast" && target.includes(".side-meta");
+  return rule === "color-contrast" && theme === "light";
 }
 
 async function seriousViolations(page: Page, theme: Theme): Promise<Finding[]> {

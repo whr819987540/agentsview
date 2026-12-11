@@ -5,6 +5,7 @@ import {
   agentForeground,
   agentInk,
   agentLabel,
+  agentShortLabel,
   entrypointBadge,
 } from "./agents.js";
 
@@ -84,5 +85,28 @@ describe("agentLabel", () => {
   it("capitalizes simple agent names", () => {
     expect(agentLabel("claude")).toBe("Claude");
     expect(agentLabel("gemini")).toBe("Gemini");
+  });
+});
+
+describe("agentShortLabel", () => {
+  it("shortens verbose registry labels for compact sidebar rows", () => {
+    expect(agentShortLabel("antigravity-cli")).toBe("Agy CLI");
+    expect(agentShortLabel("antigravity")).toBe("Agy");
+    expect(agentShortLabel("visualstudio-copilot")).toBe("VS Copilot");
+    expect(agentShortLabel("vscode-copilot")).toBe("VSC Copilot");
+    expect(agentShortLabel("qwen")).toBe("Qwen");
+    expect(agentShortLabel("opencodereview")).toBe("OC Review");
+  });
+
+  it("keeps concise registry labels and simple agent names as-is", () => {
+    expect(agentShortLabel("claude")).toBe("Claude");
+    expect(agentShortLabel("codex")).toBe("Codex");
+    expect(agentShortLabel("cursor-ide")).toBe("Cursor IDE");
+    expect(agentShortLabel("custom")).toBe("Custom");
+  });
+
+  it("preserves explicit session overrides and ignores whitespace-only overrides", () => {
+    expect(agentShortLabel("antigravity-cli", "Custom AGY")).toBe("Custom AGY");
+    expect(agentShortLabel("antigravity-cli", "   ")).toBe("Agy CLI");
   });
 });

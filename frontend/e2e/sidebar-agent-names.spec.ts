@@ -239,7 +239,7 @@ async function openSessions(page: Page, viewportWidth: number, sidebarWidth: num
 async function measureRow(page: Page, sessionId: string) {
   return page.locator(`[data-session-id="${sessionId}"]`).evaluate((row) => {
     const rect = row.getBoundingClientRect();
-    const meta = row.querySelector<HTMLElement>(".side-meta")!;
+    const meta = row.querySelector<HTMLElement>(".meta-end")!;
     const agent = row.querySelector<HTMLElement>(".agent-tag")!;
     const name = row.querySelector<HTMLElement>(".session-name")!;
     const controls = [...row.querySelectorAll<HTMLElement>("button, a")];
@@ -298,7 +298,7 @@ async function collectRenderFindings(page: Page) {
     for (const row of sidebar.querySelectorAll<HTMLElement>(".session-item")) {
       const rowRect = row.getBoundingClientRect();
       const name = row.querySelector<HTMLElement>(".session-name");
-      const meta = row.querySelector<HTMLElement>(".side-meta");
+      const meta = row.querySelector<HTMLElement>(".meta-end");
       if (rowRect.right > sidebarRect.right + 1) violations.push("row escaped sidebar");
       if (name && name.getBoundingClientRect().right > rowRect.right + 1) {
         violations.push("title escaped row");
@@ -307,7 +307,7 @@ async function collectRenderFindings(page: Page) {
         violations.push("metadata escaped row");
       }
       for (const element of row.querySelectorAll<HTMLElement>(
-        ".session-name, .side-meta, .side-meta > *, button, a",
+        ".session-name, .meta-end, .meta-end > *, button, a",
       )) {
         const elementRect = element.getBoundingClientRect();
         if (elementRect.right > rowRect.right + 1 || elementRect.left < rowRect.left - 1) {
@@ -369,12 +369,12 @@ test.describe("sidebar agent names", () => {
     const wide = await measureRow(page, "open-code-review-session");
     expect(wide.row.width).toBeGreaterThanOrEqual(518);
     expect(wide.row.width).toBeLessThanOrEqual(520);
-    expect(wide.meta.width).toBeLessThanOrEqual(wide.row.width * 0.4 + 1);
+    expect(wide.meta.width).toBeLessThanOrEqual(wide.row.width * 0.6 + 1);
     expect(wide.agent.scrollWidth).toBeLessThanOrEqual(wide.agent.clientWidth + 1);
     console.log(`width=520px ${JSON.stringify(wide)}`);
     await expect(
       page.locator('[data-session-id="open-code-review-session"] .agent-tag'),
-    ).toHaveAttribute("title", REVIEW_LABEL);
+    ).toHaveAttribute("title", `${REVIEW_LABEL} · sdk-cli`);
     await expect(page.locator('[data-session-id="opencode-session"] .agent-tag')).toHaveAttribute(
       "title",
       REGISTRY_LABEL,
@@ -392,24 +392,65 @@ test.describe("sidebar agent names", () => {
     const narrow = await measureRow(page, "open-code-review-session");
     expect(narrow.row.width).toBeGreaterThanOrEqual(218);
     expect(narrow.row.width).toBeLessThanOrEqual(220);
-    expect(narrow.meta.width).toBeLessThanOrEqual(narrow.row.width * 0.4 + 1);
+    expect(narrow.meta.width).toBeLessThanOrEqual(narrow.row.width * 0.6 + 1);
     expect(
       await prefixFitsBeforeEllipsis(page, "open-code-review-session", "Open Code".length),
     ).toBe(true);
     const longLabel = await measureRow(page, "long-label-session");
     expect(longLabel.row.height).toBeCloseTo(42, 0);
-    expect(longLabel.meta.width).toBeLessThanOrEqual(longLabel.row.width * 0.4 + 1);
+    expect(longLabel.meta.width).toBeLessThanOrEqual(longLabel.row.width * 0.6 + 1);
     expect(longLabel.name.width).toBeGreaterThan(0);
     expect(longLabel.agent.scrollWidth).toBeGreaterThan(longLabel.agent.clientWidth);
-    // The fork row shows the entrypoint as its own tag inside the row.
-    expect(longLabel.entrypoint?.bottom).toBeLessThanOrEqual(longLabel.row.bottom + 1);
-    expect(longLabel.entrypoint?.top).toBeGreaterThanOrEqual(longLabel.row.top - 1);
+    // The entrypoint lives in the agent tooltip instead of taking row space.
+    expect(longLabel.entrypoint).toBeNull();
     await expect(page.locator('[data-session-id="long-label-session"] .agent-tag')).toHaveAttribute(
       "title",
-      LONG_LABEL,
+      `${LONG_LABEL} · sdk-python-experimental-runner`,
     );
     console.log(`width=220px ${JSON.stringify(narrow)}`);
     console.log(`width=220px long-label ${JSON.stringify(longLabel)}`);
+  });
+
+  test("single-machine hides hostnames and compresses verbose agent labels", async ({ page }) => {
+    const singleRow: SidebarFixtureRow = {
+      id: "agy-single",
+      parent_session_id: null,
+      relationship_type: null,
+      project: "fixture-project",
+      machine: "inst-local-1",
+      agent: "antigravity-cli",
+      display_name: "Compact antigravity session",
+      first_message: "Compact antigravity session",
+      started_at: now,
+      ended_at: now,
+      created_at: now,
+      message_count: 6,
+      user_message_count: 3,
+      is_automated: false,
+      is_teammate: false,
+    };
+    await page.route("**/api/v1/sessions/sidebar-index**", (route) =>
+      route.fulfill({ json: { sessions: [singleRow], next_cursor: null, total: 1 } }),
+    );
+    await page.route("**/api/v1/sessions", (route) =>
+      route.fulfill({ json: { sessions: [singleRow], next_cursor: null, total: 1 } }),
+    );
+    await page.route("**/api/v1/machines**", (route) =>
+      route.fulfill({
+        json: {
+          machines: ["inst-local-1", "local"],
+          machine_labels: { "inst-local-1": "my-workstation.local" },
+          machine_aliases: { local: "inst-local-1" },
+        },
+      }),
+    );
+
+    await openSessions(page, 1280, 260);
+    const row = page.locator('[data-session-id="agy-single"]');
+    await expect(row.locator(".machine-tag")).toHaveCount(0);
+    await expect(row.locator(".agent-tag")).toHaveText("Agy CLI");
+    await expect(row.locator(".agent-tag")).toHaveAttribute("title", "Antigravity CLI");
+    expect(await collectRenderFindings(page)).toEqual([]);
   });
 
   test("a crowded 220px row keeps its metadata inside the row, even in multi-select", async ({
@@ -441,13 +482,11 @@ test.describe("sidebar agent names", () => {
     const selecting = await measureCrowdedRow(page);
     console.log(`width=220px crowded multi-select ${JSON.stringify(selecting)}`);
 
-    // fork keeps its own layout (docs/fork/merge-preferences.md): its agent
-    // and machine tags sit in their own column, and at this width the meta
-    // line clips its trailing marks, so upstream's order of which field gives
-    // way first does not apply. Nothing may leave the row.
     for (const row of [plain, selecting]) {
       expect(row.height).toBeCloseTo(42, 0);
+      expect(row.metaOverflows).toBe(false);
       expect(row.escaped).toBe(0);
+      expect(row.agent!.width).toBeGreaterThan(0);
     }
     expect(selecting.checkbox).not.toBeNull();
     expect(await collectRenderFindings(page)).toEqual([]);
@@ -541,9 +580,7 @@ test.describe("sidebar agent names", () => {
               rect.bottom > text.top + 1
             );
           }).length;
-          // The fork's date line can run beneath the agent and machine tags;
-          // their line boxes may touch by a pixel, but the text must not cross.
-          const overlapsTags = [...element.querySelectorAll<HTMLElement>(".side-meta > *")].filter(
+          const overlapsTags = [...element.querySelectorAll<HTMLElement>(".meta-end > *")].filter(
             (tag) => {
               const rect = tag.getBoundingClientRect();
               return (
@@ -605,10 +642,10 @@ test.describe("sidebar agent names", () => {
     const desktop = await measureRow(page, "open-code-review-session");
     expect(desktop.row.height).toBeCloseTo(42, 0);
     expect(desktop.name.width).toBeGreaterThan(0);
-    expect(desktop.meta.width).toBeLessThanOrEqual(desktop.row.width * 0.4 + 1);
+    expect(desktop.meta.width).toBeLessThanOrEqual(desktop.row.width * 0.6 + 1);
     expect(desktop.controls.every((control) => control.right <= desktop.row.right + 1)).toBe(true);
     const longDesktop = await measureRow(page, "long-label-session");
-    expect(longDesktop.entrypoint?.bottom).toBeLessThanOrEqual(longDesktop.row.bottom + 1);
+    expect(longDesktop.entrypoint).toBeNull();
     const desktopLint = await collectRenderFindings(page);
     expect(desktopLint).toEqual([]);
     console.log(`render-lint width=1280px violations=${JSON.stringify(desktopLint)}`);
@@ -649,7 +686,7 @@ test.describe("sidebar agent names", () => {
     expect(drawerBox?.width).toBeCloseTo(280, 0);
     const mobile = await measureRow(page, "open-code-review-session");
     expect(mobile.row.height).toBeCloseTo(42, 0);
-    expect(mobile.meta.width).toBeLessThanOrEqual(mobile.row.width * 0.4 + 1);
+    expect(mobile.meta.width).toBeLessThanOrEqual(mobile.row.width * 0.6 + 1);
     const mobileLint = await collectRenderFindings(page);
     expect(mobileLint).toEqual([]);
     console.log(`render-lint viewport=400px drawer=280px violations=${JSON.stringify(mobileLint)}`);

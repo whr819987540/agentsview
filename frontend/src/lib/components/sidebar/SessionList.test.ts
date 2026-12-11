@@ -1446,7 +1446,7 @@ describe("SessionList visible hydration", () => {
       { target: "title link", selector: ".session-info-link", preventsDefault: true },
       { target: "checkbox", selector: ".select-checkbox", preventsDefault: true },
       // A row click has no browser default to cancel.
-      { target: "row body", selector: ".side-meta", preventsDefault: false },
+      { target: "row body", selector: ".status-slot", preventsDefault: false },
     ])(
       "selects every row from the last clicked one through a shift-clicked $target",
       async ({ selector, preventsDefault }) => {
