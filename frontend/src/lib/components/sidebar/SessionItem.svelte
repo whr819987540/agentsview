@@ -1473,12 +1473,21 @@
     font-size: 10px;
     color: var(--text-muted);
     line-height: 13px;
-    letter-spacing: 0.01em;
   }
 
   .compact .session-time-line {
     font-size: 9px;
     line-height: 12px;
+  }
+
+  /* In multi-select with full year dates, reclaim tree-dash slack on compact
+     child rows so wide localized timestamps (such as Korean) still fit at 220px. */
+  .session-item.years.compact:has(> .select-checkbox) > .tree-dash {
+    width: 8px;
+  }
+
+  .session-item.years.compact > .tree-dash ~ .select-checkbox {
+    margin-left: -8px;
   }
 
   .session-item.active .session-time-line {
