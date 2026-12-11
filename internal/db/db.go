@@ -1044,6 +1044,7 @@ type DB struct {
 	dashboardMemo        dashboardPartsMemo
 	usageKept            kept.Memo[DailyUsageResult]
 	usageFlights         kept.Flights[DailyUsageResult]
+	hourlyUsageKept      kept.Reads[HourlyUsageResult]
 	sessionStatsFacts    *sessionStatsFactsMemo
 	frustrationMemo      FrustrationMarkerMemo
 	usageRollupMu        sync.Mutex
@@ -1448,6 +1449,7 @@ func (db *DB) SetCustomPricing(p map[string]config.CustomModelRate) {
 	db.effectivePricing = nil
 	db.invalidateSessionStatsFacts()
 	db.usageKept.DeleteSlots(func(string) bool { return true })
+	db.hourlyUsageKept.Clear()
 	db.pricingConfigGen.Add(1)
 }
 
@@ -1464,6 +1466,7 @@ func (db *DB) SetEffectivePricing(
 	}
 	db.invalidateSessionStatsFacts()
 	db.usageKept.DeleteSlots(func(string) bool { return true })
+	db.hourlyUsageKept.Clear()
 	db.pricingConfigGen.Add(1)
 }
 
@@ -1479,6 +1482,7 @@ func (db *DB) SetEmptyCatalogPricing(
 	}
 	db.invalidateSessionStatsFacts()
 	db.usageKept.DeleteSlots(func(string) bool { return true })
+	db.hourlyUsageKept.Clear()
 	db.pricingConfigGen.Add(1)
 }
 
@@ -6627,6 +6631,7 @@ func (db *DB) reopenLockedWithBarrier(keepWriterBarrier bool) error {
 	db.analyticsKept.Clear()
 	db.searchKept.Clear()
 	db.usageKept.DeleteSlots(func(string) bool { return true })
+	db.hourlyUsageKept.Clear()
 	db.activityMemo.swap(func() {
 		db.frustrationMemo.Swap(func() { db.sessionStatsFacts.Swap(func() { oldReader = db.reader.Swap(reader) }) })
 	})

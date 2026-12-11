@@ -171,6 +171,7 @@ export function formatQueryTick(ms: number): string {
 
 const STEP_LABELS: Record<string, () => string> = {
   summary: () => m.shared_refresh_step_summary(),
+  hourly: () => m.shared_refresh_step_hourly(),
   activity: () => m.shared_refresh_step_activity(),
   heatmap: () => m.shared_refresh_step_heatmap(),
   projects: () => m.shared_refresh_step_projects(),

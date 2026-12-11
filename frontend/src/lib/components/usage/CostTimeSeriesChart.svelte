@@ -8,16 +8,23 @@
   import { seriesSwatchBackground, type SeriesStyle } from "@kenn-io/kit-ui/utils/palette";
   import { scaleLinear } from "d3-scale";
   import { curveLinear, curveMonotoneX } from "d3-shape";
-  import { usage } from "../../stores/usage.svelte.js";
-  import type { GroupBy, TimeSeriesView } from "../../stores/usagePreferences.js";
+  import { MAX_HOURLY_USAGE_DAYS, usage } from "../../stores/usage.svelte.js";
+  import type {
+    GroupBy,
+    TimeSeriesGranularity,
+    TimeSeriesView,
+  } from "../../stores/usagePreferences.js";
   import { formatDateTime, m } from "../../i18n/index.js";
   import { formatMoney, moneyFromMicrodollars } from "../../money.js";
   import { sumSelectedTokens } from "../../stores/usageTokenTypes.js";
   import { addDays } from "../../utils/dates.js";
   import { seriesPaint } from "../../utils/seriesPaint.js";
+  import LoadError from "../shared/LoadError.svelte";
   import SeriesPatternDefs from "../shared/SeriesPatternDefs.svelte";
   import type {
     DbDailyUsageEntry,
+    DbHourlyUsageEntry,
+    HourlyUsageResponse,
     UsageSummaryResponse,
   } from "../../api/generated/index";
 
@@ -40,14 +47,32 @@
   const TICK_TARGET = 4;
   const PLOT_BOTTOM = TOP_PAD + PLOT_H;
   const SVG_H = PLOT_BOTTOM + X_LABEL_H;
+  const HOUR_MS = 3_600_000;
   const DAY_MS = 86_400_000;
   const MAX_SERIES = 10;
   const MIN_SERIES_SHARE = 0.005;
 
   interface Point {
+    key: string;
     date: string;
     time: number;
+    durationMs: number;
     values: Record<string, number>;
+  }
+
+  interface BucketInput {
+    key: string;
+    date: string;
+    time: number;
+    durationMs: number;
+    inputTokens: number;
+    outputTokens: number;
+    cacheCreationTokens: number;
+    cacheReadTokens: number;
+    totalCost: { microdollars: number };
+    projectBreakdowns?: DbDailyUsageEntry["projectBreakdowns"];
+    modelBreakdowns?: DbDailyUsageEntry["modelBreakdowns"];
+    agentBreakdowns?: DbDailyUsageEntry["agentBreakdowns"];
   }
 
   function dateTime(date: string): number {
@@ -55,6 +80,9 @@
   }
 
   const groupBy = $derived(usage.toggles.timeSeries.groupBy);
+  const effectiveGranularity = $derived(usage.effectiveTimeSeriesGranularity);
+  const isHourly = $derived(effectiveGranularity === "hour");
+  const hourlyTimezone = $derived(usage.hourly?.timezone || undefined);
   const isTokenMode = $derived(usage.mode === "token");
   const chartTitle = $derived(
     isTokenMode
@@ -105,6 +133,52 @@
     return daily;
   }
 
+  function fillMissingHourlyEntries(
+    response: HourlyUsageResponse,
+  ): DbHourlyUsageEntry[] {
+    const startMs = Date.parse(response.start);
+    const endMs = Date.parse(response.end);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
+      return response.hourly;
+    }
+    const entriesByMs = new Map(
+      response.hourly.map((entry) => [Date.parse(entry.hour), entry]),
+    );
+    const filled: DbHourlyUsageEntry[] = [];
+    for (let t = startMs; t < endMs; t += HOUR_MS) {
+      filled.push(
+        entriesByMs.get(t) ?? {
+          hour: new Date(t).toISOString(),
+          inputTokens: 0,
+          outputTokens: 0,
+          cacheCreationTokens: 0,
+          cacheReadTokens: 0,
+          totalCost: { microdollars: 0 },
+          modelsUsed: [],
+          projectBreakdowns: [],
+          modelBreakdowns: [],
+          agentBreakdowns: [],
+          machineBreakdowns: [],
+        },
+      );
+    }
+    return filled;
+  }
+
+  function localDateFormatter(timeZone?: string): (ms: number) => string {
+    try {
+      const fmt = new Intl.DateTimeFormat("en-CA", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        timeZone,
+      });
+      return (ms: number) => fmt.format(new Date(ms));
+    } catch {
+      return (ms: number) => new Date(ms).toISOString().slice(0, 10);
+    }
+  }
+
   interface SeriesData {
     points: Point[];
     keys: string[];
@@ -112,20 +186,19 @@
     labels: Record<string, string>;
   }
 
-  function buildSeries(summary: UsageSummaryResponse | null): SeriesData {
-    if (!summary || summary.daily.length === 0) {
+  function buildSeriesFromEntries(entries: BucketInput[]): SeriesData {
+    if (entries.length === 0) {
       return { points: [], keys: [], maxY: 0, labels: {} };
     }
-    const daily = fillMissingDailyEntries(summary);
 
     // Sum the selected value per key across the whole range to find top N.
     const totals = new Map<string, number>();
     const labels: Record<string, string> = Object.create(null);
     let hasBreakdownData = false;
-    for (const day of daily) {
-      if (groupBy === "project" && day.projectBreakdowns) {
-        hasBreakdownData ||= day.projectBreakdowns.length > 0;
-        for (const b of day.projectBreakdowns) {
+    for (const entry of entries) {
+      if (groupBy === "project" && entry.projectBreakdowns) {
+        hasBreakdownData ||= entry.projectBreakdowns.length > 0;
+        for (const b of entry.projectBreakdowns) {
           if (!isSeriesVisible(b.project_key)) continue;
           labels[b.project_key] = b.project;
           const value = isTokenMode
@@ -136,9 +209,9 @@
             (totals.get(b.project_key) ?? 0) + value,
           );
         }
-      } else if (groupBy === "model" && day.modelBreakdowns) {
-        hasBreakdownData ||= day.modelBreakdowns.length > 0;
-        for (const b of day.modelBreakdowns) {
+      } else if (groupBy === "model" && entry.modelBreakdowns) {
+        hasBreakdownData ||= entry.modelBreakdowns.length > 0;
+        for (const b of entry.modelBreakdowns) {
           if (!isSeriesVisible(b.modelName)) continue;
           const value = isTokenMode
             ? breakdownTokens(b)
@@ -149,9 +222,9 @@
           );
           labels[b.modelName] = b.modelName;
         }
-      } else if (groupBy === "agent" && day.agentBreakdowns) {
-        hasBreakdownData ||= day.agentBreakdowns.length > 0;
-        for (const b of day.agentBreakdowns) {
+      } else if (groupBy === "agent" && entry.agentBreakdowns) {
+        hasBreakdownData ||= entry.agentBreakdowns.length > 0;
+        for (const b of entry.agentBreakdowns) {
           if (!isSeriesVisible(b.agent)) continue;
           const value = isTokenMode
             ? breakdownTokens(b)
@@ -170,9 +243,11 @@
       if (hasBreakdownData) {
         return { points: [], keys: [], maxY: 0, labels };
       }
-      const points = daily.map((d) => ({
+      const points = entries.map((d) => ({
+        key: d.key,
         date: d.date,
-        time: dateTime(d.date),
+        time: d.time,
+        durationMs: d.durationMs,
         values: {
           total: isTokenMode
             ? breakdownTokens(d)
@@ -198,26 +273,26 @@
     const hasOther = ranked.some(([key, value]) => !topKeys.has(key) && value > 0);
 
     const points: Point[] = [];
-    for (const day of daily) {
+    for (const entry of entries) {
       const values: Record<string, number> = Object.create(null);
       let items: Array<{ key: string; value: number }> = [];
 
-      if (groupBy === "project" && day.projectBreakdowns) {
-        items = day.projectBreakdowns
+      if (groupBy === "project" && entry.projectBreakdowns) {
+        items = entry.projectBreakdowns
           .filter((b) => isSeriesVisible(b.project_key))
           .map((b) => ({
             key: b.project_key,
             value: isTokenMode ? breakdownTokens(b) : b.cost.microdollars,
           }));
-      } else if (groupBy === "model" && day.modelBreakdowns) {
-        items = day.modelBreakdowns
+      } else if (groupBy === "model" && entry.modelBreakdowns) {
+        items = entry.modelBreakdowns
           .filter((b) => isSeriesVisible(b.modelName))
           .map((b) => ({
             key: b.modelName,
             value: isTokenMode ? breakdownTokens(b) : b.cost.microdollars,
           }));
-      } else if (groupBy === "agent" && day.agentBreakdowns) {
-        items = day.agentBreakdowns
+      } else if (groupBy === "agent" && entry.agentBreakdowns) {
+        items = entry.agentBreakdowns
           .filter((b) => isSeriesVisible(b.agent))
           .map((b) => ({
             key: b.agent,
@@ -233,7 +308,13 @@
             (values["__other__"] ?? 0) + value;
         }
       }
-      points.push({ date: day.date, time: dateTime(day.date), values });
+      points.push({
+        key: entry.key,
+        date: entry.date,
+        time: entry.time,
+        durationMs: entry.durationMs,
+        values,
+      });
     }
 
     // Build ordered key list: top N by value desc, then
@@ -253,11 +334,47 @@
     return { points, keys, maxY: maxY || 1, labels };
   }
 
-  const seriesData = $derived(buildSeries(usage.timeSeriesSummary));
-  // The legend lists the unselected view's series so selecting never changes its line count.
-  const legendData = $derived(
-    usage.colorSummary === usage.timeSeriesSummary ? seriesData : buildSeries(usage.colorSummary),
+  function buildDailySeries(summary: UsageSummaryResponse | null): SeriesData {
+    if (!summary || summary.daily.length === 0) {
+      return { points: [], keys: [], maxY: 0, labels: {} };
+    }
+    const entries: BucketInput[] = fillMissingDailyEntries(summary).map((d) => ({
+      ...d,
+      key: d.date,
+      date: d.date,
+      time: dateTime(d.date),
+      durationMs: DAY_MS,
+    }));
+    return buildSeriesFromEntries(entries);
+  }
+
+  function buildHourlySeries(response: HourlyUsageResponse | null): SeriesData {
+    if (!response || response.hourly.length === 0) {
+      return { points: [], keys: [], maxY: 0, labels: {} };
+    }
+    const formatDate = localDateFormatter(response.timezone || undefined);
+    const entries: BucketInput[] = fillMissingHourlyEntries(response).map((entry) => {
+      const ms = Date.parse(entry.hour);
+      return {
+        ...entry,
+        key: entry.hour,
+        date: formatDate(ms),
+        time: ms,
+        durationMs: HOUR_MS,
+      };
+    });
+    return buildSeriesFromEntries(entries);
+  }
+
+  const seriesData = $derived(
+    isHourly ? buildHourlySeries(usage.hourly) : buildDailySeries(usage.timeSeriesSummary),
   );
+  // The legend lists the unselected view's series so selecting never changes its line count.
+  const legendData = $derived.by(() => {
+    if (!usage.colorSummary) return seriesData;
+    if (!isHourly && usage.colorSummary === usage.timeSeriesSummary) return seriesData;
+    return buildDailySeries(usage.colorSummary);
+  });
   // Series qualifying within the selected summary follow the reference names, then Other once.
   const legendKeys = $derived.by(() => {
     const named = [...new Set([...legendData.keys, ...seriesData.keys])].filter((key) => key !== "__other__");
@@ -265,6 +382,17 @@
   });
 
   const view = $derived(usage.toggles.timeSeries.view);
+  const granularityOptions = $derived<SegmentedControlOption[]>([
+    { value: "day", label: m.usage_granularity_day() },
+    {
+      value: "hour",
+      label: m.usage_granularity_hour(),
+      disabled: !usage.hourlyRangeAllowed,
+      title: usage.hourlyRangeAllowed
+        ? undefined
+        : m.usage_granularity_hour_limit({ days: MAX_HOURLY_USAGE_DAYS }),
+    },
+  ]);
   const viewOptions = $derived<SegmentedControlOption[]>([
     { value: "smooth", label: m.usage_chart_style_smooth() },
     { value: "lines", label: m.usage_chart_style_lines() },
@@ -339,9 +467,10 @@
   const plotWidth = $derived(
     Math.max(containerWidth - yLabelWidth - RIGHT_PAD, 100),
   );
+  const slotDurationMs = $derived(isHourly ? HOUR_MS : DAY_MS);
   const rangeStartMs = $derived(seriesData.points[0]?.time ?? 0);
   const rangeEndMs = $derived(
-    (seriesData.points.at(-1)?.time ?? 0) + DAY_MS,
+    (seriesData.points.at(-1)?.time ?? 0) + slotDurationMs,
   );
 
   // Each day owns the cell [day start, next day start) on the x axis.
@@ -406,7 +535,7 @@
     };
   }));
 
-  // Area vertices sit at day centers so they line up with the bars.
+  // Area vertices sit at bucket centers so they line up with the bars.
   const areaLayers = $derived.by(() => {
     const below = seriesData.points.map(() => 0);
     return seriesData.keys.map((key) => ({
@@ -416,12 +545,12 @@
         const y0 = below[i] ?? 0;
         const y1 = y0 + (point.values[key] ?? 0);
         below[i] = y1;
-        return { time: point.time + DAY_MS / 2, y0, y1 };
+        return { time: point.time + point.durationMs / 2, y0, y1 };
       }),
     }));
   });
 
-  // Monotone curves never swing past a day's value or below zero.
+  // Monotone curves never swing past a bucket's value or below zero.
   const areaCurve = $derived(view === "lines" ? curveLinear : curveMonotoneX);
 
   function dateLabel(date: string): string {
@@ -439,27 +568,127 @@
     });
   }
 
+  function hourClockLabel(ms: number, timeZone?: string): string {
+    return formatDateTime(ms, {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      timeZone,
+    });
+  }
+
+  function hourDateClockLabel(ms: number, timeZone?: string): string {
+    const dayPart = formatDateTime(ms, {
+      month: "short",
+      day: "numeric",
+      timeZone,
+    });
+    return `${dayPart} ${hourClockLabel(ms, timeZone)}`;
+  }
+
+  function tooltipHourLabel(ms: number, durationMs: number, timeZone?: string): string {
+    const dayPart = formatDateTime(ms, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      timeZone,
+    });
+    return `${dayPart} ${hourClockLabel(ms, timeZone)}–${hourClockLabel(ms + durationMs, timeZone)}`;
+  }
+
+  function pointTipLabel(point: Point): string {
+    return isHourly
+      ? tooltipHourLabel(point.time, point.durationMs, hourlyTimezone)
+      : tooltipDateLabel(point.date);
+  }
+
+  const hourlyDayStarts = $derived.by(() => {
+    if (!isHourly) return [] as number[];
+    const pts = seriesData.points;
+    const starts: number[] = [];
+    for (let i = 0; i < pts.length; i++) {
+      if (i === 0 || pts[i]!.date !== pts[i - 1]!.date) {
+        starts.push(i);
+      }
+    }
+    return starts;
+  });
+
+  // Draw subtle day-boundary dividers on multi-day hourly charts up to a week.
+  const dayDividers = $derived.by(() => {
+    if (!isHourly || hourlyDayStarts.length <= 1 || hourlyDayStarts.length > 7) {
+      return [] as number[];
+    }
+    return hourlyDayStarts
+      .slice(1)
+      .map((idx) => cells[idx]?.cellX)
+      .filter((x): x is number => x !== undefined);
+  });
+
   const xTicks = $derived.by(() => {
     const pts = seriesData.points;
     const last = pts.length - 1;
-    const step = Math.max(Math.ceil(pts.length / 6), 1);
     type XTick = { x: number; label: string; anchor: "start" | "middle" | "end" };
-    return cells.flatMap((cell): XTick[] => {
-      const index = cell.idx;
-      const keep = index === 0 ||
-        index === last ||
-        (index % step === 0 && last - index >= step / 2);
-      if (!keep) return [];
-      const label = dateLabel(pts[index]!.date);
+    const makeTick = (index: number, label: string): XTick => {
+      const cell = cells[index]!;
       // Narrow edge cells anchor their label inside the plot.
       if (cell.cellW < 48 && last > 0 && index === 0) {
-        return [{ x: cell.cellX, label, anchor: "start" }];
+        return { x: cell.cellX, label, anchor: "start" };
       }
       if (cell.cellW < 48 && last > 0 && index === last) {
-        return [{ x: cell.cellX + cell.cellW, label, anchor: "end" }];
+        return { x: cell.cellX + cell.cellW, label, anchor: "end" };
       }
-      return [{ x: cell.cellX + cell.cellW / 2, label, anchor: "middle" }];
-    });
+      return { x: cell.cellX + cell.cellW / 2, label, anchor: "middle" };
+    };
+
+    if (!isHourly) {
+      const step = Math.max(Math.ceil(pts.length / 6), 1);
+      return cells.flatMap((cell): XTick[] => {
+        const index = cell.idx;
+        const keep = index === 0 ||
+          index === last ||
+          (index % step === 0 && last - index >= step / 2);
+        if (!keep) return [];
+        return [makeTick(index, dateLabel(pts[index]!.date))];
+      });
+    }
+
+    if (pts.length === 0) return [] as XTick[];
+    const tz = hourlyTimezone;
+    const daySpan = hourlyDayStarts.length;
+
+    if (daySpan <= 1) {
+      const step = Math.max(Math.ceil(pts.length / 6), 1);
+      return cells.flatMap((cell): XTick[] => {
+        const index = cell.idx;
+        const keep = index === 0 ||
+          index === last ||
+          (index % step === 0 && last - index >= Math.ceil(step / 2));
+        if (!keep) return [];
+        return [makeTick(index, hourClockLabel(pts[index]!.time, tz))];
+      });
+    }
+
+    if (daySpan <= 3) {
+      const step = Math.max(Math.ceil(pts.length / 6), 1);
+      return cells.flatMap((cell): XTick[] => {
+        const index = cell.idx;
+        const keep = index === 0 ||
+          index === last ||
+          (index % step === 0 && last - index >= Math.ceil(step / 2));
+        if (!keep) return [];
+        return [makeTick(index, hourDateClockLabel(pts[index]!.time, tz))];
+      });
+    }
+
+    const dayStep = Math.max(Math.ceil(hourlyDayStarts.length / 6), 1);
+    const picked = hourlyDayStarts.filter(
+      (_, i) =>
+        i === 0 ||
+        i === hourlyDayStarts.length - 1 ||
+        (i % dayStep === 0 && hourlyDayStarts.length - 1 - i >= dayStep / 2),
+    );
+    return picked.map((index) => makeTick(index, dateLabel(pts[index]!.date)));
   });
 
   function fmtCostYLabel(v: number): string {
@@ -539,6 +768,9 @@
 
   const tooltipPoint = $derived(
     tooltip ? seriesData.points[tooltip.idx] ?? null : null,
+  );
+  const hoveredCell = $derived(
+    tooltip && !drawBars ? cells[tooltip.idx] ?? null : null,
   );
 
   // Rows shown for the hovered day, computed once so the total and the
@@ -685,6 +917,10 @@
   function handleGroupByChange(g: GroupBy) {
     usage.setTimeSeriesGroupBy(g);
   }
+
+  function handleGranularityChange(g: TimeSeriesGranularity) {
+    usage.setTimeSeriesGranularity(g);
+  }
 </script>
 
 <svelte:window
@@ -707,6 +943,12 @@
         />
       {/if}
       <SegmentedControl
+        options={granularityOptions}
+        value={effectiveGranularity}
+        ariaLabel={m.analytics_granularity_label()}
+        onchange={(value) => handleGranularityChange(value as TimeSeriesGranularity)}
+      />
+      <SegmentedControl
         options={viewOptions}
         value={view}
         ariaLabel={m.usage_chart_style()}
@@ -721,12 +963,34 @@
     </div>
   </div>
 
-  {#if seriesData.points.length === 0}
-    <!-- Without a current summary, the summary error or refresh status says why. -->
-    {#if usage.timeSeriesSummary !== null && !usage.errors.summary}
+  {#if isHourly && usage.errors.hourly && !usage.hourly}
+    <LoadError
+      message={usage.errors.hourly}
+      onRetry={() => void usage.fetchHourly()}
+    />
+  {:else if isHourly && usage.loading.hourly && !usage.hourly}
+    <div class="empty">{m.usage_loading()}</div>
+  {:else if seriesData.points.length === 0}
+    {#if isHourly}
+      {#if usage.errors.hourly}
+        <LoadError
+          message={usage.errors.hourly}
+          onRetry={() => void usage.fetchHourly()}
+        />
+      {:else if usage.hourly !== null}
+        <div class="empty">{m.shared_no_data_for_period()}</div>
+      {/if}
+    {:else if usage.timeSeriesSummary !== null && !usage.errors.summary}
+      <!-- Without a current summary, the summary error or refresh status says why. -->
       <div class="empty">{m.shared_no_data_for_period()}</div>
     {/if}
   {:else}
+    {#if isHourly && usage.errors.hourly}
+      <LoadError
+        message={usage.errors.hourly}
+        onRetry={() => void usage.fetchHourly()}
+      />
+    {/if}
     {#if legendKeys.length > 1}
       <div class="legend">
         {#each legendKeys as key (key)}
@@ -783,6 +1047,16 @@
             />
           {/each}
 
+          {#each dayDividers as dividerX (dividerX)}
+            <Line
+              x1={dividerX}
+              y1={TOP_PAD}
+              x2={dividerX}
+              y2={PLOT_BOTTOM}
+              class="day-divider"
+            />
+          {/each}
+
           {#if drawBars}
             {#each cells as cell (cell.idx)}
               <g class="cost-bar" data-cost-bar={cell.idx}>
@@ -810,6 +1084,16 @@
                 class="cost-area"
               />
             {/each}
+          {/if}
+
+          {#if hoveredCell}
+            <Line
+              x1={hoveredCell.cellX + hoveredCell.cellW / 2}
+              y1={TOP_PAD}
+              x2={hoveredCell.cellX + hoveredCell.cellW / 2}
+              y2={PLOT_BOTTOM}
+              class="hover-guide"
+            />
           {/if}
 
           {#each xTicks as tick (tick.x)}
@@ -845,7 +1129,7 @@
               tabindex={0}
               aria-pressed={inRange(cell.idx)}
               aria-label={m.usage_chart_day_label({
-                date: tooltipDateLabel(point.date),
+                date: pointTipLabel(point),
                 value: fmtYLabel(cell.total),
               })}
               onmouseenter={(event: MouseEvent) => showDayTip(event, cell.idx)}
@@ -867,7 +1151,7 @@
             ? `left: ${tooltipPos.left}px; top: ${tooltipPos.top}px;`
             : "visibility: hidden;"}
         >
-          <div class="tooltip-date">{tooltipDateLabel(tooltipPoint.date)}</div>
+          <div class="tooltip-date">{pointTipLabel(tooltipPoint)}</div>
           {#if tooltipTotal !== null}
             <!-- Day total, placed first so it is read before the breakdown. -->
             <dl class="tooltip-total">
@@ -983,6 +1267,21 @@
     stroke: var(--border-muted);
     stroke-width: 1;
     stroke-dasharray: 2 2;
+  }
+
+  .chart-container :global(.day-divider) {
+    stroke: var(--border-default);
+    stroke-width: 1;
+    stroke-dasharray: 2 3;
+    opacity: 0.7;
+    pointer-events: none;
+  }
+
+  .chart-container :global(.hover-guide) {
+    stroke: var(--accent-blue);
+    stroke-width: 1;
+    opacity: 0.45;
+    pointer-events: none;
   }
 
   .chart-container :global(.y-label),

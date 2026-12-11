@@ -76,6 +76,7 @@ type storeRuntime struct {
 	pricingGeneration   uint64
 	usageIdentityDenied atomic.Bool
 	dailyUsage          kept.Reads[db.DailyUsageResult]
+	hourlyUsage         kept.Reads[db.HourlyUsageResult]
 	analytics           kept.Reads[[]byte]
 	search              kept.Reads[db.SearchPage]
 	planUsage           kept.Reads[*db.PlanUsageCountSummary]

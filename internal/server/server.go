@@ -80,7 +80,7 @@ type VersionInfo struct {
 // routes on top of upstream 35, 37 adds hidden session directories, and 38
 // adds user-specified session logical continuations.
 const (
-	APIVersion = 38
+	APIVersion = 39
 	// SyncPendingAPIVersion reports catch-up in sync status.
 	SyncPendingAPIVersion = 15
 	// UsageWaitAPIVersion supports bounded usage waits and safe refresh retries.

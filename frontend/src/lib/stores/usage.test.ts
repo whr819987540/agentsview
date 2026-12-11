@@ -135,6 +135,23 @@ const usageServiceMocks = vi.hoisted(() => {
     }),
     getApiV1UsageTopSessions: vi.fn().mockResolvedValue([]),
     getUsageZoom: vi.fn().mockResolvedValue([]),
+    getApiV1UsageHourly: vi.fn().mockResolvedValue({
+      from: "2024-01-01",
+      to: "2024-01-31",
+      timezone: "UTC",
+      start: "2024-01-01T00:00:00Z",
+      end: "2024-02-01T00:00:00Z",
+      projects: {},
+      hourly: [],
+      totals: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        totalCost: money(0),
+        cacheSavings: money(0),
+      },
+    }),
   };
 });
 
@@ -164,6 +181,7 @@ vi.mock("../api/runtime.js", async (importOriginal) => ({
 vi.mock("../api/generated/index", () => ({
   UsageService: {
     getApiV1UsageSummary: usageServiceMocks.getApiV1UsageSummary,
+    getApiV1UsageHourly: usageServiceMocks.getApiV1UsageHourly,
     getApiV1UsageComparison: usageServiceMocks.getApiV1UsageComparison,
     getApiV1UsagePairwiseComparison: usageServiceMocks.getApiV1UsagePairwiseComparison,
     getApiV1UsageTopSessions: vi.fn((params, options) =>
@@ -3160,5 +3178,90 @@ describe("invalid machine refetches", () => {
     expect(usage.timeSeriesSummary).toBeNull();
     expect(usage.topSessions).toBeNull();
     expect(usage.errors.summary).toBe("unknown machine");
+  });
+});
+
+describe("UsageStore hourly granularity", () => {
+  beforeEach(() => {
+    installStorage();
+    vi.clearAllMocks();
+    usageServiceMocks.getApiV1UsageSummary.mockReset().mockResolvedValue(usageSummary());
+    usageServiceMocks.getApiV1UsageTopSessions.mockReset().mockResolvedValue([]);
+    usageServiceMocks.getApiV1UsageHourly.mockReset().mockResolvedValue({
+      from: "2026-12-10",
+      to: "2026-12-11",
+      timezone: "UTC",
+      start: "2026-12-10T00:00:00Z",
+      end: "2026-12-12T00:00:00Z",
+      projects: {},
+      hourly: [],
+      totals: {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        totalCost: testMoney(0),
+        cacheSavings: testMoney(0),
+      },
+    });
+  });
+
+  it("defaults to daily without fetching hourly, then fetches on demand and persists", async () => {
+    const storage = installStorage();
+    const { usage } = await loadStore();
+    usage.applyDateRange("2026-12-10", "2026-12-11");
+
+    await usage.fetchAll();
+    expect(usage.toggles.timeSeries.granularity).toBe("day");
+    expect(usage.effectiveTimeSeriesGranularity).toBe("day");
+    expect(usageServiceMocks.getApiV1UsageHourly).not.toHaveBeenCalled();
+
+    usage.setTimeSeriesGranularity("hour");
+    await vi.waitFor(() => expect(usage.querying.hourly).toBe(false));
+
+    expect(usage.toggles.timeSeries.granularity).toBe("hour");
+    expect(usage.effectiveTimeSeriesGranularity).toBe("hour");
+    expect(usageServiceMocks.getApiV1UsageHourly).toHaveBeenCalledTimes(1);
+    expect(usageServiceMocks.getApiV1UsageHourly.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({
+        from: "2026-12-10",
+        to: "2026-12-11",
+        group_models: true,
+      }),
+    );
+    expect(JSON.parse(storage.getItem(TOGGLES_KEY)!).timeSeries.granularity).toBe("hour");
+
+    // Brushing a sub-range reuses full-window hourly data without refetching.
+    usage.setTimeRange("2026-12-10", "2026-12-11");
+    await vi.waitFor(() => expect(usage.isQuerying).toBe(false));
+    expect(usageServiceMocks.getApiV1UsageHourly).toHaveBeenCalledTimes(1);
+
+    // Switching back to daily stops fetching hourly on future refreshes.
+    usage.setTimeSeriesGranularity("day");
+    await usage.fetchAll();
+    expect(usageServiceMocks.getApiV1UsageHourly).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to daily and clears hourly data when the date range exceeds 31 days", async () => {
+    const { usage } = await loadStore();
+    usage.applyDateRange("2026-12-10", "2026-12-11");
+    usage.setTimeSeriesGranularity("hour");
+    await vi.waitFor(() => expect(usage.querying.hourly).toBe(false));
+    expect(usage.hourly).not.toBeNull();
+    expect(usageServiceMocks.getApiV1UsageHourly).toHaveBeenCalledTimes(1);
+
+    usage.setDateRange("2026-10-01", "2026-12-11");
+    await vi.waitFor(() => expect(usage.isQuerying).toBe(false));
+    expect(usage.hourlyRangeAllowed).toBe(false);
+    expect(usage.effectiveTimeSeriesGranularity).toBe("day");
+    expect(usage.hourly).toBeNull();
+    expect(usageServiceMocks.getApiV1UsageHourly).toHaveBeenCalledTimes(1);
+
+    // Narrowing back to a <= 31 day range restores hourly automatically.
+    usage.setDateRange("2026-12-10", "2026-12-11");
+    await vi.waitFor(() => expect(usage.isQuerying).toBe(false));
+    expect(usage.hourlyRangeAllowed).toBe(true);
+    expect(usage.effectiveTimeSeriesGranularity).toBe("hour");
+    expect(usageServiceMocks.getApiV1UsageHourly).toHaveBeenCalledTimes(2);
   });
 });

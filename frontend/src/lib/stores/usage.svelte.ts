@@ -6,6 +6,7 @@ import type { UsagePairwiseDimension } from "../api/types/usage.js";
 import {
   UsageService,
   type DbTopSessionEntry,
+  type HourlyUsageResponse,
   type ServiceUsagePairwiseComparisonResponse,
   type UsageSummaryResponse,
 } from "../api/generated/index";
@@ -22,21 +23,32 @@ import {
   saveUsageFilters,
   type AttributionView,
   type GroupBy,
+  type TimeSeriesGranularity,
   type TimeSeriesView,
   type Toggles,
 } from "./usagePreferences.js";
 import { summaryForDateRange } from "./usageRangeSummary.js";
 import { DEFAULT_WINDOW_DAYS, joinCsvParts } from "./usageUrl.js";
 
+export const MAX_HOURLY_USAGE_DAYS = 31;
+
+function inclusiveDayCount(from: string, to: string): number {
+  const fromMs = Date.parse(`${from}T00:00:00Z`);
+  const toMs = Date.parse(`${to}T00:00:00Z`);
+  if (Number.isNaN(fromMs) || Number.isNaN(toMs) || toMs < fromMs) return 0;
+  return Math.floor((toMs - fromMs) / 86_400_000) + 1;
+}
+
 type UsageParams = NonNullable<Parameters<typeof UsageService.getApiV1UsageSummary>[0]>;
 type UsagePairwiseParams = Parameters<typeof UsageService.getApiV1UsagePairwiseComparison>[0];
-type UsagePanel = "summary" | "comparison" | "pairwise" | "topSessions" | "zoom";
+type UsagePanel = "summary" | "hourly" | "comparison" | "pairwise" | "topSessions" | "zoom";
 // Steps of a full refresh in execution order; the breakdown follows it. The
 // window summary is the second summary request made while a time range is
 // selected on the chart.
 type UsageStep = UsagePanel | "contextSummary" | "attributionSummary" | "referenceSummary";
 const USAGE_STEP_ORDER: readonly UsageStep[] = [
   "summary",
+  "hourly",
   "contextSummary",
   "attributionSummary",
   "referenceSummary",
@@ -76,7 +88,7 @@ function isUnknownProjectKeyError(error: unknown): boolean {
   return error instanceof ApiError && error.status === 400 && error.code === "unknown_project_key";
 }
 
-type Endpoint = "summary" | "pairwise" | "topSessions" | "zoom";
+type Endpoint = "summary" | "hourly" | "pairwise" | "topSessions" | "zoom";
 
 function emptyPairwiseSelection(): UsagePairwiseSelection {
   return {
@@ -113,6 +125,8 @@ class UsageStore {
   }
 
   summary = $state<UsageSummaryResponse | null>(null);
+  hourly = $state<HourlyUsageResponse | null>(null);
+  private hourlyScope = "";
   attributionSummary = $state<UsageSummaryResponse | null>(null);
   selectedProjectKey = $state("");
   selectedModel = $state("");
@@ -161,12 +175,14 @@ class UsageStore {
 
   loading = $state({
     summary: false,
+    hourly: false,
     pairwise: false,
     topSessions: false,
     zoom: false,
   });
   querying = $state<Record<UsagePanel, boolean>>({
     summary: false,
+    hourly: false,
     comparison: false,
     pairwise: false,
     topSessions: false,
@@ -174,6 +190,7 @@ class UsageStore {
   });
   errors = $state<Record<Endpoint, string | null>>({
     summary: null,
+    hourly: null,
     pairwise: null,
     topSessions: null,
     zoom: null,
@@ -183,6 +200,7 @@ class UsageStore {
 
   private versions: Record<Endpoint, number> = {
     summary: 0,
+    hourly: 0,
     pairwise: 0,
     topSessions: 0,
     zoom: 0,
@@ -254,6 +272,21 @@ class UsageStore {
 
   get timeSeriesSummary(): UsageSummaryResponse | null {
     return this.timeSeriesContextSummary ?? this.summary;
+  }
+
+  get hourlyRangeAllowed(): boolean {
+    const days = inclusiveDayCount(this.from, this.to);
+    return days > 0 && days <= MAX_HOURLY_USAGE_DAYS;
+  }
+
+  get effectiveTimeSeriesGranularity(): TimeSeriesGranularity {
+    return this.toggles.timeSeries.granularity === "hour" && this.hourlyRangeAllowed
+      ? "hour"
+      : "day";
+  }
+
+  private hourlyParams(params?: UsageParams): UsageParams {
+    return { ...(params ?? this.baseParams()), from: this.from, to: this.to };
   }
 
   // Chart colors and legend rank from this, so selecting never recolors or reorders series.
@@ -337,6 +370,7 @@ class UsageStore {
     this.isPinned = true;
     this.from = from;
     this.to = to;
+    if (!this.hourlyRangeAllowed) this.clearHourlyState();
   }
 
   applyRollingWindow(days: number) {
@@ -354,6 +388,15 @@ class UsageStore {
     this.windowDays = days;
     this.isPinned = false;
     this.rollDates();
+    if (!this.hourlyRangeAllowed) this.clearHourlyState();
+  }
+
+  private clearHourlyState(): void {
+    this.invalidatePanel("hourly");
+    this.hourly = null;
+    this.hourlyScope = "";
+    this.errors.hourly = null;
+    this.loading.hourly = false;
   }
 
   setDateRange(from: string, to: string) {
@@ -688,6 +731,21 @@ class UsageStore {
     saveToggles(this.toggles);
   }
 
+  setTimeSeriesGranularity(g: TimeSeriesGranularity) {
+    if (g === "hour" && !this.hourlyRangeAllowed) return;
+    if (this.toggles.timeSeries.granularity === g) return;
+    this.toggles.timeSeries.granularity = g;
+    saveToggles(this.toggles);
+    if (g === "hour") {
+      const query = this.hourlyParams();
+      if (this.hourly === null || refreshScopeKey(query) !== this.hourlyScope) {
+        void this.fetchHourly(query);
+      }
+    } else {
+      this.abortPanel("hourly");
+    }
+  }
+
   setAttributionGroupBy(g: GroupBy) {
     this.setGroupBy(g);
   }
@@ -773,9 +831,19 @@ class UsageStore {
     );
     const topSessionsPromise = this.fetchTopSessions(params);
     const zoomPromise = this.fetchZoom(params);
+    const hourlyQuery = this.hourlyParams(params);
+    const reuseHourly =
+      options.preserveTimeRange &&
+      options.refreshTimeSeriesContext === false &&
+      this.hourly !== null &&
+      refreshScopeKey(hourlyQuery) === this.hourlyScope;
+    const hourlyPromise =
+      this.effectiveTimeSeriesGranularity === "hour" && !reuseHourly
+        ? this.fetchHourly(hourlyQuery)
+        : Promise.resolve<FetchResult>("ok");
     const loadedSummary = await summaryPromise;
     if (fetchVersion !== this.fetchAllVersion) {
-      await Promise.all([topSessionsPromise, zoomPromise]);
+      await Promise.all([topSessionsPromise, zoomPromise, hourlyPromise]);
       return "aborted";
     }
     const rangeRestored = options.preserveTimeRange && hadSelectedRange && !this.selectedTimeRange;
@@ -799,7 +867,7 @@ class UsageStore {
     }
     if (!loadedSummary) {
       this.abortPanel("comparison");
-      await Promise.all([topSessionsPromise, zoomPromise]);
+      await Promise.all([topSessionsPromise, zoomPromise, hourlyPromise]);
       if (fetchVersion !== this.fetchAllVersion) return "aborted";
       if (rangeRestored) {
         this.invalidatePanel("topSessions");
@@ -813,6 +881,13 @@ class UsageStore {
       await this.awaitPairwise();
       return "error";
     }
+    const currentHourlyPromise =
+      loadedSummary.projectScopeRecovered && this.effectiveTimeSeriesGranularity === "hour"
+        ? hourlyPromise.then(() => {
+            if (fetchVersion !== this.fetchAllVersion) return "aborted";
+            return this.fetchHourly(this.hourlyParams(loadedSummary.params));
+          })
+        : hourlyPromise;
     const currentTopSessionsPromise = loadedSummary.projectScopeRecovered
       ? topSessionsPromise.then(() => {
           if (fetchVersion !== this.fetchAllVersion) return "aborted";
@@ -835,11 +910,14 @@ class UsageStore {
           );
         })
       : comparisonPromise;
-    const [topSessionsResult, loadedZoomResult, comparisonResult] = await Promise.all([
-      currentTopSessionsPromise,
-      currentZoomPromise,
-      currentComparisonPromise,
-    ]);
+    const [topSessionsResult, loadedZoomResult, comparisonResult, hourlyResult] = await Promise.all(
+      [
+        currentTopSessionsPromise,
+        currentZoomPromise,
+        currentComparisonPromise,
+        currentHourlyPromise,
+      ],
+    );
     let pairwiseResult = await this.awaitPairwise();
     if (
       fetchVersion === this.fetchAllVersion &&
@@ -856,7 +934,8 @@ class UsageStore {
       topSessionsResult === "ok" &&
       zoomResult === "ok" &&
       comparisonResult === "ok" &&
-      pairwiseResult === "ok"
+      pairwiseResult === "ok" &&
+      hourlyResult === "ok"
     ) {
       this.markRefreshComplete(startedAt);
       return "ok";
@@ -866,7 +945,8 @@ class UsageStore {
       topSessionsResult === "aborted" ||
       zoomResult === "aborted" ||
       comparisonResult === "aborted" ||
-      pairwiseResult === "aborted"
+      pairwiseResult === "aborted" ||
+      hourlyResult === "aborted"
     ) {
       return "aborted";
     }
@@ -1076,6 +1156,60 @@ class UsageStore {
       }
     }
     return null;
+  }
+
+  async fetchHourly(params: UsageParams | null = null): Promise<FetchResult> {
+    if (!this.hourlyRangeAllowed) {
+      this.clearHourlyState();
+      return "ok";
+    }
+    const query = params ?? this.hourlyParams();
+    const scope = refreshScopeKey(query);
+    const v = ++this.versions.hourly;
+    const signal = this.nextAbortSignal("hourly");
+    const isFirstLoad = this.hourly === null;
+    if (isFirstLoad) {
+      this.loading.hourly = true;
+      this.errors.hourly = null;
+    }
+    const started = performance.now();
+    const liveStep = this.liveQuery.start("hourly", started);
+    let status: Extract<PerfEntryStatus, "ok" | "error" | "aborted"> = "ok";
+    try {
+      const data = await UsageService.getApiV1UsageHourly(
+        { ...query, group_models: true },
+        { signal },
+      );
+      if (this.versions.hourly !== v) return "aborted";
+      this.hourly = data;
+      this.hourlyScope = scope;
+      this.errors.hourly = null;
+      this.noteStep("hourly", liveStep, started, data);
+      return "ok";
+    } catch (e) {
+      if (isAbortError(e)) {
+        status = "aborted";
+        return "aborted";
+      }
+      status = "error";
+      if (this.versions.hourly === v) {
+        if (e instanceof ApiError && e.code === "invalid_machine_filter") {
+          this.hourly = null;
+          this.hourlyScope = "";
+          this.errors.hourly = e.message;
+        } else {
+          this.errors.hourly = e instanceof Error ? e.message : m.shared_failed_to_load();
+        }
+      }
+      return "error";
+    } finally {
+      this.recordStep("hourly", started, status);
+      this.liveQuery.abandon(liveStep);
+      this.clearAbortSignal("hourly", signal);
+      if (this.versions.hourly === v) {
+        this.loading.hourly = false;
+      }
+    }
   }
 
   private async fetchComparison(
@@ -1320,7 +1454,7 @@ class UsageStore {
     this.abortControllers[panel]?.abort();
     delete this.abortControllers[panel];
     this.querying[panel] = false;
-    if (panel === "pairwise" || panel === "zoom") {
+    if (panel === "pairwise" || panel === "zoom" || panel === "hourly") {
       this.loading[panel] = false;
     }
   }
@@ -1346,6 +1480,7 @@ class UsageStore {
     this.fetchAllVersion++;
     this.liveQuery.end();
     this.versions.summary++;
+    this.versions.hourly++;
     this.versions.pairwise++;
     this.versions.topSessions++;
     this.versions.zoom++;
@@ -1355,6 +1490,7 @@ class UsageStore {
       this.querying[panel] = false;
     }
     this.loading.summary = false;
+    this.loading.hourly = false;
     this.loading.pairwise = false;
     this.loading.topSessions = false;
     this.loading.zoom = false;
