@@ -301,6 +301,9 @@
   );
 
   let isStarred = $derived(starred.isStarred(session.id));
+  let hasActiveMarks = $derived(hasMarks && (isLater || isEnded || isStarred));
+  let showRootSideTags = $derived(!compact && (!hideAgent || showMachine));
+  let hasMetaEnd = $derived(showRootSideTags || showCrossAgentTag || hasActiveMarks);
 
   let childCount = $derived(
     continuationCount > 1 ? continuationCount - 1 : 0,
@@ -840,35 +843,6 @@
                 >{displayLabel.text}</code
               >{:else}{displayLabel.text}{/if}
           </div>
-          {#if hasMarks && (isLater || isEnded || isStarred)}
-            <span class="row-marks" aria-hidden={sessionEndMarks.editable ? "true" : undefined}>
-              {#if isLater}
-                <span
-                  class="row-mark row-mark--later"
-                  role={!sessionEndMarks.editable ? "img" : undefined}
-                  title={!sessionEndMarks.editable ? m.session_later_mark_label() : undefined}
-                  aria-label={!sessionEndMarks.editable ? m.session_later_mark_label() : undefined}
-                >
-                  <ClockIcon size="12" aria-hidden="true" />
-                </span>
-              {/if}
-              {#if isEnded}
-                <span
-                  class="row-mark row-mark--ended"
-                  role={!sessionEndMarks.editable ? "img" : undefined}
-                  title={!sessionEndMarks.editable ? m.session_end_mark_label() : undefined}
-                  aria-label={!sessionEndMarks.editable ? m.session_end_mark_label() : undefined}
-                >
-                  <CircleCheckIcon size="12" aria-hidden="true" />
-                </span>
-              {/if}
-              {#if isStarred}
-                <span class="row-mark row-mark--starred" aria-hidden="true">
-                  <StarIcon size="11" fill="currentColor" strokeWidth="0" aria-hidden="true" />
-                </span>
-              {/if}
-            </span>
-          {/if}
           {#if !compact && !ui.alwaysShowYear}
             <span class="session-time" title={fullTime}>{timeStr}</span>
           {/if}
@@ -909,27 +883,60 @@
               >{starred.errors[session.id]}</span
             >
           {/if}
-          {#if !compact && (!hideAgent || showMachine)}
-            <span class="meta-end">
-              {#if showMachine}
-                {@const machines = machineDisplay(session)}
-                <span class="machine-tag" title={machines.title}>{machines.shortLabel}</span>
-              {/if}
-              {#if !hideAgent}
+          {#if hasMetaEnd}
+            <span
+              class="meta-end"
+              class:meta-end--cross-agent={showCrossAgentTag}
+              class:meta-end--marks-only={!showRootSideTags && !showCrossAgentTag}
+            >
+              {#if showRootSideTags}
+                {#if showMachine}
+                  {@const machines = machineDisplay(session)}
+                  <span class="machine-tag" title={machines.title}>{machines.shortLabel}</span>
+                {/if}
+                {#if !hideAgent}
+                  <span
+                    class="agent-tag"
+                    style:--agent-ink={agentInk}
+                    title={agentTitle(session)}
+                  >{agentShortLabel(session.agent, session.agent_label)}</span>
+                {/if}
+              {:else if showCrossAgentTag}
                 <span
                   class="agent-tag"
                   style:--agent-ink={agentInk}
                   title={agentTitle(session)}
                 >{agentShortLabel(session.agent, session.agent_label)}</span>
               {/if}
-            </span>
-          {:else if showCrossAgentTag}
-            <span class="meta-end meta-end--cross-agent">
-              <span
-                class="agent-tag"
-                style:--agent-ink={agentInk}
-                title={agentTitle(session)}
-              >{agentShortLabel(session.agent, session.agent_label)}</span>
+              {#if hasActiveMarks}
+                <span class="row-marks" aria-hidden={sessionEndMarks.editable ? "true" : undefined}>
+                  {#if isLater}
+                    <span
+                      class="row-mark row-mark--later"
+                      role={!sessionEndMarks.editable ? "img" : undefined}
+                      title={!sessionEndMarks.editable ? m.session_later_mark_label() : undefined}
+                      aria-label={!sessionEndMarks.editable ? m.session_later_mark_label() : undefined}
+                    >
+                      <ClockIcon size="12" aria-hidden="true" />
+                    </span>
+                  {/if}
+                  {#if isEnded}
+                    <span
+                      class="row-mark row-mark--ended"
+                      role={!sessionEndMarks.editable ? "img" : undefined}
+                      title={!sessionEndMarks.editable ? m.session_end_mark_label() : undefined}
+                      aria-label={!sessionEndMarks.editable ? m.session_end_mark_label() : undefined}
+                    >
+                      <CircleCheckIcon size="12" aria-hidden="true" />
+                    </span>
+                  {/if}
+                  {#if isStarred}
+                    <span class="row-mark row-mark--starred" aria-hidden="true">
+                      <StarIcon size="11" fill="currentColor" strokeWidth="0" aria-hidden="true" />
+                    </span>
+                  {/if}
+                </span>
+              {/if}
             </span>
           {/if}
         </div>
@@ -943,8 +950,8 @@
     {/if}
   </div>
 
-  <!-- Floating hover/keyboard action bar anchored to Line 1 right so resting
-       rows spend zero width on inactive controls and Line 2 stays visible. -->
+  <!-- Floating hover/keyboard action bar anchored to Line 2 right so Line 1
+       stays readable on hover and resting rows only show active marks. -->
   {#if hasMarks && !renaming}
     <div class="row-actions">
       {#if sessionEndMarks.editable}
@@ -955,7 +962,7 @@
             ariaLabel={isLater ? m.session_later_mark_unmark() : m.session_later_mark_mark()}
             onclick={handleLater}
           >
-            <ClockIcon size="14" aria-hidden="true" />
+            <ClockIcon size="13" aria-hidden="true" />
           </IconButton>
         </span>
       {/if}
@@ -967,7 +974,7 @@
             ariaLabel={isEnded ? m.session_end_mark_unmark() : m.session_end_mark_mark()}
             onclick={handleEnd}
           >
-            <CircleCheckIcon size="14" aria-hidden="true" />
+            <CircleCheckIcon size="13" aria-hidden="true" />
           </IconButton>
         </span>
       {/if}
@@ -1380,13 +1387,20 @@
     color: var(--text-secondary);
   }
 
-  /* Compact resting indicators for active marks on Line 1 right, spending zero
-     width on unmarked rows. */
+  /* Compact resting indicators for active marks on Line 2 right, spending zero
+     width on unmarked rows and fading out while the Line 2 hover bar is shown. */
   .row-marks {
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
     flex-shrink: 0;
+    transition: opacity 0.12s;
+  }
+
+  .session-item:hover .row-marks,
+  .session-item:has(.row-actions :focus-visible) .row-marks,
+  .session-item:has(.session-info-link:focus-visible) .row-marks {
+    opacity: 0;
   }
 
   .row-mark {
@@ -1529,6 +1543,10 @@
     max-width: 45%;
   }
 
+  .meta-end--marks-only {
+    min-width: 0;
+  }
+
   /* Hostname yields before the agent label and caps its width so long hostnames
      stay compact; the full label remains in the tooltip. */
   .machine-tag {
@@ -1610,38 +1628,67 @@
     flex-shrink: 0;
   }
 
-  /* Floating hover/keyboard action overlay anchored to Line 1 right so all root
-     and branch rows align vertically and Line 2 stays visible while hovering. */
+  /* Floating hover/keyboard action overlay anchored to Line 2 right so Line 1
+     stays readable across widths and all root and branch buttons line up.
+     Buttons keep 24x24px hit targets (WCAG 2.5.8), while the opaque backdrop
+     clips to Line 2 so Line 1 text (and Line 3 in years mode) stays uncovered. */
   .row-actions {
+    --actions-mask-top: 3px;
+    --actions-mask-bottom: 1px;
     position: absolute;
     z-index: 2;
-    top: 1px;
+    bottom: 0;
     right: 2px;
     height: 24px;
-    padding: 0 4px 0 2px;
+    padding: 0 2px;
     display: flex;
     align-items: center;
     gap: 1px;
-    background: var(--row-bg);
+    background: linear-gradient(
+      to bottom,
+      transparent 0 var(--actions-mask-top),
+      var(--row-bg) var(--actions-mask-top) calc(100% - var(--actions-mask-bottom)),
+      transparent calc(100% - var(--actions-mask-bottom)) 100%
+    );
     border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.12s;
   }
 
+  .session-item.years .row-actions {
+    --actions-mask-top: 3px;
+    --actions-mask-bottom: 4px;
+    top: 18px;
+    bottom: auto;
+  }
+
   .compact .row-actions {
-    top: 5px;
+    --actions-mask-top: 7px;
+    --actions-mask-bottom: 1px;
+    bottom: 0;
+  }
+
+  .compact .row-actions :global(svg) {
+    transform: translateY(2.5px);
   }
 
   .session-item.years.compact .row-actions {
-    top: 2px;
+    --actions-mask-top: 5px;
+    --actions-mask-bottom: 5px;
+    top: 14px;
+    bottom: auto;
+  }
+
+  .session-item.years.compact .row-actions :global(svg) {
+    transform: none;
   }
 
   .row-actions::before {
     content: "";
     position: absolute;
-    top: 0;
-    bottom: 0;
+    top: var(--actions-mask-top);
+    bottom: var(--actions-mask-bottom);
     right: 100%;
     width: 14px;
     background: linear-gradient(to right, transparent, var(--row-bg));
@@ -1669,7 +1716,7 @@
   }
 
   .star-btn:hover {
-    background: var(--bg-surface-hover);
+    background: color-mix(in srgb, var(--text-primary) 6%, transparent);
     color: var(--text-secondary);
   }
 
@@ -1679,7 +1726,7 @@
 
   .star-btn.starred:hover {
     color: var(--accent-amber);
-    background: var(--bg-surface-hover);
+    background: color-mix(in srgb, var(--accent-amber) 10%, transparent);
   }
 
   .later-slot,

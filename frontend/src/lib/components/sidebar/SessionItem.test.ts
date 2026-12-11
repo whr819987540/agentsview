@@ -167,8 +167,8 @@ describe("SessionItem identity", () => {
       .dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
     flushSync();
 
-    // The floating action overlay sits over Line 1 right, so it steps aside
-    // while renaming so the input stays clear across the full row width.
+    // The floating action overlay hides while renaming so the input and any
+    // inline error message stay clear across the full row width.
     expect(document.querySelector(".rename-input")).not.toBeNull();
     expect(document.querySelector(".row-actions")).toBeNull();
   });
@@ -660,6 +660,50 @@ describe("SessionItem end mark", () => {
     expect(mark).toHaveBeenCalledWith([root], "row", "later");
     expect(document.querySelector(".context-menu")).toBeNull();
   });
+
+  it("renders active resting marks at the right end of line 2 and leaves line 1 clean", () => {
+    sessionEndMarks.editable = true;
+    sessions.machines = ["local", "workstation"];
+    starred.ids = new Set();
+    onTestFinished(() => {
+      starred.ids = new Set();
+    });
+
+    // Unmarked rows render no resting marks anywhere.
+    mountRow({ session: { ...root, machine: "workstation" } });
+    expect(document.querySelector(".row-marks")).toBeNull();
+
+    // Active marks appear inside Line 2 .meta-end after machine and agent tags.
+    sessionEndMarks.marks = new Map([
+      ["root", { at: "2024-01-01T01:00:00Z", kind: "row" as const, state: "later" as const }],
+    ]);
+    starred.ids = new Set(["root"]);
+    flushSync();
+
+    expect(document.querySelector(".session-name-row .row-marks")).toBeNull();
+    const metaEndChildren = Array.from(
+      document.querySelectorAll<HTMLElement>(".session-meta .meta-end > *"),
+    ).map((el) => el.className.split(" ")[0]);
+    expect(metaEndChildren).toEqual(["machine-tag", "agent-tag", "row-marks"]);
+    expect(document.querySelector(".session-meta .row-mark--later")).not.toBeNull();
+    expect(document.querySelector(".session-meta .row-mark--starred")).not.toBeNull();
+
+    // Agent-grouped single-machine rows omit .meta-end when unmarked and show
+    // a marks-only .meta-end once a mark is active.
+    unmount(component!);
+    component = undefined;
+    document.body.innerHTML = "";
+    sessions.machines = ["local"];
+    sessionEndMarks.marks = new Map();
+    starred.ids = new Set();
+    mountRow({ hideAgent: true });
+    expect(document.querySelector(".session-meta .meta-end")).toBeNull();
+
+    starred.ids = new Set(["root"]);
+    flushSync();
+    expect(document.querySelector(".session-meta .meta-end.meta-end--marks-only")).not.toBeNull();
+    expect(document.querySelector(".session-meta .row-mark--starred")).not.toBeNull();
+  });
 });
 
 describe("SessionItem branch row marks", () => {
@@ -776,6 +820,10 @@ describe("SessionItem branch row marks", () => {
     flushSync();
     expect(document.querySelector(".star-btn")?.classList.contains("starred")).toBe(true);
     expect(rowButton("Unstar session")).not.toBeNull();
+    expect(document.querySelector(".session-name-row .row-marks")).toBeNull();
+    expect(
+      document.querySelector(".session-meta .meta-end.meta-end--marks-only .row-mark--starred"),
+    ).not.toBeNull();
   });
 
   it("gives subagent rows neither a star nor an end mark", () => {
