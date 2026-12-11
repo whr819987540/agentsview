@@ -975,4 +975,43 @@ describe("SessionItem logical continuations", () => {
     unlinkBtn.click();
     expect(clearSpy).toHaveBeenCalledWith("exec");
   });
+
+  it("stops the tree elbow before the chevron on collapsible child rows and reaches the status dot on leaves", () => {
+    component = mount(SessionItem, {
+      target: document.body,
+      props: {
+        session: nativeFork,
+        compact: true,
+        branch: true,
+        depth: 1,
+        guides: [true],
+        continuationCount: 3,
+        expanded: false,
+        onToggleExpand: () => {},
+      },
+    });
+    flushSync();
+
+    // Collapsible child row: reach=3 -> elbow width 8 + 3 = 11px (stops before chevron).
+    expect(document.querySelector(".tree-toggle")).not.toBeNull();
+    expect(document.querySelector<HTMLElement>(".tree-guide.elbow")?.style.width).toBe("11px");
+
+    unmount(component);
+    document.body.innerHTML = "";
+    component = mount(SessionItem, {
+      target: document.body,
+      props: {
+        session: nativeFork,
+        compact: true,
+        branch: true,
+        depth: 1,
+        guides: [true],
+      },
+    });
+    flushSync();
+
+    // Leaf child row: reach=18 -> elbow width 8 + 18 = 26px (reaches before status dot).
+    expect(document.querySelector(".tree-toggle")).toBeNull();
+    expect(document.querySelector<HTMLElement>(".tree-guide.elbow")?.style.width).toBe("26px");
+  });
 });

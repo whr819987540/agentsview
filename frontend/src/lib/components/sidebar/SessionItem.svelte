@@ -170,7 +170,8 @@
   let canAddLogicalNext = $derived.by(() => {
     if (!sessionContinuations.editable) return false;
     if (session.relationship_type === "subagent") return false;
-    const pool = endMarkGroup ?? groupSessions ?? sessions.sessions;
+    const pool =
+      endMarkGroup ?? (compact ? sessions.sessions : groupSessions) ?? sessions.sessions;
     const { byId, parentById } = buildCombinedLinkGraph(
       pool,
       sessionContinuations.previousBySession,
@@ -738,8 +739,9 @@
   oncontextmenu={handleContextMenu}
 >
   {#if guides?.length}
-    <!-- The elbow stops just before the status dot, past the 16 px spacer. -->
-    <TreeGuides {guides} offset={inset * 14} reach={18} />
+    <!-- Stop the elbow before the chevron on collapsible child rows, or past
+         the 16 px spacer just before the status dot on leaf rows. -->
+    <TreeGuides {guides} offset={inset * 14} reach={hasChildren ? 3 : 18} />
   {/if}
   <!-- Tree expand/collapse or connector -->
   {#if hasChildren}

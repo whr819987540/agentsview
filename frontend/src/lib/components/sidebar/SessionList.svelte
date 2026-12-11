@@ -30,6 +30,7 @@
   import LoadError from "../shared/LoadError.svelte";
   import {
     type DisplayItem,
+    type ExpandTarget,
     type FolderView,
     type GroupMode,
     ITEM_HEIGHT,
@@ -40,13 +41,14 @@
     assignGroupFolders,
     buildGroupSections,
     buildDisplayItems,
-    branchSubagentGroupKeys,
     bulkExpandKeys,
+    childNodeKey,
     computeTotalSize,
+    expandKeysToReveal,
     filterGroupSessions,
     findStart,
     subagentDescendantMatcher,
-    subagentGroupKeyOf,
+    toggleExpandInSet,
     visualTreeDepth,
   } from "./session-list-utils.js";
   import { endSidebarDrag, isFolderDrag, sidebarDragFor } from "./session-drag.js";
@@ -373,38 +375,31 @@
     };
   }
 
-  function handleContinuationLinked(parentId: string) {
+  function handleContinuationLinked(parentId: string, childId: string) {
     void tick().then(() => {
-      const owner = groups.find((g) => g.sessions.some((s) => s.id === parentId));
-      if (owner && !expandedGroups.has(owner.key)) {
-        expandedGroups = new Set([...expandedGroups, owner.key]);
+      const owner = groups.find(
+        (g) =>
+          g.sessions.some((s) => s.id === childId) ||
+          g.sessions.some((s) => s.id === parentId),
+      );
+      if (!owner) return;
+      const keys = owner.sessions.some((s) => s.id === childId)
+        ? expandKeysToReveal(owner, childId)
+        : [
+            owner.key,
+            ...expandKeysToReveal(owner, parentId),
+            ...(parentId !== owner.primarySessionId
+              ? [childNodeKey(owner.key, parentId)]
+              : []),
+          ];
+      if (keys.some((key) => !expandedGroups.has(key))) {
+        expandedGroups = new Set([...expandedGroups, ...keys]);
       }
     });
   }
 
-  function toggleChainExpand(groupKey: string) {
-    const next = new Set(expandedGroups);
-    // A parent's sub-groups: its Subagents and Team headers, and the
-    // Subagents header of each branch that started subagents.
-    const isParent = !groupKey.includes(":");
-    const group = isParent ? groups.find((g) => g.key === groupKey) : undefined;
-    const subKeys = isParent
-      ? [
-          `subagent:${groupKey}`,
-          `team:${groupKey}`,
-          ...(group ? branchSubagentGroupKeys(group) : []),
-        ]
-      : [];
-    if (next.has(groupKey)) {
-      next.delete(groupKey);
-      // When collapsing a parent, also remove sub-group keys.
-      for (const key of subKeys) next.delete(key);
-    } else {
-      next.add(groupKey);
-      // When expanding a parent, auto-expand sub-groups.
-      for (const key of subKeys) next.add(key);
-    }
-    expandedGroups = next;
+  function toggleExpand(g: SessionGroup, target: ExpandTarget) {
+    expandedGroups = toggleExpandInSet(expandedGroups, g, target);
   }
 
   // "Expand all" and "Collapse all" act on sections, folders, and session
@@ -678,16 +673,13 @@
           }
         }
       }
-      // Session may be inside a collapsed continuation chain.
-      // Auto-expand the parent group and relevant sub-groups.
+      // Session may be inside a collapsed continuation chain or nested child.
+      // Auto-expand the ancestor path to reveal it.
       for (const g of groups) {
         const match = g.sessions.find((s) => s.id === activeId);
         if (!match) continue;
         if (match.id === g.primarySessionId) break; // already primary
-        const keys = [g.key, `subagent:${g.key}`, `team:${g.key}`];
-        // A branch's subagent sits under the branch's own header.
-        const subagentKey = subagentGroupKeyOf(g, match.id);
-        if (subagentKey && !keys.includes(subagentKey)) keys.push(subagentKey);
+        const keys = expandKeysToReveal(g, match.id);
         // Write only when a key is new. This effect reads
         // expandedGroups, so a fresh Set on every pass would
         // re-run the effect until Svelte aborts the flush.
@@ -962,7 +954,12 @@
           <button
             class="sub-group-header"
             style:padding-left="{8 + visualTreeDepth(item.depth ?? 1) * 16 + (item.inset ?? 0) * 14}px"
-            onclick={() => toggleChainExpand(subKey)}
+            onclick={() =>
+              toggleExpand(item.group!, {
+                kind: "subagent-group",
+                expandKey: subKey,
+                memberSessionIds: item.memberSessionIds,
+              })}
             title={groupToggleLabel(subExpanded, m.sidebar_subagents())}
             aria-label={groupToggleLabel(subExpanded, m.sidebar_subagents())}
           >
@@ -984,7 +981,7 @@
           <button
             class="sub-group-header"
             style:padding-left="{8 + visualTreeDepth(item.depth ?? 1) * 16 + (item.inset ?? 0) * 14}px"
-            onclick={() => toggleChainExpand(teamKey)}
+            onclick={() => toggleExpand(item.group!, { kind: "team-group", expandKey: teamKey })}
             title={groupToggleLabel(teamExpanded, m.sidebar_team())}
             aria-label={groupToggleLabel(teamExpanded, m.sidebar_team())}
           >
@@ -1001,9 +998,14 @@
             <span class="sub-group-count">({item.count})</span>
           </button>
         {:else if item.isChild && item.session}
+          {@const childKey = item.expandKey}
+          {@const childExpanded = childKey ? expandedGroups.has(childKey) : false}
+          {@const subtree = item.subtreeSessions}
           <SessionItem
             session={item.session}
-            continuationCount={1}
+            continuationCount={subtree ? subtree.length : 1}
+            groupSessionIds={subtree ? subtree.map((s) => s.id) : undefined}
+            groupSessions={subtree && !childExpanded ? subtree : undefined}
             endMarkGroup={item.branch
               ? (item.group?.allSessions ?? item.group?.sessions)
               : undefined}
@@ -1015,6 +1017,10 @@
             alignSession={item.group?.sessions.find(
               (s) => s.id === item.group!.primarySessionId,
             ) ?? item.group?.sessions[0]}
+            expanded={childExpanded}
+            onToggleExpand={childKey && item.group
+              ? () => toggleExpand(item.group!, { kind: "child", sessionId: item.session!.id })
+              : undefined}
             depth={item.depth ?? 1}
             inset={item.inset ?? 0}
             guides={item.guides}
@@ -1051,7 +1057,7 @@
               hideProject={groupMode === "project"}
               expanded={expandedGroups.has(item.group.key)}
               onToggleExpand={item.group.sessions.length > 1
-                ? () => toggleChainExpand(item.group!.key)
+                ? () => toggleExpand(item.group!, { kind: "group" })
                 : undefined}
               depth={0}
               inset={item.inset ?? 0}

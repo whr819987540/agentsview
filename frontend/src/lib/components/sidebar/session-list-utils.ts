@@ -106,9 +106,14 @@ export interface DisplayItem {
   dropProject?: string;
   /** Session groups represented by a collapsible section header. */
   sectionGroups?: SessionGroup[];
-  /** Sessions represented by a collapsible child-group header. */
+  /** Sessions represented by a collapsible child-group header or a collapsed
+   *  collapsible child session row. */
   memberSessionIds?: string[];
-  /** The expandedGroups key that opens a Subagents or Team header. */
+  /** Sessions in a collapsible child row's subtree (including the row itself).
+   *  Present on child session rows that have nested levels beneath them. */
+  subtreeSessions?: SessionGroupInput[];
+  /** The expandedGroups key that opens a Subagents header, Team header, or
+   *  collapsible child session row. */
   expandKey?: string;
   /** For child items within an expanded continuation chain. */
   session?: SessionGroupInput;
@@ -230,19 +235,31 @@ export function subagentDescendantMatcher(
   return sessionAncestryMatcher(groupSessions, isSubagent);
 }
 
+interface SessionTree {
+  parentOf: Map<string, string>;
+  childrenOf: Map<string, SessionGroupInput[]>;
+}
+
+function byRecencyDesc(a: SessionGroupInput, b: SessionGroupInput): number {
+  const ka = a.ended_at ?? a.started_at ?? a.created_at;
+  const kb = b.ended_at ?? b.started_at ?? b.created_at;
+  return ka > kb ? -1 : ka < kb ? 1 : 0;
+}
+
 /**
  * Map each subagent's visible launcher ("" for the group root) to its
  * children, keeping the input's sibling order. A run whose launcher
  * this group doesn't show stays at the root, and a run that would
  * nest under its own descendant stays at the root too.
  */
-function subagentTree(subagents: SessionGroupInput[]): Map<string, SessionGroupInput[]> {
+function subagentTree(subagents: SessionGroupInput[]): SessionTree {
   const byId = new Map<string, SessionGroupInput>();
   for (const s of subagents) {
     if (!byId.has(s.id)) byId.set(s.id, s);
   }
+  const unique = [...byId.values()];
   const parentOf = new Map<string, string>();
-  for (const s of subagents) {
+  for (const s of unique) {
     let parent = "";
     const parents = s.parent_session_id ? [s.parent_session_id] : (s.parent_session_ids ?? []);
     for (let i = parents.length - 1; i >= 0; i--) {
@@ -261,7 +278,7 @@ function subagentTree(subagents: SessionGroupInput[]): Map<string, SessionGroupI
     parentOf.set(s.id, parent);
   }
   const childrenOf = new Map<string, SessionGroupInput[]>();
-  for (const s of subagents) {
+  for (const s of unique) {
     const parent = parentOf.get(s.id)!;
     let list = childrenOf.get(parent);
     if (!list) {
@@ -270,7 +287,51 @@ function subagentTree(subagents: SessionGroupInput[]): Map<string, SessionGroupI
     }
     list.push(s);
   }
-  return childrenOf;
+  return { parentOf, childrenOf };
+}
+
+/**
+ * Map each branch session (fork, native continuation, or manual logical
+ * continuation) to its visible parent in the group ("" for level-1 children),
+ * preserving input sibling order and breaking cycles up front so every branch
+ * is reachable from "".
+ */
+function continuationTree(continuations: SessionGroupInput[]): SessionTree {
+  const byId = new Map<string, SessionGroupInput>();
+  for (const s of continuations) {
+    if (!byId.has(s.id)) byId.set(s.id, s);
+  }
+  const unique = [...byId.values()];
+  const parentOf = new Map<string, string>();
+  for (const s of unique) {
+    const effectiveParent = s.parent_session_id || s.logical_parent_id;
+    const candidates = effectiveParent ? [effectiveParent] : (s.parent_session_ids ?? []);
+    let parent = "";
+    for (const cand of candidates) {
+      if (cand !== s.id && byId.has(cand)) {
+        parent = cand;
+        break;
+      }
+    }
+    for (let id = parent; id; id = parentOf.get(id) ?? "") {
+      if (id === s.id) {
+        parent = "";
+        break;
+      }
+    }
+    parentOf.set(s.id, parent);
+  }
+  const childrenOf = new Map<string, SessionGroupInput[]>();
+  for (const s of unique) {
+    const parent = parentOf.get(s.id)!;
+    let list = childrenOf.get(parent);
+    if (!list) {
+      list = [];
+      childrenOf.set(parent, list);
+    }
+    list.push(s);
+  }
+  return { parentOf, childrenOf };
 }
 
 /**
@@ -302,6 +363,12 @@ interface GroupChildren {
  *  the one under the branch row `branchId`. */
 function subagentGroupKey(groupKey: string, branchId?: string): string {
   return branchId === undefined ? `subagent:${groupKey}` : `subagent:${groupKey}:${branchId}`;
+}
+
+/** The expandedGroups key that opens a collapsible child session row inside
+ *  group `groupKey`. */
+export function childNodeKey(groupKey: string, sessionId: string): string {
+  return `child:${groupKey}:${sessionId}`;
 }
 
 /**
@@ -400,15 +467,196 @@ export function subagentGroupKeyOf(g: SessionGroup, sessionId: string): string |
 }
 
 /**
- * The expandedGroups keys that "Expand all" adds for a group: the
- * group itself and its Team sub-group. Subagents are left out, so a
- * group whose only children are subagents stays closed and the
- * Subagents sub-group keeps its state.
+ * The expandedGroups keys that "Expand all" adds for a group: the group
+ * itself, every branch node that has child branches beneath it, and the Team
+ * sub-group. Subagents are left out, so a group or branch whose only children
+ * are subagents stays closed and each Subagents sub-group keeps its state.
  */
 export function bulkExpandKeys(g: SessionGroup): string[] {
   const { teammates, continuations } = classifyChildren(g);
-  if (teammates.length > 0) return [g.key, `team:${g.key}`];
-  return continuations.length > 0 ? [g.key] : [];
+  const keys: string[] = [];
+  if (continuations.length > 0 || teammates.length > 0) {
+    keys.push(g.key);
+  }
+  if (continuations.length > 0) {
+    continuations.sort(byRecencyDesc);
+    const { childrenOf } = continuationTree(continuations);
+    const visit = (parentId: string) => {
+      for (const s of childrenOf.get(parentId) ?? []) {
+        if ((childrenOf.get(s.id)?.length ?? 0) > 0) {
+          keys.push(childNodeKey(g.key, s.id));
+          visit(s.id);
+        }
+      }
+    };
+    visit("");
+  }
+  if (teammates.length > 0) {
+    keys.push(`team:${g.key}`);
+  }
+  return keys;
+}
+
+/**
+ * The expandedGroups keys needed to reveal `sessionId` inside group `g`:
+ * the group key itself, every collapsible ancestor node along the path to
+ * `sessionId`, and the Team or Subagents header if `sessionId` lives inside
+ * one. Returns [] when `sessionId` is not in `g` or is already its primary
+ * row.
+ */
+export function expandKeysToReveal(g: SessionGroup, sessionId: string): string[] {
+  if (sessionId === g.primarySessionId) return [];
+  if (!g.sessions.some((s) => s.id === sessionId)) return [];
+  const { subagents, branchSubagents, teammates, continuations } = classifyChildren(g);
+  if (teammates.some((s) => s.id === sessionId)) {
+    return [g.key, `team:${g.key}`];
+  }
+
+  continuations.sort(byRecencyDesc);
+  const { parentOf: contParentOf } = continuationTree(continuations);
+  const branchPathKeys = (id: string, includeSelf: boolean): string[] => {
+    const ids: string[] = [];
+    if (includeSelf) ids.push(id);
+    for (let cur = contParentOf.get(id) ?? ""; cur; cur = contParentOf.get(cur) ?? "") {
+      ids.push(cur);
+    }
+    ids.reverse();
+    return ids.map((aid) => childNodeKey(g.key, aid));
+  };
+
+  if (continuations.some((s) => s.id === sessionId)) {
+    return [g.key, ...branchPathKeys(sessionId, false)];
+  }
+
+  const subagentAncestorKeys = (members: SessionGroupInput[], id: string): string[] => {
+    const sorted = [...members].sort(byRecencyDesc);
+    const { parentOf } = subagentTree(sorted);
+    const ids: string[] = [];
+    for (let cur = parentOf.get(id) ?? ""; cur; cur = parentOf.get(cur) ?? "") {
+      ids.push(cur);
+    }
+    ids.reverse();
+    return ids.map((aid) => childNodeKey(g.key, aid));
+  };
+
+  if (subagents.some((s) => s.id === sessionId)) {
+    return [g.key, subagentGroupKey(g.key), ...subagentAncestorKeys(subagents, sessionId)];
+  }
+
+  for (const [branchId, members] of branchSubagents) {
+    if (members.some((s) => s.id === sessionId)) {
+      return [
+        g.key,
+        ...branchPathKeys(branchId, true),
+        subagentGroupKey(g.key, branchId),
+        ...subagentAncestorKeys(members, sessionId),
+      ];
+    }
+  }
+
+  return [g.key];
+}
+
+export type ExpandTarget =
+  | { kind: "group" }
+  | { kind: "child"; sessionId: string }
+  | { kind: "subagent-group"; expandKey: string; memberSessionIds?: readonly string[] }
+  | { kind: "team-group"; expandKey: string };
+
+/**
+ * Toggle a single level in `expandedGroups`.
+ *
+ * Expanding a row opens only its own direct level (plus its own direct
+ * Subagents/Team synthetic headers when present), leaving deeper nested child
+ * rows collapsed. Collapsing a row also clears open keys for descendants below
+ * it so reopening starts cleanly at one level again.
+ */
+export function toggleExpandInSet(
+  expandedGroups: ReadonlySet<string>,
+  g: SessionGroup,
+  target: ExpandTarget,
+): Set<string> {
+  const next = new Set(expandedGroups);
+  if (target.kind === "team-group") {
+    if (next.has(target.expandKey)) next.delete(target.expandKey);
+    else next.add(target.expandKey);
+    return next;
+  }
+
+  if (target.kind === "subagent-group") {
+    if (next.has(target.expandKey)) {
+      next.delete(target.expandKey);
+      for (const id of target.memberSessionIds ?? []) {
+        next.delete(childNodeKey(g.key, id));
+      }
+    } else {
+      next.add(target.expandKey);
+    }
+    return next;
+  }
+
+  const { subagents, branchSubagents, teammates, continuations } = classifyChildren(g);
+
+  if (target.kind === "group") {
+    if (next.has(g.key)) {
+      next.delete(g.key);
+      next.delete(subagentGroupKey(g.key));
+      next.delete(`team:${g.key}`);
+      for (const branchId of branchSubagents.keys()) {
+        next.delete(subagentGroupKey(g.key, branchId));
+      }
+      for (const s of g.allSessions ?? g.sessions) {
+        if (s.id !== g.primarySessionId) {
+          next.delete(childNodeKey(g.key, s.id));
+        }
+      }
+    } else {
+      next.add(g.key);
+      if (subagents.length > 0) next.add(subagentGroupKey(g.key));
+      if (teammates.length > 0) next.add(`team:${g.key}`);
+    }
+    return next;
+  }
+
+  const key = childNodeKey(g.key, target.sessionId);
+  if (next.has(key)) {
+    next.delete(key);
+    if (continuations.some((s) => s.id === target.sessionId)) {
+      continuations.sort(byRecencyDesc);
+      const { childrenOf } = continuationTree(continuations);
+      const clearBranch = (branchId: string) => {
+        next.delete(subagentGroupKey(g.key, branchId));
+        for (const sub of branchSubagents.get(branchId) ?? []) {
+          next.delete(childNodeKey(g.key, sub.id));
+        }
+        for (const child of childrenOf.get(branchId) ?? []) {
+          next.delete(childNodeKey(g.key, child.id));
+          clearBranch(child.id);
+        }
+      };
+      clearBranch(target.sessionId);
+    } else {
+      for (const members of [subagents, ...branchSubagents.values()]) {
+        if (!members.some((s) => s.id === target.sessionId)) continue;
+        const sorted = [...members].sort(byRecencyDesc);
+        const { childrenOf } = subagentTree(sorted);
+        const clearSub = (subId: string) => {
+          for (const child of childrenOf.get(subId) ?? []) {
+            next.delete(childNodeKey(g.key, child.id));
+            clearSub(child.id);
+          }
+        };
+        clearSub(target.sessionId);
+        break;
+      }
+    }
+  } else {
+    next.add(key);
+    if (branchSubagents.has(target.sessionId)) {
+      next.add(subagentGroupKey(g.key, target.sessionId));
+    }
+  }
+  return next;
 }
 
 /**
@@ -445,9 +693,24 @@ function emitSubagentGroup(
   y.value += TEAM_HEADER_HEIGHT;
 
   if (!expandedGroups.has(expandKey)) return;
-  const childrenOf = subagentTree(members);
+  const { childrenOf } = subagentTree(members);
+  const collectSubtree = (node: SessionGroupInput, out: SessionGroupInput[]) => {
+    out.push(node);
+    for (const child of childrenOf.get(node.id) ?? []) {
+      collectSubtree(child, out);
+    }
+  };
   const emit = (parentId: string, level: number) => {
     for (const s of childrenOf.get(parentId) ?? []) {
+      const kids = childrenOf.get(s.id) ?? [];
+      const hasNested = kids.length > 0;
+      const nodeKey = hasNested ? childNodeKey(g.key, s.id) : undefined;
+      const isNodeExpanded = nodeKey !== undefined && expandedGroups.has(nodeKey);
+      let subtreeSessions: SessionGroupInput[] | undefined;
+      if (hasNested) {
+        subtreeSessions = [];
+        collectSubtree(s, subtreeSessions);
+      }
       items.push({
         id: `child:${g.key}:${s.id}`,
         type: "session",
@@ -456,12 +719,20 @@ function emitSubagentGroup(
         group: g,
         session: s,
         isChild: true,
+        expandKey: nodeKey,
+        subtreeSessions,
+        memberSessionIds:
+          subtreeSessions && !isNodeExpanded
+            ? subtreeSessions.map((member) => member.id)
+            : undefined,
         depth: level,
         height: childHeight,
         top: y.value,
       });
       y.value += childHeight;
-      emit(s.id, level + 1);
+      if (isNodeExpanded) {
+        emit(s.id, level + 1);
+      }
     }
   };
   emit("", depth + 1);
@@ -512,11 +783,6 @@ function emitGroupItems(
 
   // Sort each child group most-recent-first so the sidebar
   // matches the main session list ordering convention.
-  const byRecencyDesc = (a: SessionGroupInput, b: SessionGroupInput) => {
-    const ka = a.ended_at ?? a.started_at ?? a.created_at;
-    const kb = b.ended_at ?? b.started_at ?? b.created_at;
-    return ka > kb ? -1 : ka < kb ? 1 : 0;
-  };
   continuations.sort(byRecencyDesc);
   subagents.sort(byRecencyDesc);
   teammates.sort(byRecencyDesc);
@@ -525,34 +791,30 @@ function emitGroupItems(
   // Build parent -> children tree over continuations (forks, native
   // continuations, and logical continuations) in O(N). Siblings at every level
   // preserve the most-recent-first order from `byRecencyDesc`.
-  const contById = new Map<string, SessionGroupInput>();
-  for (const s of continuations) {
-    if (!contById.has(s.id)) contById.set(s.id, s);
-  }
-  const contChildren = new Map<string, SessionGroupInput[]>();
-  for (const s of continuations) {
-    const effectiveParent = s.parent_session_id || s.logical_parent_id;
-    const candidates = effectiveParent ? [effectiveParent] : (s.parent_session_ids ?? []);
-    let parentId = "";
-    for (const cand of candidates) {
-      if (cand !== s.id && contById.has(cand)) {
-        parentId = cand;
-        break;
-      }
+  const { childrenOf: contChildren } = continuationTree(continuations);
+  const collectBranchSubtree = (node: SessionGroupInput, out: SessionGroupInput[]) => {
+    out.push(node);
+    for (const child of contChildren.get(node.id) ?? []) {
+      collectBranchSubtree(child, out);
     }
-    let list = contChildren.get(parentId);
-    if (!list) {
-      list = [];
-      contChildren.set(parentId, list);
+    for (const sub of branchSubagents.get(node.id) ?? []) {
+      out.push(sub);
     }
-    list.push(s);
-  }
+  };
 
-  const emittedCont = new Set<string>();
   const emitContinuation = (s: SessionGroupInput, level: number) => {
-    if (emittedCont.has(s.id)) return;
-    emittedCont.add(s.id);
     const logicalContinuation = !s.parent_session_id && !!s.logical_parent_id;
+    const branchKids = contChildren.get(s.id) ?? [];
+    const branchMembers = branchSubagents.get(s.id);
+    const hasNested =
+      branchKids.length > 0 || (branchMembers !== undefined && branchMembers.length > 0);
+    const nodeKey = hasNested ? childNodeKey(g.key, s.id) : undefined;
+    const isNodeExpanded = nodeKey !== undefined && expandedGroups.has(nodeKey);
+    let subtreeSessions: SessionGroupInput[] | undefined;
+    if (hasNested) {
+      subtreeSessions = [];
+      collectBranchSubtree(s, subtreeSessions);
+    }
     items.push({
       id: `child:${g.key}:${s.id}`,
       type: "session",
@@ -563,17 +825,22 @@ function emitGroupItems(
       isChild: true,
       branch: true,
       logicalContinuation,
+      expandKey: nodeKey,
+      subtreeSessions,
+      memberSessionIds:
+        subtreeSessions && !isNodeExpanded ? subtreeSessions.map((member) => member.id) : undefined,
       depth: level,
       height: childHeight,
       top: y.value,
     });
     y.value += childHeight;
 
-    for (const child of contChildren.get(s.id) ?? []) {
+    if (!isNodeExpanded) return;
+
+    for (const child of branchKids) {
       emitContinuation(child, level + 1);
     }
 
-    const branchMembers = branchSubagents.get(s.id);
     if (branchMembers) {
       emitSubagentGroup(
         g,
@@ -590,12 +857,6 @@ function emitGroupItems(
   };
   for (const s of contChildren.get("") ?? []) {
     emitContinuation(s, 1);
-  }
-  // Cycle guard fallback: emit any unvisited cycle members directly under root.
-  for (const s of continuations) {
-    if (!emittedCont.has(s.id)) {
-      emitContinuation(s, 1);
-    }
   }
 
   // Emit "Subagents (N)" group header + children at depth 2.
@@ -873,6 +1134,12 @@ export function adjacentVisibleSessionId(
   if (!activeSessionId) return null;
 
   let current = displayItems.findIndex((item) => displaySessionId(item) === activeSessionId);
+  if (current < 0) {
+    current = displayItems.findIndex(
+      (item) =>
+        item.type === "session" && item.isChild && item.memberSessionIds?.includes(activeSessionId),
+    );
+  }
   if (current < 0) {
     current = displayItems.findIndex((item) => item.memberSessionIds?.includes(activeSessionId));
   }
