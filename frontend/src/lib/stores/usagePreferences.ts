@@ -5,10 +5,11 @@ import { isTreemapScale, type TreemapScale } from "../components/usage/treemapSc
 
 export type GroupBy = "project" | "model" | "agent";
 export type TimeSeriesView = "smooth" | "lines" | "bars";
+export type TimeSeriesGranularity = "day" | "hour";
 export type AttributionView = "treemap" | "list" | "bars";
 
 export interface Toggles {
-  timeSeries: { groupBy: GroupBy; view: TimeSeriesView };
+  timeSeries: { groupBy: GroupBy; view: TimeSeriesView; granularity: TimeSeriesGranularity };
   attribution: { groupBy: GroupBy; view: AttributionView; tileScale: TreemapScale };
 }
 
@@ -16,7 +17,7 @@ const TOGGLES_KEY = "usage-toggles";
 
 function defaultToggles(): Toggles {
   return {
-    timeSeries: { groupBy: "project", view: "smooth" },
+    timeSeries: { groupBy: "project", view: "smooth", granularity: "day" },
     attribution: { groupBy: "project", view: "treemap", tileScale: "linear" },
   };
 }
@@ -27,6 +28,10 @@ function isGroupBy(value: unknown): value is GroupBy {
 
 function isTimeSeriesView(value: unknown): value is TimeSeriesView {
   return value === "smooth" || value === "lines" || value === "bars";
+}
+
+function isTimeSeriesGranularity(value: unknown): value is TimeSeriesGranularity {
+  return value === "day" || value === "hour";
 }
 
 export function loadToggles(): Toggles {
@@ -49,6 +54,9 @@ export function loadToggles(): Toggles {
           view: isTimeSeriesView(parsed.timeSeries?.view)
             ? parsed.timeSeries.view
             : defaults.timeSeries.view,
+          granularity: isTimeSeriesGranularity(parsed.timeSeries?.granularity)
+            ? parsed.timeSeries.granularity
+            : defaults.timeSeries.granularity,
         },
         attribution: {
           groupBy: sharedGroupBy,

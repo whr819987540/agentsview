@@ -91,6 +91,19 @@ type UsageSummaryResponse struct {
 	PartlyCapturedSessions int `json:"partlyCapturedSessions,omitempty"`
 }
 
+// HourlyUsageResponse is returned by GET /api/v1/usage/hourly.
+type HourlyUsageResponse struct {
+	From         string                            `json:"from"`
+	To           string                            `json:"to"`
+	Timezone     string                            `json:"timezone"`
+	Start        string                            `json:"start"`
+	End          string                            `json:"end"`
+	Projects     map[string]export.ProjectMapEntry `json:"projects"`
+	Hourly       []db.HourlyUsageEntry             `json:"hourly"`
+	Totals       db.UsageTotals                    `json:"totals"`
+	ModelAliases map[string]string                 `json:"model_aliases,omitempty"`
+}
+
 func usageSummaryResponseFromService(
 	res *service.UsageSummaryResult,
 ) UsageSummaryResponse {

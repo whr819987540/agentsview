@@ -8,7 +8,11 @@ import { sessions } from "../../stores/sessions.svelte.js";
 import { testMoney } from "../../test/money.js";
 import type { Money } from "../../money.js";
 import { settings } from "../../stores/settings.svelte.js";
-import type { DbDailyUsageEntry, UsageSummaryResponse } from "../../api/generated/index";
+import type {
+  DbDailyUsageEntry,
+  HourlyUsageResponse,
+  UsageSummaryResponse,
+} from "../../api/generated/index";
 import { usageChartStyleMaps } from "../../utils/usageChartStyles.js";
 import { setLocale } from "../../i18n/index.js";
 
@@ -159,6 +163,12 @@ describe("CostTimeSeriesChart", () => {
     usage.toggles.timeSeries.groupBy = "project";
     usage.toggles.attribution.groupBy = "project";
     usage.toggles.timeSeries.view = "smooth";
+    usage.toggles.timeSeries.granularity = "day";
+    usage.from = "2026-06-04";
+    usage.to = "2026-06-18";
+    usage.hourly = null;
+    usage.loading.hourly = false;
+    usage.errors.hourly = null;
     settings.chartPalette = "agentsview";
     setLocale("en");
   });
@@ -167,6 +177,10 @@ describe("CostTimeSeriesChart", () => {
     vi.restoreAllMocks();
     sessions.filters.agent = "";
     usage.summary = null;
+    usage.hourly = null;
+    usage.loading.hourly = false;
+    usage.errors.hourly = null;
+    usage.toggles.timeSeries.granularity = "day";
     usage.attributionSummary = null;
     usage.referenceSummary = null;
     usage.selectedModel = "";
@@ -1044,6 +1058,189 @@ describe("CostTimeSeriesChart", () => {
     );
     expect(paths).toEqual(["#3977a7", "#ef8a46"]);
     expect(dots).toEqual(["rgb(57, 119, 167)", "rgb(239, 138, 70)"]);
+    unmount(component);
+  });
+
+  function twoDayHourlyResponse(): HourlyUsageResponse {
+    return {
+      from: "2026-12-10",
+      to: "2026-12-11",
+      timezone: "Asia/Shanghai",
+      start: "2026-12-09T16:00:00Z",
+      end: "2026-12-11T16:00:00Z",
+      projects: {},
+      totals: {
+        inputTokens: 300,
+        outputTokens: 150,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        totalCost: testMoney(30),
+        cacheSavings: testMoney(0),
+      },
+      hourly: [
+        {
+          hour: "2026-12-10T06:00:00Z", // 2026-12-10 14:00 +08:00
+          inputTokens: 100,
+          outputTokens: 50,
+          cacheCreationTokens: 0,
+          cacheReadTokens: 0,
+          totalCost: testMoney(10),
+          modelsUsed: ["model"],
+          projectBreakdowns: [
+            {
+              project_key: "pl1:sha256:agentsview",
+              project: "agentsview",
+              inputTokens: 100,
+              outputTokens: 50,
+              cacheCreationTokens: 0,
+              cacheReadTokens: 0,
+              cost: testMoney(10),
+            },
+          ],
+          modelBreakdowns: [],
+          agentBreakdowns: [],
+          machineBreakdowns: [],
+        },
+        {
+          hour: "2026-12-11T02:00:00Z", // 2026-12-11 10:00 +08:00
+          inputTokens: 200,
+          outputTokens: 100,
+          cacheCreationTokens: 0,
+          cacheReadTokens: 0,
+          totalCost: testMoney(20),
+          modelsUsed: ["model"],
+          projectBreakdowns: [
+            {
+              project_key: "pl1:sha256:agentsview",
+              project: "agentsview",
+              inputTokens: 200,
+              outputTokens: 100,
+              cacheCreationTokens: 0,
+              cacheReadTokens: 0,
+              cost: testMoney(20),
+            },
+          ],
+          modelBreakdowns: [],
+          agentBreakdowns: [],
+          machineBreakdowns: [],
+        },
+      ],
+    };
+  }
+
+  it("switches to hourly mode and renders a 48-hour smooth wave with day divider and hover guide", async () => {
+    usage.from = "2026-12-10";
+    usage.to = "2026-12-11";
+    usage.hourly = twoDayHourlyResponse();
+    const setGranularitySpy = vi
+      .spyOn(usage, "setTimeSeriesGranularity")
+      .mockImplementation((g) => {
+        usage.toggles.timeSeries.granularity = g;
+      });
+
+    const component = mountChart();
+    await tick();
+
+    const hourlyRadio = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ).find((btn) => btn.textContent?.trim() === "Hourly");
+    expect(hourlyRadio).toBeTruthy();
+    expect(hourlyRadio!.disabled).toBe(false);
+
+    hourlyRadio!.click();
+    await tick();
+
+    expect(setGranularitySpy).toHaveBeenCalledWith("hour");
+    expect(document.querySelectorAll(".slot-hit")).toHaveLength(48);
+    expect(document.querySelectorAll("path.lc-area-path")).toHaveLength(1);
+    expect(document.querySelectorAll("line.day-divider")).toHaveLength(1);
+
+    // Slot 14 is 2026-12-10 14:00-15:00 +08:00 (populated).
+    const populatedSlot = document.querySelectorAll<SVGRectElement>(".slot-hit")[14]!;
+    populatedSlot.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+    await tick();
+
+    expect(document.querySelector("line.hover-guide")).not.toBeNull();
+    expect(document.querySelector(".tooltip .tooltip-date")?.textContent).toContain("14:00–15:00");
+    expect(document.querySelector(".tooltip")?.textContent).toContain("$10.00");
+
+    // Slot 0 is 2026-12-10 00:00-01:00 +08:00 (zero usage).
+    const emptySlot = document.querySelectorAll<SVGRectElement>(".slot-hit")[0]!;
+    emptySlot.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+    await tick();
+    expect(document.querySelector(".tooltip .tooltip-empty")?.textContent).toContain("No usage");
+
+    unmount(component);
+  });
+
+  it("renders a 24-hour smooth wave for a single-day range in hourly mode", async () => {
+    usage.from = "2026-12-10";
+    usage.to = "2026-12-10";
+    usage.toggles.timeSeries.granularity = "hour";
+    const base = twoDayHourlyResponse();
+    usage.hourly = {
+      ...base,
+      to: "2026-12-10",
+      end: "2026-12-10T16:00:00Z",
+      hourly: [base.hourly[0]!],
+    };
+
+    const component = mountChart();
+    await tick();
+
+    expect(document.querySelectorAll(".slot-hit")).toHaveLength(24);
+    expect(document.querySelectorAll("path.lc-area-path")).toHaveLength(1);
+    expect(document.querySelectorAll("rect.cost-seg")).toHaveLength(0);
+    expect(document.querySelectorAll("line.day-divider")).toHaveLength(0);
+
+    unmount(component);
+  });
+
+  it("disables hourly granularity and falls back to daily when range exceeds 31 days", async () => {
+    usage.from = "2026-10-01";
+    usage.to = "2026-12-11";
+    usage.toggles.timeSeries.granularity = "hour";
+    usage.summary = usageSummary();
+
+    const component = mountChart();
+    await tick();
+
+    const hourlyRadio = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ).find((btn) => btn.textContent?.trim() === "Hourly");
+    expect(hourlyRadio).toBeTruthy();
+    expect(hourlyRadio!.disabled).toBe(true);
+    expect(hourlyRadio!.title).toContain("31");
+    // Daily points remain rendered (15 days from usageSummary fixture).
+    expect(document.querySelectorAll(".slot-hit")).toHaveLength(15);
+
+    unmount(component);
+  });
+
+  it("shows loading and error retry states when hourly data has not loaded", async () => {
+    usage.from = "2026-12-10";
+    usage.to = "2026-12-11";
+    usage.toggles.timeSeries.granularity = "hour";
+    usage.hourly = null;
+    usage.loading.hourly = true;
+
+    const component = mountChart();
+    await tick();
+    expect(document.querySelector(".empty")?.textContent).toContain("Loading");
+
+    usage.loading.hourly = false;
+    usage.errors.hourly = "hourly query failed";
+    const retrySpy = vi.spyOn(usage, "fetchHourly").mockResolvedValue("ok");
+    await tick();
+
+    expect(document.body.textContent).toContain("hourly query failed");
+    const retryBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+      (btn) => btn.textContent?.trim() === "Retry",
+    );
+    expect(retryBtn).toBeTruthy();
+    retryBtn!.click();
+    expect(retrySpy).toHaveBeenCalledTimes(1);
+
     unmount(component);
   });
 });

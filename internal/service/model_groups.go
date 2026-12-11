@@ -71,27 +71,53 @@ func (g ModelGroups) Expand(csv string) string {
 func (g ModelGroups) GroupDaily(daily []db.DailyUsageEntry) error {
 	for i := range daily {
 		day := &daily[i]
-		rows := slices.Clone(day.ModelBreakdowns)
-		for j := range rows {
-			rows[j].ModelName = g.Name(rows[j].ModelName)
-		}
-		totals, err := foldModelTotals([]db.DailyUsageEntry{{ModelBreakdowns: rows}}, nil)
+		rows, used, err := g.groupModelBreakdowns(day.ModelBreakdowns)
 		if err != nil {
 			return err
 		}
-		day.ModelBreakdowns = make([]db.ModelBreakdown, 0, len(totals))
-		day.ModelsUsed = make([]string, 0, len(totals))
-		for _, total := range totals {
-			day.ModelBreakdowns = append(day.ModelBreakdowns, db.ModelBreakdown{
-				ModelName:           total.Model,
-				InputTokens:         total.InputTokens,
-				OutputTokens:        total.OutputTokens,
-				CacheCreationTokens: total.CacheCreationTokens,
-				CacheReadTokens:     total.CacheReadTokens,
-				Cost:                total.Cost,
-			})
-			day.ModelsUsed = append(day.ModelsUsed, total.Model)
-		}
+		day.ModelBreakdowns = rows
+		day.ModelsUsed = used
 	}
 	return nil
+}
+
+// GroupHourly merges each hour's model breakdowns and sorts by cost, then name.
+func (g ModelGroups) GroupHourly(hourly []db.HourlyUsageEntry) error {
+	for i := range hourly {
+		hour := &hourly[i]
+		rows, used, err := g.groupModelBreakdowns(hour.ModelBreakdowns)
+		if err != nil {
+			return err
+		}
+		hour.ModelBreakdowns = rows
+		hour.ModelsUsed = used
+	}
+	return nil
+}
+
+func (g ModelGroups) groupModelBreakdowns(
+	in []db.ModelBreakdown,
+) ([]db.ModelBreakdown, []string, error) {
+	rows := slices.Clone(in)
+	for j := range rows {
+		rows[j].ModelName = g.Name(rows[j].ModelName)
+	}
+	totals, err := foldModelTotals([]db.DailyUsageEntry{{ModelBreakdowns: rows}}, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	breakdowns := make([]db.ModelBreakdown, 0, len(totals))
+	used := make([]string, 0, len(totals))
+	for _, total := range totals {
+		breakdowns = append(breakdowns, db.ModelBreakdown{
+			ModelName:           total.Model,
+			InputTokens:         total.InputTokens,
+			OutputTokens:        total.OutputTokens,
+			CacheCreationTokens: total.CacheCreationTokens,
+			CacheReadTokens:     total.CacheReadTokens,
+			Cost:                total.Cost,
+		})
+		used = append(used, total.Model)
+	}
+	return breakdowns, used, nil
 }

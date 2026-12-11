@@ -1,0 +1,33 @@
+//go:build pgtest
+
+package postgres
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/agentsview/internal/dbtest"
+	"go.kenn.io/agentsview/internal/storage"
+)
+
+func TestHourlyUsageParity(t *testing.T) {
+	t.Parallel()
+	const schema = usageTestSchema
+	pgURL := testPGSchemaURL(t, schema)
+
+	local := testDB(t)
+	dbtest.SeedHourlyUsageSessions(t, local)
+	syncer, err := New(
+		t.Context(), pgURL, schema, local, "hourly-usage-machine", true, storage.PusherOptions{},
+	)
+	require.NoError(t, err, "create PostgreSQL sync")
+	t.Cleanup(func() { require.NoError(t, syncer.Close()) })
+	_, err = syncer.Push(t.Context(), false, nil)
+	require.NoError(t, err, "push hourly usage fixture")
+
+	remote, err := NewStore(t.Context(), pgURL, schema, true)
+	require.NoError(t, err, "open PostgreSQL store")
+	t.Cleanup(func() { require.NoError(t, remote.Close()) })
+	dbtest.AssertHourlyUsageParity(t, remote)
+}

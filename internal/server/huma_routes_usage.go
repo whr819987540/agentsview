@@ -23,6 +23,7 @@ func (s *Server) registerUsageRoutes() {
 	// A cold report builds the requested usage data before returning exact
 	// totals. Its lifetime is the request context, not the normal write limit.
 	s.getLong(group, "/summary", "Get usage summary", s.humaUsageSummary)
+	s.getLong(group, "/hourly", "Get hourly usage", s.humaUsageHourly)
 	s.stream(group, http.MethodGet, "/summary/stream", "Get usage summary with progress", s.humaUsageSummaryStream)
 	s.getLong(group, "/comparison", "Get usage comparison", s.humaUsageComparison)
 	s.getLong(group, "/pairwise-comparison",
@@ -194,6 +195,43 @@ func (s *Server) humaUsageSummary(
 	return &jsonOutput[UsageSummaryResponse]{
 		Body: usageSummaryResponseFromService(res),
 	}, nil
+}
+
+func (s *Server) humaUsageHourly(
+	ctx context.Context,
+	in *UsageSummaryInput,
+) (*jsonOutput[HourlyUsageResponse], error) {
+	f, err := s.usageFilterFromInput(ctx, in.UsageFilterInput)
+	if err != nil {
+		return nil, err
+	}
+	if _, _, _, err := db.HourlyUsageWindow(f.From, f.To, f.Location()); err != nil {
+		return nil, apiError(http.StatusBadRequest, err.Error())
+	}
+	f.SkipSessionCounts = true
+	res, err := s.db.GetHourlyUsage(ctx, f)
+	if err != nil {
+		return nil, usageSummaryAPIError(err)
+	}
+	if in.GroupModels && s.modelGroups.Configured() {
+		if err := s.modelGroups.GroupHourly(res.Hourly); err != nil {
+			return nil, internalError("grouping hourly usage models", err)
+		}
+	}
+	body := HourlyUsageResponse{
+		From:     res.From,
+		To:       res.To,
+		Timezone: res.Timezone,
+		Start:    res.Start,
+		End:      res.End,
+		Projects: res.Projects,
+		Hourly:   res.Hourly,
+		Totals:   res.Totals,
+	}
+	if in.GroupModels {
+		body.ModelAliases = s.modelGroups.Aliases()
+	}
+	return &jsonOutput[HourlyUsageResponse]{Body: body}, nil
 }
 
 func usageSummaryAPIError(err error) error {
