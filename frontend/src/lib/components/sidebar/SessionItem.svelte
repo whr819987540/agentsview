@@ -302,9 +302,8 @@
   );
 
   let isStarred = $derived(starred.isStarred(session.id));
-  let hasActiveMarks = $derived(hasMarks && (isLater || isEnded || isStarred));
   let showRootSideTags = $derived(!compact && (!hideAgent || showMachine));
-  let hasMetaEnd = $derived(showRootSideTags || showCrossAgentTag || hasActiveMarks);
+  let hasMetaEnd = $derived(showRootSideTags || showCrossAgentTag);
 
   let childCount = $derived(
     continuationCount > 1 ? continuationCount - 1 : 0,
@@ -812,7 +811,7 @@
     {:else}
       <!-- The link is the row's one primary control: its ::before stretches
            over the whole row, so a click almost anywhere opens the session.
-           The toggle, checkbox, marks, and tags sit above it. -->
+           The toggle, checkbox, metadata tags, and Line 2 actions sit above it. -->
       <a
         bind:this={sessionLinkRef}
         class="session-info-link"
@@ -849,152 +848,142 @@
             <span class="session-time" title={fullTime}>{timeStr}</span>
           {/if}
         </div>
-        <div class="session-meta">
-          {#if !hideProject}
-            <span class="session-project" title={session.project}>{session.project}</span>
-          {/if}
-          {#if compact && !ui.alwaysShowYear}
-            <span class="session-time" title={fullTime}>{timeStr}</span>
-          {/if}
-          {#if hasUnread}
-            <span
-              class="session-unread-indicator"
-              role="status"
-              aria-label={m.read_progress_unread_messages()}
-              title={m.read_progress_unread_messages()}
-            ></span>
-          {/if}
+      </a>
+      <div class="session-meta">
+        {#if !hideProject}
+          <span class="session-project" title={session.project}>{session.project}</span>
+        {/if}
+        {#if compact && !ui.alwaysShowYear}
+          <span class="session-time" title={fullTime}>{timeStr}</span>
+        {/if}
+        {#if hasUnread}
           <span
-            class="session-count"
-            title={m.sidebar_row_user_message_count({
-              count: userMessageCount,
-              countLabel: formatNumber(userMessageCount),
-            })}
-          >{session.user_message_count}</span>
-          {#if hasSubagents}
-            <UserRoundIcon class="group-hint-icon" size="9" strokeWidth="2" aria-hidden="true" />
-          {/if}
-          {#if hasTeammates}
-            <UsersRoundIcon class="group-hint-icon" size="11" strokeWidth="2" aria-hidden="true" />
-          {/if}
-          {#if childCount > 0 && !onToggleExpand}
-            <span class="continuation-badge">x{continuationCount}</span>
-          {/if}
-          {#if starred.errors[session.id]}
-            <span class="star-error" role="alert" title={starred.errors[session.id]}
-              >{starred.errors[session.id]}</span
-            >
-          {/if}
-          {#if hasMetaEnd}
-            <span
-              class="meta-end"
-              class:meta-end--cross-agent={showCrossAgentTag}
-              class:meta-end--marks-only={!showRootSideTags && !showCrossAgentTag}
-            >
-              {#if showRootSideTags}
-                {#if showMachine}
-                  {@const machines = machineDisplay(session)}
-                  <span class="machine-tag" title={machines.title}>{machines.shortLabel}</span>
-                {/if}
-                {#if !hideAgent}
-                  <span
-                    class="agent-tag"
-                    style:--agent-ink={agentInk}
-                    title={agentTitle(session)}
-                  >{agentShortLabel(session.agent, session.agent_label)}</span>
-                {/if}
-              {:else if showCrossAgentTag}
+            class="session-unread-indicator"
+            role="status"
+            aria-label={m.read_progress_unread_messages()}
+            title={m.read_progress_unread_messages()}
+          ></span>
+        {/if}
+        <span
+          class="session-count"
+          title={m.sidebar_row_user_message_count({
+            count: userMessageCount,
+            countLabel: formatNumber(userMessageCount),
+          })}
+        >{session.user_message_count}</span>
+        {#if hasSubagents}
+          <UserRoundIcon class="group-hint-icon" size="9" strokeWidth="2" aria-hidden="true" />
+        {/if}
+        {#if hasTeammates}
+          <UsersRoundIcon class="group-hint-icon" size="11" strokeWidth="2" aria-hidden="true" />
+        {/if}
+        {#if childCount > 0 && !onToggleExpand}
+          <span class="continuation-badge">x{continuationCount}</span>
+        {/if}
+        {#if starred.errors[session.id]}
+          <span class="star-error" role="alert" title={starred.errors[session.id]}
+            >{starred.errors[session.id]}</span
+          >
+        {/if}
+        {#if hasMetaEnd}
+          <span
+            class="meta-end"
+            class:meta-end--cross-agent={showCrossAgentTag}
+          >
+            {#if showRootSideTags}
+              {#if showMachine}
+                {@const machines = machineDisplay(session)}
+                <span class="machine-tag" title={machines.title}>{machines.shortLabel}</span>
+              {/if}
+              {#if !hideAgent}
                 <span
                   class="agent-tag"
                   style:--agent-ink={agentInk}
                   title={agentTitle(session)}
                 >{agentShortLabel(session.agent, session.agent_label)}</span>
               {/if}
-              {#if hasActiveMarks}
-                <span class="row-marks" aria-hidden={sessionEndMarks.editable ? "true" : undefined}>
-                  {#if isLater}
-                    <span
-                      class="row-mark row-mark--later"
-                      role={!sessionEndMarks.editable ? "img" : undefined}
-                      title={!sessionEndMarks.editable ? m.session_later_mark_label() : undefined}
-                      aria-label={!sessionEndMarks.editable ? m.session_later_mark_label() : undefined}
-                    >
-                      <ClockIcon size="12" aria-hidden="true" />
-                    </span>
-                  {/if}
-                  {#if isEnded}
-                    <span
-                      class="row-mark row-mark--ended"
-                      role={!sessionEndMarks.editable ? "img" : undefined}
-                      title={!sessionEndMarks.editable ? m.session_end_mark_label() : undefined}
-                      aria-label={!sessionEndMarks.editable ? m.session_end_mark_label() : undefined}
-                    >
-                      <CircleCheckIcon size="12" aria-hidden="true" />
-                    </span>
-                  {/if}
-                  {#if isStarred}
-                    <span class="row-mark row-mark--starred" aria-hidden="true">
-                      <StarIcon size="11" fill="currentColor" strokeWidth="0" aria-hidden="true" />
-                    </span>
-                  {/if}
+            {:else if showCrossAgentTag}
+              <span
+                class="agent-tag"
+                style:--agent-ink={agentInk}
+                title={agentTitle(session)}
+              >{agentShortLabel(session.agent, session.agent_label)}</span>
+            {/if}
+          </span>
+        {/if}
+        {#if hasMarks}
+          <div class="row-actions" class:row-actions--flush={!hasMetaEnd}>
+            {#if sessionEndMarks.editable}
+              <span class="later-slot" class:later={isLater}>
+                <IconButton
+                  size="sm"
+                  tone="info"
+                  ariaLabel={isLater ? m.session_later_mark_unmark() : m.session_later_mark_mark()}
+                  onclick={handleLater}
+                >
+                  <ClockIcon size="12" aria-hidden="true" />
+                </IconButton>
+              </span>
+            {:else if isLater}
+              <span class="later-slot later">
+                <span
+                  class="end-indicator"
+                  role="img"
+                  title={m.session_later_mark_label()}
+                  aria-label={m.session_later_mark_label()}
+                >
+                  <ClockIcon size="12" aria-hidden="true" />
                 </span>
+              </span>
+            {/if}
+            {#if sessionEndMarks.editable}
+              <span class="end-slot" class:ended={isEnded}>
+                <IconButton
+                  size="sm"
+                  tone="success"
+                  ariaLabel={isEnded ? m.session_end_mark_unmark() : m.session_end_mark_mark()}
+                  onclick={handleEnd}
+                >
+                  <CircleCheckIcon size="12" aria-hidden="true" />
+                </IconButton>
+              </span>
+            {:else if isEnded}
+              <span class="end-slot ended">
+                <span
+                  class="end-indicator"
+                  role="img"
+                  title={m.session_end_mark_label()}
+                  aria-label={m.session_end_mark_label()}
+                >
+                  <CircleCheckIcon size="12" aria-hidden="true" />
+                </span>
+              </span>
+            {/if}
+            <button
+              type="button"
+              class="star-btn"
+              class:starred={isStarred}
+              onclick={handleStar}
+              title={isStarred ? m.sidebar_row_unstar_session() : m.sidebar_row_star_session()}
+              aria-label={isStarred ? m.sidebar_row_unstar_session() : m.sidebar_row_star_session()}
+            >
+              {#if isStarred}
+                <StarIcon size="11" fill="currentColor" strokeWidth="0" aria-hidden="true" />
+              {:else}
+                <StarIcon size="11" strokeWidth="1.6" aria-hidden="true" />
               {/if}
-            </span>
-          {/if}
-        </div>
-        <!-- A full date with its year takes a line of its own. -->
-        {#if ui.alwaysShowYear}
-          <div class="session-time-line">
-            <span class="session-time" title={fullTime}>{timeStr}</span>
+            </button>
           </div>
         {/if}
-      </a>
+      </div>
+      <!-- A full date with its year takes a line of its own. -->
+      {#if ui.alwaysShowYear}
+        <div class="session-time-line">
+          <span class="session-time" title={fullTime}>{timeStr}</span>
+        </div>
+      {/if}
     {/if}
   </div>
-
-  <!-- Floating hover/keyboard action bar anchored to Line 2 right so Line 1
-       stays readable on hover and resting rows only show active marks. -->
-  {#if hasMarks && !renaming}
-    <div class="row-actions">
-      {#if sessionEndMarks.editable}
-        <span class="later-slot" class:later={isLater}>
-          <IconButton
-            size="sm"
-            tone="info"
-            ariaLabel={isLater ? m.session_later_mark_unmark() : m.session_later_mark_mark()}
-            onclick={handleLater}
-          >
-            <ClockIcon size="13" aria-hidden="true" />
-          </IconButton>
-        </span>
-      {/if}
-      {#if sessionEndMarks.editable}
-        <span class="end-slot" class:ended={isEnded}>
-          <IconButton
-            size="sm"
-            tone="success"
-            ariaLabel={isEnded ? m.session_end_mark_unmark() : m.session_end_mark_mark()}
-            onclick={handleEnd}
-          >
-            <CircleCheckIcon size="13" aria-hidden="true" />
-          </IconButton>
-        </span>
-      {/if}
-      <button
-        class="star-btn"
-        class:starred={isStarred}
-        onclick={handleStar}
-        title={isStarred ? m.sidebar_row_unstar_session() : m.sidebar_row_star_session()}
-        aria-label={isStarred ? m.sidebar_row_unstar_session() : m.sidebar_row_star_session()}
-      >
-        {#if isStarred}
-          <StarIcon size="12" fill="currentColor" strokeWidth="0" aria-hidden="true" />
-        {:else}
-          <StarIcon size="12" strokeWidth="1.4" aria-hidden="true" />
-        {/if}
-      </button>
-    </div>
-  {/if}
 </div>
 
 {#if contextMenu}
@@ -1307,21 +1296,18 @@
   }
 
   .session-info {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
     min-width: 0;
     flex: 1;
   }
 
   .session-info-link {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    display: block;
     color: inherit;
     text-decoration: none;
     min-width: 0;
-  }
-
-  .compact .session-info-link {
-    gap: 1px;
   }
 
   /* Stretch the link over the whole row (the nearest positioned
@@ -1344,13 +1330,18 @@
     outline-offset: 1px;
   }
 
-  /* The link's text sits above its stretched layer, so hover tooltips
-     still show and a double-click can tell the title apart. */
+  /* The link's text and metadata tags sit above the stretched layer so hover
+     tooltips still show and a double-click can tell the title apart. Empty
+     gaps inside .session-meta stay below so modified clicks hit the link. */
   .session-name-row,
   .session-name,
-  .session-meta,
   .session-time-line {
     position: relative;
+  }
+
+  .session-meta > :global(*) {
+    position: relative;
+    z-index: 1;
   }
 
   .session-name-row {
@@ -1389,51 +1380,6 @@
     color: var(--text-secondary);
   }
 
-  /* Compact resting indicators for active marks on Line 2 right, spending zero
-     width on unmarked rows and fading out while the Line 2 hover bar is shown. */
-  .row-marks {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-    flex-shrink: 0;
-    transition: opacity 0.12s;
-  }
-
-  .session-item:hover .row-marks,
-  .session-item:has(.row-actions :focus-visible) .row-marks,
-  .session-item:has(.session-info-link:focus-visible) .row-marks {
-    opacity: 0;
-  }
-
-  .row-mark {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-  }
-
-  .row-mark--later {
-    color: var(--accent-blue);
-  }
-
-  .row-mark--ended {
-    color: var(--accent-green);
-  }
-
-  .row-mark--later :global(circle),
-  .row-mark--ended :global(circle) {
-    fill: currentColor;
-  }
-
-  .row-mark--later :global(path),
-  .row-mark--ended :global(path) {
-    stroke: var(--row-bg);
-  }
-
-  .row-mark--starred {
-    color: var(--accent-amber);
-  }
-
   /* The row keeps its fixed height for the virtual list, so the error
      stays on one line under the input; the full text is in its title. */
   .rename-error {
@@ -1463,7 +1409,7 @@
   .session-meta {
     display: flex;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-2);
     min-width: 0;
     font-size: 10px;
     color: var(--text-muted);
@@ -1532,21 +1478,16 @@
   .meta-end {
     display: flex;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-2);
     justify-content: flex-end;
     margin-left: auto;
     flex: 0 1 auto;
-    min-width: 3.5em;
+    min-width: 0;
     max-width: 58%;
   }
 
   .meta-end--cross-agent {
-    min-width: 0;
     max-width: 45%;
-  }
-
-  .meta-end--marks-only {
-    min-width: 0;
   }
 
   /* Hostname yields before the agent label and caps its width so long hostnames
@@ -1619,7 +1560,7 @@
   .session-project + .session-count::before,
   .session-time + .session-count::before {
     content: "\00b7";
-    margin-right: var(--space-3);
+    margin-right: var(--space-2);
   }
 
   .continuation-badge {
@@ -1630,91 +1571,59 @@
     flex-shrink: 0;
   }
 
-  /* Floating hover/keyboard action overlay anchored to Line 2 right so Line 1
-     stays readable across widths and all root and branch buttons line up.
-     Buttons keep 24x24px hit targets (WCAG 2.5.8), while the opaque backdrop
-     clips to Line 2 so Line 1 text (and Line 3 in years mode) stays uncovered. */
+  /* Permanent inline action buttons at Line 2 right, sitting directly after
+     the machine/agent tags so neither Line 1 nor the agent name is covered. */
   .row-actions {
-    --actions-mask-top: 3px;
-    --actions-mask-bottom: 1px;
-    position: absolute;
-    z-index: 2;
-    bottom: 0;
-    right: 2px;
-    height: 24px;
-    padding: 0 2px;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 1px;
-    background: linear-gradient(
-      to bottom,
-      transparent 0 var(--actions-mask-top),
-      var(--row-bg) var(--actions-mask-top) calc(100% - var(--actions-mask-bottom)),
-      transparent calc(100% - var(--actions-mask-bottom)) 100%
-    );
-    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.12s;
+    flex-shrink: 0;
   }
 
-  .session-item.years .row-actions {
-    --actions-mask-top: 3px;
-    --actions-mask-bottom: 4px;
-    top: 18px;
-    bottom: auto;
+  .row-actions--flush {
+    margin-left: auto;
   }
 
-  .compact .row-actions {
-    --actions-mask-top: 7px;
-    --actions-mask-bottom: 1px;
-    bottom: 0;
+  .row-actions :global(.kit-icon-button--sm) {
+    width: 18px;
+    height: 18px;
+    opacity: 0.6;
+    transition: opacity 0.12s, color 0.12s, background 0.12s;
   }
 
-  .compact .row-actions :global(svg) {
-    transform: translateY(2.5px);
-  }
-
-  .session-item.years.compact .row-actions {
-    --actions-mask-top: 5px;
-    --actions-mask-bottom: 5px;
-    top: 14px;
-    bottom: auto;
-  }
-
-  .session-item.years.compact .row-actions :global(svg) {
-    transform: none;
-  }
-
-  .row-actions::before {
-    content: "";
-    position: absolute;
-    top: var(--actions-mask-top);
-    bottom: var(--actions-mask-bottom);
-    right: 100%;
-    width: 14px;
-    background: linear-gradient(to right, transparent, var(--row-bg));
-    pointer-events: none;
-  }
-
-  .session-item:hover .row-actions,
-  .row-actions:has(:focus-visible),
-  .session-item:has(.session-info-link:focus-visible) .row-actions {
-    opacity: 1;
-    pointer-events: auto;
+  .compact .row-actions :global(.kit-icon-button--sm),
+  .compact .star-btn,
+  .compact .end-indicator {
+    height: 16px;
   }
 
   .star-btn {
     position: relative;
-    width: 24px;
-    height: 24px;
+    width: 18px;
+    height: 18px;
     display: flex;
     align-items: center;
     justify-content: center;
     border-radius: var(--radius-sm);
     color: var(--text-muted);
     flex-shrink: 0;
-    transition: color 0.12s, background 0.12s;
+    opacity: 0.6;
+    transition: opacity 0.12s, color 0.12s, background 0.12s;
+  }
+
+  .session-item:hover .row-actions :global(.kit-icon-button--sm),
+  .session-item:hover .star-btn {
+    opacity: 0.85;
+  }
+
+  .row-actions :global(.kit-icon-button--sm:hover),
+  .row-actions :global(.kit-icon-button--sm:focus-visible),
+  .later-slot.later :global(.kit-icon-button--sm),
+  .end-slot.ended :global(.kit-icon-button--sm),
+  .star-btn:hover,
+  .star-btn:focus-visible,
+  .star-btn.starred {
+    opacity: 1;
   }
 
   .star-btn:hover {
@@ -1735,6 +1644,15 @@
   .end-slot {
     position: relative;
     display: flex;
+    flex-shrink: 0;
+  }
+
+  .end-indicator {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
     flex-shrink: 0;
   }
 

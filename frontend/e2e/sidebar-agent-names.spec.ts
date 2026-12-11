@@ -216,6 +216,10 @@ async function installSyntheticRoutes(page: Page) {
       await route.fulfill({ json: { update_available: false, current_version: "test" } });
       return;
     }
+    if (pathname.endsWith("/session-end-marks")) {
+      await route.fulfill({ json: { editable: true, marks: [] } });
+      return;
+    }
     if (pathname.endsWith("/settings")) {
       await route.fulfill({ json: {} });
       return;
@@ -450,6 +454,15 @@ test.describe("sidebar agent names", () => {
     await expect(row.locator(".machine-tag")).toHaveCount(0);
     await expect(row.locator(".agent-tag")).toHaveText("Agy CLI");
     await expect(row.locator(".agent-tag")).toHaveAttribute("title", "Antigravity CLI");
+    await expect(row.locator(".row-actions .later-slot button")).toBeVisible();
+    await expect(row.locator(".row-actions .end-slot button")).toBeVisible();
+    await expect(row.locator(".row-actions .star-btn")).toBeVisible();
+    const layout = await row.evaluate((el) => {
+      const agent = el.querySelector<HTMLElement>(".agent-tag")!.getBoundingClientRect();
+      const actions = el.querySelector<HTMLElement>(".row-actions")!.getBoundingClientRect();
+      return { agentRight: agent.right, actionsLeft: actions.left };
+    });
+    expect(layout.actionsLeft).toBeGreaterThanOrEqual(layout.agentRight - 1);
     expect(await collectRenderFindings(page)).toEqual([]);
   });
 

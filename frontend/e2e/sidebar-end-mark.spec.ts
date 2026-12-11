@@ -82,13 +82,18 @@ function measure(row: Locator) {
         bottom: rect.bottom,
       };
     };
+    const rowRect = el.getBoundingClientRect();
     const actions = el.querySelector<HTMLElement>(".row-actions")!;
     const actionsRect = actions.getBoundingClientRect();
-    const fadeStyle = getComputedStyle(actions, "::before");
-    const maskTop = actionsRect.top + (Number.parseFloat(fadeStyle.top) || 0);
-    const maskBottom = actionsRect.bottom - (Number.parseFloat(fadeStyle.bottom) || 0);
-    const rowMarks = el.querySelector<HTMLElement>(".row-marks");
+    const actionsStyle = getComputedStyle(actions);
     return {
+      row: {
+        left: rowRect.left,
+        right: rowRect.right,
+        top: rowRect.top,
+        width: rowRect.width,
+        bottom: rowRect.bottom,
+      },
       name: box(".session-name"),
       meta: box(".session-meta"),
       actions: {
@@ -98,17 +103,14 @@ function measure(row: Locator) {
         width: actionsRect.width,
         bottom: actionsRect.bottom,
       },
-      maskTop,
-      maskBottom,
+      actionsPosition: actionsStyle.position,
+      actionsOpacity: actionsStyle.opacity,
       metaEnd: optionalBox(".meta-end"),
       agent: optionalBox(".agent-tag"),
       timeLine: optionalBox(".session-time-line"),
-      rowMarks: optionalBox(".row-marks"),
       later: box(".later-slot button"),
       end: box(".end-slot button"),
       star: box(".star-btn"),
-      actionsOpacity: getComputedStyle(actions).opacity,
-      rowMarksOpacity: rowMarks ? getComputedStyle(rowMarks).opacity : null,
     };
   });
 }
@@ -120,61 +122,54 @@ async function leaveSidebar(page: Page) {
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 }
 
-test("floating row actions overlay line 2 without stealing title width or covering line 1", async ({
+test("inline row actions stay visible on line 2 beside the agent tag without covering line 1", async ({
   page,
 }) => {
   await routeEndMarks(page);
   const sp = new SessionsPage(page);
   await sp.goto();
-  await expect(page.locator(".end-slot button").first()).toBeAttached();
+  await expect(page.locator(".end-slot button").first()).toBeVisible();
 
   const id = await sp.sessionItems.first().getAttribute("data-session-id");
   const row = page.locator(`.session-item[data-session-id="${id}"]`);
   await leaveSidebar(page);
   const rest = await measure(row);
-  expect(rest.actionsOpacity).toBe("0");
-  await expect(row.locator(".row-marks")).toHaveCount(0);
+  expect(rest.actionsPosition).not.toBe("absolute");
+  expect(rest.actionsOpacity).toBe("1");
+  expect(rest.actions.top).toBeGreaterThanOrEqual(rest.name.bottom - 1);
+  expect(rest.actions.bottom).toBeLessThanOrEqual(rest.row.bottom + 1);
+  expect(rest.actions.right).toBeLessThanOrEqual(rest.row.right + 1);
+  expect(rest.agent).not.toBeNull();
+  expect(rest.actions.left).toBeGreaterThanOrEqual(rest.agent!.right - 1);
 
   await row.hover();
-  await expect.poll(async () => (await measure(row)).actionsOpacity).toBe("1");
   const hovered = await measure(row);
-  // Floating actions leave the title width untouched and keep their opaque
-  // backdrop below Line 1 while covering Line 2 metadata.
+  // Hovering keeps the title, agent tag, and inline action buttons in place.
   expect(hovered.name.width).toBe(rest.name.width);
+  expect(hovered.agent).toEqual(rest.agent);
+  expect(hovered.later.left).toBe(rest.later.left);
   expect(hovered.end.left).toBe(rest.end.left);
   expect(hovered.star.left).toBe(rest.star.left);
-  expect(hovered.maskTop).toBeGreaterThanOrEqual(hovered.name.bottom - 1);
-  expect(hovered.maskBottom).toBeGreaterThanOrEqual(hovered.meta.bottom - 1);
+  expect(hovered.actions.left).toBeGreaterThanOrEqual(hovered.agent!.right - 1);
 
+  await leaveSidebar(page);
+  // Buttons are permanently visible and clickable at rest without hovering first.
   await row.getByRole("button", { name: "Mark as ended" }).click();
   await expect(row.getByRole("button", { name: "Unmark as ended" })).toBeVisible();
   await leaveSidebar(page);
 
-  // Off hover, the floating bar hides and the active mark rests at Line 2 right.
-  await expect.poll(async () => (await measure(row)).actionsOpacity).toBe("0");
-  await expect(row.locator(".session-name-row .row-marks")).toHaveCount(0);
-  await expect(row.locator(".session-meta .meta-end .row-mark--ended")).toBeVisible();
+  await expect(row.locator(".session-meta .row-actions .end-slot.ended")).toBeVisible();
   await expect(row.locator(".status-slot svg")).toHaveCount(0);
   const markedRest = await measure(row);
-  expect(markedRest.rowMarksOpacity).toBe("1");
-  if (markedRest.agent && markedRest.rowMarks) {
-    expect(markedRest.rowMarks.left).toBeGreaterThanOrEqual(markedRest.agent.right - 1);
-  }
+  expect(markedRest.actions.left).toBeGreaterThanOrEqual(markedRest.agent!.right - 1);
   const fill = await row
-    .locator(".row-mark--ended circle")
+    .locator(".end-slot.ended circle")
     .evaluate((c) => getComputedStyle(c).fill);
   expect(fill).not.toBe("none");
 
-  // Re-hovering fades the resting mark out while the 3-button bar fades in.
-  await row.hover();
-  await expect.poll(async () => (await measure(row)).actionsOpacity).toBe("1");
-  await expect.poll(async () => (await measure(row)).rowMarksOpacity).toBe("0");
-
   await row.getByRole("button", { name: "Unmark as ended" }).click();
   await expect(row.getByRole("button", { name: "Mark as ended" })).toBeVisible();
-  await leaveSidebar(page);
-  await expect.poll(async () => (await measure(row)).actionsOpacity).toBe("0");
-  await expect(row.locator(".row-mark--ended")).toHaveCount(0);
+  await expect(row.locator(".end-slot.ended")).toHaveCount(0);
 });
 
 test("a fork row's star and end mark line up with its group row's", async ({ page }) => {
@@ -219,7 +214,6 @@ test("later and done light one at a time and keep their state on reload", async 
   await root.getByRole("button", { name: "Expand", exact: true }).click();
   await expect(fork).toBeVisible();
 
-  await root.hover();
   await root.getByRole("button", { name: "Mark to do later" }).click();
   await expect(root.locator(".later-slot.later")).toBeVisible();
   expect(marks.get("test-session-medium-8")).toEqual({ kind: "row", state: "later" });
@@ -234,23 +228,21 @@ test("later and done light one at a time and keep their state on reload", async 
   await expect(root.locator(".end-slot.ended")).toHaveCount(0);
 
   // A fork's later mark is its own.
-  await fork.hover();
   await fork.getByRole("button", { name: "Mark to do later" }).click();
   await expect(fork.locator(".later-slot.later")).toBeVisible();
   expect(marks.get("test-session-fork-1")).toEqual({ kind: "branch", state: "later" });
   await leaveSidebar(page);
 
   await page.reload();
-  await expect(root.locator(".row-mark--later")).toBeVisible();
-  await expect(root.locator(".row-mark--ended")).toHaveCount(0);
+  await expect(root.locator(".later-slot.later")).toBeVisible();
+  await expect(root.locator(".end-slot.ended")).toHaveCount(0);
   await root.getByRole("button", { name: "Expand", exact: true }).click();
-  await expect(fork.locator(".row-mark--later")).toBeVisible();
+  await expect(fork.locator(".later-slot.later")).toBeVisible();
   const fill = await root
-    .locator(".row-mark--later circle")
+    .locator(".later-slot.later circle")
     .evaluate((c) => getComputedStyle(c).fill);
   expect(fill).not.toBe("none");
 
-  await root.hover();
   await root.getByRole("button", { name: "Unmark to do later" }).click();
   await expect(root.getByRole("button", { name: "Mark to do later" })).toBeVisible();
   expect(marks.has("test-session-medium-8")).toBe(false);
@@ -269,13 +261,14 @@ test("a fork row holds its own star and end mark; subagent rows hold neither", a
 
   await leaveSidebar(page);
   const rest = await measure(fork);
-  expect(rest.actionsOpacity).toBe("0");
+  expect(rest.actionsPosition).not.toBe("absolute");
+  expect(rest.actionsOpacity).toBe("1");
+  expect(rest.actions.top).toBeGreaterThanOrEqual(rest.name.bottom - 1);
+  expect(rest.actions.bottom).toBeLessThanOrEqual(rest.row.bottom + 1);
   await fork.hover();
-  await expect.poll(async () => (await measure(fork)).actionsOpacity).toBe("1");
   const hovered = await measure(fork);
   expect(hovered.name.width).toBe(rest.name.width);
   expect(hovered.star.left).toBe(rest.star.left);
-  expect(hovered.maskTop).toBeGreaterThanOrEqual(hovered.name.bottom - 1);
 
   await fork.getByRole("button", { name: "Star session" }).click();
   await expect(fork.locator(".star-btn.starred")).toBeVisible();
@@ -285,19 +278,17 @@ test("a fork row holds its own star and end mark; subagent rows hold neither", a
   await expect(fork.getByRole("button", { name: "Unmark as ended" })).toBeVisible();
   expect(marks.get("test-session-fork-1")?.kind).toBe("branch");
   await leaveSidebar(page);
-  await expect(fork.locator(".session-name-row .row-marks")).toHaveCount(0);
-  await expect(fork.locator(".session-meta .meta-end .row-mark--ended")).toBeVisible();
-  await expect(fork.locator(".session-meta .meta-end .row-mark--starred")).toBeVisible();
-  await expect(root.locator(".row-mark--ended")).toHaveCount(0);
+  await expect(fork.locator(".session-meta .row-actions .end-slot.ended")).toBeVisible();
+  await expect(fork.locator(".session-meta .row-actions .star-btn.starred")).toBeVisible();
+  await expect(root.locator(".end-slot.ended")).toHaveCount(0);
 
   // The root row's mark is its own, and leaves the fork's in place.
-  await root.hover();
   await root.getByRole("button", { name: "Mark as ended" }).click();
   await expect(root.getByRole("button", { name: "Unmark as ended" })).toBeVisible();
   expect(marks.get("test-session-medium-8")?.kind).toBe("row");
   await root.getByRole("button", { name: "Unmark as ended" }).click();
   await expect(root.getByRole("button", { name: "Mark as ended" })).toBeVisible();
-  await expect(fork.locator(".row-mark--ended")).toBeVisible();
+  await expect(fork.locator(".end-slot.ended")).toBeVisible();
 
   const parent = page.locator('.session-item[data-session-id="test-session-small-5"]');
   // Expanding a row also opens its Subagents group.
@@ -310,9 +301,7 @@ test("a fork row holds its own star and end mark; subagent rows hold neither", a
   await expect(subagent.locator(".later-slot")).toHaveCount(0);
 });
 
-test("always-show-year keeps hover actions anchored to line 2 between title and date", async ({
-  page,
-}) => {
+test("always-show-year keeps inline line 2 actions between title and date", async ({ page }) => {
   await routeEndMarks(page);
   await page.addInitScript(() => localStorage.setItem("agentsview-always-show-year", "true"));
   const sp = new SessionsPage(page);
@@ -320,11 +309,10 @@ test("always-show-year keeps hover actions anchored to line 2 between title and 
 
   const row = sp.sessionItems.first();
   await expect(row.locator(".session-time-line")).toBeVisible();
-  await row.hover();
-  await expect.poll(async () => (await measure(row)).actionsOpacity).toBe("1");
+  await leaveSidebar(page);
 
-  const hovered = await measure(row);
-  expect(hovered.timeLine).not.toBeNull();
-  expect(hovered.maskTop).toBeGreaterThanOrEqual(hovered.name.bottom - 1);
-  expect(hovered.maskBottom).toBeLessThanOrEqual(hovered.timeLine!.top + 1);
+  const rest = await measure(row);
+  expect(rest.timeLine).not.toBeNull();
+  expect(rest.actions.top).toBeGreaterThanOrEqual(rest.name.bottom - 1);
+  expect(rest.actions.bottom).toBeLessThanOrEqual(rest.timeLine!.top + 1);
 });
