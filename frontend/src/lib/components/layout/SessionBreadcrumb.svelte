@@ -971,13 +971,18 @@
                   >
                     {m.continuation_menu_change_previous()}
                   </button>
-                  <button
-                    class="actions-menu-item"
-                    onclick={() => void clearLogicalContinuation()}
-                  >
-                    {m.continuation_menu_clear_previous()}
-                  </button>
                 {/if}
+              {/if}
+              {#if sessionContinuations.editable && hasLogicalPrevious}
+                <!-- Also offered for an inactive link, which a sync left
+                     behind when this session gained a native parent or
+                     became a subagent. -->
+                <button
+                  class="actions-menu-item"
+                  onclick={() => void clearLogicalContinuation()}
+                >
+                  {m.continuation_menu_clear_previous()}
+                </button>
               {/if}
               {#if canAddLogicalNext}
                 <button

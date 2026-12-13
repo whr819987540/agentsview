@@ -3739,6 +3739,7 @@
   "continuation_banner_unlink": "Desvincular",
   "continuation_banner_next_label": "Continúa en",
   "continuation_banner_trashed": "En la papelera",
+  "continuation_banner_inactive": "Vínculo inactivo desde {title}: esta sesión ahora tiene su propio padre o es un subagente",
   "continuation_tree_title": "Continuaciones lógicas",
   "continuation_tree_truncated": "Cadena parcial",
   "continuation_tree_role_origin": "Origen",

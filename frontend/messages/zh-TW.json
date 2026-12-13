@@ -3620,6 +3620,7 @@
   "continuation_banner_unlink": "解除",
   "continuation_banner_next_label": "後續續接",
   "continuation_banner_trashed": "回收桶",
+  "continuation_banner_inactive": "來自「{title}」的續接已失效：此工作階段現已有自己的父工作階段或已成為子代理",
   "continuation_tree_title": "邏輯續接",
   "continuation_tree_truncated": "部分鏈路",
   "continuation_tree_role_origin": "起點",

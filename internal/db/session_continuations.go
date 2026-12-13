@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -52,6 +53,12 @@ type SessionContinuationChain struct {
 	Previous        *SessionContinuationNode  `json:"previous,omitempty"`
 	Next            []SessionContinuationNode `json:"next"`
 	Truncated       bool                      `json:"truncated,omitempty"`
+	// InactivePrevious is the stored logical predecessor of the active
+	// session when that link no longer takes effect, because a sync gave the
+	// session a native parent or made it a subagent. It is not part of Root,
+	// and it is omitted when the predecessor already descends from the
+	// session, so no session is shown as both its predecessor and successor.
+	InactivePrevious *SessionContinuationNode `json:"inactive_previous,omitempty"`
 }
 
 // ListSessionContinuations returns all stored logical continuation edges,
@@ -156,11 +163,29 @@ func (db *DB) ClearSessionContinuation(ctx context.Context, sessionID string) er
 	return nil
 }
 
+// activeContinuationChildSQL is the condition under which a stored logical
+// link takes effect, for the sessions row alias of the link's child: the
+// child has no native parent and is not a subagent. A sync can give a linked
+// session a native parent or make it a subagent; its link then stays stored
+// but is inactive, and every relationship read leaves it out, the way the
+// sidebar lets the native parent win.
+func activeContinuationChildSQL(alias string) string {
+	return "COALESCE(" + alias + ".parent_session_id, '') = '' AND " +
+		alias + ".relationship_type != 'subagent'"
+}
+
 // GetSessionContinuationChain returns the logical continuation tree containing
 // sessionID along with its direct predecessor and successors. It returns
 // (nil, nil) when sessionID does not exist in sessions. When sessionID has no
 // logical predecessor or successors, Root and Previous are nil and Next is
 // empty.
+//
+// Only active links count (see activeContinuationChildSQL); an inactive link
+// of sessionID itself is reported as InactivePrevious. Archives written
+// before every edge was checked can hold a cycle of active links. The tree
+// breaks it at the cycle's smallest session ID, which becomes the root and
+// loses its own link, so every session appears once and its Previous is its
+// parent in the tree.
 func (db *DB) GetSessionContinuationChain(
 	ctx context.Context, sessionID string,
 ) (*SessionContinuationChain, error) {
@@ -170,7 +195,7 @@ func (db *DB) GetSessionContinuationChain(
 	}
 	r := db.getReader()
 
-	active, found, err := loadContinuationNode(ctx, r, sessionID)
+	active, storedPrevID, found, err := loadContinuationNode(ctx, r, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -178,18 +203,26 @@ func (db *DB) GetSessionContinuationChain(
 		return nil, nil
 	}
 
+	rootID, err := findLogicalContinuationRoot(ctx, r, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
 	var prevNode *SessionContinuationNode
-	if active.PreviousSessionID != "" {
-		node, ok, err := loadContinuationNode(ctx, r, active.PreviousSessionID)
+	if active.PreviousSessionID != "" && sessionID != rootID {
+		node, _, ok, err := loadContinuationNode(ctx, r, active.PreviousSessionID)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
+			if node.ID == rootID {
+				node.PreviousSessionID = ""
+			}
 			prevNode = &node
 		}
 	}
 
-	nextNodes, err := loadDirectContinuationChildren(ctx, r, sessionID)
+	nextNodes, err := loadDirectContinuationChildren(ctx, r, sessionID, rootID)
 	if err != nil {
 		return nil, err
 	}
@@ -199,13 +232,17 @@ func (db *DB) GetSessionContinuationChain(
 		Previous:        prevNode,
 		Next:            nextNodes,
 	}
+	if active.PreviousSessionID == "" && storedPrevID != "" && storedPrevID != sessionID {
+		node, _, ok, err := loadContinuationNode(ctx, r, storedPrevID)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			chain.InactivePrevious = &node
+		}
+	}
 	if prevNode == nil && len(nextNodes) == 0 {
 		return chain, nil
-	}
-
-	rootID, err := findLogicalContinuationRoot(ctx, r, sessionID)
-	if err != nil {
-		return nil, err
 	}
 
 	root, truncated, err := loadLogicalContinuationTree(ctx, r, rootID, sessionID)
@@ -214,7 +251,28 @@ func (db *DB) GetSessionContinuationChain(
 	}
 	chain.Root = root
 	chain.Truncated = truncated
+	if chain.InactivePrevious != nil && continuationTreeHas(root, chain.InactivePrevious.ID) {
+		// The inactive link closes a loop through the active ones; the
+		// predecessor already shows as a successor.
+		chain.InactivePrevious = nil
+	}
 	return chain, nil
+}
+
+// continuationTreeHas reports whether id is a node of the tree under node.
+func continuationTreeHas(node *SessionContinuationNode, id string) bool {
+	if node == nil {
+		return false
+	}
+	if node.ID == id {
+		return true
+	}
+	for i := range node.Children {
+		if continuationTreeHas(&node.Children[i], id) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateSessionContinuationIDs(sessionID, previousSessionID string) error {
@@ -231,7 +289,8 @@ func validateSessionContinuationIDs(sessionID, previousSessionID string) error {
 }
 
 // validateSessionContinuationTx enforces the single-parent, non-subagent, and
-// combined-graph acyclicity invariants for sessionID -> previousSessionID.
+// acyclicity invariants for sessionID -> previousSessionID. Acyclicity covers
+// every native and stored logical edge, active or not.
 func validateSessionContinuationTx(
 	ctx context.Context, tx *sql.Tx, sessionID, previousSessionID string,
 ) error {
@@ -272,29 +331,39 @@ func validateSessionContinuationTx(
 		return sql.ErrNoRows
 	}
 
-	// Walk upward from previousSessionID along the combined effective-parent
-	// graph (native parent_session_id takes precedence over logical
-	// previous_session_id). Reject if the path reaches sessionID (cycle) or
-	// passes through any subagent (prevents attaching under a Subagents group).
+	// Walk upward from previousSessionID along every parent edge: the native
+	// parent_session_id and the stored logical link, including a link that
+	// is inactive because its session also has a native parent or is a
+	// subagent. A later sync can drop that native parent and revive the
+	// link, so a new link that closes a loop through it is a cycle too.
+	// Reject if the walk reaches sessionID.
+	//
+	// effective marks ancestors reached along the edges the sidebar follows:
+	// the native parent, else the logical link. Reject if one of those is a
+	// subagent, so the new link cannot attach under a Subagents group.
 	var reachesChild, hasSubagent bool
 	if err := tx.QueryRowContext(ctx, `
-		WITH RECURSIVE ancestors(id, relationship_type, parent_id) AS (
-			SELECT s.id, s.relationship_type,
-				COALESCE(NULLIF(s.parent_session_id, ''), sc.previous_session_id)
-			FROM sessions s
-			LEFT JOIN session_continuations sc ON sc.session_id = s.id
-			WHERE s.id = ?
+		WITH RECURSIVE ancestors(id, effective) AS (
+			SELECT ?, 1
 			UNION
-			SELECT p.id, p.relationship_type,
-				COALESCE(NULLIF(p.parent_session_id, ''), psc.previous_session_id)
+			SELECT s.parent_session_id, a.effective
 			FROM ancestors a
-			JOIN sessions p ON p.id = a.parent_id
-			LEFT JOIN session_continuations psc ON psc.session_id = p.id
-			WHERE COALESCE(a.parent_id, '') != ''
+			JOIN sessions s ON s.id = a.id
+			WHERE COALESCE(s.parent_session_id, '') != ''
+			UNION
+			SELECT sc.previous_session_id,
+				a.effective AND COALESCE(s.parent_session_id, '') = ''
+			FROM ancestors a
+			JOIN session_continuations sc ON sc.session_id = a.id
+			JOIN sessions s ON s.id = a.id
 		)
 		SELECT
 			EXISTS (SELECT 1 FROM ancestors WHERE id = ?),
-			EXISTS (SELECT 1 FROM ancestors WHERE relationship_type = 'subagent')`,
+			EXISTS (
+				SELECT 1 FROM ancestors a
+				JOIN sessions s ON s.id = a.id
+				WHERE a.effective AND s.relationship_type = 'subagent'
+			)`,
 		previousSessionID, sessionID,
 	).Scan(&reachesChild, &hasSubagent); err != nil {
 		return fmt.Errorf("validating session continuation ancestry: %w", err)
@@ -314,12 +383,16 @@ func validateSessionContinuationTx(
 	return nil
 }
 
-const continuationNodeSelectCols = `
+// continuationNodeSelectCols selects a SessionContinuationNode from sessions
+// s left joined to its stored link sc. The previous session is the active
+// link's only.
+var continuationNodeSelectCols = `
 	s.id, s.project, s.agent, s.agent_label,
 	COALESCE(s.display_name, s.session_name),
 	s.first_message, s.message_count,
 	s.started_at, s.ended_at, s.created_at, s.deleted_at,
-	COALESCE(sc.previous_session_id, '')`
+	CASE WHEN ` + activeContinuationChildSQL("s") + `
+		THEN COALESCE(sc.previous_session_id, '') ELSE '' END`
 
 func scanContinuationNode(rs rowScanner, extraDest ...any) (SessionContinuationNode, error) {
 	var (
@@ -349,33 +422,40 @@ func scanContinuationNode(rs rowScanner, extraDest ...any) (SessionContinuationN
 	return n, nil
 }
 
+// loadContinuationNode loads session id as a continuation node, along with
+// the predecessor its stored link names, whether or not that link is active.
 func loadContinuationNode(
 	ctx context.Context, r *readerHandle, id string,
-) (SessionContinuationNode, bool, error) {
+) (SessionContinuationNode, string, bool, error) {
 	row := r.QueryRowContext(ctx, `
-		SELECT `+continuationNodeSelectCols+`
+		SELECT `+continuationNodeSelectCols+`, COALESCE(sc.previous_session_id, '')
 		FROM sessions s
 		LEFT JOIN session_continuations sc ON sc.session_id = s.id
 		WHERE s.id = ?`, id)
-	node, err := scanContinuationNode(row)
+	var storedPrevID string
+	node, err := scanContinuationNode(row, &storedPrevID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return SessionContinuationNode{}, false, nil
+		return SessionContinuationNode{}, "", false, nil
 	}
 	if err != nil {
-		return SessionContinuationNode{}, false, fmt.Errorf("loading continuation node %s: %w", id, err)
+		return SessionContinuationNode{}, "", false, fmt.Errorf("loading continuation node %s: %w", id, err)
 	}
-	return node, true, nil
+	return node, storedPrevID, true, nil
 }
 
+// loadDirectContinuationChildren loads the sessions whose active link names
+// previousSessionID, except rootID: in a cycle, the root's link points back
+// into its own tree and does not count.
 func loadDirectContinuationChildren(
-	ctx context.Context, r *readerHandle, previousSessionID string,
+	ctx context.Context, r *readerHandle, previousSessionID, rootID string,
 ) ([]SessionContinuationNode, error) {
 	rows, err := r.QueryContext(ctx, `
 		SELECT `+continuationNodeSelectCols+`
 		FROM session_continuations sc
 		JOIN sessions s ON s.id = sc.session_id
-		WHERE sc.previous_session_id = ?
-		ORDER BY `+sidebarActivityExprSQLiteS+` DESC, s.id DESC`, previousSessionID)
+		WHERE sc.previous_session_id = ? AND sc.session_id != ?
+			AND `+activeContinuationChildSQL("s")+`
+		ORDER BY `+sidebarActivityExprSQLiteS+` DESC, s.id DESC`, previousSessionID, rootID)
 	if err != nil {
 		return nil, fmt.Errorf("loading continuation children for %s: %w", previousSessionID, err)
 	}
@@ -395,15 +475,23 @@ func loadDirectContinuationChildren(
 	return children, nil
 }
 
+// findLogicalContinuationRoot walks up the active links from sessionID to
+// the top of its tree. When the walk comes back to a session it passed, the
+// links form a cycle; the root is then the cycle's smallest session ID, so
+// every session on the cycle and below it reads the same tree.
 func findLogicalContinuationRoot(
 	ctx context.Context, r *readerHandle, sessionID string,
 ) (string, error) {
-	seen := map[string]bool{sessionID: true}
+	path := []string{sessionID}
+	pos := map[string]int{sessionID: 0}
 	cur := sessionID
-	for len(seen) <= maxSessionContinuationChainNodes {
+	for len(path) <= maxSessionContinuationChainNodes {
 		var prev string
-		err := r.QueryRowContext(ctx,
-			`SELECT previous_session_id FROM session_continuations WHERE session_id = ?`, cur,
+		err := r.QueryRowContext(ctx, `
+			SELECT sc.previous_session_id
+			FROM session_continuations sc
+			JOIN sessions s ON s.id = sc.session_id
+			WHERE sc.session_id = ? AND `+activeContinuationChildSQL("s"), cur,
 		).Scan(&prev)
 		if errors.Is(err, sql.ErrNoRows) {
 			return cur, nil
@@ -411,15 +499,23 @@ func findLogicalContinuationRoot(
 		if err != nil {
 			return "", fmt.Errorf("walking logical continuation root from %s: %w", cur, err)
 		}
-		if prev == "" || seen[prev] {
+		if prev == "" {
 			return cur, nil
 		}
-		seen[prev] = true
+		if i, seen := pos[prev]; seen {
+			return slices.Min(path[i:]), nil
+		}
+		pos[prev] = len(path)
+		path = append(path, prev)
 		cur = prev
 	}
 	return cur, nil
 }
 
+// loadLogicalContinuationTree loads the tree of active links under rootID.
+// The walk never steps back into rootID, so a cycle through the root ends
+// there; each session has at most one link, so no other cycle can be
+// reached from the root.
 func loadLogicalContinuationTree(
 	ctx context.Context, r *readerHandle, rootID, activeSessionID string,
 ) (*SessionContinuationNode, bool, error) {
@@ -430,7 +526,9 @@ func loadLogicalContinuationTree(
 			SELECT sc.session_id, t.depth + 1
 			FROM tree t
 			JOIN session_continuations sc ON sc.previous_session_id = t.id
-			WHERE t.depth < ?
+			JOIN sessions c ON c.id = sc.session_id
+			WHERE t.depth < ? AND sc.session_id != ?
+				AND `+activeContinuationChildSQL("c")+`
 		)
 		SELECT `+continuationNodeSelectCols+`, t.depth
 		FROM tree t
@@ -438,7 +536,7 @@ func loadLogicalContinuationTree(
 		LEFT JOIN session_continuations sc ON sc.session_id = s.id
 		ORDER BY t.depth ASC, `+sidebarActivityExprSQLiteS+` DESC, s.id DESC
 		LIMIT ?`,
-		rootID, maxSessionContinuationChainNodes, maxSessionContinuationChainNodes+1,
+		rootID, maxSessionContinuationChainNodes, rootID, maxSessionContinuationChainNodes+1,
 	)
 	if err != nil {
 		return nil, false, fmt.Errorf("loading logical continuation tree from %s: %w", rootID, err)
@@ -476,13 +574,17 @@ func loadLogicalContinuationTree(
 	}
 
 	root := assembleContinuationTree(
-		rootID, 0, activeSessionID, byID, childrenByParent, map[string]bool{},
+		rootID, "", 0, activeSessionID, byID, childrenByParent, map[string]bool{},
 	)
 	return &root, truncated, nil
 }
 
+// assembleContinuationTree builds the node id under parentID ("" for the
+// root). Each node's PreviousSessionID is its parent in the tree, so the
+// root names none even when its stored link closes a cycle.
 func assembleContinuationTree(
 	id string,
+	parentID string,
 	depth int,
 	activeSessionID string,
 	byID map[string]SessionContinuationNode,
@@ -490,6 +592,7 @@ func assembleContinuationTree(
 	visited map[string]bool,
 ) SessionContinuationNode {
 	node := byID[id]
+	node.PreviousSessionID = parentID
 	node.Depth = depth
 	node.IsActive = id == activeSessionID
 	node.Children = []SessionContinuationNode{}
@@ -502,7 +605,7 @@ func assembleContinuationTree(
 			continue
 		}
 		node.Children = append(node.Children, assembleContinuationTree(
-			childID, depth+1, activeSessionID, byID, childrenByParent, visited,
+			childID, id, depth+1, activeSessionID, byID, childrenByParent, visited,
 		))
 	}
 	return node

@@ -5,6 +5,7 @@ import type { DbSessionContinuationNode } from "./dbSessionContinuationNode.ts";
 
 export interface DbSessionContinuationChain {
   active_session_id: string;
+  inactive_previous?: DbSessionContinuationNode;
   next: DbSessionContinuationNode[];
   previous?: DbSessionContinuationNode;
   root?: DbSessionContinuationNode;

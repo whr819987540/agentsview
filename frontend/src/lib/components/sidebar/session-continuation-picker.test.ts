@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   filterContinuationCandidates,
   type ContinuationCandidateInput,
+  type ContinuationPickerMode,
 } from "./session-continuation-picker.js";
 
 function sess(
@@ -156,5 +157,40 @@ describe("filterContinuationCandidates", () => {
       titleOf: (s) => s.display_name ?? s.id,
     });
     expect(out.map((c) => c.session.id)).toEqual(["beta-exec"]);
+  });
+});
+
+describe("filterContinuationCandidates with an inactive link", () => {
+  // b's stored link to a is inactive: a sync gave b the native parent n. c
+  // continues b.
+  const pool = [
+    sess({ id: "a" }),
+    sess({ id: "b", parent_session_id: "n", relationship_type: "continuation" }),
+    sess({ id: "c" }),
+    sess({ id: "n" }),
+  ];
+  const previousBySession = new Map([
+    ["b", "a"],
+    ["c", "b"],
+  ]);
+
+  function candidateIds(anchorId: string, mode: ContinuationPickerMode): string[] {
+    return filterContinuationCandidates({
+      anchor: pool.find((s) => s.id === anchorId)!,
+      mode,
+      sessions: pool,
+      previousBySession,
+      scope: "all",
+      query: "",
+      titleOf: (s) => s.id,
+    }).map((c) => c.session.id);
+  }
+
+  it("does not offer a previous session that reaches the anchor through the inactive link", () => {
+    expect(candidateIds("a", "set-previous")).toEqual(["n"]);
+  });
+
+  it("does not offer a follow-up that the anchor reaches through the inactive link", () => {
+    expect(candidateIds("c", "add-next")).toEqual([]);
   });
 });

@@ -3702,6 +3702,7 @@
   "continuation_banner_unlink": "Ayır",
   "continuation_banner_next_label": "Davam sessiyaları",
   "continuation_banner_trashed": "Zibil qutusunda",
+  "continuation_banner_inactive": "{title} sessiyasından gələn əlaqə qeyri-aktivdir: bu sessiyanın artıq öz valideyni var və ya alt agentdir",
   "continuation_tree_title": "Məntiqi davamlar",
   "continuation_tree_truncated": "Qismən zəncir",
   "continuation_tree_role_origin": "Başlanğıc",

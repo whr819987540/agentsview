@@ -3182,6 +3182,8 @@ components:
       properties:
         active_session_id:
           type: string
+        inactive_previous:
+          $ref: "#/components/schemas/DbSessionContinuationNode"
         next:
           items:
             $ref: "#/components/schemas/DbSessionContinuationNode"

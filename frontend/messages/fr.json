@@ -3738,6 +3738,7 @@
   "continuation_banner_unlink": "Dissocier",
   "continuation_banner_next_label": "Poursuivie dans",
   "continuation_banner_trashed": "Dans la corbeille",
+  "continuation_banner_inactive": "Lien inactif depuis {title} : cette session a désormais son propre parent ou est un sous-agent",
   "continuation_tree_title": "Suites logiques",
   "continuation_tree_truncated": "Chaîne partielle",
   "continuation_tree_role_origin": "Origine",

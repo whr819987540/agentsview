@@ -3625,6 +3625,7 @@
   "continuation_banner_unlink": "해제",
   "continuation_banner_next_label": "후속 세션",
   "continuation_banner_trashed": "휴지통",
+  "continuation_banner_inactive": "{title}에서 이어진 연결이 비활성화됨: 이 세션에 자체 상위 세션이 생겼거나 서브에이전트가 되었습니다",
   "continuation_tree_title": "논리 이어짐",
   "continuation_tree_truncated": "일부 체인",
   "continuation_tree_role_origin": "시작",

@@ -3715,6 +3715,7 @@
   "continuation_banner_unlink": "Unlink",
   "continuation_banner_next_label": "Continued in",
   "continuation_banner_trashed": "In trash",
+  "continuation_banner_inactive": "Inactive link from {title}: this session now has its own parent or is a subagent",
   "continuation_tree_title": "Logical continuations",
   "continuation_tree_truncated": "Partial chain",
   "continuation_tree_role_origin": "Origin",

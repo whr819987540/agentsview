@@ -39,7 +39,9 @@ function recencyKey(
  *
  * Enforces the same structural constraints as the backend:
  * - Never links to self, soft-deleted sessions, or any subagent hierarchy.
- * - Prevents cycles across combined native + logical parent edges.
+ * - Prevents cycles across every native and stored logical edge, including
+ *   logical links that are inactive because their session gained a native
+ *   parent or became a subagent.
  * - In `add-next` mode, excludes sessions that already have a native parent or
  *   another logical predecessor so picking one never silently steals it.
  */
@@ -56,9 +58,12 @@ export function filterContinuationCandidates<T extends ContinuationCandidateInpu
   const query = params.query.trim().toLowerCase();
   const currentPrevId = previousBySession.get(anchor.id);
 
-  const { byId, parentById, childrenById } = buildCombinedLinkGraph(sessions, previousBySession);
+  const { byId, parentById, parentsById, childrenById } = buildCombinedLinkGraph(
+    sessions,
+    previousBySession,
+  );
   const anchorSubtree = subtreeIds(anchor.id, childrenById);
-  const anchorAncestors = ancestorIds(anchor.id, parentById);
+  const anchorAncestors = ancestorIds(anchor.id, parentsById);
 
   const filtered: ContinuationCandidate<T>[] = [];
   for (const s of sessions) {

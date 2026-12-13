@@ -986,6 +986,33 @@ merges that leave rows unchanged keep pages valid. Deleted snippets can remain
 in old cache files until the same search overwrites them or the cache is
 trimmed. Read-only SQLite and hosted or borrowed PostgreSQL views read directly.
 
+### Logical continuations
+
+`session_continuations` holds the links a user makes when one session continues
+another: each row names a session and its logical predecessor. Only the SQLite
+archive stores them; replicas have no logical links.
+
+- A link takes effect only while its session has no native parent
+  (`parent_session_id`) and is not a subagent. A sync can give a linked session
+  a native parent or make it a subagent. The link then stays stored but is
+  inactive: the sidebar, the continuation chain and tree, and end marks leave
+  it out, and the session's transcript shows it as an inactive link the user
+  can open or unlink. Sync never deletes a link.
+- New links, curation imports, and the rebuild copy go through
+  `validateSessionContinuationTx`. It refuses a link when the walk up from the
+  predecessor reaches the session along any native or stored logical edge,
+  inactive links included, because a sync that drops the native parent revives
+  an inactive link.
+- A full rebuild copies only the links that are valid in the new archive, so it
+  drops inactive links.
+- Archives written before that check can hold a cycle of links. The chain and
+  the sidebar break it at the cycle's smallest session ID, which heads the tree
+  without a predecessor.
+- A sync that gives a predecessor a native parent path back to its successor
+  can still close a loop of native and logical edges. Reads stay bounded: the
+  chain follows only logical links, and the sidebar and end marks stop at a
+  repeated session.
+
 ### Session end marks
 
 A session end mark has a `kind` that says which sessions it covers. Both kinds
