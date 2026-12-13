@@ -56,7 +56,11 @@
     const signal = detailRead.begin();
     loadingId = sample.id;
     try {
-      const detail = await SessionsService.getApiV1SessionsById({ id: sample.id }, { signal });
+      const detail = await SessionsService.getApiV1SessionsById(
+        { id: sample.id },
+        undefined,
+        { signal },
+      );
       if (!detailRead.isCurrent(signal)) return;
       details = { ...details, [sample.id]: detail };
     } catch (error) {

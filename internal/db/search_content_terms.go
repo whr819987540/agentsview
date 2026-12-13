@@ -93,8 +93,8 @@ var termsSQLByDialect = map[string]termsSQLFragments{
 //
 // Columns: session_id, project, agent, transcript_revision, location, role,
 // start_ordinal, timestamp, body, end_ordinal, relationship_type,
-// parent_session_id, is_sidechain, subordinate, machine, display_name.
-// ScanTermsMatches reads them.
+// parent_session_id, is_sidechain, subordinate, machine, display_name,
+// deleted_at. ScanTermsMatches reads them.
 func BuildTermsSearchSQL(
 	f ContentSearchFilter, terms []string, dialect QueryDialect,
 ) (string, []any, error) {
@@ -193,6 +193,7 @@ func buildTermsSearchSQL(
 		), members AS (
 			SELECT h.session_id, s.project, s.agent, s.machine,
 				COALESCE(s.display_name, s.session_name) AS display_name,
+				s.deleted_at AS deleted_at,
 				s.transcript_revision AS transcript_revision,
 				s.relationship_type AS relationship_type,
 				COALESCE(s.parent_session_id,'') AS parent_session_id,
@@ -206,7 +207,7 @@ func buildTermsSearchSQL(
 			JOIN sessions s ON s.id = h.session_id
 			WHERE %s
 		), exchanges AS (
-			SELECT session_id, project, agent, machine, display_name, transcript_revision, relationship_type,
+			SELECT session_id, project, agent, machine, display_name, deleted_at, transcript_revision, relationship_type,
 				parent_session_id, is_sidechain, subordinate, exchange_no,
 				MIN(ordinal) AS start_ordinal, MAX(ordinal) AS end_ordinal,
 				CASE WHEN exchange_no > 0 THEN 'user' ELSE 'assistant' END AS role,
@@ -215,12 +216,12 @@ func buildTermsSearchSQL(
 				MAX(sort_ts) AS sort_ts
 			FROM members
 			WHERE exchange_no > 0
-			GROUP BY session_id, project, agent, machine, display_name, transcript_revision, relationship_type,
+			GROUP BY session_id, project, agent, machine, display_name, deleted_at, transcript_revision, relationship_type,
 				parent_session_id, is_sidechain, subordinate, exchange_no
 		)
 		SELECT session_id, project, agent, transcript_revision, 'message', role, start_ordinal,
 			ts, body, end_ordinal, relationship_type, parent_session_id,
-			is_sidechain, subordinate, machine, display_name
+			is_sidechain, subordinate, machine, display_name, deleted_at
 		FROM exchanges
 		WHERE %s
 		ORDER BY subordinate ASC, %s, session_id ASC, start_ordinal ASC
@@ -238,12 +239,13 @@ func buildTermsSearchSQL(
 }
 
 // ScanTermsMatches reads BuildTermsSearchSQL rows into a page. The timestamp
-// column's Go type differs per backend, so the caller supplies its scan
-// destination and a formatter that reads the value scanned for the current
-// row.
+// and deleted_at columns' Go types differ per backend, so the caller supplies
+// their scan destinations and formatters that read the values scanned for the
+// current row.
 func ScanTermsMatches(
 	rows *sql.Rows, f ContentSearchFilter, terms []string,
 	timestampDest any, timestamp func() string,
+	deletedAtDest any, deletedAt func() *string,
 ) (ContentSearchPage, error) {
 	matches := make([]ContentMatch, 0, f.Limit+1)
 	for rows.Next() {
@@ -255,11 +257,12 @@ func ScanTermsMatches(
 			&match.TranscriptRevision, &match.Location,
 			&match.Role, &match.Ordinal, timestampDest, &body, &endOrdinal,
 			&match.Relationship, &match.ParentSessionID, &match.Sidechain,
-			&match.Subordinate, &match.Machine, &match.DisplayName,
+			&match.Subordinate, &match.Machine, &match.DisplayName, deletedAtDest,
 		); err != nil {
 			return ContentSearchPage{}, fmt.Errorf("scan terms match: %w", err)
 		}
 		match.Timestamp = timestamp()
+		match.DeletedAt = deletedAt()
 		match.OrdinalRange = [2]int{match.Ordinal, endOrdinal}
 		match.Snippet = f.TermsSnippet(body, terms)
 		matches = append(matches, match)

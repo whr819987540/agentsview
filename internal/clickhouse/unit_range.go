@@ -192,6 +192,7 @@ type anchorKey struct {
 type anchorMeta struct {
 	machine         string
 	displayName     *string
+	deletedAt       *string
 	relationship    string
 	parentSessionID string
 	role            sql.NullString
@@ -230,6 +231,7 @@ func (s *Store) deriveLexicalUnits(
 		matches[i].OrdinalRange = ranges[i]
 		matches[i].Machine = metas[i].machine
 		matches[i].DisplayName = metas[i].displayName
+		matches[i].DeletedAt = metas[i].deletedAt
 		matches[i].Relationship = metas[i].relationship
 		matches[i].ParentSessionID = metas[i].parentSessionID
 		matches[i].Sidechain = anchors[i].Sidechain
@@ -283,7 +285,7 @@ func (s *Store) lookupAnchorMetaChunk(
 	query := `
 		WITH refs AS (` + strings.Join(parts, " UNION ALL ") + `)
 		SELECT r.session_id, r.ordinal,
-			s.relationship_type, COALESCE(s.parent_session_id, ''), s.machine, COALESCE(s.display_name, s.session_name),
+			s.relationship_type, COALESCE(s.parent_session_id, ''), s.machine, COALESCE(s.display_name, s.session_name), s.deleted_at,
 			m.role, m.is_sidechain,
 			if(m.is_system = false AND ` +
 		db.ClickHouseSystemPrefixSQL("m.content", "m.role") +
@@ -299,11 +301,15 @@ func (s *Store) lookupAnchorMetaChunk(
 	for rows.Next() {
 		var key anchorKey
 		var meta anchorMeta
+		var deletedAt any
 		if err := rows.Scan(&key.sessionID, &key.ordinal,
 			&meta.relationship, &meta.parentSessionID,
-			&meta.machine, &meta.displayName,
+			&meta.machine, &meta.displayName, &deletedAt,
 			&meta.role, &meta.sidechain, &meta.embeddable); err != nil {
 			return fmt.Errorf("scanning clickhouse match anchor: %w", err)
+		}
+		if formatted := formatDBTime(deletedAt); formatted != "" {
+			meta.deletedAt = &formatted
 		}
 		out[key] = meta
 	}

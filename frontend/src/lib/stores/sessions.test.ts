@@ -4048,7 +4048,7 @@ describe("SessionsStore", () => {
 
     it("keeps a replacement signal-detail request registered", async () => {
       vi.mocked(SessionsService.getApiV1SessionsById).mockImplementation(
-        ({ id }, options) =>
+        ({ id }, _params, options) =>
           rejectGeneratedRequestOnAbort(
             () => api.getSession(id),
             options?.signal ?? undefined,
@@ -5015,6 +5015,7 @@ describe("SessionsStore live refresh", () => {
     });
     expect(SessionsService.getApiV1SessionsById).toHaveBeenCalledWith(
       { id: "worker" },
+      { include_trashed: true },
       expect.any(Object),
     );
 
@@ -5409,4 +5410,57 @@ it("refreshes logical continuations during safety-net polling", async () => {
     vi.clearAllTimers();
     vi.useRealTimers();
   }
+});
+
+describe("trashed active sessions", () => {
+  it("opens a trashed session via navigateToSession without adding it to the sidebar list", async () => {
+    const store = createSessionsStore();
+    const active = makeSession({ id: "live-1" });
+    const trashed = makeSession({
+      id: "trashed-1",
+      display_name: "Archived work",
+      deleted_at: "2026-06-01T10:00:00Z",
+    });
+    store.sessions = [active];
+    vi.mocked(api.getSession).mockResolvedValueOnce(trashed);
+
+    await store.navigateToSession("trashed-1");
+
+    expect(SessionsService.getApiV1SessionsById).toHaveBeenCalledWith(
+      { id: "trashed-1" },
+      { include_trashed: true },
+      expect.any(Object),
+    );
+    expect(store.activeSession?.id).toBe("trashed-1");
+    expect(store.activeSession?.deleted_at).toBe("2026-06-01T10:00:00Z");
+    expect(store.sessions.map((s) => s.id)).toEqual(["live-1"]);
+  });
+
+  it("restores an active trashed session, clears deleted_at, and adds it back", async () => {
+    vi.mocked((api as any).restoreSession).mockResolvedValue(undefined);
+    const store = createSessionsStore();
+    const trashed = makeSession({
+      id: "trashed-2",
+      deleted_at: "2026-06-01T10:00:00Z",
+    });
+    const restored = makeSession({
+      id: "trashed-2",
+      deleted_at: undefined,
+    });
+    vi.mocked(api.getSession).mockResolvedValueOnce(trashed).mockResolvedValueOnce(restored);
+    mockSidebarIndex([makeSkinnyRow({ id: "trashed-2" })]);
+
+    await store.navigateToSession("trashed-2");
+    expect(store.activeSession?.deleted_at).toBe("2026-06-01T10:00:00Z");
+    expect(store.sessions).toHaveLength(0);
+
+    await store.restoreSession("trashed-2");
+
+    expect(SessionsService.postApiV1SessionsByIdRestore).toHaveBeenCalledWith({
+      id: "trashed-2",
+    });
+    expect(store.activeSession?.id).toBe("trashed-2");
+    expect(store.activeSession?.deleted_at).toBeUndefined();
+    expect(store.sessions.map((s) => s.id)).toEqual(["trashed-2"]);
+  });
 });

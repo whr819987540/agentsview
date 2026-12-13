@@ -1337,6 +1337,8 @@ components:
           items:
             $ref: "#/components/schemas/DbMessage"
           type: array
+        deleted_at:
+          type: string
         display_name:
           type:
             - string
@@ -2828,6 +2830,8 @@ components:
       additionalProperties: false
       properties:
         agent:
+          type: string
+        deleted_at:
           type: string
         machine:
           type: string
@@ -20607,6 +20611,13 @@ paths:
           schema:
             description: "Leave out subagent sessions: Claude Task subagents and unattended runs, such as claude -p or codex exec, nested under the session that started them. Forks and continuations stay. Defaults to false."
             type: boolean
+        - description: Include soft-deleted (trashed) sessions in results. Defaults to false.
+          explode: false
+          in: query
+          name: include_trashed
+          schema:
+            description: Include soft-deleted (trashed) sessions in results. Defaults to false.
+            type: boolean
         - description: Maximum number of results
           explode: false
           in: query
@@ -20919,6 +20930,13 @@ paths:
           name: exclude_subagents
           schema:
             description: "Leave out matches from subagent sessions: Claude Task subagents and unattended runs, such as claude -p or codex exec, nested under the session that started them. Forks and continuations stay, unlike scope=top. Defaults to false."
+            type: boolean
+        - description: Include matches from soft-deleted (trashed) sessions. Defaults to false.
+          explode: false
+          in: query
+          name: include_trashed
+          schema:
+            description: Include matches from soft-deleted (trashed) sessions. Defaults to false.
             type: boolean
         - description: Maximum number of results
           explode: false
@@ -22081,6 +22099,13 @@ paths:
           schema:
             description: Use literal exact, colon-suffix, or host-tilde-suffix matching
             type: boolean
+        - description: Include soft-deleted (trashed) sessions during partial lookup; cannot be combined with raw_suffix
+          explode: false
+          in: query
+          name: include_trashed
+          schema:
+            description: Include soft-deleted (trashed) sessions during partial lookup; cannot be combined with raw_suffix
+            type: boolean
       responses:
         "200":
           content:
@@ -22328,6 +22353,13 @@ paths:
           name: flat
           schema:
             description: Match child sessions individually when include_children is true
+            type: boolean
+        - description: Include soft-deleted (trashed) sessions. Defaults to false.
+          explode: false
+          in: query
+          name: include_trashed
+          schema:
+            description: Include soft-deleted (trashed) sessions. Defaults to false.
             type: boolean
         - description: Include default-exclusion counts; true also samples hidden children, false counts only one-shot and automated sessions. First page only.
           explode: false
@@ -23318,6 +23350,13 @@ paths:
           schema:
             description: Session ID
             type: string
+        - description: Return the session even when it is in trash. Defaults to false.
+          explode: false
+          in: query
+          name: include_trashed
+          schema:
+            description: Return the session even when it is in trash. Defaults to false.
+            type: boolean
       responses:
         "200":
           content:

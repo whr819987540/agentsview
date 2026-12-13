@@ -110,6 +110,9 @@ type ContentSearchFilter struct {
 	// NotSubagentSQL) in every mode, before the limit. Unlike Scope "top",
 	// it keeps forks, continuations, and sidechain runs.
 	ExcludeSubagents bool
+	// IncludeTrashed keeps matches from soft-deleted (trashed) sessions in
+	// every mode.
+	IncludeTrashed bool
 	// HiddenSources drops matches from sessions stored under these provider
 	// roots in every mode, before the limit.
 	HiddenSources []SessionSourceRoot
@@ -160,6 +163,7 @@ type ContentMatch struct {
 	Machine        string   `json:"machine"`
 	SourceMachines []string `json:"source_machines,omitempty" doc:"Contributing hosted device machine IDs; omitted for sessions without hosted provenance."`
 	DisplayName    *string  `json:"display_name"`
+	DeletedAt      *string  `json:"deleted_at,omitempty"`
 	Location       string   `json:"location" doc:"Where the match occurred: message, thinking, tool_input, or tool_result."`
 	Role           string   `json:"role"`
 	ToolName       string   `json:"tool_name,omitempty"`
@@ -251,6 +255,7 @@ func ContentSessionFilter(f ContentSearchFilter) SessionFilter {
 		ExcludeOneShot:     !f.IncludeOneShot,
 		ExcludeAutomated:   !f.IncludeAutomated,
 		IncludeChildren:    f.IncludeChildren,
+		IncludeTrashed:     f.IncludeTrashed,
 		HiddenSources:      f.HiddenSources,
 	}
 }
@@ -824,8 +829,16 @@ func (db *DB) termsSearchPage(
 	}
 	defer rows.Close()
 	var timestamp string
+	var deletedAt sql.NullString
 	return ScanTermsMatches(rows, f, terms, &timestamp,
-		func() string { return timestamp })
+		func() string { return timestamp }, &deletedAt,
+		func() *string {
+			if !deletedAt.Valid || deletedAt.String == "" {
+				return nil
+			}
+			v := deletedAt.String
+			return &v
+		})
 }
 
 // LegacyThinkingDedupe suppresses legacy thinking already matched as a message.
@@ -1820,6 +1833,7 @@ func (db *DB) searchContentSemantic(
 			Agent:              info.agent,
 			Machine:            info.machine,
 			DisplayName:        info.displayName,
+			DeletedAt:          info.deletedAt,
 			TranscriptRevision: info.transcriptRevision,
 			Location:           "message",
 			Role:               info.role,
@@ -2295,6 +2309,7 @@ func (db *DB) enrichHybridMatches(
 			Agent:              info.agent,
 			Machine:            info.machine,
 			DisplayName:        info.displayName,
+			DeletedAt:          info.deletedAt,
 			TranscriptRevision: info.transcriptRevision,
 			Location:           "message",
 			Role:               info.role,
@@ -2411,6 +2426,7 @@ type semanticHitInfo struct {
 	dialogueContent                          string
 	machine                                  string
 	displayName                              *string
+	deletedAt                                *string
 	transcriptRevision                       string
 	relationshipType, parentSessionID        string
 	isSidechain                              bool
@@ -2444,7 +2460,7 @@ func (db *DB) enrichSemanticHits(
 			}
 			query := "WITH hits(session_id, ordinal) AS (VALUES " +
 				strings.Join(values, ", ") + ") " +
-				"SELECT m.session_id, s.project, s.agent, s.machine, COALESCE(s.display_name, s.session_name), m.role, m.ordinal, " +
+				"SELECT m.session_id, s.project, s.agent, s.machine, COALESCE(s.display_name, s.session_name), s.deleted_at, m.role, m.ordinal, " +
 				"COALESCE(m.timestamp, ''), m.content, COALESCE(m.dialogue_text, m.content), " +
 				"s.transcript_revision, " +
 				"s.relationship_type, " +
@@ -2461,13 +2477,17 @@ func (db *DB) enrichSemanticHits(
 			for rows.Next() {
 				var key semanticHitKey
 				var info semanticHitInfo
-				if err := rows.Scan(&key.sessionID, &info.project, &info.agent, &info.machine, &info.displayName,
+				var deletedAt sql.NullString
+				if err := rows.Scan(&key.sessionID, &info.project, &info.agent, &info.machine, &info.displayName, &deletedAt,
 					&info.role, &key.ordinal, &info.timestamp, &info.content, &info.dialogueContent,
 					&info.transcriptRevision,
 					&info.relationshipType, &info.parentSessionID,
 					&info.isSidechain); err != nil {
 					rows.Close()
 					return fmt.Errorf("scan semantic hit: %w", err)
+				}
+				if deletedAt.Valid && deletedAt.String != "" {
+					info.deletedAt = &deletedAt.String
 				}
 				out[key] = info
 			}

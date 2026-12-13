@@ -29,6 +29,10 @@ export type GetApiV1SearchParams = {
    */
   exclude_subagents?: boolean;
   /**
+   * Include soft-deleted (trashed) sessions in results. Defaults to false.
+   */
+  include_trashed?: boolean;
+  /**
    * Maximum number of results
    * @minimum 0
    */

@@ -27,6 +27,13 @@ type RecallQueryCapability interface {
 	SupportsRecallQueries() bool
 }
 
+// TrashedSessionReader reads soft-deleted (trashed) sessions when a caller
+// explicitly asks to include them, such as opening a trashed search hit.
+type TrashedSessionReader interface {
+	GetIncludingTrashed(ctx context.Context, id string) (*SessionDetail, error)
+	FindSessionIDsByPartialIncludingTrashed(ctx context.Context, partial string, limit int) ([]string, error)
+}
+
 // SupportsRecallQueries reports whether svc can query Recall entries.
 func SupportsRecallQueries(svc SessionService) bool {
 	capability, ok := svc.(RecallQueryCapability)
@@ -194,8 +201,10 @@ type SearchRequest struct {
 	Sort     string `json:"sort,omitempty"` // "relevance" (default) or "recency"
 	// ExcludeSubagents leaves out subagent sessions (db.NotSubagentSQL).
 	ExcludeSubagents bool `json:"exclude_subagents,omitempty"`
-	Cursor           int  `json:"cursor,omitempty"`
-	Limit            int  `json:"limit,omitempty"`
+	// IncludeTrashed keeps soft-deleted (trashed) sessions in results.
+	IncludeTrashed bool `json:"include_trashed,omitempty"`
+	Cursor         int  `json:"cursor,omitempty"`
+	Limit          int  `json:"limit,omitempty"`
 	// HiddenSources leaves out sessions stored under these provider roots.
 	// The server fills it from Settings; it is never sent over HTTP.
 	HiddenSources []db.SessionSourceRoot `json:"-"`
@@ -235,6 +244,9 @@ type ContentSearchRequest struct {
 	// (db.NotSubagentSQL) in every mode. Unlike Scope "top", it keeps forks
 	// and continuations.
 	ExcludeSubagents bool `json:"exclude_subagents,omitempty"`
+	// IncludeTrashed keeps matches from soft-deleted (trashed) sessions in
+	// every mode.
+	IncludeTrashed bool `json:"include_trashed,omitempty"`
 	// HiddenSources leaves out matches from sessions stored under these
 	// provider roots. The server fills it from Settings; it is never sent
 	// over HTTP.
@@ -510,6 +522,7 @@ type ListFilter struct {
 	IncludeAutomated   bool   `json:"include_automated,omitempty"`
 	IncludeChildren    bool   `json:"include_children,omitempty"`
 	IncludeSource      bool   `json:"include_source,omitempty"`
+	IncludeTrashed     bool   `json:"include_trashed,omitempty"`
 	Outcome            string `json:"outcome,omitempty"`      // comma-separated
 	HealthGrade        string `json:"health_grade,omitempty"` // comma-separated
 	Termination        string `json:"termination,omitempty"`  // comma-separated

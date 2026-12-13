@@ -34,6 +34,9 @@ type Store interface {
 	GetSessionFull(ctx context.Context, id string) (*Session, error)
 	// FindSessionIDsByPartial uses literal, case-sensitive substring matching.
 	FindSessionIDsByPartial(ctx context.Context, partial string, limit int) ([]string, error)
+	// FindSessionIDsByPartialIncludingTrashed matches FindSessionIDsByPartial
+	// while also returning soft-deleted (trashed) sessions.
+	FindSessionIDsByPartialIncludingTrashed(ctx context.Context, partial string, limit int) ([]string, error)
 	// FindSessionIDsByRawSuffix matches an exact stored ID or a literal
 	// colon/tilde-delimited suffix before applying limit.
 	FindSessionIDsByRawSuffix(ctx context.Context, raw string, limit int) ([]string, error)

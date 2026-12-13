@@ -307,3 +307,42 @@ func TestRefreshReconcilesRestoredSessionBeforeDeletionIsConsumed(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, "restored content", content)
 }
+
+func TestBuildRetainsTrashedSessionUntilPermanentlyDeleted(t *testing.T) {
+	ctx := t.Context()
+	archive := dbtest.OpenTestDB(t)
+	seedEndedSession(t, archive, "active", "gamma", "2024-01-03T00:00:00Z")
+	seedEndedSession(t, archive, "trashed-before-build", "alpha", "2024-01-01T00:00:00Z")
+	seedEndedSession(t, archive, "trashed-after-build", "beta", "2024-01-02T00:00:00Z")
+	require.NoError(t, archive.SoftDeleteSession(ctx, "trashed-before-build"))
+
+	ix := openTestIndex(t)
+	enc := fakeBuildEncoder()
+	gen := fakeGeneration("fake-model")
+
+	_, err := ix.Build(ctx, archive, enc, gen, BuildOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"active", "trashed-after-build", "trashed-before-build"}, mirrorSessionIDs(t, ix))
+
+	// Soft-deleting after build keeps the embedding available for include_trashed search.
+	require.NoError(t, archive.SoftDeleteSession(ctx, "trashed-after-build"))
+	_, err = ix.Build(ctx, archive, enc, gen, BuildOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"active", "trashed-after-build", "trashed-before-build"}, mirrorSessionIDs(t, ix))
+
+	hits, err := ix.Search(ctx, enc, "alpha", 10)
+	require.NoError(t, err)
+	var hitIDs []string
+	for _, h := range hits {
+		hitIDs = append(hitIDs, h.SessionID)
+	}
+	assert.Contains(t, hitIDs, "trashed-before-build")
+
+	// Permanent deletion removes the session from the vector index.
+	deleted, err := archive.DeleteSessionIfTrashed(ctx, "trashed-before-build")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, deleted)
+	_, err = ix.Build(ctx, archive, enc, gen, BuildOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"active", "trashed-after-build"}, mirrorSessionIDs(t, ix))
+}

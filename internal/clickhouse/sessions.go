@@ -133,15 +133,27 @@ func scanSessionRowsWithSource(rows *sql.Rows, includeSource bool) ([]db.Session
 }
 
 func (s *Store) FindSessionIDsByPartial(ctx context.Context, partial string, limit int) ([]string, error) {
+	return s.findSessionIDsByPartial(ctx, partial, limit, false)
+}
+
+func (s *Store) FindSessionIDsByPartialIncludingTrashed(ctx context.Context, partial string, limit int) ([]string, error) {
+	return s.findSessionIDsByPartial(ctx, partial, limit, true)
+}
+
+func (s *Store) findSessionIDsByPartial(ctx context.Context, partial string, limit int, includeTrashed bool) ([]string, error) {
 	if partial == "" {
 		return nil, nil
 	}
 	if limit <= 0 {
 		limit = 5
 	}
+	deletedClause := " AND deleted_at IS NULL"
+	if includeTrashed {
+		deletedClause = ""
+	}
 	rows, err := s.pageQueryContext(ctx,
 		`SELECT id FROM sessions
-		 WHERE position(id, ?) > 0 AND deleted_at IS NULL
+		 WHERE position(id, ?) > 0`+deletedClause+`
 		 ORDER BY `+sessionActivityExpr+` DESC
 		 LIMIT ?`, partial, limit)
 	if err != nil {

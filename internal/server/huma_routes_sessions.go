@@ -120,6 +120,7 @@ type SessionListFilters = sessionFilterInput
 // Batch selection belongs only to the session list, not sidebar discovery.
 type listSessionsInput struct {
 	Flat            bool              `query:"flat" doc:"Match child sessions individually when include_children is true"`
+	IncludeTrashed  bool              `query:"include_trashed" doc:"Include soft-deleted (trashed) sessions. Defaults to false."`
 	ExclusionCounts optionalBoolParam `query:"exclusion_counts" doc:"Include default-exclusion counts; true also samples hidden children, false counts only one-shot and automated sessions. First page only."`
 	SessionListFilters
 	IDs    string `query:"ids" doc:"Comma-separated list of 1 to 100 session IDs. Quote IDs containing commas or line breaks with RFC 4180 CSV quoting; IDs containing CRLF are rejected. Raw IDs include host copies; tilde-qualified IDs match exactly. Explicit filters intersect the selection; discovery exclusions do not apply."`
@@ -190,9 +191,15 @@ type searchSessionInput struct {
 }
 
 type resolveSessionIDsInput struct {
-	Partial   string `query:"partial" required:"true" doc:"Session ID substring or raw suffix"`
-	Limit     int    `query:"limit" minimum:"0" maximum:"1000" doc:"Maximum number of matching IDs"`
-	RawSuffix bool   `query:"raw_suffix" doc:"Use literal exact, colon-suffix, or host-tilde-suffix matching"`
+	Partial        string `query:"partial" required:"true" doc:"Session ID substring or raw suffix"`
+	Limit          int    `query:"limit" minimum:"0" maximum:"1000" doc:"Maximum number of matching IDs"`
+	RawSuffix      bool   `query:"raw_suffix" doc:"Use literal exact, colon-suffix, or host-tilde-suffix matching"`
+	IncludeTrashed bool   `query:"include_trashed" doc:"Include soft-deleted (trashed) sessions during partial lookup; cannot be combined with raw_suffix"`
+}
+
+type getSessionInput struct {
+	ID             string `path:"id" required:"true" doc:"Session ID"`
+	IncludeTrashed bool   `query:"include_trashed" doc:"Return the session even when it is in trash. Defaults to false."`
 }
 
 type resolveSessionIDsResponse struct {
@@ -333,6 +340,7 @@ func (s *Server) humaListSessions(
 		return nil, err
 	}
 	filter.Flat = in.Flat
+	filter.IncludeTrashed = in.IncludeTrashed
 	filter.ExclusionCounts = optionalBoolValue(in.ExclusionCounts)
 	if in.IDsSet {
 		filter.IDs, err = parseSessionIDs(in.IDs)
@@ -380,10 +388,19 @@ func (s *Server) humaResolveSessionIDs(
 	ctx context.Context,
 	in *resolveSessionIDsInput,
 ) (*jsonOutput[resolveSessionIDsResponse], error) {
+	if in.RawSuffix && in.IncludeTrashed {
+		return nil, apiError(http.StatusBadRequest, "include_trashed cannot be combined with raw_suffix")
+	}
 	var ids []string
 	var err error
 	if in.RawSuffix {
 		ids, err = s.sessions.FindSessionIDsByRawSuffix(ctx, in.Partial, in.Limit)
+	} else if in.IncludeTrashed {
+		if reader, ok := s.sessions.(service.TrashedSessionReader); ok {
+			ids, err = reader.FindSessionIDsByPartialIncludingTrashed(ctx, in.Partial, in.Limit)
+		} else {
+			ids, err = s.sessions.FindSessionIDsByPartial(ctx, in.Partial, in.Limit)
+		}
 	} else {
 		ids, err = s.sessions.FindSessionIDsByPartial(ctx, in.Partial, in.Limit)
 	}
@@ -403,9 +420,19 @@ func (s *Server) humaResolveSessionIDs(
 
 func (s *Server) humaGetSession(
 	ctx context.Context,
-	in *idPathInput,
+	in *getSessionInput,
 ) (*jsonOutput[*service.SessionDetail], error) {
-	detail, err := s.sessions.Get(ctx, in.ID)
+	var detail *service.SessionDetail
+	var err error
+	if in.IncludeTrashed {
+		if reader, ok := s.sessions.(service.TrashedSessionReader); ok {
+			detail, err = reader.GetIncludingTrashed(ctx, in.ID)
+		} else {
+			detail, err = s.sessions.Get(ctx, in.ID)
+		}
+	} else {
+		detail, err = s.sessions.Get(ctx, in.ID)
+	}
 	if err != nil {
 		return nil, serverError(err)
 	}

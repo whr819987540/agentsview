@@ -140,14 +140,18 @@ func (h *HostedStore) GetChildSessions(ctx context.Context, id string) ([]db.Ses
 }
 
 func (h *HostedStore) FindSessionIDsByPartial(ctx context.Context, partial string, limit int) ([]string, error) {
-	return h.findAliases(ctx, partial, limit, false)
+	return h.findAliases(ctx, partial, limit, false, false)
+}
+
+func (h *HostedStore) FindSessionIDsByPartialIncludingTrashed(ctx context.Context, partial string, limit int) ([]string, error) {
+	return h.findAliases(ctx, partial, limit, false, true)
 }
 
 func (h *HostedStore) FindSessionIDsByRawSuffix(ctx context.Context, suffix string, limit int) ([]string, error) {
-	return h.findAliases(ctx, suffix, limit, true)
+	return h.findAliases(ctx, suffix, limit, true, false)
 }
 
-func (h *HostedStore) findAliases(ctx context.Context, term string, limit int, suffix bool) ([]string, error) {
+func (h *HostedStore) findAliases(ctx context.Context, term string, limit int, suffix, includeTrashed bool) ([]string, error) {
 	if limit <= 0 || limit > db.MaxSessionLimit {
 		limit = db.MaxSessionLimit
 	}
@@ -163,7 +167,13 @@ func (h *HostedStore) findAliases(ctx context.Context, term string, limit int, s
 		if suffix {
 			predicate = `(a.alias_id=$1 OR right(a.alias_id,length($1)+1)=':'||$1 OR right(a.alias_id,length($1)+1)='~'||$1)`
 		}
-		rows, err := h.physical.pg.QueryContext(ctx, `SELECT DISTINCT s.id FROM raw_session_public_aliases a JOIN raw_session_branches b ON b.group_id=a.group_id AND (a.anchor_branch='' OR a.anchor_branch=b.branch_id) JOIN sessions s ON s.id=b.session_id WHERE b.active AND s.deleted_at IS NULL AND NOT COALESCE(`+rawBranchExclusionSQL("b", "")+`,false) AND `+predicate+` UNION SELECT id FROM sessions WHERE provenance_kind='legacy' AND deleted_at IS NULL AND `+func() string {
+		rawDeletedClause := ` AND s.deleted_at IS NULL`
+		legacyDeletedClause := ` AND deleted_at IS NULL`
+		if includeTrashed {
+			rawDeletedClause = ""
+			legacyDeletedClause = ""
+		}
+		rows, err := h.physical.pg.QueryContext(ctx, `SELECT DISTINCT s.id FROM raw_session_public_aliases a JOIN raw_session_branches b ON b.group_id=a.group_id AND (a.anchor_branch='' OR a.anchor_branch=b.branch_id) JOIN sessions s ON s.id=b.session_id WHERE b.active`+rawDeletedClause+` AND NOT COALESCE(`+rawBranchExclusionSQL("b", "")+`,false) AND `+predicate+` UNION SELECT id FROM sessions WHERE provenance_kind='legacy'`+legacyDeletedClause+` AND `+func() string {
 			if suffix {
 				return `(id=$1 OR right(id,length($1)+1)=':'||$1 OR right(id,length($1)+1)='~'||$1)`
 			}

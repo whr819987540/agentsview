@@ -21,6 +21,7 @@ export interface PaletteSearchResult {
   snippet: string;
   rank: number;
   snippetFormat: SnippetFormat;
+  deleted_at?: string;
 }
 
 /** The palette's state when it closed on a picked result. */
@@ -43,6 +44,7 @@ interface ContentSearchMatch {
   timestamp: string;
   snippet: string;
   score?: number;
+  deleted_at?: string;
 }
 
 type SearchModeStorage = Pick<Storage, "getItem" | "setItem">;
@@ -82,6 +84,7 @@ function normalizeFullText(results: SearchResult[]): PaletteSearchResult[] {
     snippet: result.snippet,
     rank: result.rank,
     snippetFormat: "highlighted-html",
+    deleted_at: result.deleted_at || undefined,
   }));
 }
 
@@ -101,6 +104,7 @@ function normalizeContent(matches: ContentSearchMatch[]): PaletteSearchResult[] 
       snippet: match.snippet,
       rank: match.score ?? index,
       snippetFormat: "plain-text",
+      deleted_at: match.deleted_at || undefined,
     });
     if (results.length === PALETTE_RESULT_LIMIT) break;
   }
@@ -159,6 +163,10 @@ export class SearchStore {
   // palette's toggle includes them. Like sort and range, the choice lasts
   // one palette open.
   includeSubagents: boolean = $state(false);
+  // Soft-deleted (trashed) sessions are included in search results by default
+  // so completed sessions moved out of the sidebar remain findable; users can
+  // temporarily turn this off for the current palette open.
+  includeTrashed: boolean = $state(true);
   results: PaletteSearchResult[] = $state([]);
   // Sessions whose ID contains the query. They ignore the project, date range,
   // and search mode, because an ID names one session wherever it lives.
@@ -273,6 +281,23 @@ export class SearchStore {
     this.includeSubagents = false;
   }
 
+  setIncludeTrashed(include: boolean) {
+    if (include === this.includeTrashed) return;
+    this.includeTrashed = include;
+    if (!include) {
+      this.idMatches = this.idMatches.filter((session) => !session.deleted_at);
+    }
+    this.cancelQueued();
+    this.cancelInFlight();
+    if (this.query.trim()) {
+      void this.executeSearch(this.query, this.project);
+    }
+  }
+
+  resetIncludeTrashed() {
+    this.includeTrashed = true;
+  }
+
   clear() {
     this.query = "";
     this.results = [];
@@ -355,9 +380,10 @@ export class SearchStore {
     this.idLookupController = controller;
     const { signal } = controller;
     const isCurrent = () => requestVersion === this.requestVersion && !signal.aborted;
+    const trashed = this.includeTrashed ? { include_trashed: true } : {};
     try {
       const resolved = await SessionsService.getApiV1SessionIdsResolve(
-        { partial: sessionLookupPartial(query), limit: SESSION_ID_MATCH_LIMIT },
+        { partial: sessionLookupPartial(query), limit: SESSION_ID_MATCH_LIMIT, ...trashed },
         { signal },
       );
       if (!isCurrent()) return;
@@ -365,7 +391,7 @@ export class SearchStore {
       let matches: DbSession[] = [];
       if (ids.length > 0) {
         const list = await SessionsService.getApiV1Sessions(
-          { ids: sessionIdsParam(ids) },
+          { ids: sessionIdsParam(ids), ...trashed },
           { signal },
         );
         const byId = new Map(list.sessions.map((session) => [session.id, session]));
@@ -412,6 +438,7 @@ export class SearchStore {
     // The ID lookup above ignores this and the hidden session directories,
     // as it ignores the other filters, so an exact ID still finds its session.
     const subagents = this.includeSubagents ? {} : { exclude_subagents: true };
+    const trashed = this.includeTrashed ? { include_trashed: true } : {};
 
     try {
       let results: PaletteSearchResult[];
@@ -423,6 +450,7 @@ export class SearchStore {
           sort: this.sort,
           apply_hidden_dirs: true,
           ...subagents,
+          ...trashed,
           ...dates,
         };
         const response = await searchFullText(params, signal);
@@ -438,6 +466,7 @@ export class SearchStore {
             include_automated: true,
             apply_hidden_dirs: true,
             ...subagents,
+            ...trashed,
             ...dates,
             ...(range ? { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
           },

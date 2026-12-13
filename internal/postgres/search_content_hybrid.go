@@ -392,6 +392,7 @@ func (s *Store) enrichHybridMatchesPG(
 			Agent:              info.agent,
 			Machine:            info.machine,
 			DisplayName:        info.displayName,
+			DeletedAt:          info.deletedAt,
 			TranscriptRevision: info.transcriptRevision,
 			Location:           "message",
 			Role:               info.role,

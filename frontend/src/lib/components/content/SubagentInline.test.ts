@@ -187,7 +187,7 @@ describe("SubagentInline", () => {
       ...vi
         .mocked(SessionsService.getApiV1SessionsByIdMessages)
         .mock.calls.map((call) => call[2]?.signal),
-      ...vi.mocked(SessionsService.getApiV1SessionsById).mock.calls.map((call) => call[1]?.signal),
+      ...vi.mocked(SessionsService.getApiV1SessionsById).mock.calls.map((call) => call[2]?.signal),
     ]).toHaveLength(2);
     expect(
       [
@@ -196,7 +196,7 @@ describe("SubagentInline", () => {
           .mock.calls.map((call) => call[2]?.signal),
         ...vi
           .mocked(SessionsService.getApiV1SessionsById)
-          .mock.calls.map((call) => call[1]?.signal),
+          .mock.calls.map((call) => call[2]?.signal),
       ].every((signal) => signal?.aborted),
     ).toBe(true);
     unmount(component);

@@ -48,8 +48,10 @@
 </script>
 
 <script lang="ts">
-  import { FlashBanner, showFlash } from "@kenn-io/kit-ui";
+  import { Button, FlashBanner, showFlash } from "@kenn-io/kit-ui";
   import { onMount, untrack } from "svelte";
+  import { TrashIcon } from "./lib/icons.js";
+  import { failureMessage } from "./lib/utils/failure.js";
   import AppHeader from "./lib/components/layout/AppHeader.svelte";
   import ThreeColumnLayout from "./lib/components/layout/ThreeColumnLayout.svelte";
   import SessionBreadcrumb from "./lib/components/layout/SessionBreadcrumb.svelte";
@@ -124,7 +126,20 @@
   } from "./lib/stores/sessionRouteParams.js";
 
   let globalAuthToken: string = $state("");
+  let restoringTrashedSession: boolean = $state(false);
   let remoteLiveAllowed = $derived(sync.remoteLiveAllowed);
+
+  async function handleRestoreActiveSession(id: string) {
+    if (restoringTrashedSession) return;
+    restoringTrashedSession = true;
+    try {
+      await sessions.restoreSession(id);
+    } catch (err) {
+      showFlash(failureMessage(err), { tone: "danger" });
+    } finally {
+      restoringTrashedSession = false;
+    }
+  }
   let title = $derived(documentTitle({
     route: router.route,
     needsAuth: settings.needsAuth,
@@ -983,6 +998,26 @@
           session={session}
           onBack={() => sessions.deselectSession()}
         />
+        {#if session?.deleted_at}
+          <StateNotice
+            class="session-trashed-notice"
+            role="status"
+            description={m.session_trashed_notice()}
+          >
+            {#snippet icon()}
+              <TrashIcon size="15" strokeWidth="1.8" />
+            {/snippet}
+            {#snippet actions()}
+              <Button
+                size="sm"
+                surface="soft"
+                label={m.trash_restore()}
+                disabled={restoringTrashedSession}
+                onclick={() => void handleRestoreActiveSession(session.id)}
+              />
+            {/snippet}
+          </StateNotice>
+        {/if}
         {#if !remoteLiveAllowed && sync.serverVersion}
           <StateNotice
             class="session-live-notice"
@@ -1103,10 +1138,19 @@
   }
 
   /* Match the transcript's reading column. */
-  :global(.session-live-notice) {
+  :global(.session-live-notice),
+  :global(.session-trashed-notice) {
     --column-inset: calc((100% - var(--reading-column)) / 2);
     flex-shrink: 0;
     margin: 8px max(12px, var(--column-inset)) 0;
+  }
+
+  :global(.session-trashed-notice) {
+    align-items: center;
+  }
+
+  :global(.session-trashed-notice .state-notice__icon) {
+    margin-top: 0;
   }
 
   :global(.session-live-notice .state-notice__description) {

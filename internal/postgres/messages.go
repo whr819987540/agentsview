@@ -481,6 +481,10 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 	if !keys {
 		tail = searchRowsTail(pageOrderBy)
 	}
+	deletedClause := "\n\t\t\t\tAND s.deleted_at IS NULL"
+	if f.IncludeTrashed {
+		deletedClause = ""
+	}
 	query := fmt.Sprintf(`
 		WITH msg_matches AS (
 			SELECT DISTINCT ON (m.session_id)
@@ -493,8 +497,7 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 				NULL::integer AS event_index, NULL::integer AS image_index, NULL::text AS processor
 			FROM messages m
 			JOIN sessions s ON m.session_id = s.id
-			WHERE %s
-				AND s.deleted_at IS NULL
+			WHERE %s%s
 				AND m.is_system = FALSE
 				AND `+db.PostgresSystemPrefixSQL("m.content", "m.role")+`
 				%s
@@ -517,8 +520,7 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 			JOIN sessions s ON s.id = it.session_id
 			JOIN messages im ON im.session_id = it.session_id
 				AND im.ordinal = it.message_ordinal
-			WHERE %s
-				AND s.deleted_at IS NULL
+			WHERE %s%s
 				AND im.is_system = FALSE
 				AND `+db.PostgresSystemPrefixSQL("im.content", "im.role")+`
 				AND s.id NOT IN (SELECT session_id FROM msg_matches)
@@ -537,8 +539,7 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 				NULL::integer AS event_index, NULL::integer AS image_index, NULL::text AS processor
 			FROM sessions s
 			WHERE (COALESCE(s.display_name, s.session_name) ILIKE '%%' || $1 || '%%' ESCAPE E'\\'
-				OR s.first_message ILIKE '%%' || $1 || '%%' ESCAPE E'\\')
-				AND s.deleted_at IS NULL
+				OR s.first_message ILIKE '%%' || $1 || '%%' ESCAPE E'\\')%s
 				AND EXISTS (
 					SELECT 1 FROM messages mx
 					WHERE mx.session_id = s.id
@@ -561,8 +562,8 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 		%s
 		)
 		%s`,
-		termPredicate("m.content"), msgProjectClause,
-		termPredicate("it.text"), nameProjectClause, nameProjectClause,
+		termPredicate("m.content"), deletedClause, msgProjectClause,
+		termPredicate("it.text"), deletedClause, nameProjectClause, deletedClause, nameProjectClause,
 		outerOrderBy, limit, tail)
 	return query, args
 }
@@ -570,7 +571,7 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 func searchRowsTail(orderBy string) string {
 	return `SELECT p.session_id, s.project, s.agent, s.machine,
 			COALESCE(s.display_name, s.session_name, s.first_message, '') AS name,
-			p.session_ended_at, p.ordinal,
+			p.session_ended_at, s.deleted_at, p.ordinal,
 			CASE WHEN p.kind = 'name' THEN
 				CASE WHEN COALESCE(s.display_name, s.session_name) ILIKE '%' || $1 || '%' ESCAPE E'\\'
 					THEN COALESCE(s.display_name, s.session_name, '')
@@ -612,11 +613,11 @@ func scanSearchRows(rows *sql.Rows, f db.SearchFilter) (db.SearchPage, error) {
 	results := []db.SearchResult{}
 	for rows.Next() {
 		var r db.SearchResult
-		var endedAt *time.Time
+		var endedAt, deletedAt *time.Time
 		var matchPos int
 		if err := rows.Scan(
 			&r.SessionID, &r.Project, &r.Agent, &r.Machine, &r.Name,
-			&endedAt, &r.Ordinal,
+			&endedAt, &deletedAt, &r.Ordinal,
 			&r.Snippet, &r.Rank, &matchPos,
 		); err != nil {
 			return db.SearchPage{},
@@ -626,6 +627,10 @@ func scanSearchRows(rows *sql.Rows, f db.SearchFilter) (db.SearchPage, error) {
 		}
 		if endedAt != nil {
 			r.SessionEndedAt = FormatISO8601(*endedAt)
+		}
+		if deletedAt != nil {
+			formatted := FormatISO8601(*deletedAt)
+			r.DeletedAt = &formatted
 		}
 		results = append(results, r)
 	}

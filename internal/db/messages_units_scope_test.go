@@ -75,19 +75,19 @@ func TestScanEmbeddableUnitsSinceScope(t *testing.T) {
 			name:             "SinceKeepsNewerOpenAndLegacySessions",
 			since:            tsHour1,
 			includeAutomated: true,
-			want:             []string{"a-new", "c-open", "d-legacy", "e-auto"},
+			want:             []string{"a-new", "c-open", "d-legacy", "e-auto", "f-trashed"},
 		},
 		{
 			name:             "SinceStillExcludesAutomatedByDefault",
 			since:            tsHour1,
 			includeAutomated: false,
-			want:             []string{"a-new", "c-open", "d-legacy"},
+			want:             []string{"a-new", "c-open", "d-legacy", "f-trashed"},
 		},
 		{
 			name:             "EmptySinceScansEverySession",
 			since:            "",
 			includeAutomated: true,
-			want:             []string{"a-new", "b-old", "c-open", "d-legacy", "e-auto"},
+			want:             []string{"a-new", "b-old", "c-open", "d-legacy", "e-auto", "f-trashed"},
 		},
 		{
 			name:             "SinceAfterEveryEndedAtKeepsOnlyUnendedSessions",
@@ -111,15 +111,13 @@ func TestScanEmbeddableUnitsSinceScope(t *testing.T) {
 				want = append(want, id, id)
 			}
 			assert.Equal(t, want, ids)
-			assert.NotContains(t, ids, "f-trashed",
-				"a trashed session must never reach the embedding scan")
 		})
 	}
 }
 
 // TestScanEmbeddableUnitsForSessionScope pins the single-session scan the
-// vector mirror uses to rescan journaled sessions: it ignores ended_at but
-// keeps the automated and trash scope of the full scan.
+// vector mirror uses to rescan journaled sessions: it ignores ended_at and
+// keeps trashed sessions indexed while preserving the automated filter.
 func TestScanEmbeddableUnitsForSessionScope(t *testing.T) {
 	d := testDB(t)
 	seedEmbeddableScopeCorpus(t, d)
@@ -136,7 +134,10 @@ func TestScanEmbeddableUnitsForSessionScope(t *testing.T) {
 			name: "AutomatedIncludedWhenRequested", sessionID: "e-auto",
 			includeAutomated: true, want: []string{"e-auto-u0", "e-auto-u1"},
 		},
-		{name: "TrashedExcluded", sessionID: "f-trashed", includeAutomated: true},
+		{
+			name: "TrashedIncluded", sessionID: "f-trashed",
+			includeAutomated: true, want: []string{"f-trashed-u0", "f-trashed-u1"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

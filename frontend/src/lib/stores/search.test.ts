@@ -240,6 +240,7 @@ describe("SearchStore", () => {
         sort: "relevance",
         apply_hidden_dirs: true,
         exclude_subagents: true,
+        include_trashed: true,
       },
       expect.objectContaining({ signal: expect.anything() }),
     );
@@ -378,6 +379,7 @@ describe("SearchStore", () => {
           include_automated: true,
           apply_hidden_dirs: true,
           exclude_subagents: true,
+          include_trashed: true,
         },
         expect.objectContaining({
           signal: expect.anything(),
@@ -620,6 +622,7 @@ describe("SearchStore", () => {
         include_automated: true,
         apply_hidden_dirs: true,
         exclude_subagents: true,
+        include_trashed: true,
       },
       expect.objectContaining({
         signal: expect.anything(),
@@ -654,6 +657,7 @@ describe("SearchStore", () => {
         include_automated: true,
         apply_hidden_dirs: true,
         exclude_subagents: true,
+        include_trashed: true,
       },
       expect.objectContaining({
         signal: expect.anything(),
@@ -890,11 +894,11 @@ describe("SearchStore session ID lookup", () => {
     await flushMicrotasks();
 
     expect(sessionsService.getApiV1SessionIdsResolve).toHaveBeenCalledWith(
-      { partial: "7f1c2a90", limit: 5 },
+      { partial: "7f1c2a90", limit: 5, include_trashed: true },
       expect.objectContaining({ signal: expect.anything() }),
     );
     expect(sessionsService.getApiV1Sessions).toHaveBeenCalledWith(
-      { ids: `${UUID},codex:7f1c2a90-0000-4000-8000-000000000000` },
+      { ids: `${UUID},codex:7f1c2a90-0000-4000-8000-000000000000`, include_trashed: true },
       expect.objectContaining({ signal: expect.anything() }),
     );
     expect(store.idMatches.map((session) => [session.id, session.project])).toEqual([
@@ -915,7 +919,7 @@ describe("SearchStore session ID lookup", () => {
     await runDebounce();
 
     expect(sessionsService.getApiV1SessionIdsResolve).toHaveBeenCalledWith(
-      { partial: UUID, limit: 5 },
+      { partial: UUID, limit: 5, include_trashed: true },
       expect.anything(),
     );
   });
@@ -1061,6 +1065,83 @@ describe("SearchStore session ID lookup", () => {
 
     store.clear();
 
+    expect(store.idMatches).toEqual([]);
+  });
+
+  it.each(["fulltext", "semantic", "hybrid"] as const)(
+    "includes trashed sessions in %s search by default and omits them when toggled off",
+    async (mode) => {
+      const store = createSearchStore(memoryStorage());
+      store.setMode(mode);
+      const deletedAt = "2026-07-02T12:00:00Z";
+      searchService.getApiV1Search.mockResolvedValue({
+        query: "needle",
+        count: 1,
+        next: 0,
+        results: [
+          {
+            ...fullTextResponse("needle").results[0]!,
+            deleted_at: deletedAt,
+          },
+        ],
+      });
+      searchService.getApiV1SearchContent.mockResolvedValue(
+        contentResult([
+          {
+            ...contentMatch("trashed-1", 4, 0.9),
+            deleted_at: deletedAt,
+          },
+        ]),
+      );
+      const request =
+        mode === "fulltext" ? searchService.getApiV1Search : searchService.getApiV1SearchContent;
+      expect(store.includeTrashed).toBe(true);
+
+      store.search("needle");
+      await runDebounce();
+      expect(request).toHaveBeenCalledOnce();
+      expect(request.mock.calls[0]![0]).toHaveProperty("include_trashed", true);
+      expect(store.results[0]?.deleted_at).toBe(deletedAt);
+
+      store.setIncludeTrashed(false);
+      await flushMicrotasks();
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls[1]![0]).not.toHaveProperty("include_trashed");
+
+      store.resetIncludeTrashed();
+      expect(store.includeTrashed).toBe(true);
+    },
+  );
+
+  it("re-runs session ID lookups when includeTrashed is toggled", async () => {
+    const store = createSearchStore(memoryStorage());
+    sessionsService.getApiV1SessionIdsResolve.mockResolvedValue({ ids: [UUID] });
+    sessionsService.getApiV1Sessions.mockResolvedValue({
+      total: 1,
+      sessions: [{ ...idSession(UUID, "proj-b"), deleted_at: "2026-07-02T12:00:00Z" }],
+    });
+    searchService.getApiV1Search.mockResolvedValue(fullTextResponse("7f1c2a90", 0));
+
+    store.search("7f1c2a90");
+    await runDebounce();
+    await flushMicrotasks();
+    expect(sessionsService.getApiV1SessionIdsResolve).toHaveBeenLastCalledWith(
+      { partial: "7f1c2a90", limit: 5, include_trashed: true },
+      expect.anything(),
+    );
+    expect(sessionsService.getApiV1Sessions).toHaveBeenLastCalledWith(
+      { ids: UUID, include_trashed: true },
+      expect.anything(),
+    );
+    expect(store.idMatches[0]?.deleted_at).toBe("2026-07-02T12:00:00Z");
+
+    sessionsService.getApiV1SessionIdsResolve.mockResolvedValueOnce({ ids: [] });
+    store.setIncludeTrashed(false);
+    await flushMicrotasks();
+    expect(sessionsService.getApiV1SessionIdsResolve).toHaveBeenLastCalledWith(
+      { partial: "7f1c2a90", limit: 5 },
+      expect.anything(),
+    );
     expect(store.idMatches).toEqual([]);
   });
 });

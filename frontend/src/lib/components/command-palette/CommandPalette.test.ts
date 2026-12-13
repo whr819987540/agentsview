@@ -60,6 +60,9 @@ const {
     includeSubagents: false,
     setIncludeSubagents: vi.fn(),
     resetIncludeSubagents: vi.fn(),
+    includeTrashed: true,
+    setIncludeTrashed: vi.fn(),
+    resetIncludeTrashed: vi.fn(),
     endSession: vi.fn(),
     retain: vi.fn(),
     restore: vi.fn((): { query: string; project: string; selectedIndex: number } | null => null),
@@ -191,6 +194,7 @@ describe("CommandPalette", () => {
     mockSearchStore.mode = "fulltext";
     mockSearchStore.sort = "relevance";
     mockSearchStore.includeSubagents = false;
+    mockSearchStore.includeTrashed = true;
     mockEmbeddingsService.getApiV1EmbeddingsStatus.mockReset();
     mockEmbeddingsService.getApiV1EmbeddingsStatus.mockImplementation(() => new Promise(() => {}));
     mockEmbeddingsService.postApiV1EmbeddingsBuild.mockReset();
@@ -308,10 +312,10 @@ describe("CommandPalette", () => {
     expect(mockSearchStore.clear).toHaveBeenCalledOnce();
     expect(mockSearchStore.resetSort).toHaveBeenCalledOnce();
     expect(mockSearchStore.resetIncludeSubagents).toHaveBeenCalledOnce();
+    expect(mockSearchStore.resetIncludeTrashed).toHaveBeenCalledOnce();
   });
 
   it("keeps the search for the next open when a result is picked", async () => {
-    mockSessions.filters.project = "proj-a";
     mockSearchStore.results = [
       makeSearchResult({ session_id: "codex:first" }),
       makeSearchResult({ session_id: "codex:second" }),
@@ -319,6 +323,18 @@ describe("CommandPalette", () => {
     const component = mount(CommandPalette, { target: document.body });
     await tick();
     await enterSearchQuery("configuration");
+
+    // Narrow to a specific project inside the palette; it should be retained.
+    const trigger = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(".palette-controls button"),
+    ).find((button) => button.textContent?.trim() === "All Projects")!;
+    trigger.click();
+    await tick();
+    const projectOption = Array.from(
+      document.querySelectorAll<HTMLElement>("[role='option']"),
+    ).find((option) => option.textContent?.includes("proj-a"))!;
+    projectOption.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    await tick();
 
     const items = document.querySelectorAll<HTMLElement>(".palette-item");
     items[1]!.click();
@@ -336,6 +352,7 @@ describe("CommandPalette", () => {
     expect(mockSearchStore.resetSort).not.toHaveBeenCalled();
     expect(mockSearchStore.resetRange).not.toHaveBeenCalled();
     expect(mockSearchStore.resetIncludeSubagents).not.toHaveBeenCalled();
+    expect(mockSearchStore.resetIncludeTrashed).not.toHaveBeenCalled();
   });
 
   it("discards the search when the palette closes without a pick", async () => {
@@ -386,7 +403,7 @@ describe("CommandPalette", () => {
     try {
       await tick();
       const toggle = () =>
-        document.querySelector<HTMLInputElement>(".palette-controls input[role='switch']");
+        document.querySelector<HTMLInputElement>(".palette-subagents input[role='switch']");
       // Recent sessions are not searched, so the switch waits for a query.
       expect(toggle()).toBeNull();
 
@@ -412,13 +429,55 @@ describe("CommandPalette", () => {
     try {
       await enterSearchQuery("configuration");
       const input = document.querySelector<HTMLInputElement>(
-        ".palette-controls input[role='switch']",
+        ".palette-subagents input[role='switch']",
       )!;
       expect(input.checked).toBe(true);
 
       input.click();
       await tick();
       expect(mockSearchStore.setIncludeSubagents).toHaveBeenCalledExactlyOnceWith(false);
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("offers an Include trash switch beside the search filters, on by default", async () => {
+    const component = mount(CommandPalette, { target: document.body });
+    try {
+      await tick();
+      const toggle = () =>
+        document.querySelector<HTMLInputElement>(".palette-trashed input[role='switch']");
+      expect(toggle()).toBeNull();
+
+      await enterSearchQuery("configuration");
+      const input = toggle()!;
+      expect(input).not.toBeNull();
+      expect(input.closest("label")?.textContent?.trim()).toBe("Include trash");
+      expect(input.checked).toBe(true);
+
+      input.click();
+      await tick();
+      expect(mockSearchStore.setIncludeTrashed).toHaveBeenCalledExactlyOnceWith(false);
+      expect(mockRouter.navigateToSession).not.toHaveBeenCalled();
+      expect(mockUi.activeModal).toBe("commandPalette");
+    } finally {
+      unmount(component);
+    }
+  });
+
+  it("shows the Include trash switch off when the store excludes trash", async () => {
+    mockSearchStore.includeTrashed = false;
+    const component = mount(CommandPalette, { target: document.body });
+    try {
+      await enterSearchQuery("configuration");
+      const input = document.querySelector<HTMLInputElement>(
+        ".palette-trashed input[role='switch']",
+      )!;
+      expect(input.checked).toBe(false);
+
+      input.click();
+      await tick();
+      expect(mockSearchStore.setIncludeTrashed).toHaveBeenCalledExactlyOnceWith(true);
     } finally {
       unmount(component);
     }
@@ -443,7 +502,7 @@ describe("CommandPalette", () => {
   });
 
   it("clears a reopened search back to a fresh palette", async () => {
-    mockSessions.filters.project = "";
+    mockSessions.filters.project = "proj-a";
     mockSearchStore.restore.mockReturnValueOnce({
       query: "configuration",
       project: "proj-a",
@@ -467,13 +526,14 @@ describe("CommandPalette", () => {
       expect(mockSearchStore.resetSort).toHaveBeenCalledOnce();
       expect(mockSearchStore.resetRange).toHaveBeenCalledOnce();
       expect(mockSearchStore.resetIncludeSubagents).toHaveBeenCalledOnce();
+      expect(mockSearchStore.resetIncludeTrashed).toHaveBeenCalledOnce();
       // Recent sessions replace the results, with the first one highlighted.
       const items = document.querySelectorAll<HTMLElement>(".palette-item");
       expect(items).toHaveLength(mockSessions.sessions.length);
       expect(items[0]!.classList.contains("selected")).toBe(true);
       expect(document.querySelector('button[aria-label="Clear search"]')).toBeNull();
 
-      // The retained project is gone: the next query searches the sidebar's.
+      // Clearing resets the project filter to all projects even when the sidebar filters one.
       await enterSearchQuery("another");
       expect(mockSearchStore.search).toHaveBeenLastCalledWith("another", "");
     } finally {
@@ -1014,30 +1074,68 @@ describe("CommandPalette", () => {
     unmount(component);
   });
 
-  it("shows the inherited project and can search all projects without changing the sidebar", async () => {
+  it("defaults to all projects even when the sidebar filters one, and narrows without changing the sidebar", async () => {
     mockSessions.filters.project = "proj-a";
     const component = mount(CommandPalette, { target: document.body });
     try {
       await enterSearchQuery("configuration");
-      expect(mockSearchStore.search).toHaveBeenLastCalledWith("configuration", "proj-a");
+      expect(mockSearchStore.search).toHaveBeenLastCalledWith("configuration", "");
       const trigger = Array.from(
         document.querySelectorAll<HTMLButtonElement>(".palette-controls button"),
-      ).find((button) => button.textContent?.trim() === "proj-a")!;
+      ).find((button) => button.textContent?.trim() === "All Projects")!;
       expect(trigger).toBeDefined();
       trigger.click();
       await tick();
-      const all = Array.from(document.querySelectorAll<HTMLElement>("[role='option']")).find(
-        (option) => option.textContent?.trim() === "All Projects",
+      const narrowed = Array.from(document.querySelectorAll<HTMLElement>("[role='option']")).find(
+        (option) => option.textContent?.includes("proj-a"),
       )!;
-      all.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      narrowed.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
       await tick();
-      expect(mockSearchStore.search).toHaveBeenLastCalledWith("configuration", "");
+      expect(mockSearchStore.search).toHaveBeenLastCalledWith("configuration", "proj-a");
       expect(mockSessions.filters.project).toBe("proj-a");
       await enterSearchQuery("configuration details");
-      expect(mockSearchStore.search).toHaveBeenLastCalledWith("configuration details", "");
-      expect(document.querySelector(".palette-controls")?.textContent).toContain("All Projects");
+      expect(mockSearchStore.search).toHaveBeenLastCalledWith("configuration details", "proj-a");
+      expect(document.querySelector(".palette-controls")?.textContent).toContain("proj-a");
     } finally {
       await unmount(component);
+    }
+  });
+
+  it("renders a Trash badge only on trashed content results and session ID matches", async () => {
+    const trashedUuid = "7f1c2a90-3b4d-4e5f-8a6b-1c2d3e4f5a6b";
+    mockSearchStore.idMatches = [
+      {
+        ...makeSession(trashedUuid, "claude"),
+        project: "proj-a",
+        display_name: "Trashed ID match",
+        deleted_at: "2026-06-01T10:00:00Z",
+      },
+    ];
+    mockSearchStore.results = [
+      makeSearchResult({
+        session_id: "codex:live1234",
+        name: "Live result",
+      }),
+      makeSearchResult({
+        session_id: "codex:trashed5678",
+        name: "Trashed result",
+        deleted_at: "2026-06-01T10:00:00Z",
+      }),
+    ];
+    const component = mount(CommandPalette, { target: document.body });
+    try {
+      await enterSearchQuery("7f1c2a90");
+      const rows = Array.from(document.querySelectorAll<HTMLElement>(".palette-row")).map((row) => [
+        row.querySelector(".item-name")?.textContent?.trim(),
+        row.querySelector(".item-trashed")?.textContent?.trim() ?? null,
+      ]);
+      expect(rows).toEqual([
+        ["Trashed ID match", "Trash"],
+        ["Live result", null],
+        ["Trashed result", "Trash"],
+      ]);
+    } finally {
+      unmount(component);
     }
   });
 

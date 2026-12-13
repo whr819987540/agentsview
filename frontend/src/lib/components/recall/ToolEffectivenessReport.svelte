@@ -99,7 +99,7 @@
     // The revision is read after the sequences, so a change between the two reads still shows as stale.
     const readSession = () => {
       const sessionSignal = sessionRead.begin();
-      SessionsService.getApiV1SessionsById({ id }, { signal: sessionSignal })
+      SessionsService.getApiV1SessionsById({ id }, undefined, { signal: sessionSignal })
         .then((detail) => {
           if (sessionRead.finish(sessionSignal)) session = detail;
         })

@@ -162,7 +162,11 @@ export class MessagesStore {
       let countHint: number | null = null;
       let pendingToken: string | null = null;
       try {
-        const sess = await SessionsService.getApiV1SessionsById({ id }, { signal: ac.signal });
+        const sess = await SessionsService.getApiV1SessionsById(
+          { id },
+          { include_trashed: true },
+          { signal: ac.signal },
+        );
         countHint = sess.message_count ?? 0;
         pendingToken = buildReadProgressToken(sess);
         this.includeForkContext = sess.relationship_type === "fork";
@@ -895,7 +899,11 @@ export class MessagesStore {
     const previousToken = this.activeSessionToken;
 
     try {
-      const sess = await SessionsService.getApiV1SessionsById({ id }, { signal });
+      const sess = await SessionsService.getApiV1SessionsById(
+        { id },
+        { include_trashed: true },
+        { signal },
+      );
       if (this.sessionId !== id) return false;
       // Taken after the session read: older history that joined the window
       // meanwhile shares its revision, so the reader has already seen it.

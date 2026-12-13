@@ -43,7 +43,7 @@ vi.mock("./sessions.svelte.js", () => ({
 
 vi.mock("../api/generated/index", () => ({
   SessionsService: {
-    getApiV1SessionsById: vi.fn(({ id }, options) => api.getSession(id, options)),
+    getApiV1SessionsById: vi.fn(({ id }, _params, options) => api.getSession(id, options)),
     getApiV1SessionsByIdMessages: vi.fn((path, params, options) =>
       api.getMessages(
         path.id,

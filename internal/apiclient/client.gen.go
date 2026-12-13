@@ -2624,6 +2624,7 @@ func (o *PostAPIV1SessionsSyncRequestOptions) GetHeader() (map[string]string, er
 // GetAPIV1SessionsIDRequestOptions is the options needed to make a request to GetAPIV1SessionsID.
 type GetAPIV1SessionsIDRequestOptions struct {
 	PathParams *GetAPIV1SessionsIDPath
+	Query      *GetAPIV1SessionsIDQuery
 }
 
 // Validate validates all the fields in the options.
@@ -2635,6 +2636,14 @@ func (o *GetAPIV1SessionsIDRequestOptions) Validate() error {
 		if v, ok := any(o.PathParams).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("PathParams", err)
+			}
+		}
+	}
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
 			}
 		}
 	}
@@ -2652,7 +2661,7 @@ func (o *GetAPIV1SessionsIDRequestOptions) GetPathParams() (map[string]any, erro
 
 // GetQuery returns the query params as a map.
 func (o *GetAPIV1SessionsIDRequestOptions) GetQuery() (map[string]any, error) {
-	return nil, nil
+	return runtime.AsMap[any](o.Query)
 }
 
 // GetBody returns the payload in any type that can be marshalled to JSON by the client.
@@ -25179,6 +25188,9 @@ type GetAPIV1SearchQuery struct {
 	// ExcludeSubagents Leave out subagent sessions: Claude Task subagents and unattended runs, such as claude -p or codex exec, nested under the session that started them. Forks and continuations stay. Defaults to false.
 	ExcludeSubagents *bool `json:"exclude_subagents,omitempty"`
 
+	// IncludeTrashed Include soft-deleted (trashed) sessions in results. Defaults to false.
+	IncludeTrashed *bool `json:"include_trashed,omitempty"`
+
 	// Limit Maximum number of results
 	Limit *int64 `json:"limit,omitempty" validate:"omitempty,gte=0"`
 
@@ -25309,6 +25321,9 @@ type GetAPIV1SearchContentQuery struct {
 
 	// ExcludeSubagents Leave out matches from subagent sessions: Claude Task subagents and unattended runs, such as claude -p or codex exec, nested under the session that started them. Forks and continuations stay, unlike scope=top. Defaults to false.
 	ExcludeSubagents *bool `json:"exclude_subagents,omitempty"`
+
+	// IncludeTrashed Include matches from soft-deleted (trashed) sessions. Defaults to false.
+	IncludeTrashed *bool `json:"include_trashed,omitempty"`
 
 	// Limit Maximum number of results
 	Limit *int64 `json:"limit,omitempty" validate:"omitempty,gte=0"`
@@ -25485,6 +25500,9 @@ type GetAPIV1SessionIdsResolveQuery struct {
 
 	// RawSuffix Use literal exact, colon-suffix, or host-tilde-suffix matching
 	RawSuffix *bool `json:"raw_suffix,omitempty"`
+
+	// IncludeTrashed Include soft-deleted (trashed) sessions during partial lookup; cannot be combined with raw_suffix
+	IncludeTrashed *bool `json:"include_trashed,omitempty"`
 }
 
 func (g GetAPIV1SessionIdsResolveQuery) Validate() error {
@@ -25529,6 +25547,9 @@ type GetAPIV1SessionStatsQuery struct {
 type GetAPIV1SessionsQuery struct {
 	// Flat Match child sessions individually when include_children is true
 	Flat *bool `json:"flat,omitempty"`
+
+	// IncludeTrashed Include soft-deleted (trashed) sessions. Defaults to false.
+	IncludeTrashed *bool `json:"include_trashed,omitempty"`
 
 	// ExclusionCounts Include default-exclusion counts; true also samples hidden children, false counts only one-shot and automated sessions. First page only.
 	ExclusionCounts *bool `json:"exclusion_counts,omitempty"`
@@ -25676,6 +25697,11 @@ func (g GetAPIV1SessionsQuery) Validate() error {
 		return nil
 	}
 	return errors
+}
+
+type GetAPIV1SessionsIDQuery struct {
+	// IncludeTrashed Return the session even when it is in trash. Defaults to false.
+	IncludeTrashed *bool `json:"include_trashed,omitempty"`
 }
 
 type GetAPIV1SessionsIDInputOutlineQuery struct {
@@ -30184,6 +30210,7 @@ type DBContentMatch struct {
 	ConceptEvidence []DBConceptEvidence `json:"concept_evidence,omitempty"`
 	ContextAfter    []DBMessage         `json:"context_after,omitempty"`
 	ContextBefore   []DBMessage         `json:"context_before,omitempty"`
+	DeletedAt       *string             `json:"deleted_at,omitempty"`
 	DisplayName     *string             `json:"display_name" validate:"required"`
 	IsSidechain     *bool               `json:"is_sidechain,omitempty"`
 

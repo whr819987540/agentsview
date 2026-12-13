@@ -9,6 +9,8 @@
     /** Optional small neutral glyph, typically a 16px lucide icon. */
     icon?: Snippet;
     children?: Snippet;
+    /** Optional trailing actions (e.g., Restore button). */
+    actions?: Snippet;
     role?: "status" | "note" | "alert";
     class?: string;
   }
@@ -18,6 +20,7 @@
     description = undefined,
     icon = undefined,
     children = undefined,
+    actions = undefined,
     role = undefined,
     class: className = "",
   }: Props = $props();
@@ -37,6 +40,9 @@
     {#if description}<span class="state-notice__description">{description}</span>{/if}
     {#if children}{@render children()}{/if}
   </p>
+  {#if actions}
+    <div class="state-notice__actions">{@render actions()}</div>
+  {/if}
 </div>
 
 <style>
@@ -73,11 +79,19 @@
      balancing two half-width lines that leave the right of the frame
      empty. */
   .state-notice__body {
+    flex: 1;
     margin: 0;
     min-width: 0;
     font-size: 13px;
     line-height: 1.45;
     text-wrap: pretty;
+  }
+
+  .state-notice__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    flex-shrink: 0;
   }
 
   .state-notice__title {

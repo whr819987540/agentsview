@@ -104,6 +104,7 @@ func buildTermsAnchorSQL(
 			) AS next_start,
 				s.project, s.agent, s.machine,
 				COALESCE(s.display_name, s.session_name) AS display_name,
+				s.deleted_at AS deleted_at,
 				s.transcript_revision AS transcript_revision,
 				s.relationship_type AS relationship_type,
 				COALESCE(s.parent_session_id,'') AS parent_session_id,
@@ -123,7 +124,7 @@ func buildTermsAnchorSQL(
 			p.start_ordinal, MIN(` + frag.timestamp + `),
 			GROUP_CONCAT(` + text("m") + `, char(10) ORDER BY m.ordinal), MAX(m.ordinal),
 			p.relationship_type, p.parent_session_id, p.is_sidechain, p.subordinate,
-			p.machine, p.display_name
+			p.machine, p.display_name, p.deleted_at
 		FROM page p
 		JOIN messages m ON ` + within("m", "p") + ` AND ` + member("m") + `
 		GROUP BY p.session_id, p.start_ordinal

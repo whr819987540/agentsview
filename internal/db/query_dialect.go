@@ -617,12 +617,12 @@ func BuildSessionBaseFilterSQL(
 ) (string, []any) {
 	f = f.withSelectionDefaults(f.HasAnnotationFilter())
 	b := NewQueryBuilder(dialect, 0)
-	preds := []string{
-		"message_count > 0",
-		"deleted_at IS NULL",
+	var preds []string
+	if !f.IncludeEmpty {
+		preds = append(preds, "message_count > 0")
 	}
-	if f.IncludeEmpty {
-		preds = preds[1:]
+	if !f.IncludeTrashed {
+		preds = append(preds, "deleted_at IS NULL")
 	}
 	filterPreds, oneShotPred := sessionFilterPredicates(f, b, func(col string) string { return col })
 	preds = append(preds, filterPreds...)
@@ -633,6 +633,9 @@ func BuildSessionBaseFilterSQL(
 	// keep a root whose tree holds a match.
 	if pred := annotationTreePredicate(f, b, "id"); pred != "" {
 		preds = append(preds, pred)
+	}
+	if len(preds) == 0 {
+		preds = append(preds, dialect.TrueLiteral())
 	}
 	return strings.Join(preds, " AND "), b.Args()
 }
@@ -746,15 +749,18 @@ func buildSessionFilterWithBuilder(
 			preds = append(preds, oneShot)
 		}
 		preds = append(preds, annotationPredicates(f, b, q)...)
-		return strings.Join(append([]string{q("deleted_at") + " IS NULL"}, preds...), " AND ")
+		if !f.IncludeTrashed {
+			preds = append([]string{q("deleted_at") + " IS NULL"}, preds...)
+		}
+		return strings.Join(preds, " AND ")
 	}
 
-	basePreds := []string{
-		q("message_count") + " > 0",
-		q("deleted_at") + " IS NULL",
+	var basePreds []string
+	if !f.IncludeEmpty {
+		basePreds = append(basePreds, q("message_count")+" > 0")
 	}
-	if f.IncludeEmpty {
-		basePreds = basePreds[1:]
+	if !f.IncludeTrashed {
+		basePreds = append(basePreds, q("deleted_at")+" IS NULL")
 	}
 	// Match each row when the caller requests a flat list or has resolved
 	// opaque project keys to exact labels.
@@ -765,6 +771,9 @@ func buildSessionFilterWithBuilder(
 			allPreds = append(allPreds, oneShotPred)
 		}
 		allPreds = append(allPreds, annotationPredicates(f, b, q)...)
+		if len(allPreds) == 0 {
+			allPreds = append(allPreds, b.dialect.TrueLiteral())
+		}
 		return strings.Join(allPreds, " AND ")
 	}
 	// A flat list filtered by label or pull request matches each session
@@ -781,9 +790,15 @@ func buildSessionFilterWithBuilder(
 			allPreds = append(allPreds, oneShotPred)
 		}
 		allPreds = append(allPreds, annotationPredicates(f, b, q)...)
+		if len(allPreds) == 0 {
+			allPreds = append(allPreds, b.dialect.TrueLiteral())
+		}
 		return strings.Join(allPreds, " AND ")
 	}
 
+	if len(basePreds) == 0 {
+		basePreds = append(basePreds, b.dialect.TrueLiteral())
+	}
 	baseWhere := strings.Join(basePreds, " AND ")
 	rootFilter, oneShotPred := sessionFilterPredicates(f, b, func(col string) string {
 		return "root_session." + col
@@ -799,10 +814,14 @@ func buildSessionFilterWithBuilder(
 		BuildCanonicalRootWhere(b.dialect, "root_session", f.IncludeOrphans))
 	rootMatch := strings.Join(rootMatchParts, " AND ")
 
+	rootDeletedClause := " AND root_session.deleted_at IS NULL"
+	if f.IncludeTrashed {
+		rootDeletedClause = ""
+	}
 	cte := "WITH RECURSIVE tree(id) AS (" +
 		"SELECT root_session.id FROM sessions root_session" +
 		" WHERE root_session.message_count > 0" +
-		" AND root_session.deleted_at IS NULL AND " +
+		rootDeletedClause + " AND " +
 		rootMatch +
 		" " + b.dialect.RecursiveUnionSQL() + " " +
 		"SELECT s.id " + b.dialect.recursiveChildJoinSQL() + b.dialect.ParentRelation("s", "t") +
@@ -813,14 +832,17 @@ func buildSessionFilterWithBuilder(
 }
 
 // SessionTreeMemberPredicate is the visibility every descendant in a session
-// tree view must pass: not trashed, not empty, and inside the automation
-// scope. The tree CTEs and the label and pull request ancestor walk share it
-// so both reach the same sessions.
+// tree view must pass: not trashed (unless IncludeTrashed is set), not empty,
+// and inside the automation scope. The tree CTEs and the label and pull request
+// ancestor walk share it so both reach the same sessions.
 func SessionTreeMemberPredicate(
 	f SessionFilter, dialect QueryDialect, sessionAlias string,
 ) string {
 	f = f.withSelectionDefaults(f.HasAnnotationFilter())
-	pred := sessionAlias + ".message_count > 0 AND " + sessionAlias + ".deleted_at IS NULL"
+	pred := sessionAlias + ".message_count > 0"
+	if !f.IncludeTrashed {
+		pred += " AND " + sessionAlias + ".deleted_at IS NULL"
+	}
 	if scope := dialect.AutomatedScopePredicate(NormalizeAutomatedScope(f.AutomatedScope, f.ExcludeAutomated), sessionAlias+".is_automated"); scope != "" {
 		if f.SidebarTree && f.ExcludeAutomated && !f.AutomatedFilterSet && f.AutomatedScope == "" && dialect.name != "clickhouse" {
 			linked := sessionAlias + ".relationship_type = 'subagent' AND "

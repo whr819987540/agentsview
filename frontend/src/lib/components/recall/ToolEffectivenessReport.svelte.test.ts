@@ -564,7 +564,7 @@ describe("ToolEffectivenessReport", () => {
     });
     await settle();
 
-    expect(getSession).toHaveBeenCalledWith({ id: "s1" }, expect.anything());
+    expect(getSession).toHaveBeenCalledWith({ id: "s1" }, undefined, expect.anything());
     expect(
       document.querySelector("[data-testid=tool-effectiveness-session-changed]")?.textContent,
     ).toContain("The session changed after this report was generated");

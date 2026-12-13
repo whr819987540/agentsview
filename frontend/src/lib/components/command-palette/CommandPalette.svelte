@@ -62,9 +62,9 @@
     { title: 66, snippet: 84 },
   ];
   // An open after a picked result reopens that search, with the picked
-  // result selected. Any other open starts from the sidebar's project.
+  // result selected. Any other open searches across all projects by default.
   const restored = searchStore.restore();
-  let project = $state(restored?.project ?? sessions.filters.project);
+  let project = $state(restored?.project ?? "");
   let selectedIndex: number = $state(restored?.selectedIndex ?? 0);
   // 0: the result itself; 1: its copy-session-ID cell.
   let selectedColumn = $state<0 | 1>(0);
@@ -94,6 +94,7 @@
     searchStore.resetSort();
     searchStore.resetRange();
     searchStore.resetIncludeSubagents();
+    searchStore.resetIncludeTrashed();
   });
 
   // Most Chinese, Japanese, and Korean words are one or two characters long,
@@ -201,17 +202,18 @@
     }
   }
 
-  // Starts over, as a fresh open would: no query, the sidebar's project, the
-  // default sort and date range, and subagents left out.
+  // Starts over, as a fresh open would: no query, all projects, the
+  // default sort and date range, subagents left out, and trash included.
   function clearSearch() {
     inputValue = "";
-    project = sessions.filters.project;
+    project = "";
     selectedIndex = 0;
     selectedColumn = 0;
     searchStore.clear();
     searchStore.resetSort();
     searchStore.resetRange();
     searchStore.resetIncludeSubagents();
+    searchStore.resetIncludeTrashed();
     inputRef?.focus();
   }
 
@@ -469,6 +471,17 @@
             selectedColumn = 0;
           }}
         />
+        <!-- Trashed sessions stay searchable by default unless turned off. -->
+        <Toggle
+          class="palette-trashed"
+          checked={searchStore.includeTrashed}
+          label={m.command_palette_include_trashed()}
+          onchange={(checked) => {
+            searchStore.setIncludeTrashed(checked);
+            selectedIndex = 0;
+            selectedColumn = 0;
+          }}
+        />
       {/if}
       {#if showSearchResults && searchStore.mode === "fulltext"}
         <div class="palette-sort">
@@ -549,6 +562,9 @@
                     ? truncate(preview, 60)
                     : session.project}</span>
                 </span>
+                {#if session.deleted_at}
+                  <span class="item-trashed">{m.command_palette_trashed_badge()}</span>
+                {/if}
                 <span class="item-agent" style:--agent-ink={agentInk(session.agent)}>{agentLabel(session.agent, session.agent_label)}</span>
                 <span class="item-meta search-meta">
                   <span class="item-project">{truncate(session.project, 20)}</span>
@@ -593,6 +609,9 @@
                     </span>
                   {/if}
                 </span>
+                {#if result.deleted_at}
+                  <span class="item-trashed">{m.command_palette_trashed_badge()}</span>
+                {/if}
                 <span class="item-agent" style:--agent-ink={agentInk(result.agent)}>{agentLabel(result.agent)}</span>
                 <span class="item-meta search-meta">
                   <span class="item-project">{truncate(result.project, 20)}</span>
@@ -857,8 +876,9 @@
     background: var(--bg-surface-hover);
   }
 
-  /* The subagent toggle's label takes the other filters' type size. */
-  .palette-controls :global(.palette-subagents .kit-toggle__label) {
+  /* Toggle labels take the other filters' type size. */
+  .palette-controls :global(.palette-subagents .kit-toggle__label),
+  .palette-controls :global(.palette-trashed .kit-toggle__label) {
     font-size: var(--kit-control-font-size);
   }
 
@@ -924,6 +944,19 @@
 
   /* The agent is named in its color, as in the sidebar, instead of an
      unlabeled dot. A touch of the text color keeps it legible. */
+  .item-trashed {
+    flex-shrink: 0;
+    margin-top: 2px;
+    padding: 0 5px;
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-xs, 4px);
+    background: var(--bg-inset);
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
   .item-agent {
     flex-shrink: 0;
     padding-top: 2px;

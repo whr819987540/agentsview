@@ -4,6 +4,7 @@
 
 export interface DbSearchResult {
   agent: string;
+  deleted_at?: string;
   machine: string;
   name: string;
   ordinal: number;

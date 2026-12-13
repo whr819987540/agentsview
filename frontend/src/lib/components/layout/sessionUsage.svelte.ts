@@ -307,7 +307,7 @@ export class SessionUsage {
       return;
     }
     const signal = this.rootRead.begin();
-    SessionsService.getApiV1SessionsById({ id }, { signal })
+    SessionsService.getApiV1SessionsById({ id }, { include_trashed: true }, { signal })
       .then((root) => {
         if (!this.rootRead.isCurrent(signal)) return;
         this.rootTitle = root.display_name || normalizeMessagePreview(root.first_message) || null;
