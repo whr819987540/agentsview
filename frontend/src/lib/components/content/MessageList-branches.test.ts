@@ -11,6 +11,7 @@ import { readProgress } from "../../stores/read-progress.svelte.js";
 import { sessions } from "../../stores/sessions.svelte.js";
 import { ui } from "../../stores/ui.svelte.js";
 import { setLocale } from "../../i18n/index.js";
+import type { Session } from "../../api/types.js";
 
 const virtualizerMock = vi.hoisted(() => ({
   options: { count: 0 },
@@ -114,6 +115,8 @@ describe("MessageList branches", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     messages.clear();
+    // A listed session is live, so its branch points are read.
+    sessions.sessions = [session("s1", "Current session", 3) as Session];
     sessions.activeSessionId = "s1";
     messages.sessionId = "s1";
     messages.activeSessionToken = "current";
@@ -141,6 +144,8 @@ describe("MessageList branches", () => {
     rafSpy.mockRestore();
     messages.clear();
     sessions.activeSessionId = null;
+    sessions.sessions = [];
+    sessions.details.clear();
     readProgress.reset();
     document.body.innerHTML = "";
   });
@@ -206,6 +211,33 @@ describe("MessageList branches", () => {
       expect(virtualizerMock.options.count).toBe(4);
       expect(rowTexts()[0]).toContain("inherited question");
     });
+  });
+
+  // A trashed session opened from search: its branch-point, pin, and resume
+  // endpoints answer 404 or edit a session that is in Trash.
+  it("shows a trashed session without branch points or message edits", async () => {
+    const pinButtons = () => document.querySelectorAll('button[title="Pin message"]');
+    messages.messages = [message(0, "first prompt"), message(1, "first answer")];
+    messages.messageCount = 2;
+    branchPointsMock.fetchBranchPoints.mockResolvedValue({ session_id: "s1", points: [] });
+    sessions.sessions = [];
+    sessions.details.set("s1", {
+      ...session("s1", "Trashed session", 1),
+      deleted_at: "2026-06-01T10:00:00Z",
+    } as Session);
+
+    component = mount(MessageList, { target: document.body });
+    await settle();
+
+    expect(rowTexts().join(" ")).toContain("first answer");
+    expect(branchPointsMock.fetchBranchPoints).not.toHaveBeenCalled();
+    expect(pinButtons()).toHaveLength(0);
+
+    // Restored, the same transcript reads its branch points and offers pins.
+    sessions.details.set("s1", { ...session("s1", "Trashed session", 1) } as Session);
+    await settle();
+    expect(branchPointsMock.fetchBranchPoints).toHaveBeenCalledWith("s1", expect.any(AbortSignal));
+    expect(pinButtons()).toHaveLength(2);
   });
 
   it("marks where forks, continuations, and rewinds leave a parent", async () => {

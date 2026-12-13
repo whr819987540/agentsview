@@ -170,11 +170,16 @@ export class MessagesStore {
         countHint = sess.message_count ?? 0;
         pendingToken = buildReadProgressToken(sess);
         this.includeForkContext = sess.relationship_type === "fork";
+        // This probe is the only detail fetch a plain click on an
+        // already-hydrated sidebar row makes. It reads trashed sessions
+        // too, so it shows one trashed behind a cached row as trashed.
+        if (this.loadGeneration === generation) {
+          sessions.syncActiveTrashState(id, sess);
+        }
       } catch (err) {
         if (isAbortError(err)) return false;
-        // This probe is the only detail fetch a plain click on an
-        // already-hydrated sidebar row makes, so it is what detects
-        // a session deleted behind a cached row.
+        // The same probe detects a session deleted for good behind a
+        // cached row.
         if (this.loadGeneration === generation) {
           sessions.markActiveSessionMissing(id, err);
         }

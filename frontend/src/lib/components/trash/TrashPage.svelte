@@ -46,9 +46,7 @@
     try {
       await SessionsService.postApiV1SessionsByIdRestore({ id });
       trashedSessions = trashedSessions.filter((s) => s.id !== id);
-      sessions.clearRecentlyDeleted(id);
-      sessions.invalidateFilterCaches();
-      sessions.load();
+      void sessions.syncRestored(id);
     } catch (e) {
       showFlash(failureMessage(e), { tone: "danger" });
     }

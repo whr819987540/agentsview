@@ -5436,6 +5436,43 @@ describe("trashed active sessions", () => {
     expect(store.sessions.map((s) => s.id)).toEqual(["live-1"]);
   });
 
+  it("shows an open trashed session as live once a detail read finds it restored", async () => {
+    const store = createSessionsStore();
+    vi.mocked(api.getSession).mockResolvedValueOnce(
+      makeSession({ id: "trashed-3", deleted_at: "2026-06-01T10:00:00Z" }),
+    );
+    await store.navigateToSession("trashed-3");
+    expect(store.activeSessionTrashed).toBe(true);
+
+    store.syncActiveTrashState(
+      "trashed-3",
+      makeSession({ id: "trashed-3", deleted_at: undefined }),
+    );
+
+    expect(store.activeSessionTrashed).toBe(false);
+    expect(store.activeSession?.deleted_at).toBeUndefined();
+    expect(store.sessions.map((s) => s.id)).toEqual(["trashed-3"]);
+  });
+
+  it("leaves the list alone when a detail read agrees or names another session", () => {
+    const store = createSessionsStore();
+    const listed = makeSession({ id: "live-2", display_name: "Listed" });
+    store.sessions = [listed];
+    store.details.set("live-2", listed);
+    store.activeSessionId = "live-2";
+    const rows = store.sessions;
+
+    store.syncActiveTrashState("live-2", makeSession({ id: "live-2", display_name: "Renamed" }));
+    store.syncActiveTrashState(
+      "other",
+      makeSession({ id: "other", deleted_at: "2026-06-01T10:00:00Z" }),
+    );
+
+    expect(store.sessions).toBe(rows);
+    expect(store.activeSession?.display_name).toBe("Listed");
+    expect(store.activeSessionTrashed).toBe(false);
+  });
+
   it("restores an active trashed session, clears deleted_at, and adds it back", async () => {
     vi.mocked((api as any).restoreSession).mockResolvedValue(undefined);
     const store = createSessionsStore();

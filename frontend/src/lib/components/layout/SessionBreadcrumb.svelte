@@ -145,10 +145,16 @@
     }
   });
 
+  // A trashed session opened from search is read-only. Its usage,
+  // directory, tool-sequence, rename, resume, and insight endpoints answer
+  // 404, and the edits it would offer belong to live sessions, so the header
+  // reads and offers those only for a live session.
+  let liveSession = $derived(session?.deleted_at ? undefined : session);
+
   // The Resume/Open menu's state and the usage figures live in upstream's
   // shared helpers; this header keeps the fork's single-row markup.
-  const openers = new SessionOpeners(() => session);
-  const usageStats = new SessionUsage(() => session);
+  const openers = new SessionOpeners(() => liveSession);
+  const usageStats = new SessionUsage(() => liveSession);
 
   // The fork writes the subagent count with the browser's grouping
   // ("1,500"), not the compact app format.
@@ -331,6 +337,16 @@
     }
   }
 
+  async function handleRestore() {
+    if (!session) return;
+    closeMenu();
+    try {
+      await sessions.restoreSession(session.id);
+    } catch (error) {
+      showFlash(failureMessage(error), { tone: "danger" });
+    }
+  }
+
   function handleKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
       if (renaming) {
@@ -488,12 +504,13 @@
         style:color={gradeStyle.text}
         style:border-color={gradeStyle.border}
         onclick={() => ui.toggleSignalPanel()}
+        disabled={!liveSession}
         title={m.session_breadcrumb_session_health_and_tool_sequences()}
-        aria-expanded={ui.signalPanelOpen}
+        aria-expanded={liveSession ? ui.signalPanelOpen : undefined}
       >
         {getGradeLabel(session.health_grade)}
       </button>
-      {#if openers.showDropdown}
+      {#if openers.showDropdown && liveSession}
         <span class="open-group">
           <button
             class="resume-btn"
@@ -856,14 +873,16 @@
         <!-- The fork header shows no prompt-picker button; the `t` shortcut
              opens the picker from this invisible anchor. -->
         <SessionPromptPicker hiddenTrigger />
-        <button
-          class="insight-btn"
-          title={m.insights_page_agent_analysis()}
-          aria-label={m.insights_page_agent_analysis()}
-          onclick={handleAgentAnalysis}
-        >
-          <LightbulbIcon size="13" strokeWidth="2" aria-hidden="true" />
-        </button>
+        {#if liveSession}
+          <button
+            class="insight-btn"
+            title={m.insights_page_agent_analysis()}
+            aria-label={m.insights_page_agent_analysis()}
+            onclick={handleAgentAnalysis}
+          >
+            <LightbulbIcon size="13" strokeWidth="2" aria-hidden="true" />
+          </button>
+        {/if}
         <button
           class="find-btn"
           class:find-btn--active={inSessionSearch.isOpen}
@@ -913,74 +932,82 @@
             >
               {m.message_list_expand_visible_blocks()}
             </button>
-            <button
-              class="actions-menu-item"
-              onclick={startRename}
-            >
-              {m.session_breadcrumb_rename()}
-            </button>
-            {#if sessionEndMarks.editable}
-              {@const endRow = endMarkRow(session)}
-              {@const later = sessionEndMarks.isLater(endRow.sessions, endRow.kind)}
-              {@const ended = sessionEndMarks.isEnded(endRow.sessions, endRow.kind)}
+            {#if liveSession}
               <button
                 class="actions-menu-item"
-                onclick={() => void toggleLater(endRow)}
+                onclick={startRename}
               >
-                {later ? m.session_later_mark_unmark() : m.session_later_mark_mark()}
+                {m.session_breadcrumb_rename()}
               </button>
-              <button
-                class="actions-menu-item"
-                onclick={() => void toggleEnded(endRow)}
-              >
-                {ended ? m.session_end_mark_unmark() : m.session_end_mark_mark()}
-              </button>
-            {/if}
-            {#if canSetLogicalPrevious}
-              {#if !hasLogicalPrevious}
+              {#if sessionEndMarks.editable}
+                {@const endRow = endMarkRow(session)}
+                {@const later = sessionEndMarks.isLater(endRow.sessions, endRow.kind)}
+                {@const ended = sessionEndMarks.isEnded(endRow.sessions, endRow.kind)}
                 <button
                   class="actions-menu-item"
-                  onclick={() => openContinuationPicker("set-previous")}
+                  onclick={() => void toggleLater(endRow)}
                 >
-                  {m.continuation_menu_set_previous()}
-                </button>
-              {:else}
-                <button
-                  class="actions-menu-item"
-                  onclick={() => openContinuationPicker("set-previous")}
-                >
-                  {m.continuation_menu_change_previous()}
+                  {later ? m.session_later_mark_unmark() : m.session_later_mark_mark()}
                 </button>
                 <button
                   class="actions-menu-item"
-                  onclick={() => void clearLogicalContinuation()}
+                  onclick={() => void toggleEnded(endRow)}
                 >
-                  {m.continuation_menu_clear_previous()}
+                  {ended ? m.session_end_mark_unmark() : m.session_end_mark_mark()}
                 </button>
               {/if}
-            {/if}
-            {#if canAddLogicalNext}
-              <button
-                class="actions-menu-item"
-                onclick={() => openContinuationPicker("add-next")}
-              >
-                {m.continuation_menu_add_next()}
-              </button>
-            {/if}
-            {#if insightGenerationAvailable}
-              <button
-                class="actions-menu-item"
-                onclick={handleToolEffectiveness}
-              >
-                {m.session_breadcrumb_tool_effectiveness()}
-              </button>
-            {/if}
-            {#if !session.deleted_at}
+              {#if canSetLogicalPrevious}
+                {#if !hasLogicalPrevious}
+                  <button
+                    class="actions-menu-item"
+                    onclick={() => openContinuationPicker("set-previous")}
+                  >
+                    {m.continuation_menu_set_previous()}
+                  </button>
+                {:else}
+                  <button
+                    class="actions-menu-item"
+                    onclick={() => openContinuationPicker("set-previous")}
+                  >
+                    {m.continuation_menu_change_previous()}
+                  </button>
+                  <button
+                    class="actions-menu-item"
+                    onclick={() => void clearLogicalContinuation()}
+                  >
+                    {m.continuation_menu_clear_previous()}
+                  </button>
+                {/if}
+              {/if}
+              {#if canAddLogicalNext}
+                <button
+                  class="actions-menu-item"
+                  onclick={() => openContinuationPicker("add-next")}
+                >
+                  {m.continuation_menu_add_next()}
+                </button>
+              {/if}
+              {#if insightGenerationAvailable}
+                <button
+                  class="actions-menu-item"
+                  onclick={handleToolEffectiveness}
+                >
+                  {m.session_breadcrumb_tool_effectiveness()}
+                </button>
+              {/if}
               <button
                 class="actions-menu-item danger"
                 onclick={handleDelete}
               >
                 {m.session_breadcrumb_delete()}
+              </button>
+            {:else}
+              <!-- A trashed session offers Restore where Delete was. -->
+              <button
+                class="actions-menu-item"
+                onclick={() => void handleRestore()}
+              >
+                {m.trash_restore()}
               </button>
             {/if}
           </div>
@@ -992,17 +1019,17 @@
 
 <DocbankStatus />
 
-{#if ui.signalPanelOpen && session}
+{#if ui.signalPanelOpen && liveSession}
   <!-- The fork's diagnostics panel has no heading or close button; the
        grade chip opens and closes it. -->
-  <SessionSignalPanels {session} />
+  <SessionSignalPanels session={liveSession} />
 {/if}
 
-{#if continuationPicker && session}
+{#if continuationPicker && liveSession}
   <SessionContinuationPicker
     x={continuationPicker.x}
     y={continuationPicker.y}
-    {session}
+    session={liveSession}
     mode={continuationPicker.mode}
     onclose={() => (continuationPicker = null)}
   />
@@ -1172,8 +1199,13 @@
     line-height: 1.4;
   }
 
-  .grade-badge:hover {
+  .grade-badge:hover:not(:disabled) {
     opacity: 0.85;
+  }
+
+  /* A trashed session shows its grade without the diagnostics panel. */
+  .grade-badge:disabled {
+    cursor: default;
   }
 
   .open-group {

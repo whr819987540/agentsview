@@ -192,6 +192,9 @@
   const hasActiveSession = $derived(
     sessions.activeSessionId !== null,
   );
+  // HTML export, the Markdown link, and publishing read the session through
+  // endpoints that skip trashed sessions, so a trashed one offers none.
+  const activeSessionTrashed = $derived(sessions.activeSessionTrashed === true);
   const activeSessionFilePath = $derived(
     sessions.activeSession?.file_path ?? "",
   );
@@ -490,7 +493,8 @@
             showExportMenu = !showExportMenu;
             showOverflow = false;
           }}
-          disabled={!sessions.activeSessionId}
+          disabled={!sessions.activeSessionId ||
+            (activeSessionTrashed && !activeSessionFilePath)}
           title={m.header_actions_export_options()}
           aria-label={m.header_actions_export_session()}
           aria-expanded={showExportMenu}
@@ -500,33 +504,35 @@
 
         {#if showExportMenu}
           <div class="export-dropdown kit-popover-card" bind:this={exportDropRef}>
-            <button
-              class="overflow-item"
-              onclick={() => {
-                handleExport();
-                showExportMenu = false;
-              }}
-            >
-              <CloudUploadIcon size="13" strokeWidth="2" aria-hidden="true" />
-              <span>{m.header_actions_download_html()}</span>
-            </button>
-            <button
-              class="overflow-item"
-              onclick={handleCopyMarkdownExportLink}
-            >
-              {#if copiedMarkdownLink}
-                <CheckIcon size="13" strokeWidth="2.4" aria-hidden="true" />
-              {:else}
-                <LinkIcon size="13" strokeWidth="2" aria-hidden="true" />
-              {/if}
-              <span>
+            {#if !activeSessionTrashed}
+              <button
+                class="overflow-item"
+                onclick={() => {
+                  handleExport();
+                  showExportMenu = false;
+                }}
+              >
+                <CloudUploadIcon size="13" strokeWidth="2" aria-hidden="true" />
+                <span>{m.header_actions_download_html()}</span>
+              </button>
+              <button
+                class="overflow-item"
+                onclick={handleCopyMarkdownExportLink}
+              >
                 {#if copiedMarkdownLink}
-                  {m.header_actions_copied_markdown_link()}
+                  <CheckIcon size="13" strokeWidth="2.4" aria-hidden="true" />
                 {:else}
-                  {m.header_actions_copy_markdown_link()}
+                  <LinkIcon size="13" strokeWidth="2" aria-hidden="true" />
                 {/if}
-              </span>
-            </button>
+                <span>
+                  {#if copiedMarkdownLink}
+                    {m.header_actions_copied_markdown_link()}
+                  {:else}
+                    {m.header_actions_copy_markdown_link()}
+                  {/if}
+                </span>
+              </button>
+            {/if}
             {#if activeSessionFilePath}
               <button
                 class="overflow-item"
@@ -550,7 +556,7 @@
             showExportMenu = false;
             showOverflow = false;
           }}
-          disabled={!sessions.activeSessionId}
+          disabled={!sessions.activeSessionId || activeSessionTrashed}
           title={m.header_actions_publish_title()}
           aria-label={m.header_actions_publish_label()}
           aria-expanded={showPublishMenu}
@@ -599,30 +605,32 @@
               {@render messageLayoutIcon("13")}
               <span>{m.header_actions_layout({ layout: ui.messageLayout })}</span>
             </button>
-            <button
-              class="overflow-item"
-              onclick={() => { handleExport(); showOverflow = false; }}
-            >
-              <CloudUploadIcon size="13" strokeWidth="2" aria-hidden="true" />
-              <span>{m.header_actions_download_html()}</span>
-            </button>
-            <button
-              class="overflow-item"
-              onclick={handleCopyMarkdownExportLink}
-            >
-              {#if copiedMarkdownLink}
-                <CheckIcon size="13" strokeWidth="2.4" aria-hidden="true" />
-              {:else}
-                <LinkIcon size="13" strokeWidth="2" aria-hidden="true" />
-              {/if}
-              <span>
+            {#if !activeSessionTrashed}
+              <button
+                class="overflow-item"
+                onclick={() => { handleExport(); showOverflow = false; }}
+              >
+                <CloudUploadIcon size="13" strokeWidth="2" aria-hidden="true" />
+                <span>{m.header_actions_download_html()}</span>
+              </button>
+              <button
+                class="overflow-item"
+                onclick={handleCopyMarkdownExportLink}
+              >
                 {#if copiedMarkdownLink}
-                  {m.header_actions_copied_markdown_link()}
+                  <CheckIcon size="13" strokeWidth="2.4" aria-hidden="true" />
                 {:else}
-                  {m.header_actions_copy_markdown_link()}
+                  <LinkIcon size="13" strokeWidth="2" aria-hidden="true" />
                 {/if}
-              </span>
-            </button>
+                <span>
+                  {#if copiedMarkdownLink}
+                    {m.header_actions_copied_markdown_link()}
+                  {:else}
+                    {m.header_actions_copy_markdown_link()}
+                  {/if}
+                </span>
+              </button>
+            {/if}
             {#if activeSessionFilePath}
               <button
                 class="overflow-item"
@@ -633,20 +641,22 @@
                 <span>{m.header_actions_copy_source_path()}</span>
               </button>
             {/if}
-            <button
-              class="overflow-item"
-              onclick={() => openPublish(false)}
-            >
-              <UploadIcon size="13" strokeWidth="2" aria-hidden="true" />
-              <span>{m.header_actions_publish_public()}</span>
-            </button>
-            <button
-              class="overflow-item"
-              onclick={() => openPublish(true)}
-            >
-              <LockIcon size="13" strokeWidth="2" aria-hidden="true" />
-              <span>{m.header_actions_publish_secret()}</span>
-            </button>
+            {#if !activeSessionTrashed}
+              <button
+                class="overflow-item"
+                onclick={() => openPublish(false)}
+              >
+                <UploadIcon size="13" strokeWidth="2" aria-hidden="true" />
+                <span>{m.header_actions_publish_public()}</span>
+              </button>
+              <button
+                class="overflow-item"
+                onclick={() => openPublish(true)}
+              >
+                <LockIcon size="13" strokeWidth="2" aria-hidden="true" />
+                <span>{m.header_actions_publish_secret()}</span>
+              </button>
+            {/if}
           </div>
         {/if}
       </div>
