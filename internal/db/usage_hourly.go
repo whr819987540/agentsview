@@ -99,7 +99,11 @@ func SanitizeHourlyUsageProjectLabelsWithCatalog(
 }
 
 // HourlyUsageWindow resolves the half-open UTC [start, end) window and
-// inclusive calendar-day span for local dates [from, to] in loc.
+// inclusive calendar-day span for local dates [from, to] in loc. The window
+// runs from the first instant of from to the first instant of the day after
+// to, the day bounds FrictionDayBounds gives and daily usage buckets by, so a
+// local midnight that daylight saving time skips moves neither end into a
+// neighboring day. The day count comes from the calendar dates alone.
 func HourlyUsageWindow(
 	from, to string, loc *time.Location,
 ) (start, end time.Time, days int, err error) {
@@ -109,16 +113,14 @@ func HourlyUsageWindow(
 	if loc == nil {
 		loc = time.UTC
 	}
-	fromLocal, err := time.ParseInLocation("2006-01-02", from, loc)
+	fromDay, err := time.Parse("2006-01-02", from)
 	if err != nil {
 		return time.Time{}, time.Time{}, 0, fmt.Errorf("invalid from date %q: %w", from, err)
 	}
-	toLocal, err := time.ParseInLocation("2006-01-02", to, loc)
+	toDay, err := time.Parse("2006-01-02", to)
 	if err != nil {
 		return time.Time{}, time.Time{}, 0, fmt.Errorf("invalid to date %q: %w", to, err)
 	}
-	fromDay := time.Date(fromLocal.Year(), fromLocal.Month(), fromLocal.Day(), 0, 0, 0, 0, time.UTC)
-	toDay := time.Date(toLocal.Year(), toLocal.Month(), toLocal.Day(), 0, 0, 0, 0, time.UTC)
 	days = int(toDay.Sub(fromDay)/(24*time.Hour)) + 1
 	if days <= 0 {
 		return time.Time{}, time.Time{}, 0, errors.New("from must not be after to")
@@ -126,7 +128,9 @@ func HourlyUsageWindow(
 	if days > MaxHourlyUsageDays {
 		return time.Time{}, time.Time{}, days, fmt.Errorf("hourly usage supports at most %d days", MaxHourlyUsageDays)
 	}
-	return fromLocal.UTC(), toLocal.AddDate(0, 0, 1).UTC(), days, nil
+	start = frictionDateStart(fromDay, loc)
+	end = frictionDateStart(toDay.AddDate(0, 0, 1), loc)
+	return start.UTC(), end.UTC(), days, nil
 }
 
 // HourlyBucketForTime maps t into its 1-hour bucket anchored at rangeStart
@@ -142,8 +146,9 @@ func HourlyBucketForTime(t, rangeStart, rangeEnd time.Time) (string, bool) {
 }
 
 // HourlyBucketForTimestamp parses ts in loc and maps it into its 1-hour bucket
-// within [rangeStart, rangeEnd). Date-only fallback values land at local
-// midnight of that calendar date, matching LocalDate.
+// within [rangeStart, rangeEnd). Date-only fallback values land at the first
+// instant of that local calendar date, matching LocalDate even when daylight
+// saving time skips its midnight.
 func HourlyBucketForTimestamp(
 	ts string, loc *time.Location, rangeStart, rangeEnd time.Time,
 ) (string, bool) {
@@ -151,7 +156,7 @@ func HourlyBucketForTimestamp(
 		return HourlyBucketForTime(t, rangeStart, rangeEnd)
 	}
 	if len(ts) >= 10 {
-		if d, err := time.ParseInLocation("2006-01-02", ts[:10], loc); err == nil {
+		if d, _, err := FrictionDayBounds(ts[:10], loc); err == nil {
 			return HourlyBucketForTime(d, rangeStart, rangeEnd)
 		}
 	}

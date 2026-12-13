@@ -1210,17 +1210,22 @@ func dailyUsageRowsSQLForBounds(
 	return rowsSQL, args
 }
 
+// exactUsageUTCWindow returns the first instant of f's first local day and of
+// the day after its last, in UTC, as pgExactUsageUTCWindow does for
+// PostgreSQL. FrictionDayBounds resolves a local midnight that daylight saving
+// time skips to the first instant of that date, so a day before a skipped
+// midnight keeps its last hour. An unparseable date leaves that end open.
 func exactUsageUTCWindow(f UsageFilter) usageBounds {
 	loc := f.Location()
 	var out usageBounds
 	if f.From != "" {
-		if from, err := time.ParseInLocation("2006-01-02", f.From, loc); err == nil {
+		if from, _, err := FrictionDayBounds(f.From, loc); err == nil {
 			out.from = from.UTC().Format(time.RFC3339Nano)
 		}
 	}
 	if f.To != "" {
-		if to, err := time.ParseInLocation("2006-01-02", f.To, loc); err == nil {
-			out.to = to.AddDate(0, 0, 1).UTC().Format(time.RFC3339Nano)
+		if _, next, err := FrictionDayBounds(f.To, loc); err == nil {
+			out.to = next.UTC().Format(time.RFC3339Nano)
 		}
 	}
 	return out

@@ -16,6 +16,7 @@ func TestHourlyUsageParity(t *testing.T) {
 	ctx := t.Context()
 	local := dbtest.OpenTestDB(t)
 	dbtest.SeedHourlyUsageSessions(t, local)
+	dbtest.SeedHourlyUsageDSTSessions(t, local)
 	dsn, database := chtest.FreshDatabase(t)
 	target := Target{URL: dsn, Database: database}
 	syncer := newTestSync(t, local, target, storage.PusherOptions{})
@@ -32,6 +33,7 @@ func TestHourlyUsageParity(t *testing.T) {
 
 	t.Run("raw rows", func(t *testing.T) {
 		dbtest.AssertHourlyUsageParity(t, store)
+		dbtest.AssertHourlyUsageDSTParity(t, store)
 	})
 	for _, stmt := range []string{
 		"SYSTEM START VIEW prepare_usage", "SYSTEM REFRESH VIEW prepare_usage",
@@ -42,5 +44,6 @@ func TestHourlyUsageParity(t *testing.T) {
 	}
 	t.Run("prepared usage", func(t *testing.T) {
 		dbtest.AssertHourlyUsageParity(t, store)
+		dbtest.AssertHourlyUsageDSTParity(t, store)
 	})
 }
