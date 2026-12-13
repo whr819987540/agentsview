@@ -1300,14 +1300,16 @@ and then recency; other queries use the mirror's recency-ordered term match.
   over-fetch candidates from the vector index (4x the requested limit, or a
   fixed minimum if that is larger), drop hits whose session fails filters such
   as `--project`, `--agent`, or `--date*`, and then truncate to the requested
-  limit. When the recent-activity cutoff rejects otherwise eligible hits,
+  limit. Trashed sessions stay in the vector index until they are permanently
+  deleted, so a search that includes trash can find them. When the
+  recent-activity cutoff or the trash exclusion rejects otherwise eligible hits,
   semantic and hybrid searches fetch again with twice as many candidates. They
   start at `max(4 * limit, 200)` and stop at 4096 chunks on every store, which
   allows at most six fetches. Multi-concept searches expand the same way
   whenever filters leave a concept short. Other queries use a single candidate
   batch. Narrow filters or scope can still return fewer than `--limit` results
-  when eligible matches lie beyond that budget. The hybrid keyword leg keeps
-  its own bounded search budget.
+  when eligible matches lie beyond that budget. The hybrid keyword leg keeps its
+  own bounded search budget.
 - **Legacy no-`source_uuid` rows re-embed on ordinal shifts.** Each embedded
   document is keyed by its first message's stable per-message UUID when the
   parser recorded one, or by `(session_id, ordinal)` when it did not.

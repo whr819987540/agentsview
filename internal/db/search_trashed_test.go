@@ -1,6 +1,7 @@
 package db
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -144,6 +145,86 @@ func TestSearchContentIncludeTrashed(t *testing.T) {
 			require.NotNil(t, byID["trashed-content"].DeletedAt)
 			assert.NotEmpty(t, *byID["trashed-content"].DeletedAt)
 		})
+	}
+}
+
+// TestSearchContentVectorWidensPastTrashedHits covers the vector index keeping
+// trashed sessions' units until permanent deletion. Trashed near-duplicates
+// that outrank every live unit fill the first candidate window; a search that
+// leaves trash out must fetch past them to fill its limit, and a search that
+// includes trash must still return them.
+func TestSearchContentVectorWidensPastTrashedHits(t *testing.T) {
+	d := testDB(t)
+	ctx := t.Context()
+	const trashedSessions, messagesPerSession = 4, 60
+	var hits []VectorHit
+	for s := range trashedSessions {
+		id := fmt.Sprintf("trashed-retry-%d", s)
+		msgs := make([]Message, 0, messagesPerSession)
+		for i := range messagesPerSession {
+			role, content := "user", fmt.Sprintf("retry the staging deploy, attempt %d", i)
+			if i%2 == 1 {
+				role, content = "assistant", fmt.Sprintf("Rolled the staging deploy back after attempt %d failed its health check.", i-1)
+			}
+			msgs = append(msgs, Message{Ordinal: i, Role: role, Content: content})
+			hits = append(hits, VectorHit{
+				SessionID: id, Ordinal: i, OrdinalStart: i, OrdinalEnd: i,
+				Score: 0.95, Snippet: content,
+			})
+		}
+		seedUnitSession(t, d, id, nil, msgs)
+		require.NoError(t, d.SoftDeleteSession(ctx, id))
+	}
+	type unit struct {
+		session string
+		ordinal int
+	}
+	live := []unit{{"live-deploy", 0}, {"live-deploy", 1}, {"live-rollback", 0}}
+	seedUnitSession(t, d, "live-deploy", nil, []Message{
+		{Ordinal: 0, Role: "user", Content: "deploy staging with the new health check"},
+		{Ordinal: 1, Role: "assistant", Content: "Staging deploy finished; the health check passed."},
+	})
+	seedUnitSession(t, d, "live-rollback", nil, []Message{
+		{Ordinal: 0, Role: "user", Content: "how do I roll back a staging deploy?"},
+		{Ordinal: 1, Role: "assistant", Content: "Redeploy the previous release tag."},
+	})
+	for _, u := range live {
+		hits = append(hits, VectorHit{
+			SessionID: u.session, Ordinal: u.ordinal,
+			OrdinalStart: u.ordinal, OrdinalEnd: u.ordinal, Score: 0.8,
+		})
+	}
+	require.Greater(t, len(hits)-len(live), SemanticOverfetchMin,
+		"trashed hits must fill the first candidate window")
+
+	for _, tc := range []struct {
+		name           string
+		includeTrashed bool
+		want           []unit
+		wantTrashed    bool
+		wantLimits     []int
+	}{
+		{"trash excluded", false, live, false, []int{200, 400}},
+		{"trash included", true, []unit{{"trashed-retry-0", 0}, {"trashed-retry-0", 1}, {"trashed-retry-0", 2}}, true, []int{200}},
+	} {
+		for _, mode := range []string{"semantic", "hybrid"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				searcher := &activityVectorSearcher{hits: hits}
+				d.SetVectorSearcher(searcher)
+				page, err := d.SearchContent(ctx, ContentSearchFilter{
+					Pattern: "absent keyword", Mode: mode, Limit: len(live),
+					IncludeTrashed: tc.includeTrashed,
+				})
+				require.NoError(t, err)
+				got := make([]unit, 0, len(page.Matches))
+				for _, m := range page.Matches {
+					got = append(got, unit{m.SessionID, m.Ordinal})
+					assert.Equal(t, tc.wantTrashed, m.DeletedAt != nil, "deleted_at on %s", m.SessionID)
+				}
+				assert.ElementsMatch(t, tc.want, got)
+				assert.Equal(t, tc.wantLimits, searcher.limits)
+			})
+		}
 	}
 }
 

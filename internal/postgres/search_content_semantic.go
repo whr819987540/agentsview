@@ -104,8 +104,7 @@ func (s *Store) semanticAllowedSessionIDsPG(
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	sessionFilter := db.SemanticContentSessionFilter(f)
-	sessionFilter.ExcludeActiveSince = time.Time{}
+	sessionFilter := db.SemanticCandidateSessionFilter(f)
 	where, args := buildPGSessionBaseFilter(sessionFilter, s.sessionDialect())
 	where, args = appendExcludeSessionIDsPG(where, args, "id", f.ExcludeSessionIDs)
 	b := db.NewQueryBuilder(db.PostgresQueryDialect(), len(args))

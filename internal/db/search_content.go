@@ -371,6 +371,19 @@ func SemanticContentSessionFilter(f ContentSearchFilter) SessionFilter {
 	return sf
 }
 
+// SemanticCandidateSessionFilter is the session scope of every backend's
+// semantic allowed-session lookup: SemanticContentSessionFilter without the
+// predicates SemanticCandidateCutoffSQL evaluates instead (the activity
+// cutoff and the trash exclusion). The lookup then returns those sessions
+// with a false cutoff, so their hits widen the candidate window rather than
+// vanishing as scope misses.
+func SemanticCandidateSessionFilter(f ContentSearchFilter) SessionFilter {
+	sf := SemanticContentSessionFilter(f)
+	sf.ExcludeActiveSince = time.Time{}
+	sf.IncludeTrashed = true
+	return sf
+}
+
 // SemanticContentScopeSQL returns the sessions WHERE clause, with its args,
 // that scopes the keyword leg of a hybrid search on every backend: the
 // SemanticContentSessionFilter predicates plus the subagent exclusion. The
@@ -404,13 +417,21 @@ func AppendSubagentExclusion(where, col string, exclude bool) string {
 // SemanticCandidateCutoffSQL returns the boolean each backend's semantic
 // allowed-session lookup selects beside a session ID, or "" when no cutoff
 // applies. False marks a session that passes the metadata scope but whose
-// vector hits are dropped anyway: its last activity is after
-// ExcludeActiveSince, or it is a subagent and ExcludeSubagents is set.
-// SelectSurvivingVectorHits fetches more candidates when a cutoff drops a
-// hit, so the page still fills to the limit. Build the lookup's WHERE clause
-// from a SemanticContentSessionFilter with ExcludeActiveSince cleared.
+// vector hits are dropped anyway: it is trashed and IncludeTrashed is unset,
+// its last activity is after ExcludeActiveSince, or it is a subagent and
+// ExcludeSubagents is set. SelectSurvivingVectorHits fetches more candidates
+// when a cutoff drops a hit, so the page still fills to the limit. Build the
+// lookup's WHERE clause from SemanticCandidateSessionFilter.
 func SemanticCandidateCutoffSQL(f ContentSearchFilter, b *QueryBuilder) string {
 	var preds []string
+	// The vector index keeps trashed sessions' units until permanent
+	// deletion, so include_trashed can find them. Without that flag their
+	// hits are a cutoff rather than a scope miss: trashed near-duplicates
+	// can fill the first candidate window, and the search must fetch past
+	// them to fill its limit with live hits.
+	if !f.IncludeTrashed {
+		preds = append(preds, "deleted_at IS NULL")
+	}
 	if !f.ExcludeActiveSince.IsZero() {
 		preds = append(preds, b.ExcludeActiveSincePredicate(f.ExcludeActiveSince))
 	}
@@ -1624,23 +1645,23 @@ func classifyFTSError(err error) error {
 // than will ultimately be returned.
 const SemanticOverfetchMin = 200
 
-// maxActivityExpansionCandidates caps the candidate count when an activity
-// cutoff or ContentSearchFilter.Candidates makes SelectSurvivingVectorHits
-// double its fetch. Starting from
+// maxActivityExpansionCandidates caps the candidate count when a cutoff
+// (see SemanticCandidateCutoffSQL) or ContentSearchFilter.Candidates makes
+// SelectSurvivingVectorHits double its fetch. Starting from
 // SemanticOverfetchMin, the cap allows at most six fetches. It equals
 // sqlite-vec's KNN ceiling, and it also bounds the KNN and hydration work
 // that PostgreSQL and ClickHouse would otherwise do for large limits.
 const maxActivityExpansionCandidates = 4096
 
 // SelectSurvivingVectorHits returns the ranked vector hits that pass the
-// filter's session scope. When a cutoff (the activity cutoff or the subagent
-// exclusion, see SemanticCandidateCutoffSQL) rejects hits and leaves fewer
-// than f.Limit units, it fetches again with twice the candidates, until the
-// engine is exhausted or the candidate cap is reached. When f.Candidates is
-// set it expands the same way whenever fewer than f.Limit units survive, and
-// records whether the engine was exhausted. allowedSessions returns an entry
-// for each otherwise eligible session; false marks a session that a cutoff
-// rejects.
+// filter's session scope. When a cutoff (the trash exclusion, the activity
+// cutoff, or the subagent exclusion, see SemanticCandidateCutoffSQL) rejects
+// hits and leaves fewer than f.Limit units, it fetches again with twice the
+// candidates, until the engine is exhausted or the candidate cap is reached.
+// When f.Candidates is set it expands the same way whenever fewer than
+// f.Limit units survive, and records whether the engine was exhausted.
+// allowedSessions returns an entry for each otherwise eligible session; false
+// marks a session that a cutoff rejects.
 func SelectSurvivingVectorHits(
 	ctx context.Context, f ContentSearchFilter, searcher VectorSearcher, k int,
 	allowedSessions func(context.Context, ContentSearchFilter, []string) (map[string]bool, error),
@@ -1662,7 +1683,7 @@ func SelectSurvivingVectorHits(
 		if err != nil {
 			return nil, err
 		}
-		surviving, units, activityRejected := filterVectorHits(hits, allowed, f.Scope)
+		surviving, units, cutoffRejected := filterVectorHits(hits, allowed, f.Scope)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -1670,7 +1691,7 @@ func SelectSurvivingVectorHits(
 			f.Candidates.Exhausted = exhausted
 		}
 		next := clampRecallVectorCandidates(k*2, ceiling)
-		expand := activityRejected || f.Candidates != nil
+		expand := cutoffRejected || f.Candidates != nil
 		if !expand || units >= f.Limit || exhausted || next <= k {
 			return surviving, nil
 		}
@@ -1679,27 +1700,27 @@ func SelectSurvivingVectorHits(
 }
 
 // filterVectorHits keeps hits from allowed sessions inside scope. It reports
-// the number of distinct surviving units and whether a cutoff (activity or
-// subagent exclusion) rejected any otherwise eligible hit.
+// the number of distinct surviving units and whether a cutoff (trash,
+// activity, or subagent exclusion) rejected any otherwise eligible hit.
 func filterVectorHits(
 	hits []VectorHit, allowed map[string]bool, scope string,
 ) ([]VectorHit, int, bool) {
 	surviving := make([]VectorHit, 0, len(hits))
 	units := make(map[string]struct{})
-	activityRejected := false
+	cutoffRejected := false
 	for _, h := range hits {
-		activityAllowed, eligible := allowed[h.SessionID]
+		cutoffAllowed, eligible := allowed[h.SessionID]
 		if !eligible || ScopeExcludes(scope, h.Subordinate) {
 			continue
 		}
-		if !activityAllowed {
-			activityRejected = true
+		if !cutoffAllowed {
+			cutoffRejected = true
 			continue
 		}
 		surviving = append(surviving, h)
 		units[UnitFusionKey(h.SessionID, h.OrdinalStart)] = struct{}{}
 	}
-	return surviving, len(units), activityRejected
+	return surviving, len(units), cutoffRejected
 }
 
 // validateSemanticSources returns a SearchInputError unless f.Sources is
@@ -2360,8 +2381,7 @@ func (db *DB) semanticAllowedSessionIDs(
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	sessionFilter := SemanticContentSessionFilter(f)
-	sessionFilter.ExcludeActiveSince = time.Time{}
+	sessionFilter := SemanticCandidateSessionFilter(f)
 	b := NewQueryBuilder(SQLiteQueryDialect(), 0)
 	activity := SemanticCandidateCutoffSQL(f, b)
 	if activity == "" {
