@@ -364,6 +364,46 @@ func TestSearchContentExcludeActiveSince(t *testing.T) {
 	}
 }
 
+// TestSearchContentVectorWidensPastTrashedHits covers trashed sessions' units
+// staying in the vector index until permanent deletion: trashed hits that
+// fill the first candidate window must not starve a search that leaves trash
+// out, and a search that includes trash must still return them.
+func TestSearchContentVectorWidensPastTrashedHits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, syncer, local := newPushedStore(t)
+	require.NoError(t, local.SoftDeleteSession(ctx, fixtureBetaID))
+	_, err := syncer.Push(ctx, false, nil)
+	require.NoError(t, err)
+	hits := make([]db.VectorHit, 0, db.SemanticOverfetchMin+1)
+	for i := range db.SemanticOverfetchMin {
+		hits = append(hits, db.VectorHit{SessionID: fixtureBetaID, Ordinal: 0, OrdinalStart: i, OrdinalEnd: i, Score: 0.95})
+	}
+	hits = append(hits, db.VectorHit{SessionID: fixtureAlphaID, Ordinal: 0, Score: 0.8})
+	store.SetVectorSearcher(&activityVectorSearcher{hits: hits})
+	for _, tc := range []struct {
+		name           string
+		includeTrashed bool
+		want           string
+	}{
+		{"trash excluded", false, fixtureAlphaID},
+		{"trash included", true, fixtureBetaID},
+	} {
+		for _, mode := range []string{"semantic", "hybrid"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				page, err := store.SearchContent(ctx, db.ContentSearchFilter{
+					Pattern: "absent keyword", Mode: mode, Limit: 1, IncludeOneShot: true,
+					IncludeTrashed: tc.includeTrashed,
+				})
+				require.NoError(t, err)
+				require.Len(t, page.Matches, 1)
+				assert.Equal(t, tc.want, page.Matches[0].SessionID)
+				assert.Equal(t, tc.includeTrashed, page.Matches[0].DeletedAt != nil)
+			})
+		}
+	}
+}
+
 func TestSearchTreatsUnderscoreAsLiteral(t *testing.T) {
 	t.Parallel()
 	store, syncer, local := newPushedStore(t)

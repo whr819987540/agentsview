@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"go.kenn.io/agentsview/internal/db"
 )
@@ -92,8 +91,7 @@ func (s *Store) semanticAllowedSessionIDs(
 	if len(ids) == 0 {
 		return allowed, nil
 	}
-	sessionFilter := db.SemanticContentSessionFilter(f)
-	sessionFilter.ExcludeActiveSince = time.Time{}
+	sessionFilter := db.SemanticCandidateSessionFilter(f)
 	b := db.NewQueryBuilder(db.ClickHouseQueryDialect(), 0)
 	activity := db.SemanticCandidateCutoffSQL(f, b)
 	if activity == "" {

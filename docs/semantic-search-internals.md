@@ -42,8 +42,8 @@ generation IDs are only unique within a store.
 
 The index does not embed every message individually. The embeddable universe —
 `role IN ('user','assistant')`, non-system, non-system-prefixed (per
-`SystemPrefixSQL`), from non-trashed sessions — is reduced by
-`db.ScanEmbeddableUnits` into **unit documents**:
+`SystemPrefixSQL`), including trashed sessions until they are permanently
+deleted — is reduced by `db.ScanEmbeddableUnits` into **unit documents**:
 
 - **User documents**: one document per embeddable user message.
 - **Run documents**: a maximal sequence of contiguous embeddable assistant

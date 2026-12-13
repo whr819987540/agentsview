@@ -271,6 +271,73 @@ func TestSearchContentExcludeActiveSince(t *testing.T) {
 	}
 }
 
+// TestSearchContentVectorWidensPastTrashedHits covers trashed sessions' units
+// staying in the vector index until permanent deletion: trashed hits that
+// fill the first candidate window must not starve a search that leaves trash
+// out, and a search that includes trash must still return them.
+func TestSearchContentVectorWidensPastTrashedHits(t *testing.T) {
+	t.Parallel()
+	store := setupContentSearch(t)
+	const trashedSessions, messagesPerSession = 4, 60
+	var hits []db.VectorHit
+	for s := range trashedSessions {
+		id := fmt.Sprintf("trashed-retry-%d", s)
+		insertCSSession(t, store, id, "deploys", "claude", "2024-06-15T09:00:00Z", "2024-06-15T09:30:00Z")
+		for i := range messagesPerSession {
+			role, content := "user", fmt.Sprintf("retry the staging deploy, attempt %d", i)
+			if i%2 == 1 {
+				role, content = "assistant", fmt.Sprintf("Rolled the staging deploy back after attempt %d failed its health check.", i-1)
+			}
+			insertCSMessage(t, store, id, i, role, content, "2024-06-15T09:00:00Z", false)
+			hits = append(hits, db.VectorHit{
+				SessionID: id, Ordinal: i, OrdinalStart: i, OrdinalEnd: i, Score: 0.95,
+			})
+		}
+		_, err := store.DB().ExecContext(t.Context(), `UPDATE sessions SET deleted_at = NOW() WHERE id = $1`, id)
+		require.NoError(t, err)
+	}
+	live := []db.MessageRef{{SessionID: "live-deploy", Ordinal: 0}, {SessionID: "live-deploy", Ordinal: 1}, {SessionID: "live-rollback", Ordinal: 0}}
+	insertCSSession(t, store, "live-deploy", "deploys", "claude", "2024-06-15T10:00:00Z", "2024-06-15T10:30:00Z")
+	insertCSMessage(t, store, "live-deploy", 0, "user", "deploy staging with the new health check", "2024-06-15T10:00:00Z", false)
+	insertCSMessage(t, store, "live-deploy", 1, "assistant", "Staging deploy finished; the health check passed.", "2024-06-15T10:01:00Z", false)
+	insertCSSession(t, store, "live-rollback", "deploys", "claude", "2024-06-15T11:00:00Z", "2024-06-15T11:30:00Z")
+	insertCSMessage(t, store, "live-rollback", 0, "user", "how do I roll back a staging deploy?", "2024-06-15T11:00:00Z", false)
+	for _, ref := range live {
+		hits = append(hits, db.VectorHit{
+			SessionID: ref.SessionID, Ordinal: ref.Ordinal,
+			OrdinalStart: ref.Ordinal, OrdinalEnd: ref.Ordinal, Score: 0.8,
+		})
+	}
+	require.Greater(t, len(hits)-len(live), db.SemanticOverfetchMin,
+		"trashed hits must fill the first candidate window")
+	store.SetVectorSearcher(&hybridFakeSearcher{hits: hits})
+
+	for _, tc := range []struct {
+		name           string
+		includeTrashed bool
+		want           []db.MessageRef
+	}{
+		{"trash excluded", false, live},
+		{"trash included", true, []db.MessageRef{{SessionID: "trashed-retry-0", Ordinal: 0}, {SessionID: "trashed-retry-0", Ordinal: 1}, {SessionID: "trashed-retry-0", Ordinal: 2}}},
+	} {
+		for _, mode := range []string{"semantic", "hybrid"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				page, err := store.SearchContent(t.Context(), db.ContentSearchFilter{
+					Pattern: "absent keyword", Mode: mode, Limit: len(live),
+					IncludeTrashed: tc.includeTrashed,
+				})
+				require.NoError(t, err)
+				got := make([]db.MessageRef, 0, len(page.Matches))
+				for _, m := range page.Matches {
+					got = append(got, db.MessageRef{SessionID: m.SessionID, Ordinal: m.Ordinal})
+					assert.Equal(t, tc.includeTrashed, m.DeletedAt != nil, "deleted_at on %s", m.SessionID)
+				}
+				assert.ElementsMatch(t, tc.want, got)
+			})
+		}
+	}
+}
+
 // setupContentSearch creates a fresh schema and returns a *Store pointing
 // at it plus a raw *sql.DB for direct inserts.
 func setupContentSearch(t *testing.T) *Store {
