@@ -333,6 +333,7 @@ func (s *Store) enrichHybridMatches(
 			Agent:           info.agent,
 			Machine:         info.machine,
 			DisplayName:     info.displayName,
+			DeletedAt:       info.deletedAt,
 			Location:        "message",
 			Role:            info.role,
 			Ordinal:         d.ordinal,

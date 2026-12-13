@@ -72,7 +72,11 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
                 { limit: 1000 },
                 { signal },
               ),
-          (SessionsService.getApiV1SessionsById({ id: sessionId }, { signal })).catch((e) => {
+          (SessionsService.getApiV1SessionsById(
+            { id: sessionId },
+            { include_trashed: true },
+            { signal },
+          )).catch((e) => {
             if (isAbortError(e)) throw e;
             return null;
           }),

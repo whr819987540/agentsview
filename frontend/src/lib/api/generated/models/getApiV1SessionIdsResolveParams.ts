@@ -17,4 +17,8 @@ export type GetApiV1SessionIdsResolveParams = {
    * Use literal exact, colon-suffix, or host-tilde-suffix matching
    */
   raw_suffix?: boolean;
+  /**
+   * Include soft-deleted (trashed) sessions during partial lookup; cannot be combined with raw_suffix
+   */
+  include_trashed?: boolean;
 };

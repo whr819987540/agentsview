@@ -77,8 +77,9 @@ test.describe("go to session", () => {
     await page.route("**/api/v1/session-ids/resolve**", (route) =>
       route.fulfill({ json: { ids: [TARGET_ID] } }),
     );
-    await page.route(`**/api/v1/sessions/${encodeURIComponent(TARGET_ID)}`, (route) =>
-      route.fulfill({ json: session(TARGET_ID, "Bare UUID target") }),
+    await page.route(
+      (url) => url.pathname === `/api/v1/sessions/${encodeURIComponent(TARGET_ID)}`,
+      (route) => route.fulfill({ json: session(TARGET_ID, "Bare UUID target") }),
     );
     await page.route(`**/api/v1/sessions/${encodeURIComponent(TARGET_ID)}/messages**`, (route) =>
       route.fulfill({ json: { messages: [message(TARGET_ID, "Bare UUID content")], count: 1 } }),

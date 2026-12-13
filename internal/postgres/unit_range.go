@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"go.kenn.io/agentsview/internal/db"
 )
@@ -172,6 +173,7 @@ type pgAnchorKey struct {
 type pgAnchorMeta struct {
 	machine         string
 	displayName     *string
+	deletedAt       *string
 	relationship    string
 	parentSessionID string
 	role            sql.NullString
@@ -216,6 +218,7 @@ func (s *Store) deriveLexicalUnitsPG(
 		matches[i].OrdinalRange = ranges[i]
 		matches[i].Machine = metas[i].machine
 		matches[i].DisplayName = metas[i].displayName
+		matches[i].DeletedAt = metas[i].deletedAt
 		matches[i].Relationship = metas[i].relationship
 		matches[i].ParentSessionID = metas[i].parentSessionID
 		matches[i].Sidechain = anchors[i].Sidechain
@@ -282,7 +285,7 @@ func (s *Store) lookupAnchorMetaChunkPG(
 	query := "WITH refs(session_id, ordinal) AS (VALUES " +
 		strings.Join(values, ", ") + ") " +
 		"SELECT r.session_id, r.ordinal, " +
-		"s.relationship_type, COALESCE(s.parent_session_id,''), s.machine, COALESCE(s.display_name, s.session_name), " +
+		"s.relationship_type, COALESCE(s.parent_session_id,''), s.machine, COALESCE(s.display_name, s.session_name), s.deleted_at, " +
 		"m.role, m.is_sidechain, " +
 		"CASE WHEN m.is_system = FALSE AND " +
 		db.PostgresSystemPrefixSQL("m.content", "m.role") +
@@ -299,11 +302,16 @@ func (s *Store) lookupAnchorMetaChunkPG(
 	for rows.Next() {
 		var key pgAnchorKey
 		var meta pgAnchorMeta
+		var deletedAt *time.Time
 		if err := rows.Scan(&key.sessionID, &key.ordinal,
 			&meta.relationship, &meta.parentSessionID,
-			&meta.machine, &meta.displayName,
+			&meta.machine, &meta.displayName, &deletedAt,
 			&meta.role, &meta.sidechain, &meta.embeddable); err != nil {
 			return fmt.Errorf("scanning match anchor: %w", err)
+		}
+		if deletedAt != nil {
+			formatted := FormatISO8601(*deletedAt)
+			meta.deletedAt = &formatted
 		}
 		out[key] = meta
 	}

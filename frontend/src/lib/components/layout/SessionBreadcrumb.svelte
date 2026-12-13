@@ -975,12 +975,14 @@
                 {m.session_breadcrumb_tool_effectiveness()}
               </button>
             {/if}
-            <button
-              class="actions-menu-item danger"
-              onclick={handleDelete}
-            >
-              {m.session_breadcrumb_delete()}
-            </button>
+            {#if !session.deleted_at}
+              <button
+                class="actions-menu-item danger"
+                onclick={handleDelete}
+              >
+                {m.session_breadcrumb_delete()}
+              </button>
+            {/if}
           </div>
         {/if}
       </div>

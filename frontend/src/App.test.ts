@@ -2450,3 +2450,67 @@ describe("App telemetry", () => {
     );
   });
 });
+
+describe("trashed session notice", () => {
+  it("shows a restore notice only when the active session is in Trash", async () => {
+    stubAppDependencies();
+    vi.spyOn(sessions, "load").mockResolvedValue();
+    const restoreSpy = vi.spyOn(sessions, "restoreSession").mockResolvedValue();
+    const trashed = {
+      id: "trashed-session",
+      project: "proj-a",
+      machine: "local",
+      agent: "claude",
+      first_message: "Done task",
+      started_at: "2026-06-01T09:00:00Z",
+      ended_at: "2026-06-01T09:10:00Z",
+      deleted_at: "2026-06-01T10:00:00Z",
+      message_count: 2,
+      user_message_count: 1,
+      total_output_tokens: 0,
+      peak_context_tokens: 0,
+      compaction_count: 0,
+      consecutive_failure_max: 0,
+      edit_churn_count: 0,
+      ended_with_role: "",
+      final_failure_streak: 0,
+      has_peak_context_tokens: false,
+      has_total_output_tokens: false,
+      mid_task_compaction_count: 0,
+      outcome: "",
+      outcome_confidence: "",
+      secret_leak_count: 0,
+      tool_failure_signal_count: 0,
+      tool_retry_count: 0,
+      is_automated: false,
+      created_at: "2026-06-01T09:00:00Z",
+    };
+    sessions.sessions = [];
+    sessions.details.set(trashed.id, trashed);
+    sessions.activeSessionId = trashed.id;
+    router.route = "sessions";
+    router.sessionId = trashed.id;
+    onTestFinished(() => {
+      sessions.details.delete(trashed.id);
+    });
+
+    component = mount(App, { target: document.body });
+    await flushEffects();
+
+    const notice = document.querySelector<HTMLElement>(".session-trashed-notice");
+    expect(notice).not.toBeNull();
+    expect(notice?.textContent).toContain("This session is in Trash.");
+    const restoreBtn = notice?.querySelector<HTMLButtonElement>("button");
+    expect(restoreBtn?.textContent?.trim()).toBe("Restore");
+
+    restoreBtn!.click();
+    await flushEffects();
+    expect(restoreSpy).toHaveBeenCalledExactlyOnceWith("trashed-session");
+
+    // Once restored (deleted_at cleared), the notice disappears.
+    sessions.details.set(trashed.id, { ...trashed, deleted_at: undefined });
+    sessions.sessions = [{ ...trashed, deleted_at: undefined }];
+    await flushEffects();
+    expect(document.querySelector(".session-trashed-notice")).toBeNull();
+  });
+});

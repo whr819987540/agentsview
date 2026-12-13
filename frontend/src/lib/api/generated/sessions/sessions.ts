@@ -30,6 +30,7 @@ import type {
   GetApiV1SessionsByIdMdPathParameters,
   GetApiV1SessionsByIdMessagesParams,
   GetApiV1SessionsByIdMessagesPathParameters,
+  GetApiV1SessionsByIdParams,
   GetApiV1SessionsByIdPathParameters,
   GetApiV1SessionsByIdSearchParams,
   GetApiV1SessionsByIdSearchPathParameters,
@@ -309,8 +310,23 @@ export const deleteApiV1SessionsById = async (
   });
 };
 
-export const getGetApiV1SessionsByIdUrl = ({ id }: GetApiV1SessionsByIdPathParameters) => {
-  return `/api/v1/sessions/${encodeURIComponent(String(id))}`;
+export const getGetApiV1SessionsByIdUrl = (
+  { id }: GetApiV1SessionsByIdPathParameters,
+  params?: GetApiV1SessionsByIdParams,
+) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/v1/sessions/${encodeURIComponent(String(id))}?${stringifiedParams}`
+    : `/api/v1/sessions/${encodeURIComponent(String(id))}`;
 };
 
 /**
@@ -318,9 +334,10 @@ export const getGetApiV1SessionsByIdUrl = ({ id }: GetApiV1SessionsByIdPathParam
  */
 export const getApiV1SessionsById = async (
   { id }: GetApiV1SessionsByIdPathParameters,
+  params?: GetApiV1SessionsByIdParams,
   options?: Parameters<typeof orvalFetch>[1],
 ): Promise<ServiceSessionDetail> => {
-  return orvalFetch<ServiceSessionDetail>(getGetApiV1SessionsByIdUrl({ id }), {
+  return orvalFetch<ServiceSessionDetail>(getGetApiV1SessionsByIdUrl({ id }, params), {
     ...options,
     method: "GET",
   });

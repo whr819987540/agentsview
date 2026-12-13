@@ -239,11 +239,29 @@ func (b *httpBackend) MachineLabels(
 func (b *httpBackend) Get(
 	ctx context.Context, id string,
 ) (*service.SessionDetail, error) {
+	return b.getSession(ctx, id, false)
+}
+
+func (b *httpBackend) GetIncludingTrashed(
+	ctx context.Context, id string,
+) (*service.SessionDetail, error) {
+	return b.getSession(ctx, id, true)
+}
+
+func (b *httpBackend) getSession(
+	ctx context.Context, id string, includeTrashed bool,
+) (*service.SessionDetail, error) {
 	api, err := b.apiClient(b.client)
 	if err != nil {
 		return nil, err
 	}
-	response, err := api.GetAPIV1SessionsIDWithResponse(ctx, &apiclient.GetAPIV1SessionsIDRequestOptions{PathParams: &apiclient.GetAPIV1SessionsIDPath{ID: url.PathEscape(id)}})
+	opts := &apiclient.GetAPIV1SessionsIDRequestOptions{
+		PathParams: &apiclient.GetAPIV1SessionsIDPath{ID: url.PathEscape(id)},
+	}
+	if includeTrashed {
+		opts.Query = &apiclient.GetAPIV1SessionsIDQuery{IncludeTrashed: new(true)}
+	}
+	response, err := api.GetAPIV1SessionsIDWithResponse(ctx, opts)
 	if response == nil {
 		return nil, err
 	}
@@ -264,10 +282,25 @@ func (b *httpBackend) Get(
 func (b *httpBackend) FindSessionIDsByPartial(
 	ctx context.Context, partial string, limit int,
 ) ([]string, error) {
+	return b.findSessionIDsByPartial(ctx, partial, limit, false)
+}
+
+func (b *httpBackend) FindSessionIDsByPartialIncludingTrashed(
+	ctx context.Context, partial string, limit int,
+) ([]string, error) {
+	return b.findSessionIDsByPartial(ctx, partial, limit, true)
+}
+
+func (b *httpBackend) findSessionIDsByPartial(
+	ctx context.Context, partial string, limit int, includeTrashed bool,
+) ([]string, error) {
 	q := &apiclient.GetAPIV1SessionIdsResolveQuery{}
 	q.Partial = partial
 	if limit > 0 {
 		q.Limit = new(int64(limit))
+	}
+	if includeTrashed {
+		q.IncludeTrashed = new(true)
 	}
 	api, err := b.apiClient(b.client)
 	if err != nil {
@@ -469,6 +502,9 @@ func filterToQuery(f service.ListFilter) (*apiclient.GetAPIV1SessionsQuery, erro
 	}
 	if f.IncludeChildren {
 		q.IncludeChildren = new(true)
+	}
+	if f.IncludeTrashed {
+		q.IncludeTrashed = new(true)
 	}
 	if f.Flat {
 		q.Flat = new(true)
@@ -848,6 +884,9 @@ func (b *httpBackend) Search(
 	if req.ExcludeSubagents {
 		q.ExcludeSubagents = new(true)
 	}
+	if req.IncludeTrashed {
+		q.IncludeTrashed = new(true)
+	}
 	if req.Cursor > 0 {
 		q.Cursor = new(int64(req.Cursor))
 	}
@@ -983,6 +1022,9 @@ func (b *httpBackend) SearchContent(
 	}
 	if req.ExcludeSubagents {
 		q.ExcludeSubagents = new(true)
+	}
+	if req.IncludeTrashed {
+		q.IncludeTrashed = new(true)
 	}
 	if req.Limit > 0 {
 		q.Limit = new(int64(req.Limit))

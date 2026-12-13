@@ -967,7 +967,9 @@ type UnitOffset struct {
 
 // ScanEmbeddableUnits streams the embeddable universe — user/assistant
 // messages that are not is_system and not system-prefixed (per
-// SystemPrefixSQL), from non-trashed sessions — reducing contiguous runs of
+// SystemPrefixSQL), including soft-deleted (trashed) sessions so semantic and
+// hybrid search can find trashed sessions until they are permanently deleted —
+// reducing contiguous runs of
 // embeddable assistant messages between embeddable user messages into single
 // EmbeddableUnit "run" documents; each embeddable user message is emitted as
 // its own "user" unit. Units are emitted in (session_id, ordinal) order of
@@ -1245,7 +1247,6 @@ func embeddableUnitsQuery(since, sessionID string, includeAutomated bool, agents
 	preds := []string{
 		"m.role IN ('user', 'assistant')",
 		"m.is_system = 0",
-		"s.deleted_at IS NULL",
 		SystemPrefixSQL("m.content", "m.role"),
 	}
 	if !includeAutomated {
@@ -1290,7 +1291,7 @@ func embeddableUnitsQuery(since, sessionID string, includeAutomated bool, agents
 // The IN form makes the candidate session list the outer loop and looks its
 // messages up with SEARCH ... (session_id=?) on that same index, which also
 // keeps the ORDER BY m.session_id, m.ordinal contract satisfied by the index
-// instead of a sort. The subquery repeats the caller's deleted_at and
+// instead of a sort. The subquery repeats the caller's agent and
 // automated-scope predicates so the candidate list stays as small as the
 // outer query's own filters allow.
 //
@@ -1317,7 +1318,7 @@ func sinceSessionScopeClause(since string, includeAutomated bool, agents []strin
 	if since == "" {
 		return ""
 	}
-	preds := []string{"es.deleted_at IS NULL"}
+	var preds []string
 	if len(agents) > 0 {
 		placeholders, _ := InPlaceholders(agents)
 		preds = append(preds, "es.agent IN "+placeholders)

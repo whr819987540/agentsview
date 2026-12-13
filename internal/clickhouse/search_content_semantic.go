@@ -51,6 +51,7 @@ func (s *Store) searchContentSemantic(
 			Agent:           info.agent,
 			Machine:         info.machine,
 			DisplayName:     info.displayName,
+			DeletedAt:       info.deletedAt,
 			Location:        "message",
 			Role:            info.role,
 			Ordinal:         h.Ordinal,
@@ -134,6 +135,7 @@ type semanticHitInfo struct {
 	project, agent, role, timestamp, content string
 	machine                                  string
 	displayName                              *string
+	deletedAt                                *string
 	relationshipType, parentSessionID        string
 	isSidechain                              bool
 }
@@ -175,7 +177,7 @@ func (s *Store) enrichSemanticHitChunk(
 	}
 	rows, err := s.queryContext(ctx, `
 		WITH refs AS (`+strings.Join(parts, " UNION ALL ")+`)
-		SELECT m.session_id, s.project, s.agent, s.machine, COALESCE(s.display_name, s.session_name), m.role, m.ordinal,
+		SELECT m.session_id, s.project, s.agent, s.machine, COALESCE(s.display_name, s.session_name), s.deleted_at, m.role, m.ordinal,
 			m.timestamp, m.content,
 			s.relationship_type, COALESCE(s.parent_session_id, ''),
 			m.is_sidechain
@@ -190,8 +192,8 @@ func (s *Store) enrichSemanticHitChunk(
 		var ref db.MessageRef
 		var info semanticHitInfo
 		var ordinal int64
-		var ts any
-		if err := rows.Scan(&ref.SessionID, &info.project, &info.agent, &info.machine, &info.displayName,
+		var ts, deletedAt any
+		if err := rows.Scan(&ref.SessionID, &info.project, &info.agent, &info.machine, &info.displayName, &deletedAt,
 			&info.role, &ordinal, &ts, &info.content,
 			&info.relationshipType, &info.parentSessionID,
 			&info.isSidechain); err != nil {
@@ -199,6 +201,9 @@ func (s *Store) enrichSemanticHitChunk(
 		}
 		ref.Ordinal = int(ordinal)
 		info.timestamp = formatDBTime(ts)
+		if formatted := formatDBTime(deletedAt); formatted != "" {
+			info.deletedAt = &formatted
+		}
 		out[ref] = info
 	}
 	return rows.Err()

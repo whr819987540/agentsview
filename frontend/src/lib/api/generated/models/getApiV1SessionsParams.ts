@@ -8,6 +8,10 @@ export type GetApiV1SessionsParams = {
    */
   flat?: boolean;
   /**
+   * Include soft-deleted (trashed) sessions. Defaults to false.
+   */
+  include_trashed?: boolean;
+  /**
    * Include default-exclusion counts; true also samples hidden children, false counts only one-shot and automated sessions. First page only.
    */
   exclusion_counts?: boolean;

@@ -176,6 +176,18 @@ func (b *directBackend) MachineLabels(
 func (b *directBackend) Get(
 	ctx context.Context, id string,
 ) (*SessionDetail, error) {
+	return b.getSession(ctx, id, false)
+}
+
+func (b *directBackend) GetIncludingTrashed(
+	ctx context.Context, id string,
+) (*SessionDetail, error) {
+	return b.getSession(ctx, id, true)
+}
+
+func (b *directBackend) getSession(
+	ctx context.Context, id string, includeTrashed bool,
+) (*SessionDetail, error) {
 	// Plan usage is keyed by the same exact ID, so a networked store loads
 	// it alongside the session. A missing or failed session read still wins
 	// over its result.
@@ -194,11 +206,11 @@ func (b *directBackend) Get(
 		<-planDone
 	} else {
 		s, err = b.db.GetSessionFull(ctx, id)
-		if err == nil && s != nil && s.DeletedAt == nil {
+		if err == nil && s != nil && (includeTrashed || s.DeletedAt == nil) {
 			loadPlan()
 		}
 	}
-	if err != nil || s == nil || s.DeletedAt != nil {
+	if err != nil || s == nil || (!includeTrashed && s.DeletedAt != nil) {
 		return nil, err
 	}
 	if planErr != nil {
@@ -219,6 +231,12 @@ func (b *directBackend) FindSessionIDsByPartial(
 	ctx context.Context, partial string, limit int,
 ) ([]string, error) {
 	return b.db.FindSessionIDsByPartial(ctx, partial, limit)
+}
+
+func (b *directBackend) FindSessionIDsByPartialIncludingTrashed(
+	ctx context.Context, partial string, limit int,
+) ([]string, error) {
+	return b.db.FindSessionIDsByPartialIncludingTrashed(ctx, partial, limit)
 }
 
 func (b *directBackend) FindSessionIDsByRawSuffix(
@@ -379,6 +397,7 @@ func listFilterToDB(f ListFilter) db.SessionFilter {
 		IncludeChildren:      f.IncludeChildren,
 		Flat:                 f.Flat,
 		IncludeSource:        f.IncludeSource,
+		IncludeTrashed:       f.IncludeTrashed,
 		Cursor:               f.Cursor,
 		Limit:                f.Limit,
 		MinToolFailures:      f.MinToolFailures,
@@ -1409,6 +1428,7 @@ func (b *directBackend) Search(
 		Project:          req.Project,
 		Sort:             req.Sort,
 		ExcludeSubagents: req.ExcludeSubagents,
+		IncludeTrashed:   req.IncludeTrashed,
 		HiddenSources:    req.HiddenSources,
 		Cursor:           req.Cursor,
 		Limit:            limit,
@@ -1715,6 +1735,7 @@ func (b *directBackend) SearchContent(
 		IncludeOneShot:     req.IncludeOneShot,
 		ExcludeSessionIDs:  req.ExcludeSessionIDs,
 		ExcludeSubagents:   req.ExcludeSubagents,
+		IncludeTrashed:     req.IncludeTrashed,
 		HiddenSources:      req.HiddenSources,
 		Scope:              req.Scope,
 		// The store builds snippets from the full source field and redacts

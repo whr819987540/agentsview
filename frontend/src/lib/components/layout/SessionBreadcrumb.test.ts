@@ -3362,3 +3362,40 @@ describe("diagnostics panel", () => {
     expect(pendingSignal!.aborted).toBe(true);
   });
 });
+
+describe("trashed session actions menu", () => {
+  it("hides Delete when the session is already in Trash", async () => {
+    const trashed = mount(SessionBreadcrumb, {
+      target: document.body,
+      props: {
+        session: makeSession("claude", { deleted_at: "2026-06-01T10:00:00Z" }),
+        onBack() {},
+      },
+    });
+    await tick();
+    document.querySelector<HTMLButtonElement>(".actions-btn")!.click();
+    await tick();
+    const trashedItems = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(".actions-menu-item"),
+    ).map((el) => el.textContent?.trim());
+    expect(trashedItems).not.toContain("Delete");
+    await unmount(trashed);
+
+    document.body.replaceChildren();
+    const active = mount(SessionBreadcrumb, {
+      target: document.body,
+      props: {
+        session: makeSession("claude"),
+        onBack() {},
+      },
+    });
+    await tick();
+    document.querySelector<HTMLButtonElement>(".actions-btn")!.click();
+    await tick();
+    const activeItems = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(".actions-menu-item"),
+    ).map((el) => el.textContent?.trim());
+    expect(activeItems).toContain("Delete");
+    await unmount(active);
+  });
+});

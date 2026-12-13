@@ -9,6 +9,7 @@ export interface DbContentMatch {
   concept_evidence?: DbConceptEvidence[];
   context_after?: DbMessage[];
   context_before?: DbMessage[];
+  deleted_at?: string;
   /** @nullable */
   display_name: string | null;
   is_sidechain?: boolean;

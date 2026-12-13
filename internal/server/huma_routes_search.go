@@ -41,6 +41,7 @@ type searchInput struct {
 	// ExcludeSubagents is opt-in, so CLI, MCP, and other clients keep
 	// today's results unless they ask.
 	ExcludeSubagents bool `query:"exclude_subagents" doc:"Leave out subagent sessions: Claude Task subagents and unattended runs, such as claude -p or codex exec, nested under the session that started them. Forks and continuations stay. Defaults to false."`
+	IncludeTrashed   bool `query:"include_trashed" doc:"Include soft-deleted (trashed) sessions in results. Defaults to false."`
 	Limit            int  `query:"limit" minimum:"0" doc:"Maximum number of results"`
 	Cursor           int  `query:"cursor" minimum:"0" doc:"Pagination cursor"`
 	ApplyHiddenDirs  bool `query:"apply_hidden_dirs" doc:"Leave out sessions from session directories hidden in Settings. The web UI sets it; defaults to false so CLI and MCP searches are unchanged."`
@@ -74,6 +75,7 @@ type contentSearchInput struct {
 	IncludeOneShot     bool               `query:"include_one_shot" doc:"Include one-shot sessions"`
 	ExcludeSession     []string           `query:"exclude_session,explode" doc:"Session IDs to exclude; repeatable"`
 	ExcludeSubagents   bool               `query:"exclude_subagents" doc:"Leave out matches from subagent sessions: Claude Task subagents and unattended runs, such as claude -p or codex exec, nested under the session that started them. Forks and continuations stay, unlike scope=top. Defaults to false."`
+	IncludeTrashed     bool               `query:"include_trashed" doc:"Include matches from soft-deleted (trashed) sessions. Defaults to false."`
 	Limit              int                `query:"limit" minimum:"0" doc:"Maximum number of results"`
 	Cursor             int                `query:"cursor" minimum:"0" doc:"Pagination cursor"`
 	Context            int                `query:"context" doc:"Include N messages of context before and after each match (max 10)"`
@@ -104,6 +106,7 @@ func (s *Server) humaSearch(
 		Project:          in.Project,
 		Sort:             string(in.Sort),
 		ExcludeSubagents: in.ExcludeSubagents,
+		IncludeTrashed:   in.IncludeTrashed,
 		HiddenSources:    s.requestedHiddenSources(in.ApplyHiddenDirs),
 		Cursor:           in.Cursor,
 		Limit:            in.Limit,
@@ -192,6 +195,7 @@ func (s *Server) humaSearchContent(
 		IncludeOneShot:     in.IncludeOneShot,
 		ExcludeSessionIDs:  in.ExcludeSession,
 		ExcludeSubagents:   in.ExcludeSubagents,
+		IncludeTrashed:     in.IncludeTrashed,
 		HiddenSources:      s.requestedHiddenSources(in.ApplyHiddenDirs),
 		Scope:              string(in.Scope),
 		Limit:              in.Limit,

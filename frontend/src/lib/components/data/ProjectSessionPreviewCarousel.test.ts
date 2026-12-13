@@ -87,11 +87,9 @@ describe("ProjectSessionPreviewCarousel", () => {
     );
     await flush();
 
-    expect(api.getSession).toHaveBeenNthCalledWith(
-      1,
-      { id: "session-1" },
-      { signal: expect.any(AbortSignal) },
-    );
+    expect(api.getSession).toHaveBeenNthCalledWith(1, { id: "session-1" }, undefined, {
+      signal: expect.any(AbortSignal),
+    });
     expect(screen.getByText("Fix the first project")).toBeTruthy();
     expect(screen.getByText("project-a-old")).toBeTruthy();
     expect(screen.getByText("project-a")).toBeTruthy();
@@ -101,11 +99,9 @@ describe("ProjectSessionPreviewCarousel", () => {
     );
     await flush();
 
-    expect(api.getSession).toHaveBeenNthCalledWith(
-      2,
-      { id: "session-2" },
-      { signal: expect.any(AbortSignal) },
-    );
+    expect(api.getSession).toHaveBeenNthCalledWith(2, { id: "session-2" }, undefined, {
+      signal: expect.any(AbortSignal),
+    });
     expect(screen.getByText("Review the second project")).toBeTruthy();
     expect(screen.getByText("project-b-old")).toBeTruthy();
     expect(screen.getByText("/worktrees/project-a/branch-two")).toBeTruthy();

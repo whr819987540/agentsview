@@ -364,6 +364,7 @@ type SearchResult struct {
 	SessionEndedAt string   `json:"session_ended_at"`
 	Snippet        string   `json:"snippet"`
 	Rank           float64  `json:"rank"`
+	DeletedAt      *string  `json:"deleted_at,omitempty"`
 }
 
 // SearchFilter specifies search parameters.
@@ -376,6 +377,8 @@ type SearchFilter struct {
 	// ExcludeSubagents drops subagent sessions (see NotSubagentSQL) from
 	// every branch before ranking and pagination.
 	ExcludeSubagents bool
+	// IncludeTrashed keeps soft-deleted (trashed) sessions in results.
+	IncludeTrashed bool
 	// HiddenSources drops sessions stored under these provider roots from
 	// every branch before ranking and pagination.
 	HiddenSources []SessionSourceRoot
@@ -502,9 +505,14 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 	}
 	innerWhere := []string{
 		matchSQL,
-		"s2.deleted_at IS NULL",
 		"m2.is_system = 0",
 		SystemPrefixSQL("m2.content", "m2.role"),
+	}
+	deletedClause := " AND s.deleted_at IS NULL"
+	if f.IncludeTrashed {
+		deletedClause = ""
+	} else {
+		innerWhere = append(innerWhere, "s2.deleted_at IS NULL")
 	}
 	ftsArgs := []any{f.Query} // args for one copy of innerWhere
 
@@ -626,11 +634,12 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 			SELECT s.id,s.project,s.agent,s.machine,
 			 COALESCE(s.display_name,s.session_name,s.first_message,'') AS name,
 			 COALESCE(s.ended_at,s.started_at,'') AS session_ended_at,
+			 s.deleted_at,
 			 im.ordinal,NULL,c.rowid,NULL,messages_fts.rank,0,%s AS tier
 			 FROM messages_fts JOIN image_text_cache c ON c.rowid=messages_fts.rowid AND c.succeeded=1
 			 %s
 			 JOIN sessions s ON s.id=o.session_id
-			 WHERE messages_fts MATCH ? AND s.deleted_at IS NULL AND %s %s`, imageTier, imageOccurrenceSQL, imageVisibilitySQL, nameProjectClause)
+			 WHERE messages_fts MATCH ?%s AND %s %s`, imageTier, imageOccurrenceSQL, deletedClause, imageVisibilitySQL, nameProjectClause)
 	nameBranchSQL := ""
 	if includeNames {
 		args = append(args, likePattern)        // CASE COALESCE(display_name,session_name) LIKE
@@ -646,6 +655,7 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 			SELECT s.id, s.project, s.agent, s.machine,
 				COALESCE(s.display_name, s.session_name, s.first_message, '') AS name,
 				COALESCE(s.ended_at, s.started_at, '') AS session_ended_at,
+				s.deleted_at,
 				-1 AS ordinal, NULL AS best_rowid, NULL AS image_rowid,
 				CASE
 					WHEN COALESCE(s.display_name, s.session_name) LIKE ? ESCAPE '\'
@@ -659,8 +669,7 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 				%s AS tier
 			FROM sessions s
 			WHERE (COALESCE(s.display_name, s.session_name) LIKE ? ESCAPE '\'
-				OR s.first_message LIKE ? ESCAPE '\')
-				AND s.deleted_at IS NULL
+				OR s.first_message LIKE ? ESCAPE '\')%s
 				AND EXISTS (
 					SELECT 1 FROM messages mx
 					WHERE mx.session_id = s.id
@@ -670,7 +679,7 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 				%s
 				AND s.id NOT IN (
 					%s
-				)`, nameTier, nameProjectClause, ftsSessionsSQL)
+				)`, nameTier, deletedClause, nameProjectClause, ftsSessionsSQL)
 	}
 	args = append(args, f.Limit+1, f.Cursor) // LIMIT / OFFSET
 	args = append(args, f.Query, f.Query)    // paged image and message snippet MATCH
@@ -681,12 +690,13 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 	query := fmt.Sprintf(`
 		%spage AS MATERIALIZED (
 		SELECT session_id, project, agent, machine, name,
-			session_ended_at, ordinal, best_rowid, image_rowid, snippet, rank, match_pos, tier
+			session_ended_at, deleted_at, ordinal, best_rowid, image_rowid, snippet, rank, match_pos, tier
 		FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY tier, rank, image_rowid IS NOT NULL, ordinal, image_rowid) AS rn FROM (
 			-- FTS branch: message content matches
 			SELECT m.session_id, s.project, s.agent, s.machine,
 				COALESCE(s.display_name, s.session_name, s.first_message, '') AS name,
 				COALESCE(s.ended_at, s.started_at, '') AS session_ended_at,
+				s.deleted_at,
 				best.best_ordinal AS ordinal, best.best_rowid, NULL AS image_rowid,
 				NULL AS snippet,
 				best.best_rank AS rank,
@@ -704,7 +714,7 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 		LIMIT ? OFFSET ?
 		)
 		SELECT session_id, project, agent, machine, name,
-			session_ended_at, ordinal,
+			session_ended_at, deleted_at, ordinal,
 			CASE WHEN image_rowid IS NOT NULL THEN (SELECT snippet(messages_fts, 1, '<mark>', '</mark>', '...', %d) FROM messages_fts WHERE messages_fts.rowid=page.image_rowid AND messages_fts MATCH ?) WHEN best_rowid IS NULL THEN snippet ELSE (
 				SELECT snippet(messages_fts, -1, '<mark>', '</mark>', '...', %d)
 				FROM messages_fts
@@ -736,14 +746,18 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 	var results []SearchResult
 	for rows.Next() {
 		var r SearchResult
+		var deletedAt sql.NullString
 		var matchPos int
 		if err := rows.Scan(
 			&r.SessionID, &r.Project, &r.Agent, &r.Machine, &r.Name,
-			&r.SessionEndedAt, &r.Ordinal,
+			&r.SessionEndedAt, &deletedAt, &r.Ordinal,
 			&r.Snippet, &r.Rank, &matchPos,
 		); err != nil {
 			return SearchPage{},
 				fmt.Errorf("scanning result: %w", err)
+		}
+		if deletedAt.Valid && deletedAt.String != "" {
+			r.DeletedAt = &deletedAt.String
 		}
 		results = append(results, r)
 	}

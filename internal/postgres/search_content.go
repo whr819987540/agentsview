@@ -113,12 +113,18 @@ func (s *Store) searchContentTermsPG(
 		return db.ContentSearchPage{}, fmt.Errorf("pg terms search: %w", err)
 	}
 	defer rows.Close()
-	var timestamp *time.Time
+	var timestamp, deletedAt *time.Time
 	return db.ScanTermsMatches(rows, f, terms, &timestamp, func() string {
 		if timestamp == nil {
 			return ""
 		}
 		return FormatISO8601(*timestamp)
+	}, &deletedAt, func() *string {
+		if deletedAt == nil {
+			return nil
+		}
+		formatted := FormatISO8601(*deletedAt)
+		return &formatted
 	})
 }
 

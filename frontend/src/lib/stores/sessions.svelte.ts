@@ -168,9 +168,13 @@ class SessionsStore {
     if (!id) return undefined;
     const row = this.byId.get(id);
     const detail = this.details.get(id);
-    return row && (detail ? !detail.is_index_only : !row.is_index_only)
-      ? this.view(row)
-      : undefined;
+    if (row) {
+      return (detail ? !detail.is_index_only : !row.is_index_only) ? this.view(row) : undefined;
+    }
+    if (detail?.deleted_at && !detail.is_index_only) {
+      return detail;
+    }
+    return undefined;
   });
 
   private sessionsWithContinuations = $derived.by((): SessionGroupInput[] => {
@@ -522,7 +526,9 @@ class SessionsStore {
         const promise = this.runSidebarHydration(async () => {
           if (signal.aborted) return;
           try {
-            const hydrated = await SessionsService.getApiV1SessionsById({ id }, { signal });
+            const hydrated = await SessionsService.getApiV1SessionsById({ id }, undefined, {
+              signal,
+            });
             if (
               version !== this.sidebarIndexVersion ||
               epoch !== (this.sidebarHydrationEpochByVersion.get(version) ?? 0)
@@ -877,13 +883,19 @@ class SessionsStore {
     const entry = { id, promise: Promise.resolve() };
     entry.promise = (async () => {
       try {
-        const session = await SessionsService.getApiV1SessionsById({ id }, { signal });
+        const session = await SessionsService.getApiV1SessionsById(
+          { id },
+          { include_trashed: true },
+          { signal },
+        );
         if (this.activeSessionId === id && this.navigateRead.isCurrent(signal)) {
           this.details.set(id, session);
-          if (!this.byId.has(id)) {
-            this.sessions = [...this.sessions, sidebarIndexRowToSession(session)];
-          } else {
-            this.updateActiveIndex(session);
+          if (!session.deleted_at) {
+            if (!this.byId.has(id)) {
+              this.sessions = [...this.sessions, sidebarIndexRowToSession(session)];
+            } else {
+              this.updateActiveIndex(session);
+            }
           }
           this.markActiveSessionFound(id);
         }
@@ -985,7 +997,11 @@ class SessionsStore {
     const version = ++this.refreshVersion;
     const signal = this.refreshRead.begin();
     try {
-      const session = await SessionsService.getApiV1SessionsById({ id }, { signal });
+      const session = await SessionsService.getApiV1SessionsById(
+        { id },
+        { include_trashed: true },
+        { signal },
+      );
       if (
         this.refreshVersion !== version ||
         this.activeSessionId !== id ||
@@ -993,12 +1009,31 @@ class SessionsStore {
       ) {
         return false;
       }
-      if (this.byId.has(id)) {
+      if (session.deleted_at) {
         this.details.set(id, { ...this.details.get(id), ...session });
-        this.updateActiveIndex(session);
+        if (this.byId.has(id)) {
+          this.sessions = this.sessions.filter((row) => row.id !== id);
+        }
+        this.markActiveSessionFound(id);
+        return true;
+      }
+      const wasTrashed = Boolean(this.details.get(id)?.deleted_at);
+      if (this.byId.has(id) || wasTrashed) {
+        this.details.set(id, {
+          ...this.details.get(id),
+          ...session,
+          deleted_at: session.deleted_at,
+        });
+        if (this.byId.has(id)) {
+          this.updateActiveIndex(session);
+        } else {
+          this.sessions = [...this.sessions, sidebarIndexRowToSession(session)];
+        }
+        this.markActiveSessionFound(id);
+        return true;
       }
       this.markActiveSessionFound(id);
-      return this.byId.has(id);
+      return false;
     } catch (err) {
       // Session may have been deleted
       if (this.refreshVersion === version && this.refreshRead.isCurrent(signal)) {
@@ -1069,7 +1104,11 @@ class SessionsStore {
     const signal = this.routeSignal();
     this.signalDetailLoading = true;
     try {
-      const session = await SessionsService.getApiV1SessionsById({ id }, { signal });
+      const session = await SessionsService.getApiV1SessionsById(
+        { id },
+        { include_trashed: true },
+        { signal },
+      );
       if (signal.aborted) return;
       this.signalDetailCache.set(id, {
         basis: session.health_score_basis ?? null,
@@ -1084,7 +1123,8 @@ class SessionsStore {
   private mergeDetailIntoList(id: string) {
     const detail = this.signalDetailCache.get(id);
     if (!detail) return;
-    const s = this.byId.has(id) ? this.details.get(id) : undefined;
+    const s =
+      this.byId.has(id) || this.details.get(id)?.deleted_at ? this.details.get(id) : undefined;
     if (s && s.health_score_basis === undefined && detail.basis != null) {
       this.details.set(id, {
         ...s,
@@ -1433,6 +1473,7 @@ class SessionsStore {
     if (this.activeSessionId === id) {
       this.setActiveSession(null);
     }
+    this.details.delete(id);
     this.addRecentlyDeleted([id]);
     this.invalidateFilterCaches();
     await this.load({ force: true });
@@ -1450,6 +1491,7 @@ class SessionsStore {
     if (this.activeSessionId && idSet.has(this.activeSessionId)) {
       this.setActiveSession(null);
     }
+    for (const id of ids) this.details.delete(id);
     this.addRecentlyDeleted(ids);
     this.selectedIds = new Set();
     this.selectMode = false;
@@ -1459,9 +1501,13 @@ class SessionsStore {
 
   async restoreSession(id: string) {
     await SessionsService.postApiV1SessionsByIdRestore({ id });
+    this.details.delete(id);
     this.clearRecentlyDeleted(id);
     this.invalidateFilterCaches();
-    await this.load();
+    await this.load({ force: true });
+    if (this.activeSessionId === id) {
+      await this.navigateToSession(id);
+    }
   }
 
   async restoreRecentlyDeleted(deleted: RecentlyDeletedSessions) {

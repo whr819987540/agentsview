@@ -16,6 +16,7 @@ import (
 type contentAnchorMeta struct {
 	machine         string
 	displayName     *string
+	deletedAt       *string
 	relationship    string
 	parentSessionID string
 	role            sql.NullString
@@ -50,6 +51,7 @@ func (db *DB) deriveLexicalUnits(
 		matches[i].OrdinalRange = ranges[i]
 		matches[i].Machine = metas[i].machine
 		matches[i].DisplayName = metas[i].displayName
+		matches[i].DeletedAt = metas[i].deletedAt
 		matches[i].Relationship = metas[i].relationship
 		matches[i].ParentSessionID = metas[i].parentSessionID
 		matches[i].Sidechain = anchors[i].Sidechain
@@ -154,7 +156,7 @@ func (db *DB) lookupAnchorMetaChunk(
 	query := "WITH refs(session_id, ordinal) AS (VALUES " +
 		strings.Join(values, ", ") + ") " +
 		"SELECT r.session_id, r.ordinal, " +
-		"s.relationship_type, COALESCE(s.parent_session_id,''), s.machine, COALESCE(s.display_name, s.session_name), " +
+		"s.relationship_type, COALESCE(s.parent_session_id,''), s.machine, COALESCE(s.display_name, s.session_name), s.deleted_at, " +
 		"m.role, m.is_sidechain, " +
 		"CASE WHEN m.is_system = 0 AND " +
 		SystemPrefixSQL("m.content", "m.role") + " THEN 1 ELSE 0 END " +
@@ -170,11 +172,15 @@ func (db *DB) lookupAnchorMetaChunk(
 	for rows.Next() {
 		var key semanticHitKey
 		var meta contentAnchorMeta
+		var deletedAt sql.NullString
 		if err := rows.Scan(&key.sessionID, &key.ordinal,
 			&meta.relationship, &meta.parentSessionID,
-			&meta.machine, &meta.displayName,
+			&meta.machine, &meta.displayName, &deletedAt,
 			&meta.role, &meta.sidechain, &meta.embeddable); err != nil {
 			return fmt.Errorf("scanning match anchor: %w", err)
+		}
+		if deletedAt.Valid && deletedAt.String != "" {
+			meta.deletedAt = &deletedAt.String
 		}
 		out[key] = meta
 	}

@@ -56,6 +56,7 @@ func (s *Store) searchContentSemanticPG(
 			Agent:              info.agent,
 			Machine:            info.machine,
 			DisplayName:        info.displayName,
+			DeletedAt:          info.deletedAt,
 			TranscriptRevision: info.transcriptRevision,
 			Location:           "message",
 			Role:               info.role,
@@ -151,6 +152,7 @@ type pgSemanticHitInfo struct {
 	dialogueContent                          string
 	machine                                  string
 	displayName                              *string
+	deletedAt                                *string
 	transcriptRevision                       string
 	relationshipType, parentSessionID        string
 	isSidechain                              bool
@@ -178,7 +180,7 @@ func (s *Store) enrichSemanticHitsPG(
 	}
 
 	const query = `
-SELECT m.session_id, s.project, s.agent, s.machine, COALESCE(s.display_name, s.session_name), m.role, m.ordinal,
+SELECT m.session_id, s.project, s.agent, s.machine, COALESCE(s.display_name, s.session_name), s.deleted_at, m.role, m.ordinal,
        m.timestamp, m.content, COALESCE(m.dialogue_text, m.content),
        s.transcript_revision,
        s.relationship_type, COALESCE(s.parent_session_id, ''),
@@ -198,8 +200,8 @@ SELECT m.session_id, s.project, s.agent, s.machine, COALESCE(s.display_name, s.s
 	for rows.Next() {
 		var ref db.MessageRef
 		var info pgSemanticHitInfo
-		var ts *time.Time
-		if err := rows.Scan(&ref.SessionID, &info.project, &info.agent, &info.machine, &info.displayName,
+		var ts, deletedAt *time.Time
+		if err := rows.Scan(&ref.SessionID, &info.project, &info.agent, &info.machine, &info.displayName, &deletedAt,
 			&info.role, &ref.Ordinal, &ts, &info.content, &info.dialogueContent,
 			&info.transcriptRevision,
 			&info.relationshipType, &info.parentSessionID,
@@ -208,6 +210,10 @@ SELECT m.session_id, s.project, s.agent, s.machine, COALESCE(s.display_name, s.s
 		}
 		if ts != nil {
 			info.timestamp = FormatISO8601(*ts)
+		}
+		if deletedAt != nil {
+			formatted := FormatISO8601(*deletedAt)
+			info.deletedAt = &formatted
 		}
 		out[ref] = info
 	}

@@ -646,6 +646,7 @@ type SessionFilter struct {
 	IncludeEmpty       bool     // include zero-message sessions for project mapping
 	IncludeOrphans     bool     // promote orphan child rows to sidebar roots
 	IncludeSource      bool     // include the session source file path in list rows
+	IncludeTrashed     bool     // include soft-deleted (trashed) sessions
 	Outcome            []string // filter by outcome values
 	HealthGrade        []string // filter by health grade values
 	MinToolFailures    *int     // minimum tool_failure_signal_count
@@ -2974,15 +2975,33 @@ func (db *DB) refreshSessionName(ctx context.Context, id string, sessionName *st
 func (db *DB) FindSessionIDsByPartial(
 	ctx context.Context, partial string, limit int,
 ) ([]string, error) {
+	return db.findSessionIDsByPartial(ctx, partial, limit, false)
+}
+
+// FindSessionIDsByPartialIncludingTrashed matches FindSessionIDsByPartial
+// while also returning soft-deleted (trashed) sessions.
+func (db *DB) FindSessionIDsByPartialIncludingTrashed(
+	ctx context.Context, partial string, limit int,
+) ([]string, error) {
+	return db.findSessionIDsByPartial(ctx, partial, limit, true)
+}
+
+func (db *DB) findSessionIDsByPartial(
+	ctx context.Context, partial string, limit int, includeTrashed bool,
+) ([]string, error) {
 	if partial == "" {
 		return nil, nil
 	}
 	if limit <= 0 {
 		limit = 5
 	}
+	deletedClause := " AND deleted_at IS NULL"
+	if includeTrashed {
+		deletedClause = ""
+	}
 	rows, err := db.getReader().QueryContext(ctx,
 		`SELECT id FROM sessions
-		 WHERE instr(id, ?) > 0 AND deleted_at IS NULL
+		 WHERE instr(id, ?) > 0`+deletedClause+`
 		 ORDER BY COALESCE(
 		     NULLIF(ended_at, ''),
 		     NULLIF(started_at, ''),

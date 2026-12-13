@@ -77,11 +77,14 @@ test.describe("several open tabs", () => {
         body: `retry: 60000\n\nevent: session_ready\ndata: ${SESSION_ID}\n\nevent: events_ready\ndata: {}\n\n`,
       });
     });
-    await page.route(`**/api/v1/sessions/${SESSION_ID}`, async (route) => {
-      const response = await route.fetch();
-      const session = await response.json();
-      await route.fulfill({ response, json: { ...session, message_count: all.length } });
-    });
+    await page.route(
+      (url) => url.pathname === `/api/v1/sessions/${SESSION_ID}`,
+      async (route) => {
+        const response = await route.fetch();
+        const session = await response.json();
+        await route.fulfill({ response, json: { ...session, message_count: all.length } });
+      },
+    );
     await page.route(`**/api/v1/sessions/${SESSION_ID}/messages*`, async (route) => {
       messageReads++;
       const url = new URL(route.request().url());

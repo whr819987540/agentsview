@@ -183,24 +183,27 @@ func (s *Store) search(ctx context.Context, f db.SearchFilter) (db.SearchPage, e
 	// to name_candidates. Unscoped, ClickHouse runs the system-prefix regex
 	// over every message and recomputes the inlined msg_grouped CTE over the
 	// whole table.
+	deletedClause := "\n\t\t\t\tAND s.deleted_at IS NULL"
+	if f.IncludeTrashed {
+		deletedClause = ""
+	}
 	rows, err := s.queryContext(ctx, `
 		WITH msg_grouped AS (
 			SELECT m.session_id AS session_id,
 				argMin(
 					tuple(m.ordinal, substringUTF8(m.content, 1, 200), positionCaseInsensitiveUTF8(m.content, ?),
 						s.project, s.agent, s.machine, COALESCE(s.display_name, s.session_name, s.first_message, ''),
-						COALESCE(s.ended_at, s.started_at, s.created_at)),
+						COALESCE(s.ended_at, s.started_at, s.created_at), s.deleted_at),
 					tuple(positionCaseInsensitiveUTF8(m.content, ?), m.ordinal, m.id)
 				) AS winner
 			FROM messages m JOIN sessions s ON s.id = m.session_id
 			WHERE `+msgTermPredicate+`
-				AND `+embeddableMessagePredicate("m")+`
-				AND s.deleted_at IS NULL `+project+`
+				AND `+embeddableMessagePredicate("m")+deletedClause+` `+project+`
 			GROUP BY m.session_id
 		),
 		msg_matches AS (
 			SELECT g.session_id AS session_id, g.winner.4 AS project, g.winner.5 AS agent, g.winner.6 AS machine,
-				g.winner.7 AS name, g.winner.8 AS session_ended_at,
+				g.winner.7 AS name, g.winner.8 AS session_ended_at, g.winner.9 AS deleted_at,
 				g.winner.1 AS ordinal, g.winner.2 AS snippet,
 				1.0 AS rank, 1 AS match_priority, g.winner.3 AS match_pos
 			FROM msg_grouped g
@@ -214,6 +217,7 @@ func (s *Store) search(ctx context.Context, f db.SearchFilter) (db.SearchPage, e
 			SELECT it.session_id AS session_id, s.project AS project, s.agent AS agent, s.machine AS machine,
 				COALESCE(s.display_name, s.session_name, s.first_message, '') AS name,
 				COALESCE(s.ended_at, s.started_at, s.created_at) AS session_ended_at,
+				s.deleted_at AS deleted_at,
 				it.message_ordinal AS ordinal, substringUTF8(it.text, greatest(1, positionCaseInsensitiveUTF8(it.text, ?) - 100), 200) AS snippet,
 				1.0 AS rank, 2 AS match_priority, 0 AS match_pos,
 				ROW_NUMBER() OVER (
@@ -223,8 +227,7 @@ func (s *Store) search(ctx context.Context, f db.SearchFilter) (db.SearchPage, e
 				) AS rn
 			FROM image_text it
 			JOIN sessions s ON s.id = it.session_id
-			WHERE `+imageTermPredicate+` AND it.push_version >= s.content_version
-				AND s.deleted_at IS NULL
+			WHERE `+imageTermPredicate+` AND it.push_version >= s.content_version`+deletedClause+`
 				AND (it.session_id, it.message_ordinal) IN (
 					SELECT mx.session_id, mx.ordinal FROM messages mx
 					WHERE mx.session_id IN (SELECT session_id FROM image_candidates)
@@ -237,7 +240,7 @@ func (s *Store) search(ctx context.Context, f db.SearchFilter) (db.SearchPage, e
 				`+project+`
 		),
 		image_matches AS (
-			SELECT session_id, project, agent, machine, name, session_ended_at,
+			SELECT session_id, project, agent, machine, name, session_ended_at, deleted_at,
 				ordinal, snippet, rank, match_priority, match_pos
 			FROM image_ranked
 			WHERE rn = 1
@@ -245,14 +248,14 @@ func (s *Store) search(ctx context.Context, f db.SearchFilter) (db.SearchPage, e
 		name_candidates AS (
 			SELECT s.id AS id FROM sessions s
 			WHERE (COALESCE(s.display_name, s.session_name) ILIKE ?
-				OR s.first_message ILIKE ?)
-				AND s.deleted_at IS NULL
+				OR s.first_message ILIKE ?)`+deletedClause+`
 				`+nameProject+`
 		),
 		name_matches AS (
 			SELECT s.id AS session_id, s.project AS project, s.agent AS agent, s.machine AS machine,
 				COALESCE(s.display_name, s.session_name, s.first_message, '') AS name,
 				COALESCE(s.ended_at, s.started_at, s.created_at) AS session_ended_at,
+				s.deleted_at AS deleted_at,
 				-1 AS ordinal,
 				CASE
 					WHEN COALESCE(s.display_name, s.session_name) ILIKE ?
@@ -279,7 +282,7 @@ func (s *Store) search(ctx context.Context, f db.SearchFilter) (db.SearchPage, e
 				)
 		)
 		SELECT session_id, project, agent, machine, name,
-			session_ended_at, ordinal, snippet, rank
+			session_ended_at, deleted_at, ordinal, snippet, rank
 		FROM (
 			SELECT * FROM msg_matches
 			UNION ALL
@@ -296,12 +299,15 @@ func (s *Store) search(ctx context.Context, f db.SearchFilter) (db.SearchPage, e
 	var results []db.SearchResult
 	for rows.Next() {
 		var r db.SearchResult
-		var ended any
+		var ended, deletedAt any
 		if err := rows.Scan(&r.SessionID, &r.Project, &r.Agent, &r.Machine, &r.Name,
-			&ended, &r.Ordinal, &r.Snippet, &r.Rank); err != nil {
+			&ended, &deletedAt, &r.Ordinal, &r.Snippet, &r.Rank); err != nil {
 			return db.SearchPage{}, fmt.Errorf("scanning clickhouse search result: %w", err)
 		}
 		r.SessionEndedAt = formatDBTime(ended)
+		if formatted := formatDBTime(deletedAt); formatted != "" {
+			r.DeletedAt = &formatted
+		}
 		results = append(results, r)
 	}
 	if err := rows.Err(); err != nil {

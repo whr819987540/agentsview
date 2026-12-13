@@ -709,10 +709,11 @@ func TestScanEmbeddableUnitsOrdersBySessionThenOrdinal(t *testing.T) {
 	assert.Equal(t, 0, got[2].Ordinal)
 }
 
-// TestScanEmbeddableUnitsExcludesTrashedSessions asserts that units
-// belonging to a soft-deleted (trashed) session never stream, since a
-// trashed session's content should not be indexed for semantic search.
-func TestScanEmbeddableUnitsExcludesTrashedSessions(t *testing.T) {
+// TestScanEmbeddableUnitsIncludesTrashedSessions asserts that units
+// belonging to a soft-deleted (trashed) session still stream for semantic
+// indexing until the session is permanently deleted, so semantic and hybrid
+// search can include trashed sessions when requested.
+func TestScanEmbeddableUnitsIncludesTrashedSessions(t *testing.T) {
 	d := testDB(t)
 
 	insertSession(t, d, "trashed-sess", "proj", func(s *Session) {
@@ -725,6 +726,19 @@ func TestScanEmbeddableUnitsExcludesTrashedSessions(t *testing.T) {
 	})
 	require.NoError(t, d.SoftDeleteSession(t.Context(), "trashed-sess"))
 
+	insertSession(t, d, "purged-sess", "proj", func(s *Session) {
+		s.EndedAt = Ptr(tsHour1)
+	})
+	insertMessages(t, d, Message{
+		SessionID: "purged-sess", Ordinal: 0, Role: "user",
+		Content: "purged content", ContentLength: len("purged content"),
+		Timestamp: tsZero,
+	})
+	require.NoError(t, d.SoftDeleteSession(t.Context(), "purged-sess"))
+	deleted, err := d.DeleteSessionIfTrashed(t.Context(), "purged-sess")
+	require.NoError(t, err)
+	require.EqualValues(t, 1, deleted)
+
 	insertSession(t, d, "live-sess", "proj", func(s *Session) {
 		s.EndedAt = Ptr(tsHour1)
 	})
@@ -735,9 +749,19 @@ func TestScanEmbeddableUnitsExcludesTrashedSessions(t *testing.T) {
 	})
 
 	got, _ := scanUnits(t, d, "", true)
+	ids := make([]string, len(got))
+	for i, u := range got {
+		ids[i] = u.SessionID
+	}
+	assert.ElementsMatch(t, []string{"live-sess", "trashed-sess"}, ids)
 
-	require.Len(t, got, 1)
-	assert.Equal(t, "live-sess", got[0].SessionID)
+	// Incremental scan after a watermark also emits trashed sessions.
+	sinceGot, _ := scanUnits(t, d, tsZero, true)
+	sinceIDs := make([]string, len(sinceGot))
+	for i, u := range sinceGot {
+		sinceIDs[i] = u.SessionID
+	}
+	assert.ElementsMatch(t, []string{"live-sess", "trashed-sess"}, sinceIDs)
 }
 
 // TestScanEmbeddableUnitsSessionChangeClosesOpenRun asserts that a run left
