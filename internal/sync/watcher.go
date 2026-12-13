@@ -152,8 +152,6 @@ type pendingWatchBatch struct {
 	lostEvents       bool
 	preparedRecovery *Engine
 	immediate        bool // Keep control urgency with the batch it belongs to.
-	livePace         bool // Keep ephemeral-source pacing with the batch it belongs to.
-	isLivePace       func(root, path string) bool
 	onOverflow       func(WatchBatchPromotionReason)
 }
 
@@ -205,14 +203,8 @@ func (p *pendingWatchBatch) AddCreatedSubtreePath(path, root string) bool {
 		return true
 	}
 	if root == "" || p.canRetainStrings(path, root) {
-		if p.isLivePace != nil && p.isLivePace(root, path) {
-			p.livePace = true
-		}
 		p.Add(path)
 		return !p.fullSync
-	}
-	if p.isLivePace != nil && p.isLivePace(root, path) {
-		p.livePace = true
 	}
 	p.AddReconcileRoot(root)
 	return false
@@ -254,9 +246,6 @@ func (p *pendingWatchBatch) AddBackendEvent(event backendEvent) bool {
 	p.preparedRecovery = nil
 	if event.Op == backendOpUnknown {
 		return !p.fullSync
-	}
-	if p.isLivePace != nil && p.isLivePace(event.Root, event.Path) {
-		p.livePace = true
 	}
 	wasFullSync := p.fullSync
 	// Lifecycle acknowledgement remains necessary after a batch has already
@@ -344,7 +333,6 @@ func (p *pendingWatchBatch) merge(other *pendingWatchBatch) {
 		}
 	}()
 	p.immediate = p.immediate || other.immediate
-	p.livePace = p.livePace || other.livePace
 	if other.fullSync {
 		p.makeFullSync(other.lostEvents)
 	}
@@ -443,7 +431,6 @@ func (p *pendingWatchBatch) TakeWithRootAgents(
 		return WatchBatch{}, false
 	}
 	p.immediate = false
-	p.livePace = false
 	if p.fullSync {
 		p.preparedRecovery = nil
 		p.fullSync = false
@@ -536,16 +523,30 @@ func (p *pendingWatchBatch) takeLifecycleTokens() []backendLifecycleToken {
 	return tokens
 }
 
+// watchEventSink keeps changes in two lanes. The live lane holds changes under
+// ephemeral-source roots (WatchRoot.LivePace), which dispatch at the live pace
+// on their own. Every other change waits in the held lane for the dispatch
+// floor, so a live-pace sync never takes it early.
 type watchEventSink struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// pending is the held lane's fresh work; live is the live lane's.
 	pending *pendingWatchBatch
+	live    *pendingWatchBatch
 	// retry holds failed work apart from pending so fresh events neither wait
-	// for nor reset the failed work's backoff.
-	retry      *pendingWatchBatch
-	handoff    atomic.Pointer[pendingWatchBatch]
-	overflows  boundedCounter
-	wake       chan struct{}
-	isLivePace func(root, path string) bool
+	// for nor reset the failed work's backoff. liveRetry does the same for the
+	// live lane, so failed live work retries at the live pace.
+	retry       *pendingWatchBatch
+	liveRetry   *pendingWatchBatch
+	handoff     atomic.Pointer[pendingWatchBatch]
+	liveHandoff atomic.Pointer[pendingWatchBatch]
+	overflows   boundedCounter
+	wake        chan struct{}
+	isLivePace  func(root, path string) bool
+}
+
+// watchLanes reports which of the sink's accumulators hold work.
+type watchLanes struct {
+	held, live, heldRetry, liveRetry bool
 }
 
 type boundedCounter struct {
@@ -571,40 +572,68 @@ func (c *boundedCounter) Inc() { c.Add(1) }
 func (c *boundedCounter) Load() uint32 { return c.value.Load() }
 
 func newWatchEventSink(maxEntries, maxPathBytes int) *watchEventSink {
-	sink := &watchEventSink{
-		pending: newPendingWatchBatch(maxEntries, maxPathBytes),
-		wake:    make(chan struct{}, 1),
-	}
-	sink.pending.onOverflow = func(WatchBatchPromotionReason) { sink.overflows.Inc() }
-	sink.resetRetry()
+	sink := &watchEventSink{wake: make(chan struct{}, 1)}
+	sink.pending = sink.newBatch(maxEntries, maxPathBytes)
+	sink.live = sink.newBatch(maxEntries, maxPathBytes)
+	sink.retry = sink.newBatch(maxEntries, maxPathBytes)
+	sink.liveRetry = sink.newBatch(maxEntries, maxPathBytes)
 	return sink
 }
 
+// newBatch returns an accumulator whose capacity overflows the sink counts.
+func (s *watchEventSink) newBatch(maxEntries, maxPathBytes int) *pendingWatchBatch {
+	batch := newPendingWatchBatch(maxEntries, maxPathBytes)
+	batch.onOverflow = func(WatchBatchPromotionReason) { s.overflows.Inc() }
+	return batch
+}
+
+// emptyLike returns an empty accumulator with batch's limits.
+func (s *watchEventSink) emptyLike(batch *pendingWatchBatch) *pendingWatchBatch {
+	return s.newBatch(batch.maxEntries, batch.maxPathBytes)
+}
+
+// bindLivePace installs the classifier for the live lane. It runs before the
+// watcher starts, so native callbacks read isLivePace without the lock.
 func (s *watchEventSink) bindLivePace(fn func(root, path string) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.isLivePace = fn
-	s.pending.isLivePace = fn
-	s.retry.isLivePace = fn
 }
 
-func (s *watchEventSink) resetRetry() {
-	s.retry = newPendingWatchBatch(s.pending.maxEntries, s.pending.maxPathBytes)
-	s.retry.isLivePace = s.isLivePace
-	s.retry.onOverflow = func(WatchBatchPromotionReason) { s.overflows.Inc() }
+func (s *watchEventSink) livePace(root, path string) bool {
+	return s.isLivePace != nil && s.isLivePace(root, path)
+}
+
+// laneLocked returns the fresh-work accumulator for a change.
+func (s *watchEventSink) laneLocked(root, path string) *pendingWatchBatch {
+	if s.livePace(root, path) {
+		return s.live
+	}
+	return s.pending
 }
 
 func (s *watchEventSink) TryAccumulate(
 	accumulate func(add func(backendEvent) bool) bool,
 ) bool {
-	batch := newPendingWatchBatch(s.pending.maxEntries, s.pending.maxPathBytes)
-	batch.isLivePace = s.isLivePace
-	batch.onOverflow = func(WatchBatchPromotionReason) { s.overflows.Inc() }
-	meaningful := accumulate(batch.AddBackendEvent)
-	if batch.Empty() {
+	held := s.emptyLike(s.pending)
+	live := s.emptyLike(s.live)
+	meaningful := accumulate(func(event backendEvent) bool {
+		if s.livePace(event.Root, event.Path) {
+			live.AddBackendEvent(event)
+			// Held changes later in the delivery still need their own lane.
+			return true
+		}
+		return held.AddBackendEvent(event)
+	})
+	if held.Empty() && live.Empty() {
 		return true
 	}
-	s.publishHandoff(batch)
+	if !held.Empty() {
+		s.publishHandoff(&s.handoff, held)
+	}
+	if !live.Empty() {
+		s.publishHandoff(&s.liveHandoff, live)
+	}
 	if meaningful {
 		s.signal()
 	}
@@ -614,7 +643,7 @@ func (s *watchEventSink) TryAccumulate(
 func (s *watchEventSink) Add(event backendEvent) {
 	s.mu.Lock()
 	s.absorbHandoff()
-	s.pending.AddBackendEvent(event)
+	s.laneLocked(event.Root, event.Path).AddBackendEvent(event)
 	s.mu.Unlock()
 }
 
@@ -622,7 +651,7 @@ func (s *watchEventSink) AddCreatedSubtreePath(path, root string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.absorbHandoff()
-	return s.pending.AddCreatedSubtreePath(path, root)
+	return s.laneLocked(root, path).AddCreatedSubtreePath(path, root)
 }
 
 // RetainAuthoritative records a lifecycle-bearing full reconciliation through
@@ -632,43 +661,56 @@ func (s *watchEventSink) RetainAuthoritative(token backendLifecycleToken) {
 	batch.AddFullSync()
 	batch.AddLifecycle(token)
 	batch.immediate = true
-	s.publishHandoff(batch)
+	s.publishHandoff(&s.handoff, batch)
 	s.signal()
 }
 
 func (s *watchEventSink) Empty() bool {
-	if s.handoff.Load() != nil {
+	if s.handoff.Load() != nil || s.liveHandoff.Load() != nil {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pending.Empty() && s.retry.Empty()
+	return s.pending.Empty() && s.live.Empty() &&
+		s.retry.Empty() && s.liveRetry.Empty()
 }
 
 // PendingEmpty reports whether fresh work, excluding retained retries, waits.
 func (s *watchEventSink) PendingEmpty() bool {
-	if s.handoff.Load() != nil {
+	if s.handoff.Load() != nil || s.liveHandoff.Load() != nil {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pending.Empty()
+	return s.pending.Empty() && s.live.Empty()
 }
 
 func (s *watchEventSink) RetryEmpty() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.retry.Empty()
+	return s.retry.Empty() && s.liveRetry.Empty()
 }
 
-// Take drains fresh work together with any retained retry.
+// lanes reports which accumulators hold work, including handed-off changes.
+func (s *watchEventSink) lanes() watchLanes {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.absorbHandoff()
+	return watchLanes{
+		held: !s.pending.Empty(), live: !s.live.Empty(),
+		heldRetry: !s.retry.Empty(), liveRetry: !s.liveRetry.Empty(),
+	}
+}
+
+// Take drains fresh work from both lanes together with any retained retry.
 func (s *watchEventSink) Take(
 	agentsForRoot func(string) []string,
 ) (WatchBatch, bool) {
 	return s.take(agentsForRoot, true)
 }
 
-// TakePending drains fresh work and leaves retained retries for their backoff.
+// TakePending drains fresh work from both lanes and leaves retained retries
+// for their backoff.
 func (s *watchEventSink) TakePending(
 	agentsForRoot func(string) []string,
 ) (WatchBatch, bool) {
@@ -681,28 +723,110 @@ func (s *watchEventSink) take(
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.absorbHandoff()
-	if includeRetry && !s.retry.Empty() {
-		retry := s.retry
-		s.resetRetry()
-		if retry.fullSync {
-			// merge would clear fresh paths that a full sync may not cover, such
-			// as files under an outer root beside an unavailable nested root.
-			s.pending.retainFullSync()
-			retry.fullSync = false
+	// Merge the live lane before the retries: a live overflow full sync clears
+	// fresh paths, as it did when both lanes shared one accumulator, and must
+	// not clear retried paths a full sync may not cover.
+	if !s.live.Empty() {
+		s.pending.merge(s.live)
+		s.live = s.emptyLike(s.live)
+	}
+	if includeRetry {
+		if !s.retry.Empty() {
+			mergeWatchRetry(s.pending, s.retry)
+			s.retry = s.emptyLike(s.retry)
 		}
-		s.pending.merge(retry)
-		// merge carries lostEvents only with a full sync; a scoped retry keeps it too.
-		s.pending.lostEvents = s.pending.lostEvents || retry.lostEvents
+		if !s.liveRetry.Empty() {
+			mergeWatchRetry(s.pending, s.liveRetry)
+			s.liveRetry = s.emptyLike(s.liveRetry)
+		}
 	}
 	return s.pending.TakeWithRootAgents(agentsForRoot)
 }
 
-// RetainRetry keeps failed work in the retry slot until its backoff expires.
+// TakeLive drains the live lane's fresh work, with its retained retry when
+// includeRetry is set. The held lane keeps its work for its own floor.
+func (s *watchEventSink) TakeLive(
+	agentsForRoot func(string) []string, includeRetry bool,
+) (WatchBatch, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.absorbHandoff()
+	if includeRetry && !s.liveRetry.Empty() {
+		mergeWatchRetry(s.live, s.liveRetry)
+		s.liveRetry = s.emptyLike(s.liveRetry)
+	}
+	return s.live.TakeWithRootAgents(agentsForRoot)
+}
+
+// mergeWatchRetry moves a retained retry into fresh work about to dispatch.
+func mergeWatchRetry(pending, retry *pendingWatchBatch) {
+	if retry.fullSync {
+		// merge would clear fresh paths that a full sync may not cover, such
+		// as files under an outer root beside an unavailable nested root.
+		pending.retainFullSync()
+		retry.fullSync = false
+	}
+	pending.merge(retry)
+	// merge carries lostEvents only with a full sync; a scoped retry keeps it too.
+	pending.lostEvents = pending.lostEvents || retry.lostEvents
+}
+
+// RetainRetry keeps failed work in a retry slot until its backoff expires.
+// Failed work under ephemeral-source roots waits in the live lane's slot.
 func (s *watchEventSink) RetainRetry(retry WatchBatch) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.absorbHandoff()
-	retainWatchRetry(s.retry, retry)
+	held, live := s.splitRetry(retry)
+	if !watchBatchHasWork(live) {
+		retainWatchRetry(s.retry, held)
+		return
+	}
+	retainWatchRetry(s.liveRetry, live)
+	if watchBatchHasWork(held) {
+		retainWatchRetry(s.retry, held)
+	}
+}
+
+// splitRetry separates a failed batch's live-lane work from the rest. A full
+// sync stays whole. So does a retry with lifecycle tokens and work in both
+// lanes, because a token is acknowledged only once all the work it gates has
+// succeeded.
+func (s *watchEventSink) splitRetry(retry WatchBatch) (held, live WatchBatch) {
+	if retry.FullSync || s.isLivePace == nil {
+		return retry, WatchBatch{}
+	}
+	for _, path := range retry.Paths {
+		if s.livePace("", path) {
+			live.Paths = append(live.Paths, path)
+		} else {
+			held.Paths = append(held.Paths, path)
+		}
+	}
+	for _, root := range retry.ReconcileRoots {
+		if s.livePace(root, root) {
+			live.ReconcileRoots = append(live.ReconcileRoots, root)
+		} else {
+			held.ReconcileRoots = append(held.ReconcileRoots, root)
+		}
+	}
+	switch {
+	case !watchBatchHasWork(live):
+		return retry, WatchBatch{}
+	case !watchBatchHasWork(held):
+		return WatchBatch{}, retry
+	case len(retry.lifecycleTokens) > 0:
+		return retry, WatchBatch{}
+	}
+	held.LostEvents, live.LostEvents = retry.LostEvents, retry.LostEvents
+	// Only the engine that prepared recovery may reuse it; the live part
+	// prepares its own.
+	held.preparedRecovery = retry.preparedRecovery
+	return held, live
+}
+
+func watchBatchHasWork(batch WatchBatch) bool {
+	return batch.FullSync || len(batch.Paths) > 0 || len(batch.ReconcileRoots) > 0
 }
 
 func (s *watchEventSink) RetainRetryImmediate(retry WatchBatch) {
@@ -723,11 +847,13 @@ func (s *watchEventSink) MarkImmediate() {
 	s.mu.Unlock()
 }
 
-func (s *watchEventSink) publishHandoff(batch *pendingWatchBatch) {
+func (s *watchEventSink) publishHandoff(
+	handoff *atomic.Pointer[pendingWatchBatch], batch *pendingWatchBatch,
+) {
 	for {
-		current := s.handoff.Load()
+		current := handoff.Load()
 		if current == nil {
-			if s.handoff.CompareAndSwap(nil, batch) {
+			if handoff.CompareAndSwap(nil, batch) {
 				return
 			}
 			continue
@@ -737,7 +863,7 @@ func (s *watchEventSink) publishHandoff(batch *pendingWatchBatch) {
 		merged.merge(current)
 		merged.merge(batch)
 		capacityOverflow := !current.fullSync && !batch.fullSync && merged.fullSync
-		if s.handoff.CompareAndSwap(current, merged) {
+		if handoff.CompareAndSwap(current, merged) {
 			if capacityOverflow {
 				s.overflows.Inc()
 			}
@@ -749,12 +875,16 @@ func (s *watchEventSink) publishHandoff(batch *pendingWatchBatch) {
 // absorbHandoff runs only while mu is held. Native callbacks never acquire mu:
 // they publish one independently bounded accumulator and return immediately.
 func (s *watchEventSink) absorbHandoff() bool {
-	batch := s.handoff.Swap(nil)
-	if batch == nil {
-		return false
+	absorbed := false
+	if batch := s.handoff.Swap(nil); batch != nil {
+		s.pending.merge(batch)
+		absorbed = true
 	}
-	s.pending.merge(batch)
-	return true
+	if batch := s.liveHandoff.Swap(nil); batch != nil {
+		s.live.merge(batch)
+		absorbed = true
+	}
+	return absorbed
 }
 
 func (s *watchEventSink) signal() {
@@ -769,13 +899,6 @@ func (s *watchEventSink) immediatePending() bool {
 	defer s.mu.Unlock()
 	s.absorbHandoff()
 	return s.pending.immediate && !s.pending.Empty()
-}
-
-func (s *watchEventSink) livePacePending() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.absorbHandoff()
-	return s.pending.livePace && !s.pending.Empty()
 }
 
 // Watcher schedules backend changes into serialized callbacks with short-burst
@@ -1362,9 +1485,16 @@ func (w *Watcher) loop() {
 		}
 	})
 
-	var firstPendingAt time.Time
+	// firstPendingAt and firstLiveAt are when the held and live lanes' oldest
+	// fresh work arrived.
+	var firstPendingAt, firstLiveAt time.Time
 	pendingDelay := w.batchDelay
-	var lastDispatch time.Time
+	// lastDispatch is when any callback last started; lastHeldDispatch is when
+	// one last carried the held lane. Live dispatches leave the held floor be,
+	// so steady live work cannot starve held work.
+	var lastDispatch, lastHeldDispatch time.Time
+	// dispatchedLive marks a running callback that carries only the live lane.
+	dispatchedLive := false
 	consecutiveFailures := 0
 	var timer *time.Timer
 	var timerC <-chan time.Time
@@ -1409,30 +1539,29 @@ func (w *Watcher) loop() {
 		w.finish()
 	}()
 
+	deadlines := func(lanes watchLanes) (held, live time.Time) {
+		liveInterval := minInterval
+		if w.liveInterval > 0 {
+			liveInterval = min(minInterval, w.liveInterval)
+		}
+		return watchLaneDeadlines(lanes, watchLaneTimes{
+			heldSince: firstPendingAt, liveSince: firstLiveAt, delay: pendingDelay,
+			retryDue: retryDueAt, lastDispatch: lastDispatch,
+			lastHeldDispatch: lastHeldDispatch,
+			heldInterval:     minInterval, liveInterval: liveInterval,
+		})
+	}
+
 	schedule := func() {
 		if !w.dispatchEnabled.Load() || callbackBusy || timerC != nil || flush != nil {
 			return
 		}
-		var deadline time.Time
-		if !w.eventSink.PendingEmpty() {
-			deadline = firstPendingAt.Add(pendingDelay)
-		}
-		if !w.eventSink.RetryEmpty() &&
-			(deadline.IsZero() || retryDueAt.Before(deadline)) {
-			deadline = retryDueAt
+		deadline, live := deadlines(w.eventSink.lanes())
+		if deadline.IsZero() || (!live.IsZero() && live.Before(deadline)) {
+			deadline = live
 		}
 		if deadline.IsZero() {
 			return
-		}
-		if !lastDispatch.IsZero() {
-			interval := minInterval
-			if w.liveInterval > 0 && w.eventSink.livePacePending() {
-				interval = min(interval, w.liveInterval)
-			}
-			floor := lastDispatch.Add(interval)
-			if floor.After(deadline) {
-				deadline = floor
-			}
 		}
 		timer = time.NewTimer(time.Until(deadline))
 		timerC = timer.C
@@ -1447,23 +1576,38 @@ func (w *Watcher) loop() {
 		if w.stopping {
 			return false
 		}
-		// Urgent work carries any retained retry with it, as before the split.
-		includeRetry := !time.Now().Before(retryDueAt) ||
-			w.eventSink.immediatePending()
-		take := w.eventSink.TakePending
-		if includeRetry {
-			take = w.eventSink.Take
+		now := time.Now()
+		lanes := w.eventSink.lanes()
+		heldDue, liveDue := deadlines(lanes)
+		var batch WatchBatch
+		ok := false
+		switch {
+		case !heldDue.IsZero() && !now.Before(heldDue):
+			// Urgent work carries any retained retry with it, as before the split.
+			includeRetry := !now.Before(retryDueAt) || w.eventSink.immediatePending()
+			take := w.eventSink.TakePending
+			if includeRetry {
+				take = w.eventSink.Take
+			}
+			if batch, ok = take(w.agentsForRoot); ok {
+				dispatchedRetry = includeRetry && (lanes.heldRetry || lanes.liveRetry)
+				dispatchedLive = false
+				firstPendingAt, firstLiveAt = time.Time{}, time.Time{}
+				pendingDelay = w.batchDelay
+				immediatePending = false
+			}
+		case !liveDue.IsZero() && !now.Before(liveDue):
+			includeRetry := !now.Before(retryDueAt)
+			if batch, ok = w.eventSink.TakeLive(w.agentsForRoot, includeRetry); ok {
+				dispatchedRetry = includeRetry && lanes.liveRetry && !lanes.heldRetry
+				dispatchedLive = true
+				firstLiveAt = time.Time{}
+			}
 		}
-		retryWaiting := !w.eventSink.RetryEmpty()
-		batch, ok := take(w.agentsForRoot)
 		if !ok {
 			schedule()
 			return true
 		}
-		dispatchedRetry = includeRetry && retryWaiting
-		firstPendingAt = time.Time{}
-		pendingDelay = w.batchDelay
-		immediatePending = false
 		callbackBusy = true
 		batches <- batch
 		return true
@@ -1483,6 +1627,7 @@ func (w *Watcher) loop() {
 					return
 				}
 				callbackBusy, flushStarted, dispatchedRetry = true, true, flushRetry
+				dispatchedLive = false
 				batches <- flushBatch
 				w.dispatchMu.Unlock()
 			}
@@ -1530,7 +1675,7 @@ func (w *Watcher) loop() {
 				take = w.eventSink.Take
 			}
 			flushBatch, flushHasBatch = take(w.agentsForRoot)
-			firstPendingAt = time.Time{}
+			firstPendingAt, firstLiveAt = time.Time{}, time.Time{}
 			pendingDelay = w.batchDelay
 			immediatePending = false
 
@@ -1542,29 +1687,38 @@ func (w *Watcher) loop() {
 				(event.Path == "" && event.Op&backendOpFullSync == 0) {
 				continue
 			}
-			wasLivePace := w.eventSink.livePacePending()
-			if w.eventSink.PendingEmpty() {
-				firstPendingAt = time.Now()
+			arrivedAt := time.Now()
+			before := w.eventSink.lanes()
+			if !before.held && !before.live {
 				pendingDelay = w.batchDelay
-				// A running timer can only be the retained retry's; fresh work
-				// keeps the normal delay rather than waiting for that backoff.
-				stopTimer()
 			}
 			w.accumulateBackendEvent(event)
-			if !wasLivePace && w.eventSink.livePacePending() {
-				// An ephemeral-source write joining a batch held by the
-				// background floor shortens the wait to LiveInterval.
+			after := w.eventSink.lanes()
+			// A running timer belongs to other work, such as a retained retry
+			// or the other lane. A lane's first fresh work keeps the normal
+			// delay rather than waiting for it.
+			if !before.held && after.held {
+				firstPendingAt = arrivedAt
+				stopTimer()
+			}
+			if !before.live && after.live {
+				firstLiveAt = arrivedAt
 				stopTimer()
 			}
 			schedule()
 
 		case <-w.eventSink.wake:
 			immediatePending = immediatePending || w.eventSink.immediatePending()
-			if w.eventSink.PendingEmpty() {
+			lanes := w.eventSink.lanes()
+			if !lanes.held && !lanes.live {
 				continue
 			}
-			if firstPendingAt.IsZero() {
-				firstPendingAt = time.Now()
+			now := time.Now()
+			if lanes.held && firstPendingAt.IsZero() {
+				firstPendingAt = now
+			}
+			if lanes.live && firstLiveAt.IsZero() {
+				firstLiveAt = now
 			}
 			pendingDelay = 0
 			stopTimer()
@@ -1601,6 +1755,9 @@ func (w *Watcher) loop() {
 			}
 			if result.err != nil {
 				lastDispatch = time.Now()
+				if !dispatchedLive {
+					lastHeldDispatch = lastDispatch
+				}
 				consecutiveFailures++
 				log.Printf("watcher callback: %v", result.err)
 				wasEmpty := w.eventSink.PendingEmpty()
@@ -1678,11 +1835,20 @@ func (w *Watcher) loop() {
 						retryDueAt = dueAt
 					}
 				case wasEmpty && !w.eventSink.PendingEmpty():
-					firstPendingAt = time.Now()
+					now, lanes := time.Now(), w.eventSink.lanes()
+					if lanes.held {
+						firstPendingAt = now
+					}
+					if lanes.live {
+						firstLiveAt = now
+					}
 					pendingDelay = 0
 				}
 			} else {
 				lastDispatch = result.startedAt
+				if !dispatchedLive {
+					lastHeldDispatch = result.startedAt
+				}
 				// A fresh batch succeeding says nothing about the retry still waiting.
 				if dispatchedRetry || w.eventSink.RetryEmpty() {
 					consecutiveFailures = 0
@@ -1694,6 +1860,59 @@ func (w *Watcher) loop() {
 			schedule()
 		}
 	}
+}
+
+// watchLaneTimes is the scheduler state that decides when each lane is due.
+type watchLaneTimes struct {
+	heldSince, liveSince           time.Time // oldest fresh work per lane
+	delay                          time.Duration
+	retryDue                       time.Time
+	lastDispatch, lastHeldDispatch time.Time
+	// heldInterval is the floor between callbacks that carry held work;
+	// liveInterval, never longer, is the floor before any callback.
+	heldInterval, liveInterval time.Duration
+}
+
+// watchLaneDeadlines reports when the held and live lanes may dispatch; zero
+// means the lane has nothing to send. Once the held floor allows, held work
+// goes with all fresh work, so a watching client that shortens the floor to
+// the live interval gets one batch as before the lanes split. Until then, the
+// live lane goes on its own at the live pace.
+func watchLaneDeadlines(lanes watchLanes, t watchLaneTimes) (held, live time.Time) {
+	ready := func(fresh bool, since time.Time, retry bool) time.Time {
+		var at time.Time
+		if fresh {
+			at = since.Add(t.delay)
+		}
+		if retry && (at.IsZero() || t.retryDue.Before(at)) {
+			at = t.retryDue
+		}
+		return at
+	}
+	notBefore := func(at, last time.Time, interval time.Duration) time.Time {
+		if at.IsZero() || last.IsZero() {
+			return at
+		}
+		return later(at, last.Add(interval))
+	}
+	liveReady := ready(lanes.live, t.liveSince, lanes.liveRetry)
+	if lanes.held || lanes.heldRetry {
+		held = ready(lanes.held, t.heldSince, lanes.heldRetry)
+		if lanes.held && !liveReady.IsZero() && liveReady.Before(held) {
+			held = liveReady
+		}
+		held = notBefore(held, t.lastHeldDispatch, t.heldInterval)
+		held = notBefore(held, t.lastDispatch, t.liveInterval)
+	}
+	live = notBefore(liveReady, t.lastDispatch, t.liveInterval)
+	return held, live
+}
+
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
 }
 
 func (w *Watcher) accumulateBackendEvent(event backendEvent) {

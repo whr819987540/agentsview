@@ -295,6 +295,11 @@ interval. Three things pull changes in sooner:
   to `sync_interval` of changes. They answer right away unless the first
   request's sync is still running, in which case they share its remaining wait.
 
+Antigravity CLI files are the exception. The CLI deletes a `/btw` side-question
+database soon after it writes it, so changes under Antigravity CLI directories
+sync at `sync_interval` even while nobody is watching. They sync on their own:
+changes from other providers still wait for the background interval.
+
 A session watch stream keeps its own session current without changing the
 interval for anything else. Polling of live agent activity and of roots that
 cannot be watched follows the same rule: its usual pace while someone is
@@ -340,7 +345,7 @@ syncing while idle, set `sync_idle_after` to `"0"` and restart the server.
 | `daemon_idle_timeout`               | Idle timeout for automatically started and `serve --background` writable daemons; set to `"0s"` to keep them alive                                                                                                                                                                                                                                                                                                                                                               |
 | `sync_idle_after`                   | Pause local collection after this long without client activity; defaults to `"10m"`, with `"0"` disabling the pause                                                                                                                                                                                                                                                                                                                                                              |
 | `sync_interval`                     | Minimum time between watcher-triggered session sync starts while the web UI is open, and in archive push commands. Default `"5s"`; use `"60s"` for less frequent syncs. Zero or negative durations disable the minimum interval. While a [change stream](/docs/conversation-export/#follow-changes-live) is open, `serve` uses at most `"1s"`. Applies on restart or when provider changes rebuild watchers. Raw sync and periodic catch-up keep their own timers.               |
-| `background_sync_interval`          | Minimum time between watcher-triggered session sync starts in `serve` while nobody is watching the archive. Default `"10m"`. Archive requests sync pending changes first. `"0s"` uses `sync_interval` all the time, and a longer `sync_interval` takes precedence. Applies on restart.                                                                                                                                                                                           |
+| `background_sync_interval`          | Minimum time between watcher-triggered session sync starts in `serve` while nobody is watching the archive. Default `"10m"`. Antigravity CLI changes sync at `sync_interval` instead. Archive requests sync pending changes first. `"0s"` uses `sync_interval` all the time, and a longer `sync_interval` takes precedence. Applies on restart.                                                                                                                                                                                           |
 | `chart_palette`                     | Server-wide categorical chart colors: `"agentsview"` (default), `"matplotlib"`, or `"colorblind"`; also configurable under **Settings > Appearance**                                                                                                                                                                                                                                                                                                                             |
 | `zoom_level`                        | Default interface zoom for clients without a local preference: `67`, `75`, `80`, `90`, `100`, `110`, `120`, `125`, `130`, `150`, `175`, or `200`. Defaults to `100` when omitted. Restart the daemon after manual edits                                                                                                                                                                                                                                                          |
 | `disabled_agents`                   | Session providers to exclude from local filesystem scanning — see [Disabling Session Providers](#disabling-session-providers)                                                                                                                                                                                                                                                                                                                                                    |
@@ -1272,10 +1277,13 @@ richest, in this order:
    lack structured submessages or step timestamps fall back to the heuristic
    string decode in **summary mode**. If both `conversations/<uuid>.db` and
    `conversations/<uuid>.pb` exist, the SQLite database wins. Change detection
-   tracks data-bearing `<uuid>.db-wal` changes, ignores SQLite's temporary
-   `<uuid>.db-shm` index, and keeps Antigravity CLI watched roots at the live
-   sync pace so short-lived `/btw` databases are archived before the CLI removes
-   them on dismiss.
+   tracks data-bearing `<uuid>.db-wal` changes and ignores SQLite's temporary
+   `<uuid>.db-shm` index. Changes under Antigravity CLI directories sync at
+   `sync_interval` even while nobody is watching, so a short-lived `/btw`
+   database is normally archived before the CLI removes it on dismiss. That
+   takes a running `serve` that is not paused: a `/btw` database created and
+   removed while `serve` is stopped, or paused by
+   [`sync_idle_after`](#config-file), is never archived.
 1. **In-process `.pb` decryption.** When no sidecar is present, set
    `ANTIGRAVITY_KEY` (a base64-encoded AES key of 16, 24, or 32 bytes after
    decoding) before you start AgentsView so it can decrypt `.pb` payloads
@@ -2467,12 +2475,12 @@ AgentsView keeps the database in sync with session files in three ways:
 1. **File watcher.** AgentsView uses FSEvents on macOS and fsnotify elsewhere to
     detect file changes. Isolated edits batch for 500ms; watcher-driven sync
     start times stay at least ten minutes apart while nobody is watching the
-    archive, and five seconds apart while the web UI is open (see
-    [`background_sync_interval`](#config-file)). Common dependency and build
-    folders (`node_modules`, `__pycache__`, `.git`, `vendor`, `.venv`, and so
-    on) are skipped automatically to reduce noise and overhead. On macOS,
-    FSEvents reports a file that its producer keeps open only when the file is
-    created and closed, not as it grows.
+    archive, and five seconds apart while the web UI is open or for Antigravity
+    CLI changes (see [`background_sync_interval`](#config-file)). Common
+    dependency and build folders (`node_modules`, `__pycache__`, `.git`,
+    `vendor`, `.venv`, and so on) are skipped automatically to reduce noise and
+    overhead. On macOS, FSEvents reports a file that its producer keeps open
+    only when the file is created and closed, not as it grows.
 1. **Scheduled reconciliation.** Every 15 minutes, AgentsView runs a scoped scan
     of agents whose watch coverage is known to be partial, such as shallow
     directory watches or database change cursors. Other agents rely on the
