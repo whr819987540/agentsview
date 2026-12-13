@@ -59,8 +59,8 @@ export function rowSessions<T extends EndMarkSession>(shown: T, group?: T[]): T[
 }
 
 /** The sessions a branch mark on `shown` covers: the session first, then
- *  its descendants in `group` through parent_session_id, as the server
- *  walks them. */
+ *  its descendants in `group` through parent_session_id and logical
+ *  continuation links, as the server walks them. */
 export function branchSessions<T extends EndMarkSession>(shown: T, group?: T[]): T[] {
   if (!group) return [shown];
   const children = new Map<string, T[]>();
@@ -81,6 +81,24 @@ export function branchSessions<T extends EndMarkSession>(shown: T, group?: T[]):
     }
   }
   return out;
+}
+
+/** The sessions of `row` whose activity can end a done row mark on
+ *  `holder`, as the server judges it: the whole row, unless the holder's
+ *  own tree joined the row through a logical continuation link. The server
+ *  keeps such a mark through activity above the link, so undoing the link
+ *  gives the holder its mark back; only the holder's tree counts. */
+function rowMarkSessions<T extends EndMarkSession>(holder: T, row: T[]): T[] {
+  const byId = new Map(row.map((s) => [s.id, s]));
+  let top = holder;
+  const seen = new Set<string>();
+  while (!seen.has(top.id)) {
+    seen.add(top.id);
+    const parent = top.parent_session_id ? byId.get(top.parent_session_id) : undefined;
+    if (!parent) break;
+    top = parent;
+  }
+  return top.logical_parent_id && byId.has(top.logical_parent_id) ? branchSessions(top, row) : row;
 }
 
 /** The latest activity across sessions. */
@@ -127,6 +145,10 @@ class SessionEndMarksStore {
   /** Counts finished requests, so a read that overlapped one is not
    *  trusted: it may predate the change. */
   private writes = 0;
+  /** The outlived done marks the last sidebar load found, each keyed with
+   *  the activity that outlived it, so syncWithRows reads again only for a
+   *  mark that is newly outlived. */
+  private outlived = new Set<string>();
   private reading: Promise<void> | null = null;
   private readWanted = false;
   private loaded = false;
@@ -188,26 +210,36 @@ class SessionEndMarksStore {
 
   /**
    * Read the marks again after the sidebar loaded these rows, when the
-   * first read never succeeded or when a row or one of its branches has a
-   * done mark it has outlived. The server deletes an outlived mark; keeping
+   * first read never succeeded or when a done mark is newly outlived by the
+   * sessions that can end it. The server deletes an outlived mark; keeping
    * it here would bring the check back if the newer session left the row,
-   * such as into the trash. Later marks are never outlived.
+   * such as into the trash. The server keeps a mark that only activity from
+   * before a logical continuation link outlived, so a mark outlived by the
+   * same activity is not read again on every load. Later marks are never
+   * outlived.
    */
   syncWithRows(rows: EndMarkSession[][]): void {
     if (!this.loaded) {
       void this.refresh();
       return;
     }
-    if (this.marks.size === 0) return;
-    const outlived = rows.some(
-      (row) =>
-        (row.some((s) => this.holds(s.id, "row", "done")) && !this.isEnded(row)) ||
-        row.some(
-          (s) =>
-            this.holds(s.id, "branch", "done") && !this.isEnded(branchSessions(s, row), "branch"),
-        ),
-    );
-    if (outlived) void this.refresh();
+    const outlived = new Set<string>();
+    if (this.marks.size > 0) {
+      for (const row of rows) {
+        for (const s of row) {
+          const mark = this.marks.get(s.id);
+          if (mark?.state !== "done") continue;
+          const covered = mark.kind === "branch" ? branchSessions(s, row) : rowMarkSessions(s, row);
+          const markMs = timeMs(mark.at);
+          if (covered.some((c) => timeMs(activityAt(c)) > markMs)) {
+            outlived.add(`${s.id} ${mark.kind} ${mark.at} ${lastActivity(covered)}`);
+          }
+        }
+      }
+    }
+    const fresh = [...outlived].some((key) => !this.outlived.has(key));
+    this.outlived = outlived;
+    if (fresh) void this.refresh();
   }
 
   private scheduleRetry() {

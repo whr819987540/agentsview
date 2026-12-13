@@ -52,50 +52,76 @@ type SessionEndMark struct {
 }
 
 // endMarkLatestCTE computes, for each session that marked(mark_id, kind)
-// yields, the latest activity of the sessions its mark covers. A row mark
-// covers the topmost ancestor reachable through parent_session_id or
+// yields, the activity of the sessions its mark covers. A row mark covers
+// the topmost ancestor reachable through parent_session_id or
 // session_continuations.previous_session_id and every descendant with
 // messages; a branch mark covers the marked session and its descendants with
 // messages. Trashed sessions count, since their activity still happened after
 // any mark made before it. A parent cycle has no top, so the marked session
-// seeds its own row. latest(mark_id, at) holds the newest activity time as
-// stored, compared by instant rather than by text.
+// seeds its own row.
+//
+// latest(mark_id, at) holds the newest covered activity time as stored,
+// compared by instant rather than by text; a new mark takes it.
+// ending(mark_id, jd) holds the newest activity, as a julian day, that ends
+// a done mark. A logical continuation link is a user edit the user can undo,
+// so activity reached through one ends a mark only once it happened after the
+// link was made: sessions above a link the marked session's own tree hangs
+// from never end the mark, and a session below a link ends it only with
+// activity after the latest link on the way down. Undoing a link then
+// leaves the mark as it was, while new work in the linked sessions still ends
+// it. Activity reached through parent_session_id alone always counts.
+//
+// up(mark_id, id, parent_id, logical, above) walks a row mark up: logical
+// says the step to parent_id follows a logical link, above that id was
+// reached by climbing one. seeds starts the walk down from the top and from
+// each session whose step up is logical, so the marked session's own tree
+// keeps counting. ends_after is the julian day after which a session's
+// activity ends the mark: 0 for any activity, NULL for none.
 const endMarkLatestCTE = `
-	up(mark_id, id, parent_id) AS (
-		SELECT m.mark_id, s.id, COALESCE(NULLIF(s.parent_session_id, ''), sc.previous_session_id)
+	up(mark_id, id, parent_id, logical, above) AS (
+		SELECT m.mark_id, s.id,
+			COALESCE(NULLIF(s.parent_session_id, ''), sc.previous_session_id),
+			COALESCE(s.parent_session_id, '') = '' AND sc.session_id IS NOT NULL,
+			0
 		FROM marked m
 		JOIN sessions s ON s.id = m.mark_id
 		LEFT JOIN session_continuations sc ON sc.session_id = s.id
 		WHERE m.kind = 'row'
 		UNION
-		SELECT u.mark_id, p.id, COALESCE(NULLIF(p.parent_session_id, ''), psc.previous_session_id)
+		SELECT u.mark_id, p.id,
+			COALESCE(NULLIF(p.parent_session_id, ''), psc.previous_session_id),
+			COALESCE(p.parent_session_id, '') = '' AND psc.session_id IS NOT NULL,
+			u.above OR u.logical
 		FROM up u
 		JOIN sessions p ON p.id = u.parent_id
 		LEFT JOIN session_continuations psc ON psc.session_id = p.id
 	),
-	seeds(mark_id, id) AS (
-		SELECT mark_id, id FROM up
-		WHERE COALESCE(parent_id, '') = ''
+	seeds(mark_id, id, ends_after) AS (
+		SELECT mark_id, id, CASE WHEN above THEN NULL ELSE 0 END FROM up
+		WHERE logical
+		   OR COALESCE(parent_id, '') = ''
 		   OR NOT EXISTS (SELECT 1 FROM sessions p WHERE p.id = up.parent_id)
 		UNION
-		SELECT mark_id, mark_id FROM marked
+		SELECT mark_id, mark_id, 0 FROM marked
 	),
-	family(mark_id, id) AS (
-		SELECT mark_id, id FROM seeds
+	family(mark_id, id, ends_after) AS (
+		SELECT mark_id, id, ends_after FROM seeds
 		UNION
-		SELECT f.mark_id, s.id
+		SELECT f.mark_id, s.id, f.ends_after
 		FROM family f JOIN sessions s ON s.parent_session_id = f.id
 		WHERE s.message_count > 0
 		UNION
-		SELECT f.mark_id, s.id
+		-- The scalar MAX is NULL when either side is, so activity above a
+		-- link stays unable to end the mark on the way back down.
+		SELECT f.mark_id, s.id, MAX(f.ends_after, julianday(sc.updated_at))
 		FROM family f
 		JOIN session_continuations sc ON sc.previous_session_id = f.id
 		JOIN sessions s ON s.id = sc.session_id
 		WHERE COALESCE(s.parent_session_id, '') = ''
 		  AND s.message_count > 0
 	),
-	activity(mark_id, at) AS (
-		SELECT f.mark_id, ` + sidebarActivityExprSQLiteS + `
+	activity(mark_id, at, ends_after) AS (
+		SELECT f.mark_id, ` + sidebarActivityExprSQLiteS + `, f.ends_after
 		FROM family f JOIN sessions s ON s.id = f.id
 	),
 	latest(mark_id, at) AS (
@@ -103,6 +129,11 @@ const endMarkLatestCTE = `
 		SELECT mark_id, at FROM (
 			SELECT mark_id, at, MAX(julianday(at)) FROM activity GROUP BY mark_id
 		)
+	),
+	ending(mark_id, jd) AS (
+		SELECT mark_id, MAX(julianday(at)) FROM activity
+		WHERE julianday(at) > ends_after
+		GROUP BY mark_id
 	)`
 
 // SessionEndMarksEditable reports whether marks can change: false on a
@@ -111,9 +142,12 @@ func (db *DB) SessionEndMarksEditable(context.Context) bool { return !db.readOnl
 
 // ListSessionEndMarks returns the end marks still in effect, ordered by
 // session ID. A done mark stops being in effect once the sessions it covers
-// have activity after it, or when it holds no readable time; a writable
-// archive deletes those marks, so trashing or deleting the newer session
-// does not bring the mark back. A later mark stays in effect.
+// have activity after it that ends it (see endMarkLatestCTE), or when it
+// holds no readable time; a writable archive deletes those marks, so
+// trashing or deleting the newer session does not bring the mark back. A
+// later mark stays in effect. A done mark that only activity from before a
+// logical continuation link outlived stays listed: undoing the link restores
+// its row, and the client compares each mark with the rows it shows.
 func (db *DB) ListSessionEndMarks(ctx context.Context) ([]SessionEndMark, error) {
 	return db.ListSessionEndMarksForScope(ctx, nil, nil)
 }
@@ -132,10 +166,10 @@ func (db *DB) ListSessionEndMarksForScope(
 		),`+endMarkLatestCTE+`
 		SELECT m.session_id, m.activity_at, m.kind, m.state,
 			m.state = 'done' AND (julianday(m.activity_at) IS NULL
-				OR COALESCE(julianday(l.at) > julianday(m.activity_at), 0))
+				OR COALESCE(e.jd > julianday(m.activity_at), 0))
 		FROM marked k
 		JOIN session_end_marks m ON m.session_id = k.mark_id
-		LEFT JOIN latest l ON l.mark_id = m.session_id
+		LEFT JOIN ending e ON e.mark_id = m.session_id
 		ORDER BY m.session_id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("listing session end marks: %w", err)

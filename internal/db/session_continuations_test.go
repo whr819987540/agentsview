@@ -411,6 +411,9 @@ func TestSessionEndMarksCoverLogicalContinuations(t *testing.T) {
 	require.NoError(t, err)
 	_, err = d.SetSessionContinuation(ctx, "exec-2", "plan")
 	require.NoError(t, err)
+	// The links come after the seeded activity and before exec-2 resumes.
+	setContinuationLinkedAt(t, d, "exec-1", "2026-10-01T11:45:00Z")
+	setContinuationLinkedAt(t, d, "exec-2", "2026-10-01T11:45:00Z")
 
 	// Marking plan as row done captures the latest activity across logical
 	// continuations and their native subagents.
@@ -440,4 +443,144 @@ func TestSessionEndMarksCoverLogicalContinuations(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, "2026-10-01T11:30:00Z", branchMark.ActivityAt)
+}
+
+// linkedAt dates the logical continuation links in these tests. The seeded
+// activity comes before it and resumed activity after it, as when a user
+// links sessions and then works on.
+const linkedAt = "2026-10-01T23:00:00Z"
+
+// setContinuationLinkedAt dates the link that makes sessionID a logical
+// continuation, as if the user made it at that time.
+func setContinuationLinkedAt(t *testing.T, d *DB, sessionID, at string) {
+	t.Helper()
+	res, err := d.getWriter().Exec(t.Context(),
+		`UPDATE session_continuations SET updated_at = ? WHERE session_id = ?`,
+		at, sessionID)
+	require.NoError(t, err)
+	n, err := res.RowsAffected()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n, "session %s has a link to date", sessionID)
+}
+
+func TestLinkingAContinuationKeepsEndMarks(t *testing.T) {
+	tests := []struct {
+		name string
+		// next becomes the logical continuation of previous.
+		next, previous string
+		marked, kind   string
+		// resume, when set, has new activity after the mark: after the
+		// link, or just before it when resumeBeforeLink is set.
+		resume           string
+		resumeBeforeLink bool
+		kept             bool
+	}{
+		{
+			name: "a mark on a session linked under a newer one",
+			next: "early", previous: "late",
+			marked: "early", kind: EndMarkRow,
+			kept: true,
+		},
+		{
+			name: "a mark on a session linked under one that resumes",
+			next: "early", previous: "late",
+			marked: "early", kind: EndMarkRow,
+			resume: "late",
+			kept:   true,
+		},
+		{
+			name: "a row mark on a session that gains a newer continuation",
+			next: "late", previous: "early",
+			marked: "early", kind: EndMarkRow,
+			kept: true,
+		},
+		{
+			name: "a branch mark on a session that gains a newer continuation",
+			next: "late", previous: "early",
+			marked: "early", kind: EndMarkBranch,
+			kept: true,
+		},
+		{
+			name: "a continuation that resumes after the link ends the mark",
+			next: "late", previous: "early",
+			marked: "early", kind: EndMarkRow,
+			resume: "late",
+		},
+		{
+			name: "the marked session resuming after the link ends its mark",
+			next: "early", previous: "late",
+			marked: "early", kind: EndMarkRow,
+			resume: "early",
+		},
+		{
+			name: "a mark below a linked session ends with that session's activity",
+			next: "late", previous: "early",
+			marked: "late-sub", kind: EndMarkRow,
+			resume: "late", resumeBeforeLink: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := testDB(t)
+			ctx := t.Context()
+			insertSession(t, d, "early", "alpha", func(s *Session) {
+				s.StartedAt = new("2026-10-01T09:00:00Z")
+				s.EndedAt = new("2026-10-01T10:00:00Z")
+			})
+			insertSession(t, d, "late", "alpha", func(s *Session) {
+				s.StartedAt = new("2026-10-01T11:00:00Z")
+				s.EndedAt = new("2026-10-01T12:00:00Z")
+			})
+			insertSession(t, d, "late-sub", "alpha", func(s *Session) {
+				s.ParentSessionID = new("late")
+				s.RelationshipType = "subagent"
+				s.StartedAt = new("2026-10-01T11:10:00Z")
+				s.EndedAt = new("2026-10-01T12:30:00Z")
+			})
+
+			mark, ok, err := d.MarkSessionEnded(ctx, tt.marked, tt.kind, EndMarkDone)
+			require.NoError(t, err)
+			require.True(t, ok)
+			resume := func(at string) {
+				t.Helper()
+				_, err := d.getWriter().Exec(ctx,
+					`UPDATE sessions SET ended_at = ? WHERE id = ?`, at, tt.resume)
+				require.NoError(t, err)
+			}
+			if tt.resumeBeforeLink {
+				resume("2026-10-01T13:00:00Z")
+			}
+
+			_, err = d.SetSessionContinuation(ctx, tt.next, tt.previous)
+			require.NoError(t, err)
+			setContinuationLinkedAt(t, d, tt.next, linkedAt)
+			if tt.kept {
+				marks, err := d.ListSessionEndMarks(ctx)
+				require.NoError(t, err)
+				assert.Equal(t, []SessionEndMark{mark}, marks,
+					"activity from before the link keeps the mark")
+			}
+
+			if tt.resume != "" && !tt.resumeBeforeLink {
+				resume("2026-10-02T09:00:00Z")
+			}
+			marks, err := d.ListSessionEndMarks(ctx)
+			require.NoError(t, err)
+			if !tt.kept {
+				assert.Empty(t, marks, "the new activity ends the mark")
+				assert.Empty(t, storedEndMarkIDs(t, d),
+					"listing deletes the ended mark while the link stands")
+			}
+
+			require.NoError(t, d.ClearSessionContinuation(ctx, tt.next))
+			marks, err = d.ListSessionEndMarks(ctx)
+			require.NoError(t, err)
+			if tt.kept {
+				assert.Equal(t, []SessionEndMark{mark}, marks,
+					"unlinking leaves the mark as it was")
+			} else {
+				assert.Empty(t, marks, "unlinking does not bring an ended mark back")
+			}
+		})
+	}
 }
