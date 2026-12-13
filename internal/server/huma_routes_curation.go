@@ -65,5 +65,8 @@ func (s *Server) humaImportCuration(
 		}
 		return nil, internalError("import curation", err)
 	}
+	if !in.DryRun && result.Continuations.Added > 0 && s.broadcaster != nil {
+		s.broadcaster.Emit("sessions")
+	}
 	return &jsonOutput[db.CurationImportResult]{Body: result}, nil
 }

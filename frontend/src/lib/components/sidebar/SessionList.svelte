@@ -102,7 +102,7 @@
 
   onMount(() => {
     void sessionFolders.load();
-    void sessionContinuations.load();
+    void sessionContinuations.refresh();
     detachSidebar = sessions.attachSidebar();
     const element = containerRef;
     if (!element) return;

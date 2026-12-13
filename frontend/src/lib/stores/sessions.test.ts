@@ -103,6 +103,11 @@ vi.mock("../api/generated/index", () => ({
   SessionEndMarksService: {
     getApiV1SessionEndMarks: vi.fn().mockResolvedValue({ marks: [], editable: false }),
   },
+  SessionContinuationsService: {
+    getApiV1SessionContinuations: vi.fn().mockResolvedValue({ continuations: [], editable: true }),
+    putApiV1SessionsByIdContinuation: vi.fn(),
+    deleteApiV1SessionsByIdContinuation: vi.fn(),
+  },
   SettingsService: {
     putApiV1SettingsSessionProjectAssignmentsBySessionId: vi.fn(),
     deleteApiV1SettingsSessionProjectAssignmentsBySessionId: vi.fn(),
@@ -5303,6 +5308,102 @@ it("waits for events_ready before reading once, then catches changes during that
     await vi.advanceTimersByTimeAsync(0);
     expect(api.getSidebarSessionIndex).toHaveBeenCalledTimes(2);
     expect(sessions.sessions.map((session) => session.id)).toEqual(["saved-during-read"]);
+  } finally {
+    detach();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+it("refreshes logical continuations on SSE sessions events and regroups sidebar sessions", async () => {
+  vi.useFakeTimers();
+  vi.resetModules();
+  const { events } = await import("./events.svelte.js");
+  const { createSessionsStore } = await import("./sessions.svelte.js");
+  const { sessionContinuations: liveContinuations } =
+    await import("./sessionContinuations.svelte.js");
+  const { SessionContinuationsService: contService } = await import("../api/generated/index");
+
+  class FakeEventSource extends EventTarget {
+    readyState = 1;
+    close() {
+      this.readyState = 2;
+    }
+  }
+  const stream = new FakeEventSource();
+  api.watchEvents.mockImplementationOnce((onEvent) => {
+    stream.addEventListener("data_changed", () => onEvent({ scope: "sessions" }));
+    return stream;
+  });
+
+  const rows = [
+    makeSkinnyRow({ id: "parent-1", ended_at: "2026-12-12T05:00:00Z" }),
+    makeSkinnyRow({ id: "child-1", ended_at: "2026-12-13T04:11:45Z" }),
+  ];
+  mockSidebarIndex(rows);
+
+  const getContMock = vi.mocked(contService.getApiV1SessionContinuations);
+  getContMock.mockClear();
+  getContMock.mockResolvedValueOnce({ continuations: [], editable: true });
+
+  await liveContinuations.load();
+  const sessions = createSessionsStore();
+  const detach = sessions.attachSidebar();
+  try {
+    const first = sessions.load();
+    events.setAvailable(true);
+    stream.dispatchEvent(new Event("events_ready"));
+    await first;
+    await vi.advanceTimersByTimeAsync(400);
+
+    expect(sessions.groupedSessions).toHaveLength(2);
+
+    // An external client links child-1 -> parent-1 and the server emits sessions.
+    getContMock.mockResolvedValueOnce({
+      continuations: [
+        {
+          session_id: "child-1",
+          previous_session_id: "parent-1",
+          created_at: "2026-12-13T04:11:47Z",
+          updated_at: "2026-12-13T04:11:47Z",
+        },
+      ],
+      editable: true,
+    });
+    stream.dispatchEvent(new Event("data_changed"));
+    await vi.advanceTimersByTimeAsync(400);
+
+    expect(liveContinuations.previousBySession.get("child-1")).toBe("parent-1");
+    expect(sessions.groupedSessions).toHaveLength(1);
+    expect(sessions.groupedSessions[0]?.sessions.map((s) => s.id)).toEqual(["parent-1", "child-1"]);
+  } finally {
+    detach();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+it("refreshes logical continuations during safety-net polling", async () => {
+  vi.useFakeTimers();
+  vi.resetModules();
+  const { createSessionsStore } = await import("./sessions.svelte.js");
+  const { sessionContinuations: liveContinuations } =
+    await import("./sessionContinuations.svelte.js");
+  const { SessionContinuationsService: contService } = await import("../api/generated/index");
+
+  const getContMock = vi.mocked(contService.getApiV1SessionContinuations);
+  getContMock.mockClear();
+  getContMock.mockResolvedValue({ continuations: [], editable: true });
+  mockSidebarIndex([]);
+
+  await liveContinuations.load();
+  const callsAfterLoad = getContMock.mock.calls.length;
+
+  const sessions = createSessionsStore();
+  const detach = sessions.attachSidebar();
+  try {
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+    expect(getContMock.mock.calls.length).toBeGreaterThan(callsAfterLoad);
   } finally {
     detach();
     vi.clearAllTimers();
