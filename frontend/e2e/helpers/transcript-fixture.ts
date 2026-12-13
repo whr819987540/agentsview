@@ -103,18 +103,21 @@ export class FakeTranscript {
   }
 
   async install(page: Page) {
-    await page.route(`**/api/v1/sessions/${this.sessionId}`, async (route) => {
-      const response = await route.fetch();
-      const session = await response.json();
-      await route.fulfill({
-        response,
-        json: {
-          ...session,
-          message_count: this.ownCount(this.rows),
-          transcript_revision: String(this.revision),
-        },
-      });
-    });
+    await page.route(
+      (url) => url.pathname === `/api/v1/sessions/${this.sessionId}`,
+      async (route) => {
+        const response = await route.fetch();
+        const session = await response.json();
+        await route.fulfill({
+          response,
+          json: {
+            ...session,
+            message_count: this.ownCount(this.rows),
+            transcript_revision: String(this.revision),
+          },
+        });
+      },
+    );
     await page.route(`**/api/v1/sessions/${this.sessionId}/messages*`, (route) =>
       this.answer(route),
     );

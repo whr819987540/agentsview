@@ -38,11 +38,14 @@ async function openLiveSession(page: Page, newestFirst: boolean) {
     localStorage.setItem("agentsview-transcript-mode", "normal");
   });
   const watch = await routeSessionWatch(page, SESSION_ID);
-  await page.route(`**/api/v1/sessions/${SESSION_ID}`, async (route) => {
-    const response = await route.fetch();
-    const session = await response.json();
-    await route.fulfill({ response, json: { ...session, message_count: all.length } });
-  });
+  await page.route(
+    (url) => url.pathname === `/api/v1/sessions/${SESSION_ID}`,
+    async (route) => {
+      const response = await route.fetch();
+      const session = await response.json();
+      await route.fulfill({ response, json: { ...session, message_count: all.length } });
+    },
+  );
   await page.route(`**/api/v1/sessions/${SESSION_ID}/messages*`, async (route) => {
     const url = new URL(route.request().url());
     const descending = url.searchParams.get("direction") === "desc";

@@ -54,11 +54,14 @@ async function installMessages(
     { filters: JSON.stringify({ hidden }) },
   );
   // Reuse the existing backend session; only its message window is controlled.
-  await page.route(`**/api/v1/sessions/${SESSION_ID}`, async (route) => {
-    const response = await route.fetch();
-    const session = await response.json();
-    await route.fulfill({ response, json: { ...session, message_count: all.length } });
-  });
+  await page.route(
+    (url) => url.pathname === `/api/v1/sessions/${SESSION_ID}`,
+    async (route) => {
+      const response = await route.fetch();
+      const session = await response.json();
+      await route.fulfill({ response, json: { ...session, message_count: all.length } });
+    },
+  );
   let initialTailFailure = true;
   await page.route(`**/api/v1/sessions/${SESSION_ID}/messages*`, async (route) => {
     const url = new URL(route.request().url());
