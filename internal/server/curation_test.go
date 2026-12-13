@@ -90,3 +90,32 @@ func TestCurationRoutesOnReplica(t *testing.T) {
 	require.Equal(t, http.StatusNotImplemented, w.Code, "body: %s", w.Body.String())
 	assertErrorResponse(t, w, "not available in remote mode")
 }
+
+func TestCurationImportEmitsSSEWhenContinuationsAdded(t *testing.T) {
+	te := setup(t)
+	te.seedSession(t, "plan", "alpha", 2)
+	te.seedSession(t, "exec-1", "alpha", 2)
+
+	eventsCh, unsub := te.broadcaster.Subscribe()
+	defer unsub()
+
+	body := `{"format":"agentsview-curation","version":1,` +
+		`"sessions":[{"id":"exec-1","continued_from":"plan"}],` +
+		`"folders":[]}`
+
+	// Dry run must not broadcast.
+	w := te.post(t, "/api/v1/curation/import?dry_run=true", body)
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	assert.Empty(t, eventsCh)
+
+	// Real import adding a continuation broadcasts a sessions refresh.
+	w = te.post(t, "/api/v1/curation/import", body)
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	require.Len(t, eventsCh, 1)
+	assert.Equal(t, "sessions", (<-eventsCh).Scope)
+
+	// Re-importing the same unchanged continuation does not broadcast again.
+	w = te.post(t, "/api/v1/curation/import", body)
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	assert.Empty(t, eventsCh)
+}

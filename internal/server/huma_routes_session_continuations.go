@@ -100,6 +100,9 @@ func (s *Server) humaSetSessionContinuation(
 	if err != nil {
 		return nil, sessionContinuationError("set session continuation", err)
 	}
+	if s.broadcaster != nil {
+		s.broadcaster.Emit("sessions")
+	}
 	return &jsonOutput[db.SessionContinuation]{Body: saved}, nil
 }
 
@@ -113,6 +116,9 @@ func (s *Server) humaClearSessionContinuation(
 	}
 	if err := localDB.ClearSessionContinuation(ctx, in.ID); err != nil {
 		return nil, sessionContinuationError("clear session continuation", err)
+	}
+	if s.broadcaster != nil {
+		s.broadcaster.Emit("sessions")
 	}
 	return &noContentOutput{Status: http.StatusNoContent}, nil
 }

@@ -112,6 +112,107 @@ describe("SessionContinuationsStore", () => {
     expect(store.continuations).toEqual([]);
     expect(store.hasRelation("plan")).toBe(false);
   });
+
+  it("queues a follow-up fetch when refresh is called during an in-flight read", async () => {
+    const first = deferred<{ continuations: SessionContinuation[]; editable: boolean }>();
+    const second = deferred<{ continuations: SessionContinuation[]; editable: boolean }>();
+    service.getApiV1SessionContinuations
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    const p1 = store.refresh();
+    const p2 = store.refresh();
+
+    first.resolve({ continuations: [edge("exec-1", "plan")], editable: true });
+    await Promise.resolve();
+    second.resolve({
+      continuations: [edge("exec-1", "plan"), edge("exec-2", "exec-1")],
+      editable: true,
+    });
+
+    await Promise.all([p1, p2]);
+    expect(service.getApiV1SessionContinuations).toHaveBeenCalledTimes(3);
+    expect(store.previousBySession.get("exec-2")).toBe("exec-1");
+  });
+
+  it("reuses an in-flight read when load is called before initial load finishes", async () => {
+    const fresh = createSessionContinuationsStore();
+    const req = deferred<{ continuations: SessionContinuation[]; editable: boolean }>();
+    service.getApiV1SessionContinuations.mockClear();
+    service.getApiV1SessionContinuations.mockReturnValueOnce(req.promise);
+
+    const p1 = fresh.refresh();
+    const p2 = fresh.load();
+    req.resolve({ continuations: [edge("exec-1", "plan")], editable: true });
+
+    await Promise.all([p1, p2]);
+    expect(service.getApiV1SessionContinuations).toHaveBeenCalledTimes(1);
+    expect(fresh.previousBySession.get("exec-1")).toBe("plan");
+  });
+
+  it("keeps revision and array stable when refresh returns unchanged links", async () => {
+    const revBefore = store.revision;
+    const listBefore = store.continuations;
+
+    service.getApiV1SessionContinuations.mockResolvedValueOnce({
+      continuations: [edge("exec-1", "plan")],
+      editable: true,
+    });
+    await store.refresh();
+
+    expect(store.revision).toBe(revBefore);
+    expect(store.continuations).toBe(listBefore);
+
+    service.getApiV1SessionContinuations.mockResolvedValueOnce({
+      continuations: [edge("exec-1", "plan"), edge("exec-2", "exec-1")],
+      editable: true,
+    });
+    await store.refresh();
+
+    expect(store.revision).toBe(revBefore + 1);
+    expect(store.previousBySession.get("exec-2")).toBe("exec-1");
+  });
+
+  it("defers refresh while setPrevious is in flight and reconciles afterward", async () => {
+    const write = deferred<SessionContinuation>();
+    service.putApiV1SessionsByIdContinuation.mockReturnValueOnce(write.promise);
+    // If refresh ran immediately while PUT was in flight, the server could still
+    // return the pre-write list and overwrite the optimistic link. Deferring
+    // until the write settles preserves optimistic state and fetches the post-write state.
+    service.getApiV1SessionContinuations.mockImplementationOnce(async () => {
+      if (writeSettled) {
+        return {
+          continuations: [
+            edge("exec-1", "plan"),
+            edge("exec-2", "exec-1"),
+            edge("ext-child", "exec-2"),
+          ],
+          editable: true,
+        };
+      }
+      return {
+        continuations: [edge("exec-1", "plan")],
+        editable: true,
+      };
+    });
+
+    let writeSettled = false;
+    const writePromise = store.setPrevious("exec-2", "exec-1");
+    // External SSE arrives while the local PUT is still in flight.
+    const refreshPromise = store.refresh();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Optimistic state must stay intact while the write is in flight.
+    expect(store.previousBySession.get("exec-2")).toBe("exec-1");
+
+    writeSettled = true;
+    write.resolve(edge("exec-2", "exec-1"));
+    await Promise.all([writePromise, refreshPromise]);
+
+    expect(store.previousBySession.get("exec-2")).toBe("exec-1");
+    expect(store.previousBySession.get("ext-child")).toBe("exec-2");
+  });
 });
 
 describe("combined link graph helpers", () => {

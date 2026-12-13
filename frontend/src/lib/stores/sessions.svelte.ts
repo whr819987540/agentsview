@@ -1644,6 +1644,7 @@ class SessionsStore {
   private runSafetyNet() {
     this.reloadRows();
     void sessionEndMarks.refresh();
+    void sessionContinuations.refresh();
     this.refreshActiveChildSessions();
     this.bumpActiveSessionUsageVersion();
   }
@@ -1664,6 +1665,7 @@ class SessionsStore {
     }
     if (event.scope === "sessions" || event.scope === "sync") {
       if (event.scope === "sessions") void this.refreshActiveSession();
+      void sessionContinuations.refresh();
       this.invalidateProjectCache();
       this.scheduleIndexRefresh();
       this.bumpActiveSessionUsageVersion();
@@ -1769,4 +1771,5 @@ export const sessions = createSessionsStore();
 sync.onSyncComplete(() => {
   sessions.invalidateFilterCaches();
   sessions.refreshSidebarIfAttached();
+  void sessionContinuations.refresh();
 });

@@ -92,6 +92,32 @@ func TestSessionContinuationHandlers(t *testing.T) {
 	assert.Equal(t, "exec-2", list.Continuations[0].SessionID)
 }
 
+func TestSessionContinuationMutationsEmitSSE(t *testing.T) {
+	te := setup(t)
+	te.seedSession(t, "plan", "alpha", 4)
+	te.seedSession(t, "exec-1", "alpha", 4)
+
+	eventsCh, unsub := te.broadcaster.Subscribe()
+	defer unsub()
+
+	// Invalid writes must not emit refresh events.
+	w := te.put(t, "/api/v1/sessions/exec-1/continuation", `{"previous_session_id":"missing"}`)
+	require.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
+	assert.Empty(t, eventsCh)
+
+	// Setting a logical continuation emits a sessions refresh event.
+	w = te.put(t, "/api/v1/sessions/exec-1/continuation", `{"previous_session_id":"plan"}`)
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	require.Len(t, eventsCh, 1)
+	assert.Equal(t, "sessions", (<-eventsCh).Scope)
+
+	// Clearing a logical continuation emits a sessions refresh event.
+	w = te.del(t, "/api/v1/sessions/exec-1/continuation")
+	require.Equal(t, http.StatusNoContent, w.Code, "body: %s", w.Body.String())
+	require.Len(t, eventsCh, 1)
+	assert.Equal(t, "sessions", (<-eventsCh).Scope)
+}
+
 func TestSessionContinuationWriteReturns503WhileWriterClosed(t *testing.T) {
 	te := setup(t)
 	te.seedSession(t, "a", "alpha", 2)

@@ -105,6 +105,26 @@ export function isSubagentHierarchy(
   return false;
 }
 
+function sameContinuations(
+  a: readonly SessionContinuation[],
+  b: readonly SessionContinuation[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (
+      x.session_id !== y.session_id ||
+      x.previous_session_id !== y.previous_session_id ||
+      x.created_at !== y.created_at ||
+      x.updated_at !== y.updated_at
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * User-specified logical continuation links between independent sessions.
  * Stored only in local SQLite; replicas report editable = false.
@@ -116,11 +136,15 @@ class SessionContinuationsStore {
   /** Incremented whenever the stored edges change so chain panels refresh. */
   revision: number = $state(0);
 
-  private loading: Promise<void> | null = null;
+  private reading: Promise<void> | null = null;
+  private readWanted = false;
   private loaded = false;
   /** Bumped on every local mutation so an in-flight list read cannot
    *  overwrite a newer optimistic edit. */
   private version = 0;
+  private writesInFlight = 0;
+  private deferredRefresh: Promise<void> | null = null;
+  private resolveDeferredRefresh: (() => void) | null = null;
 
   /** Map from child session_id -> previous_session_id. */
   previousBySession: Map<string, string> = $derived.by(() => {
@@ -147,30 +171,73 @@ class SessionContinuationsStore {
 
   load(): Promise<void> {
     if (this.loaded) return Promise.resolve();
+    if (this.reading) return this.reading;
     return this.refresh();
   }
 
+  /** Re-read logical continuations from the server. A call while a read is in
+   *  flight queues one follow-up read, and a call while a local mutation is in
+   *  flight waits until writes settle so optimistic edits are not clobbered. */
   refresh(): Promise<void> {
-    if (!this.loading) {
-      this.loading = this.fetchList().finally(() => {
-        this.loading = null;
-      });
+    this.readWanted = true;
+    if (this.writesInFlight > 0) {
+      if (!this.deferredRefresh) {
+        this.deferredRefresh = new Promise<void>((resolve) => {
+          this.resolveDeferredRefresh = resolve;
+        });
+      }
+      return this.deferredRefresh;
     }
-    return this.loading;
+    return this.startRead();
   }
 
-  private async fetchList(): Promise<void> {
-    const version = this.version;
-    try {
-      const res = await SessionContinuationsService.getApiV1SessionContinuations();
-      this.loaded = true;
-      if (this.version !== version) return;
-      this.continuations = res?.continuations ?? [];
-      this.editable = res?.editable ?? false;
-      this.revision++;
-    } catch {
-      // Tolerate older servers or transient errors: keep current state.
+  private startRead(): Promise<void> {
+    this.reading ??= this.readLoop().finally(() => {
+      this.reading = null;
+    });
+    return this.reading;
+  }
+
+  private async readLoop(): Promise<void> {
+    while (this.readWanted && this.writesInFlight === 0) {
+      this.readWanted = false;
+      const version = this.version;
+      try {
+        const res = await SessionContinuationsService.getApiV1SessionContinuations();
+        this.loaded = true;
+        if (this.version !== version || this.writesInFlight > 0) {
+          if (this.writesInFlight > 0) {
+            this.readWanted = true;
+          }
+          continue;
+        }
+        const next = res?.continuations ?? [];
+        this.editable = res?.editable ?? false;
+        if (!sameContinuations(this.continuations, next)) {
+          this.continuations = next;
+          this.revision++;
+        }
+      } catch {
+        // Tolerate older servers or transient errors: keep current state.
+        return;
+      }
     }
+  }
+
+  private flushAfterWrite(): Promise<void> {
+    if (this.writesInFlight > 0) return Promise.resolve();
+    const resolve = this.resolveDeferredRefresh;
+    this.deferredRefresh = null;
+    this.resolveDeferredRefresh = null;
+    if (!this.readWanted) {
+      resolve?.();
+      return Promise.resolve();
+    }
+    const p = this.startRead();
+    if (resolve) {
+      void p.finally(() => resolve());
+    }
+    return p;
   }
 
   hasRelation(id: string): boolean {
@@ -188,6 +255,7 @@ class SessionContinuationsStore {
   /** Link `sessionId` as a logical continuation of `previousSessionId`. */
   async setPrevious(sessionId: string, previousSessionId: string): Promise<SessionContinuation> {
     const version = ++this.version;
+    this.writesInFlight++;
     const now = new Date().toISOString();
     const existing = this.continuations.find((c) => c.session_id === sessionId);
     const optimistic: SessionContinuation = {
@@ -212,12 +280,16 @@ class SessionContinuationsStore {
         );
         this.revision++;
       }
+      this.writesInFlight = Math.max(0, this.writesInFlight - 1);
+      void this.flushAfterWrite();
       return saved;
     } catch (error) {
+      this.writesInFlight = Math.max(0, this.writesInFlight - 1);
       if (this.version === version) {
         this.version++;
-        await this.fetchList();
+        this.readWanted = true;
       }
+      await this.flushAfterWrite();
       throw error;
     }
   }
@@ -225,16 +297,21 @@ class SessionContinuationsStore {
   /** Remove the logical predecessor of `sessionId`. */
   async clearPrevious(sessionId: string): Promise<void> {
     const version = ++this.version;
+    this.writesInFlight++;
     this.continuations = this.continuations.filter((c) => c.session_id !== sessionId);
     this.revision++;
 
     try {
       await SessionContinuationsService.deleteApiV1SessionsByIdContinuation({ id: sessionId });
+      this.writesInFlight = Math.max(0, this.writesInFlight - 1);
+      void this.flushAfterWrite();
     } catch (error) {
+      this.writesInFlight = Math.max(0, this.writesInFlight - 1);
       if (this.version === version) {
         this.version++;
-        await this.fetchList();
+        this.readWanted = true;
       }
+      await this.flushAfterWrite();
       throw error;
     }
   }
