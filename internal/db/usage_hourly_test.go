@@ -20,6 +20,14 @@ func TestHourlyUsageWindow(t *testing.T) {
 	require.NoError(t, err)
 	kolkata, err := time.LoadLocation("Asia/Kolkata")
 	require.NoError(t, err)
+	// Santiago skips 00:00-01:00 on 2026-09-06 and Beirut on 2026-03-29.
+	// Go resolves the missing midnight an hour early in Santiago and at
+	// 01:00 in Beirut, so the two zones shift a naive window in opposite
+	// directions.
+	santiago, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+	beirut, err := time.LoadLocation("Asia/Beirut")
+	require.NoError(t, err)
 
 	tests := []struct {
 		name      string
@@ -70,6 +78,53 @@ func TestHourlyUsageWindow(t *testing.T) {
 			wantEnd:   "2026-11-02T08:00:00Z",
 			wantDays:  1,
 			wantHours: 25,
+		},
+		{
+			name:      "skipped midnight starts at 01:00 in Santiago",
+			from:      "2026-09-06",
+			to:        "2026-09-06",
+			loc:       santiago,
+			wantStart: "2026-09-06T04:00:00Z",
+			wantEnd:   "2026-09-07T03:00:00Z",
+			wantDays:  1,
+			wantHours: 23,
+		},
+		{
+			name:      "day before a skipped midnight keeps its last hour in Santiago",
+			from:      "2026-09-05",
+			to:        "2026-09-05",
+			loc:       santiago,
+			wantStart: "2026-09-05T04:00:00Z",
+			wantEnd:   "2026-09-06T04:00:00Z",
+			wantDays:  1,
+			wantHours: 24,
+		},
+		{
+			name:      "skipped midnight ends at the next midnight in Beirut",
+			from:      "2026-03-29",
+			to:        "2026-03-29",
+			loc:       beirut,
+			wantStart: "2026-03-28T22:00:00Z",
+			wantEnd:   "2026-03-29T21:00:00Z",
+			wantDays:  1,
+			wantHours: 23,
+		},
+		{
+			name:      "31 calendar days from a skipped midnight allowed",
+			from:      "2026-09-06",
+			to:        "2026-10-06",
+			loc:       santiago,
+			wantStart: "2026-09-06T04:00:00Z",
+			wantEnd:   "2026-10-07T03:00:00Z",
+			wantDays:  31,
+			wantHours: 31*24 - 1,
+		},
+		{
+			name:    "32 calendar days across a skipped midnight rejected",
+			from:    "2026-09-05",
+			to:      "2026-10-06",
+			loc:     santiago,
+			wantErr: "at most 31 days",
 		},
 		{
 			name:      "half-hour timezone anchors at local midnight",
@@ -172,6 +227,17 @@ func TestHourlyBucketForTimestamp(t *testing.T) {
 	d1, ok := HourlyBucketForTimestamp("2026-12-10", kolkata, kolStart, kolEnd)
 	require.True(t, ok)
 	assert.Equal(t, "2026-12-09T18:30:00Z", d1)
+
+	// When daylight saving time skips local midnight, a date-only value
+	// lands in the first hour that date has (01:00 local), not in the
+	// previous day.
+	santiago, err := time.LoadLocation("America/Santiago")
+	require.NoError(t, err)
+	gapStart, gapEnd, _, err := HourlyUsageWindow("2026-09-06", "2026-09-06", santiago)
+	require.NoError(t, err)
+	g1, ok := HourlyBucketForTimestamp("2026-09-06", santiago, gapStart, gapEnd)
+	require.True(t, ok)
+	assert.Equal(t, "2026-09-06T04:00:00Z", g1)
 }
 
 func TestGetHourlyUsageBucketsBreakdownsAndDailyParity(t *testing.T) {

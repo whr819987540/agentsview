@@ -84,6 +84,20 @@ func TestUsageHourlyEndpointValidation(t *testing.T) {
 		assert.Contains(t, w.Body.String(), "at most 31 days")
 	})
 
+	// The UI counts calendar dates, so 31 days that start on a skipped local
+	// midnight must not be rejected as 32.
+	t.Run("accepts 31 calendar days from a skipped midnight", func(t *testing.T) {
+		w := te.get(t, buildPathURL("/api/v1/usage/hourly", map[string]string{
+			"from":     "2026-09-06",
+			"to":       "2026-10-06",
+			"timezone": "America/Santiago",
+		}))
+		assertStatus(t, w, http.StatusOK)
+		hourly := decode[server.HourlyUsageResponse](t, w)
+		assert.Equal(t, "2026-09-06T04:00:00Z", hourly.Start)
+		assert.Equal(t, "2026-10-07T03:00:00Z", hourly.End)
+	})
+
 	t.Run("rejects omitted range with no_default_range", func(t *testing.T) {
 		w := te.get(t, buildPathURL("/api/v1/usage/hourly", map[string]string{
 			"no_default_range": "true",

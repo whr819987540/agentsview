@@ -18,6 +18,7 @@ func TestHourlyUsageParity(t *testing.T) {
 
 	local := testDB(t)
 	dbtest.SeedHourlyUsageSessions(t, local)
+	dbtest.SeedHourlyUsageDSTSessions(t, local)
 	syncer, err := New(
 		t.Context(), pgURL, schema, local, "hourly-usage-machine", true, storage.PusherOptions{},
 	)
@@ -30,4 +31,5 @@ func TestHourlyUsageParity(t *testing.T) {
 	require.NoError(t, err, "open PostgreSQL store")
 	t.Cleanup(func() { require.NoError(t, remote.Close()) })
 	dbtest.AssertHourlyUsageParity(t, remote)
+	dbtest.AssertHourlyUsageDSTParity(t, remote)
 }

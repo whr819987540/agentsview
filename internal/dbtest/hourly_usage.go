@@ -2,6 +2,7 @@ package dbtest
 
 import (
 	"encoding/json/jsontext"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -132,4 +133,149 @@ func AssertHourlyUsageParity(t *testing.T, store db.Store) {
 	tooWide.From = "2026-11-01"
 	_, err = store.GetHourlyUsage(ctx, tooWide)
 	require.ErrorContains(t, err, "at most 31 days")
+}
+
+// SeedHourlyUsageDSTSessions populates usage around local midnights that
+// daylight saving time skips. America/Santiago jumps from 00:00 to 01:00 on
+// 2026-09-06 (UTC-4 to UTC-3), and Asia/Beirut jumps from 00:00 to 01:00 on
+// 2026-03-29 (UTC+2 to UTC+3). Each message sits in the first or last local
+// hour of a day, so a window that is off by one hour at either end moves a
+// message into the wrong day. Input token counts are distinct powers of two
+// so every total identifies the messages it counted.
+func SeedHourlyUsageDSTSessions(t *testing.T, d *db.DB) {
+	t.Helper()
+	ctx := t.Context()
+
+	require.NoError(t, d.UpsertModelPricing([]db.ModelPricing{{
+		ModelPattern:  "test-model-dst",
+		InputPerMTok:  money.Money{Microdollars: 3_000_000},
+		OutputPerMTok: money.Money{Microdollars: 15_000_000},
+	}}))
+
+	sessions := []struct {
+		id      string
+		started string
+		stamps  []string
+		inputs  []int
+	}{
+		{
+			id:      "hourly-dst-santiago",
+			started: "2026-09-06T03:30:00Z",
+			stamps: []string{
+				"2026-09-06T03:30:00Z", // 2026-09-05 23:30 -04
+				"2026-09-06T04:30:00Z", // 2026-09-06 01:30 -03
+				"2026-09-07T02:30:00Z", // 2026-09-06 23:30 -03
+				"2026-09-07T03:30:00Z", // 2026-09-07 00:30 -03
+			},
+			inputs: []int{1000, 2000, 4000, 8000},
+		},
+		{
+			id:      "hourly-dst-beirut",
+			started: "2026-03-28T21:30:00Z",
+			stamps: []string{
+				"2026-03-28T21:30:00Z", // 2026-03-28 23:30 +02
+				"2026-03-28T22:30:00Z", // 2026-03-29 01:30 +03
+				"2026-03-29T20:30:00Z", // 2026-03-29 23:30 +03
+				"2026-03-29T21:30:00Z", // 2026-03-30 00:30 +03
+			},
+			inputs: []int{100, 200, 400, 800},
+		},
+	}
+	for _, s := range sessions {
+		started := s.started
+		require.NoError(t, d.UpsertSession(ctx, db.Session{
+			ID: s.id, Project: "dst", Agent: "claude",
+			Machine: "host-dst", StartedAt: &started, UserMessageCount: len(s.stamps),
+		}))
+		messages := make([]db.Message, 0, len(s.stamps))
+		for i, stamp := range s.stamps {
+			messages = append(messages, db.Message{
+				SessionID: s.id, Ordinal: i, Role: "assistant",
+				Timestamp: stamp, Model: "test-model-dst",
+				TokenUsage: jsontext.Value(fmt.Sprintf(
+					`{"input_tokens":%d,"output_tokens":10}`, s.inputs[i])),
+			})
+		}
+		require.NoError(t, d.InsertMessages(ctx, messages))
+	}
+}
+
+// AssertHourlyUsageDSTParity verifies, against a store seeded with
+// SeedHourlyUsageDSTSessions, that the hourly window for a date range runs
+// from the first instant of its first day to the first instant of the day
+// after its last, that the day limit counts calendar dates, and that hourly
+// totals equal daily totals for the same filter.
+func AssertHourlyUsageDSTParity(t *testing.T, store db.Store) {
+	t.Helper()
+	ctx := t.Context()
+
+	tests := []struct {
+		name       string
+		filter     db.UsageFilter
+		wantStart  string
+		wantEnd    string
+		wantInput  int
+		wantBucket []string
+	}{
+		{
+			name: "Santiago day before the skipped midnight keeps its last hour",
+			filter: db.UsageFilter{
+				From: "2026-09-05", To: "2026-09-05", Timezone: "America/Santiago",
+			},
+			wantStart:  "2026-09-05T04:00:00Z",
+			wantEnd:    "2026-09-06T04:00:00Z",
+			wantInput:  1000,
+			wantBucket: []string{"2026-09-06T03:00:00Z"},
+		},
+		{
+			name: "Santiago day with the skipped midnight starts at 01:00",
+			filter: db.UsageFilter{
+				From: "2026-09-06", To: "2026-09-06", Timezone: "America/Santiago",
+			},
+			wantStart:  "2026-09-06T04:00:00Z",
+			wantEnd:    "2026-09-07T03:00:00Z",
+			wantInput:  2000 + 4000,
+			wantBucket: []string{"2026-09-06T04:00:00Z", "2026-09-07T02:00:00Z"},
+		},
+		{
+			name: "Santiago 31 calendar days from the skipped midnight",
+			filter: db.UsageFilter{
+				From: "2026-09-06", To: "2026-10-06", Timezone: "America/Santiago",
+			},
+			wantStart: "2026-09-06T04:00:00Z",
+			wantEnd:   "2026-10-07T03:00:00Z",
+			wantInput: 2000 + 4000 + 8000,
+			wantBucket: []string{
+				"2026-09-06T04:00:00Z", "2026-09-07T02:00:00Z", "2026-09-07T03:00:00Z",
+			},
+		},
+		{
+			name: "Beirut day with the skipped midnight ends at the next midnight",
+			filter: db.UsageFilter{
+				From: "2026-03-29", To: "2026-03-29", Timezone: "Asia/Beirut",
+			},
+			wantStart:  "2026-03-28T22:00:00Z",
+			wantEnd:    "2026-03-29T21:00:00Z",
+			wantInput:  200 + 400,
+			wantBucket: []string{"2026-03-28T22:00:00Z", "2026-03-29T20:00:00Z"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			hourly, err := store.GetHourlyUsage(ctx, tc.filter)
+			require.NoError(t, err)
+			daily, err := store.GetDailyUsage(ctx, tc.filter)
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.wantStart, hourly.Start)
+			assert.Equal(t, tc.wantEnd, hourly.End)
+			assert.Equal(t, tc.wantInput, daily.Totals.InputTokens)
+			assert.Equal(t, daily.Totals, hourly.Totals)
+			buckets := make([]string, 0, len(hourly.Hourly))
+			for _, entry := range hourly.Hourly {
+				buckets = append(buckets, entry.Hour)
+			}
+			assert.Equal(t, tc.wantBucket, buckets)
+		})
+	}
 }
