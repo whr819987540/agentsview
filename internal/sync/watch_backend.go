@@ -28,10 +28,11 @@ type WatchRoot struct {
 	// directory name. Ignored when MaxDepth is zero.
 	ExtraDirectories []string
 	Exists           bool
-	// LivePace keeps changes under this root paced at LiveInterval rather
-	// than BackgroundSyncInterval even when no client holds an interval
-	// override, so short-lived session files are synced before the producer
-	// unlinks them.
+	// LivePace dispatches changes under this root at LiveInterval even when
+	// no client holds an interval override, so short-lived session files are
+	// synced before the producer unlinks them. Those dispatches carry only
+	// this root's changes; changes under other roots keep waiting for the
+	// watcher's minimum interval.
 	LivePace bool
 	Scopes   []WatchScope
 }

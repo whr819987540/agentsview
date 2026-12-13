@@ -231,6 +231,8 @@ func TestAntigravityCLIEphemeralChangesBypassBackgroundInterval(t *testing.T) {
 		}
 		return msgs[1].Content == "completed side question answer"
 	}, 10*time.Second, 100*time.Millisecond, "final /btw answer syncs before dismiss")
+	assert.False(t, sessionImported(t, database, "gemini:held"),
+		"the live pace syncs only Antigravity CLI changes; the rest waits for its interval")
 
 	// Dismissing /btw in agy removes the .db before the user opens AgentsView.
 	require.NoError(t, os.Remove(dbPath))
