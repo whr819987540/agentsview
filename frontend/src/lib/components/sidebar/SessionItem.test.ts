@@ -976,6 +976,32 @@ describe("SessionItem logical continuations", () => {
     expect(clearSpy).toHaveBeenCalledWith("exec");
   });
 
+  it("offers to unlink a link that is inactive because the session gained a native parent", () => {
+    sessionContinuations.editable = true;
+    sessionContinuations.continuations = [
+      {
+        session_id: "native-fork",
+        previous_session_id: "exec",
+        created_at: "2026-10-01T11:00:00Z",
+        updated_at: "2026-10-01T11:00:00Z",
+      },
+    ];
+    const clearSpy = vi.spyOn(sessionContinuations, "clearPrevious").mockResolvedValue();
+    component = mount(SessionItem, {
+      target: document.body,
+      props: { session: nativeFork, compact: true, branch: true, depth: 1 },
+    });
+    flushSync();
+    openMenu();
+    expect(menuLabels()).not.toContain("Change previous session…");
+    const unlinkBtn = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+    ).find((b) => b.textContent?.trim() === "Unlink continuation");
+    expect(unlinkBtn).toBeDefined();
+    unlinkBtn!.click();
+    expect(clearSpy).toHaveBeenCalledWith("native-fork");
+  });
+
   it("stops the tree elbow before the chevron on collapsible child rows and reaches the status dot on leaves", () => {
     component = mount(SessionItem, {
       target: document.body,

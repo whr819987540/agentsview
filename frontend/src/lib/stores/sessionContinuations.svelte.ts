@@ -17,17 +17,81 @@ export function effectiveParentId(
   return session.parent_session_id || session.logical_parent_id || null;
 }
 
-/** Build combined parent and child lookup maps across native and logical links. */
+/** Whether a stored logical link from `session` takes effect: the session has
+ *  no native parent and is not a subagent. A sync can give a linked session a
+ *  native parent or make it a subagent; its link then stays stored but is
+ *  inactive, and grouping leaves it out, as the server's chain does. */
+export function logicalLinkActive(
+  session: Pick<SessionLinkNode, "parent_session_id" | "relationship_type">,
+): boolean {
+  return !session.parent_session_id && session.relationship_type !== "subagent";
+}
+
+/**
+ * Active logical links of the loaded `sessions`, child -> previous. Archives
+ * written before every link was checked for cycles can hold a cycle of
+ * links; it is broken at its smallest session ID, which then has no previous,
+ * the way the server picks the root of a continuation tree.
+ */
+export function activeLogicalParents(
+  sessions: readonly Pick<SessionLinkNode, "id" | "parent_session_id" | "relationship_type">[],
+  previousBySession: ReadonlyMap<string, string>,
+): Map<string, string> {
+  const active = new Map<string, string>();
+  for (const s of sessions) {
+    const previous = previousBySession.get(s.id);
+    if (previous && previous !== s.id && logicalLinkActive(s)) active.set(s.id, previous);
+  }
+  const walked = new Set<string>();
+  for (const start of active.keys()) {
+    const path: string[] = [];
+    const position = new Map<string, number>();
+    let cur: string | undefined = start;
+    while (cur !== undefined && !walked.has(cur) && !position.has(cur)) {
+      position.set(cur, path.length);
+      path.push(cur);
+      cur = active.get(cur);
+    }
+    const cycleStart = cur === undefined ? undefined : position.get(cur);
+    if (cycleStart !== undefined) {
+      const cycle = path.slice(cycleStart);
+      active.delete(cycle.reduce((min, id) => (id < min ? id : min)));
+    }
+    for (const id of path) walked.add(id);
+  }
+  return active;
+}
+
+function addEdge(map: Map<string, string[]>, key: string, value: string) {
+  let list = map.get(key);
+  if (!list) {
+    list = [];
+    map.set(key, list);
+  }
+  if (!list.includes(value)) list.push(value);
+}
+
+/**
+ * Build parent and child lookup maps across native and logical links.
+ *
+ * `parentById` holds each session's effective parent, the one the sidebar
+ * follows: its native parent, else its logical predecessor. `parentsById`
+ * and `childrenById` hold every edge, including stored logical links that
+ * are inactive, because the server refuses a new link that closes a loop
+ * through any of them.
+ */
 export function buildCombinedLinkGraph(
   sessions: readonly SessionLinkNode[],
   previousBySession: ReadonlyMap<string, string>,
 ): {
   byId: Map<string, SessionLinkNode>;
   parentById: Map<string, string>;
+  parentsById: Map<string, string[]>;
   childrenById: Map<string, string[]>;
 } {
   const byId = new Map<string, SessionLinkNode>();
   const parentById = new Map<string, string>();
+  const parentsById = new Map<string, string[]>();
   const childrenById = new Map<string, string[]>();
 
   for (const s of sessions) {
@@ -35,38 +99,36 @@ export function buildCombinedLinkGraph(
   }
   for (const s of byId.values()) {
     const parent = s.parent_session_id || s.logical_parent_id || previousBySession.get(s.id) || "";
-    if (!parent || parent === s.id) continue;
-    parentById.set(s.id, parent);
-    let children = childrenById.get(parent);
-    if (!children) {
-      children = [];
-      childrenById.set(parent, children);
+    if (parent && parent !== s.id) parentById.set(s.id, parent);
+    for (const p of [s.parent_session_id, s.logical_parent_id]) {
+      if (!p || p === s.id) continue;
+      addEdge(parentsById, s.id, p);
+      addEdge(childrenById, p, s.id);
     }
-    children.push(s.id);
   }
-  // Include logical edges whose child is not currently loaded in `sessions` so
-  // cycle detection still sees loaded ancestors/descendants accurately.
+  // Include every stored logical link, also those whose child is not loaded
+  // in `sessions`, so cycle checks see loaded ancestors and descendants.
   for (const [childId, parentId] of previousBySession) {
     if (!childId || !parentId || childId === parentId) continue;
-    if (parentById.has(childId)) continue;
-    parentById.set(childId, parentId);
-    let children = childrenById.get(parentId);
-    if (!children) {
-      children = [];
-      childrenById.set(parentId, children);
-    }
-    children.push(childId);
+    if (!parentById.has(childId)) parentById.set(childId, parentId);
+    addEdge(parentsById, childId, parentId);
+    addEdge(childrenById, parentId, childId);
   }
-  return { byId, parentById, childrenById };
+  return { byId, parentById, parentsById, childrenById };
 }
 
-/** Strict ancestors of `id` walking `parentById` upward (cycle-safe). */
-export function ancestorIds(id: string, parentById: ReadonlyMap<string, string>): Set<string> {
+/** Strict ancestors of `id` along every edge in `parentsById` (cycle-safe). */
+export function ancestorIds(
+  id: string,
+  parentsById: ReadonlyMap<string, readonly string[]>,
+): Set<string> {
   const out = new Set<string>();
-  let cur = parentById.get(id);
-  while (cur && cur !== id && !out.has(cur)) {
-    out.add(cur);
-    cur = parentById.get(cur);
+  const queue = [...(parentsById.get(id) ?? [])];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (current === id || out.has(current)) continue;
+    out.add(current);
+    queue.push(...(parentsById.get(current) ?? []));
   }
   return out;
 }

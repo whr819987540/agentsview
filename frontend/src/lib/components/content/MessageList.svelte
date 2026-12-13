@@ -225,6 +225,14 @@
       ? continuationChain
       : null,
   );
+  // The top banner shows the active link, or else the session's inactive
+  // link so the user can still open or unlink it.
+  let topContinuation = $derived(
+    activeContinuationChain?.previous ?? activeContinuationChain?.inactive_previous ?? null,
+  );
+  let topContinuationInactive = $derived(
+    !activeContinuationChain?.previous && !!activeContinuationChain?.inactive_previous,
+  );
 
   let hasForkBoundary = $derived(
     messages.messages.some((msg) => msg.source_subtype === "fork_boundary"),
@@ -1562,11 +1570,12 @@
     >
       {#if displayItemsAsc.length === 0 && activeContinuationChain && sessions.activeSessionId}
         <div class="virtual-row">
-          {#if activeContinuationChain.previous}
+          {#if topContinuation}
             <LogicalContinuationBanner
               position="top"
               sessionId={sessions.activeSessionId}
-              previous={activeContinuationChain.previous}
+              previous={topContinuation}
+              inactive={topContinuationInactive}
               editable={sessionContinuations.editable}
             />
           {/if}
@@ -1604,11 +1613,12 @@
             }}
           >
             {#if !ui.sortNewestFirst}
-              {#if ascIndex === 0 && activeContinuationChain?.previous && sessions.activeSessionId}
+              {#if ascIndex === 0 && topContinuation && sessions.activeSessionId}
                 <LogicalContinuationBanner
                   position="top"
                   sessionId={sessions.activeSessionId}
-                  previous={activeContinuationChain.previous}
+                  previous={topContinuation}
+                  inactive={topContinuationInactive}
                   editable={sessionContinuations.editable}
                 />
               {/if}
@@ -1697,11 +1707,12 @@
               {#if ascIndex === leaveRowIndex && branchPoints?.leaves}
                 <BranchLeaveCard leave={branchPoints.leaves} />
               {/if}
-              {#if ascIndex === 0 && activeContinuationChain?.previous && sessions.activeSessionId}
+              {#if ascIndex === 0 && topContinuation && sessions.activeSessionId}
                 <LogicalContinuationBanner
                   position="top"
                   sessionId={sessions.activeSessionId}
-                  previous={activeContinuationChain.previous}
+                  previous={topContinuation}
+                  inactive={topContinuationInactive}
                   editable={sessionContinuations.editable}
                 />
               {/if}

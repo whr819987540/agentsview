@@ -53,12 +53,12 @@ type SessionEndMark struct {
 
 // endMarkLatestCTE computes, for each session that marked(mark_id, kind)
 // yields, the activity of the sessions its mark covers. A row mark covers
-// the topmost ancestor reachable through parent_session_id or
-// session_continuations.previous_session_id and every descendant with
-// messages; a branch mark covers the marked session and its descendants with
-// messages. Trashed sessions count, since their activity still happened after
-// any mark made before it. A parent cycle has no top, so the marked session
-// seeds its own row.
+// the topmost ancestor reachable through parent_session_id or an active
+// session_continuations link (see activeContinuationChildSQL) and every
+// descendant with messages; a branch mark covers the marked session and its
+// descendants with messages. Trashed sessions count, since their activity
+// still happened after any mark made before it. A parent cycle has no top,
+// so the marked session seeds its own row.
 //
 // latest(mark_id, at) holds the newest covered activity time as stored,
 // compared by instant rather than by text; a new mark takes it.
@@ -77,7 +77,7 @@ type SessionEndMark struct {
 // each session whose step up is logical, so the marked session's own tree
 // keeps counting. ends_after is the julian day after which a session's
 // activity ends the mark: 0 for any activity, NULL for none.
-const endMarkLatestCTE = `
+var endMarkLatestCTE = `
 	up(mark_id, id, parent_id, logical, above) AS (
 		SELECT m.mark_id, s.id,
 			COALESCE(NULLIF(s.parent_session_id, ''), sc.previous_session_id),
@@ -85,7 +85,8 @@ const endMarkLatestCTE = `
 			0
 		FROM marked m
 		JOIN sessions s ON s.id = m.mark_id
-		LEFT JOIN session_continuations sc ON sc.session_id = s.id
+		LEFT JOIN session_continuations sc
+			ON sc.session_id = s.id AND ` + activeContinuationChildSQL("s") + `
 		WHERE m.kind = 'row'
 		UNION
 		SELECT u.mark_id, p.id,
@@ -94,7 +95,8 @@ const endMarkLatestCTE = `
 			u.above OR u.logical
 		FROM up u
 		JOIN sessions p ON p.id = u.parent_id
-		LEFT JOIN session_continuations psc ON psc.session_id = p.id
+		LEFT JOIN session_continuations psc
+			ON psc.session_id = p.id AND ` + activeContinuationChildSQL("p") + `
 	),
 	seeds(mark_id, id, ends_after) AS (
 		SELECT mark_id, id, CASE WHEN above THEN NULL ELSE 0 END FROM up
@@ -117,7 +119,7 @@ const endMarkLatestCTE = `
 		FROM family f
 		JOIN session_continuations sc ON sc.previous_session_id = f.id
 		JOIN sessions s ON s.id = sc.session_id
-		WHERE COALESCE(s.parent_session_id, '') = ''
+		WHERE ` + activeContinuationChildSQL("s") + `
 		  AND s.message_count > 0
 	),
 	activity(mark_id, at, ends_after) AS (

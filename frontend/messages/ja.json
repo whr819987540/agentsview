@@ -3676,6 +3676,7 @@
   "continuation_banner_unlink": "解除",
   "continuation_banner_next_label": "後続セッション",
   "continuation_banner_trashed": "ゴミ箱",
+  "continuation_banner_inactive": "「{title}」からの継続リンクは無効です: このセッションには独自の親セッションがあるか、サブエージェントになりました",
   "continuation_tree_title": "論理継続",
   "continuation_tree_truncated": "一部のみ表示",
   "continuation_tree_role_origin": "起点",

@@ -3620,6 +3620,7 @@
   "continuation_banner_unlink": "解除",
   "continuation_banner_next_label": "后续续接",
   "continuation_banner_trashed": "回收站",
+  "continuation_banner_inactive": "来自「{title}」的续接已失效：此会话现已有自己的父会话或已成为子代理",
   "continuation_tree_title": "逻辑续接",
   "continuation_tree_truncated": "部分链路",
   "continuation_tree_role_origin": "起点",

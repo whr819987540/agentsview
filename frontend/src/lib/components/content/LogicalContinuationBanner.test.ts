@@ -87,6 +87,32 @@ describe("LogicalContinuationBanner", () => {
     expect(document.querySelector("button.banner-unlink")).toBeNull();
   });
 
+  it("marks an inactive link as inactive and still lets the user open and unlink it", () => {
+    const navSpy = vi.spyOn(router, "navigateToSession").mockImplementation(() => {});
+    const clearSpy = vi.spyOn(sessionContinuations, "clearPrevious").mockResolvedValue();
+    component = mount(LogicalContinuationBanner, {
+      target: document.body,
+      props: {
+        position: "top",
+        sessionId: "exec-1",
+        previous: node({ id: "plan-1", display_name: "Plan" }),
+        inactive: true,
+        editable: true,
+      },
+    });
+    flushSync();
+
+    const banner = document.querySelector(".logical-continuation-banner")!;
+    expect(banner.classList.contains("inactive")).toBe(true);
+    expect(banner.querySelector(".banner-label")?.textContent?.trim()).toBe(
+      "Inactive link from Plan: this session now has its own parent or is a subagent",
+    );
+    document.querySelector<HTMLAnchorElement>("a.banner-link")!.click();
+    expect(navSpy).toHaveBeenCalledWith("plan-1");
+    document.querySelector<HTMLButtonElement>("button.banner-unlink")!.click();
+    expect(clearSpy).toHaveBeenCalledWith("exec-1");
+  });
+
   it("renders bottom follow-up session links in order and navigates on click", () => {
     const navSpy = vi.spyOn(router, "navigateToSession").mockImplementation(() => {});
     component = mount(LogicalContinuationBanner, {

@@ -12,11 +12,21 @@
     position: "top" | "bottom";
     sessionId: string;
     previous?: DbSessionContinuationNode | null;
+    /** The link to `previous` is stored but inactive: a sync gave this
+     *  session its own parent or made it a subagent. */
+    inactive?: boolean;
     next?: DbSessionContinuationNode[];
     editable?: boolean;
   }
 
-  let { position, sessionId, previous = null, next = [], editable = false }: Props = $props();
+  let {
+    position,
+    sessionId,
+    previous = null,
+    inactive = false,
+    next = [],
+    editable = false,
+  }: Props = $props();
 
   let unlinking = $state(false);
 
@@ -65,6 +75,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div
     class="logical-continuation-banner"
+    class:inactive
     data-position="top"
     onclick={(e) => e.stopPropagation()}
   >
@@ -72,7 +83,9 @@
       <CornerDownRightIcon size="12" strokeWidth="2.2" />
     </span>
     <span class="banner-label">
-      {m.continuation_banner_from({ title: nodeTitle(previous) })}
+      {inactive
+        ? m.continuation_banner_inactive({ title: nodeTitle(previous) })
+        : m.continuation_banner_from({ title: nodeTitle(previous) })}
     </span>
     <span
       class="banner-agent"
@@ -152,6 +165,16 @@
     background: color-mix(in srgb, var(--accent-teal) 7%, transparent);
     color: var(--text-secondary);
     font-size: 12px;
+  }
+
+  .logical-continuation-banner.inactive {
+    border-left-color: var(--border-default);
+    background: var(--bg-surface-hover);
+  }
+
+  .logical-continuation-banner.inactive .banner-icon,
+  .logical-continuation-banner.inactive .banner-label {
+    color: var(--text-muted);
   }
 
   .banner-icon {

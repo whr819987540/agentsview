@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { SessionContinuationsService } from "../api/generated/index";
 import { ApiError } from "../api/runtime.js";
 import {
+  activeLogicalParents,
   ancestorIds,
   buildCombinedLinkGraph,
   createSessionContinuationsStore,
@@ -225,12 +226,71 @@ describe("combined link graph helpers", () => {
       { id: "sub-fork", parent_session_id: "sub", relationship_type: "fork" },
     ];
     const logical = new Map([["exec", "fork"]]);
-    const { byId, parentById, childrenById } = buildCombinedLinkGraph(sessions, logical);
+    const { byId, parentById, parentsById, childrenById } = buildCombinedLinkGraph(
+      sessions,
+      logical,
+    );
 
-    expect([...ancestorIds("exec", parentById)]).toEqual(["fork", "root"]);
+    expect([...ancestorIds("exec", parentsById)]).toEqual(["fork", "root"]);
     expect([...subtreeIds("fork", childrenById)].sort()).toEqual(["exec", "fork"]);
     expect(isSubagentHierarchy("sub", byId, parentById)).toBe(true);
     expect(isSubagentHierarchy("sub-fork", byId, parentById)).toBe(true);
     expect(isSubagentHierarchy("exec", byId, parentById)).toBe(false);
+  });
+
+  it("keeps a stored link whose child gained a native parent in the cycle checks", () => {
+    // b's link to a is inactive because a sync gave b the native parent n.
+    const sessions = [
+      { id: "a" },
+      { id: "b", parent_session_id: "n", relationship_type: "continuation" },
+      { id: "c" },
+      { id: "n" },
+    ];
+    const logical = new Map([
+      ["b", "a"],
+      ["c", "b"],
+    ]);
+    const { parentById, parentsById, childrenById } = buildCombinedLinkGraph(sessions, logical);
+
+    expect(parentById.get("b")).toBe("n");
+    expect([...ancestorIds("c", parentsById)].sort()).toEqual(["a", "b", "n"]);
+    expect([...subtreeIds("a", childrenById)].sort()).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("activeLogicalParents", () => {
+  it("leaves out links whose child has a native parent or is a subagent", () => {
+    const sessions = [
+      { id: "plan" },
+      { id: "exec" },
+      { id: "native", parent_session_id: "root", relationship_type: "continuation" },
+      { id: "sub", relationship_type: "subagent" },
+    ];
+    const logical = new Map([
+      ["exec", "plan"],
+      ["native", "plan"],
+      ["sub", "plan"],
+      ["unloaded", "plan"],
+    ]);
+
+    expect(activeLogicalParents(sessions, logical)).toEqual(new Map([["exec", "plan"]]));
+  });
+
+  it("breaks a stored cycle at its smallest session ID and keeps the sessions below it", () => {
+    const sessions = [{ id: "d" }, { id: "c" }, { id: "b" }, { id: "a" }];
+    const logical = new Map([
+      ["b", "a"],
+      ["c", "b"],
+      ["a", "c"],
+      ["d", "c"],
+    ]);
+
+    expect(activeLogicalParents(sessions, logical)).toEqual(
+      new Map([
+        ["b", "a"],
+        ["c", "b"],
+        ["d", "c"],
+      ]),
+    );
   });
 });

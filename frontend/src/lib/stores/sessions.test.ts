@@ -23,6 +23,7 @@ import {
 } from "../api/generated/index";
 import { starred } from "./starred.svelte.js";
 import { sessionEndMarks } from "./sessionEndMarks.svelte.js";
+import { sessionContinuations } from "./sessionContinuations.svelte.js";
 import { yokedDates } from "./yokedDates.svelte.js";
 import type { Filters } from "./sessionFilters.js";
 import type { Session } from "../api/types.js";
@@ -832,6 +833,40 @@ describe("SessionsStore", () => {
       mockSidebarIndex([root, { ...child, is_teammate: true, project: "other" }]);
       await sessions.load();
       expect(sessions.groupedSessions.map((g) => g.project)).toEqual(["proj", "other"]);
+    });
+
+    it("groups by logical continuation links only while they are active", async () => {
+      const link = (sessionId: string, previousId: string) => ({
+        session_id: sessionId,
+        previous_session_id: previousId,
+        created_at: "2024-01-01T00:00:00Z",
+        updated_at: "2024-01-01T00:00:00Z",
+      });
+      sessionContinuations.continuations = [
+        // Inactive: a sync gave b a native parent and made sub a subagent.
+        link("b", "a"),
+        link("sub", "a"),
+        // A cycle an older build could store; it breaks at x.
+        link("x", "y"),
+        link("y", "x"),
+      ];
+      try {
+        mockSidebarIndex([
+          makeSkinnyRow({ id: "y", ended_at: "2024-01-03T00:00:00Z" }),
+          makeSkinnyRow({ id: "x", ended_at: "2024-01-02T00:00:00Z" }),
+          makeSkinnyRow({ id: "a" }),
+          makeSkinnyRow({ id: "n" }),
+          makeSkinnyRow({ id: "b", parent_session_id: "n", relationship_type: "continuation" }),
+          makeSkinnyRow({ id: "sub", relationship_type: "subagent" }),
+        ]);
+        await sessions.load();
+        const groups = sessions.groupedSessions
+          .map((g) => [g.primarySessionId, ...g.sessions.map((s) => s.id).sort()].join(" "))
+          .sort();
+        expect(groups).toEqual(["a a", "n b n", "sub sub", "x x y"]);
+      } finally {
+        sessionContinuations.continuations = [];
+      }
     });
 
     it("avoids row scans for empty and repeated selections", () => {
