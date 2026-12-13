@@ -223,28 +223,30 @@ export function registerShortcuts(opts: ShortcutOptions): () => void {
       o: () => ui.toggleSort(),
       l: () => ui.cycleLayout(),
       r: () => sync.triggerSync(),
+      // A trashed session opened from search is read-only, so export,
+      // publish, star, resume, and delete skip it as its header does.
       e: () => {
-        if (sessions.activeSessionId) {
+        if (sessions.activeSessionId && !sessions.activeSessionTrashed) {
           window.open(getExportUrl(sessions.activeSessionId), "_blank");
           reportTelemetry("export_run", { format: "html" });
         }
       },
       p: () => {
         const id = sessions.activeSessionId;
-        if (id) {
+        if (id && !sessions.activeSessionTrashed) {
           ui.publishSecret = false;
           ui.setPublishTarget({ kind: "session", id });
           ui.activeModal = "publish";
         }
       },
       s: () => {
-        if (sessions.activeSessionId) {
+        if (sessions.activeSessionId && !sessions.activeSessionTrashed) {
           starred.toggle(sessions.activeSessionId);
         }
       },
       c: () => {
         const session = sync.hostSessionActionsAvailable && sessions.activeSession;
-        if (session && supportsResume(session.agent)) {
+        if (session && !session.deleted_at && supportsResume(session.agent)) {
           // Copy a runnable resume command. Cursor needs the backend cwd
           // applied client-side so the copied command is self-contained.
           SessionsService.postApiV1SessionsByIdResume({ id: session.id }, {
@@ -272,12 +274,20 @@ export function registerShortcuts(opts: ShortcutOptions): () => void {
         }
       },
       Delete: () => {
-        if (router.route === "sessions" && sessions.activeSessionId) {
+        if (
+          router.route === "sessions" &&
+          sessions.activeSessionId &&
+          !sessions.activeSessionTrashed
+        ) {
           ui.activeModal = "confirmDelete";
         }
       },
       Backspace: () => {
-        if (router.route === "sessions" && sessions.activeSessionId) {
+        if (
+          router.route === "sessions" &&
+          sessions.activeSessionId &&
+          !sessions.activeSessionTrashed
+        ) {
           ui.activeModal = "confirmDelete";
         }
       },

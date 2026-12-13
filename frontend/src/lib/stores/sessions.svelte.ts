@@ -177,6 +177,20 @@ class SessionsStore {
     return undefined;
   });
 
+  /**
+   * Whether the active session is in Trash: undefined until its row or
+   * detail arrives. Sidebar rows are never trashed, and a loaded detail
+   * overrides them. Most per-session endpoints answer 404 for a trashed
+   * session, so the session view skips them until this reads false.
+   */
+  activeSessionTrashed = $derived.by((): boolean | undefined => {
+    const id = this.activeSessionId;
+    if (!id) return undefined;
+    const detail = this.details.get(id);
+    if (detail) return Boolean(detail.deleted_at);
+    return this.byId.has(id) ? false : undefined;
+  });
+
   private sessionsWithContinuations = $derived.by((): SessionGroupInput[] => {
     const map = sessionContinuations.previousBySession;
     if (map.size === 0) return this.sessions;
@@ -1009,31 +1023,7 @@ class SessionsStore {
       ) {
         return false;
       }
-      if (session.deleted_at) {
-        this.details.set(id, { ...this.details.get(id), ...session });
-        if (this.byId.has(id)) {
-          this.sessions = this.sessions.filter((row) => row.id !== id);
-        }
-        this.markActiveSessionFound(id);
-        return true;
-      }
-      const wasTrashed = Boolean(this.details.get(id)?.deleted_at);
-      if (this.byId.has(id) || wasTrashed) {
-        this.details.set(id, {
-          ...this.details.get(id),
-          ...session,
-          deleted_at: session.deleted_at,
-        });
-        if (this.byId.has(id)) {
-          this.updateActiveIndex(session);
-        } else {
-          this.sessions = [...this.sessions, sidebarIndexRowToSession(session)];
-        }
-        this.markActiveSessionFound(id);
-        return true;
-      }
-      this.markActiveSessionFound(id);
-      return false;
+      return this.applyActiveDetail(id, session);
     } catch (err) {
       // Session may have been deleted
       if (this.refreshVersion === version && this.refreshRead.isCurrent(signal)) {
@@ -1043,6 +1033,53 @@ class SessionsStore {
     } finally {
       this.refreshRead.finish(signal);
     }
+  }
+
+  /**
+   * Applies a fresh detail read of the active session. A trashed session
+   * leaves the sidebar list; a live one updates its row, or rejoins the list
+   * when it was shown as trashed. Returns whether the session is listed or
+   * shown as trashed.
+   */
+  private applyActiveDetail(id: string, session: Session): boolean {
+    if (session.deleted_at) {
+      this.details.set(id, { ...this.details.get(id), ...session });
+      if (this.byId.has(id)) {
+        this.sessions = this.sessions.filter((row) => row.id !== id);
+      }
+      this.markActiveSessionFound(id);
+      return true;
+    }
+    const wasTrashed = Boolean(this.details.get(id)?.deleted_at);
+    if (this.byId.has(id) || wasTrashed) {
+      this.details.set(id, {
+        ...this.details.get(id),
+        ...session,
+        deleted_at: session.deleted_at,
+      });
+      if (this.byId.has(id)) {
+        this.updateActiveIndex(session);
+      } else {
+        this.sessions = [...this.sessions, sidebarIndexRowToSession(session)];
+      }
+      this.markActiveSessionFound(id);
+      return true;
+    }
+    this.markActiveSessionFound(id);
+    return false;
+  }
+
+  /**
+   * Applies a detail read made outside this store, such as the message
+   * load's metadata probe, when it disagrees with the trash state the
+   * active session shows: trashed behind a cached sidebar row, or restored
+   * elsewhere while shown as trashed.
+   */
+  syncActiveTrashState(id: string, session: Session) {
+    if (this.activeSessionId !== id) return;
+    const shown = this.activeSessionTrashed;
+    if (shown === undefined || shown === Boolean(session.deleted_at)) return;
+    this.applyActiveDetail(id, session);
   }
 
   async loadChildSessions(parentId: string) {
@@ -1501,6 +1538,16 @@ class SessionsStore {
 
   async restoreSession(id: string) {
     await SessionsService.postApiV1SessionsByIdRestore({ id });
+    await this.syncRestored(id);
+  }
+
+  /**
+   * Updates local state after `id` left Trash, wherever it was restored:
+   * drops its cached trashed detail, which would otherwise keep the open
+   * session showing the Trash notice, reloads the list, and rereads the
+   * session if it is open.
+   */
+  async syncRestored(id: string) {
     this.details.delete(id);
     this.clearRecentlyDeleted(id);
     this.invalidateFilterCaches();

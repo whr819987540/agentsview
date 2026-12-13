@@ -244,6 +244,38 @@ describe("AppHeader export actions", () => {
     );
   });
 
+  // HTML export, the Markdown link, and publishing read through endpoints
+  // that answer 404 for a trashed session; copying its path still works.
+  it("offers a trashed session only its source path", async () => {
+    sessions.sessions = [];
+    sessions.details.set(
+      "sess-123",
+      testSession({
+        deleted_at: "2026-06-01T10:00:00Z",
+        file_path: "/tmp/agentsview/sessions/session-123.jsonl",
+      }),
+    );
+    onTestFinished(() => {
+      sessions.details.delete("sess-123");
+    });
+    component = mount(AppHeader, { target: document.body });
+    await tick();
+
+    const publish = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Publish to Gist"]',
+    )!;
+    expect(publish.disabled).toBe(true);
+    await openExportMenu();
+    expect(menuButton("Copy source file path")).toBeDefined();
+    expect(menuButton("Download HTML")).toBeUndefined();
+    expect(menuButton("Copy markdown export link")).toBeUndefined();
+
+    document.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click();
+    await tick();
+    expect(menuButton("Download HTML")).toBeUndefined();
+    expect(menuButton("Publish public Gist")).toBeUndefined();
+  });
+
   // The fork keeps the transcript controls in the top bar at every width.
   it("toggles follow latest from the top bar", async () => {
     component = mount(AppHeader, { target: document.body });

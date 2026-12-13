@@ -24,6 +24,7 @@ import { testMoney } from "../../test/money.js";
 import type { Money } from "../../money.js";
 import { copyToClipboard } from "../../utils/clipboard.js";
 import { formatTimestamp } from "../../utils/format.js";
+import { dismissFlash, getFlashMessage } from "@kenn-io/kit-ui";
 
 const { generateForSession, getTiming } = vi.hoisted(() => ({
   generateForSession: vi.fn(),
@@ -3364,7 +3365,16 @@ describe("diagnostics panel", () => {
 });
 
 describe("trashed session actions menu", () => {
-  it("hides Delete when the session is already in Trash", async () => {
+  function menuItems(): string[] {
+    return Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        ".actions-menu-item:not(.actions-menu-item--narrow)",
+      ),
+    ).map((el) => el.textContent?.trim() ?? "");
+  }
+
+  it("offers only Restore for a session in Trash", async () => {
+    vi.spyOn(sessionEndMarks, "editable", "get").mockReturnValue(true);
     const trashed = mount(SessionBreadcrumb, {
       target: document.body,
       props: {
@@ -3375,10 +3385,12 @@ describe("trashed session actions menu", () => {
     await tick();
     document.querySelector<HTMLButtonElement>(".actions-btn")!.click();
     await tick();
-    const trashedItems = Array.from(
-      document.querySelectorAll<HTMLButtonElement>(".actions-menu-item"),
-    ).map((el) => el.textContent?.trim());
-    expect(trashedItems).not.toContain("Delete");
+    // Rename, the marks, continuation links, tool effectiveness, and Delete
+    // all fail or do not apply for a trashed session.
+    expect(menuItems()).toEqual(["Restore"]);
+    expect(document.querySelector(".insight-btn")).toBeNull();
+    expect(document.querySelector(".open-group")).toBeNull();
+    expect(document.querySelector<HTMLButtonElement>(".grade-badge")!.disabled).toBe(true);
     await unmount(trashed);
 
     document.body.replaceChildren();
@@ -3392,10 +3404,45 @@ describe("trashed session actions menu", () => {
     await tick();
     document.querySelector<HTMLButtonElement>(".actions-btn")!.click();
     await tick();
-    const activeItems = Array.from(
-      document.querySelectorAll<HTMLButtonElement>(".actions-menu-item"),
-    ).map((el) => el.textContent?.trim());
-    expect(activeItems).toContain("Delete");
+    expect(menuItems()).toEqual(
+      expect.arrayContaining(["Rename", "Mark to do later", "Mark as ended", "Delete"]),
+    );
+    expect(menuItems()).not.toContain("Restore");
+    expect(document.querySelector(".insight-btn")).not.toBeNull();
+    expect(document.querySelector(".open-group")).not.toBeNull();
+    expect(document.querySelector<HTMLButtonElement>(".grade-badge")!.disabled).toBe(false);
     await unmount(active);
+  });
+
+  it("restores from the menu and reports a failed restore", async () => {
+    const restore = vi
+      .spyOn(sessions, "restoreSession")
+      .mockRejectedValueOnce(new Error("archive is busy"))
+      .mockResolvedValueOnce();
+    mount(SessionBreadcrumb, {
+      target: document.body,
+      props: {
+        session: makeSession("claude", { deleted_at: "2026-06-01T10:00:00Z" }),
+        onBack() {},
+      },
+    });
+    await tick();
+    const clickRestore = async () => {
+      document.querySelector<HTMLButtonElement>(".actions-btn")!.click();
+      await tick();
+      [...document.querySelectorAll<HTMLButtonElement>(".actions-menu-item")]
+        .find((button) => button.textContent?.trim() === "Restore")!
+        .click();
+      await flushPromises();
+    };
+
+    await clickRestore();
+    expect(restore).toHaveBeenLastCalledWith("run:123456789abcdef");
+    await vi.waitFor(() => expect(getFlashMessage()).toContain("archive is busy"));
+    dismissFlash();
+
+    await clickRestore();
+    expect(restore).toHaveBeenCalledTimes(2);
+    expect(getFlashMessage()).toBeNull();
   });
 });

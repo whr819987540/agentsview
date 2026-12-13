@@ -104,6 +104,36 @@ describe("registerShortcuts", () => {
     expect(copyToClipboard).not.toHaveBeenCalled();
   });
 
+  it("skips session actions for a session in Trash", async () => {
+    const id = "claude:trashed";
+    const trashed = {
+      id,
+      agent: "claude",
+      project: "proj",
+      deleted_at: "2026-06-01T10:00:00Z",
+    } as (typeof sessions.sessions)[number];
+    router.route = "sessions";
+    sessions.details.set(id, trashed);
+    sessions.activeSessionId = id;
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const resume = vi.spyOn(SessionsService, "postApiV1SessionsByIdResume");
+    try {
+      for (const key of ["e", "p", "s", "c", "Delete", "Backspace"]) fireKey(key);
+      await Promise.resolve();
+      expect(open).not.toHaveBeenCalled();
+      expect(ui.activeModal).toBeNull();
+      expect(starred.isStarred(id)).toBe(false);
+      expect(resume).not.toHaveBeenCalled();
+
+      // Restored, the same session offers them again.
+      sessions.details.set(id, { ...trashed, deleted_at: undefined });
+      fireKey("Delete");
+      expect(ui.activeModal).toBe("confirmDelete");
+    } finally {
+      sessions.details.delete(id);
+    }
+  });
+
   describe("remote c copy", () => {
     it.each([
       ["claude", false, "cd '/remote/project' && claude --resume abc-123"],

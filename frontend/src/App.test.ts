@@ -22,6 +22,7 @@ import { ui } from "./lib/stores/ui.svelte.js";
 import { usage } from "./lib/stores/usage.svelte.js";
 import { yokedDates } from "./lib/stores/yokedDates.svelte.js";
 import type { DbMessage as Message } from "./lib/api/generated/index.js";
+import type { Session } from "./lib/api/types.js";
 import { hasVisibleSegments } from "./lib/utils/content-parser.js";
 import { SessionsService } from "./lib/api/generated/index.js";
 import { dismissFlash } from "@kenn-io/kit-ui";
@@ -2512,5 +2513,180 @@ describe("trashed session notice", () => {
     sessions.sessions = [{ ...trashed, deleted_at: undefined }];
     await flushEffects();
     expect(document.querySelector(".session-trashed-notice")).toBeNull();
+  });
+});
+
+describe("trashed session view reads", () => {
+  // Endpoints whose session lookup skips trashed sessions: the server answers
+  // 404 for a trashed id (checked against a real archive).
+  const TRASH_EXCLUDING = [
+    "/timing",
+    "/usage",
+    "/directory",
+    "/branch-points",
+    "/tree",
+    "/input-tree",
+    "/tool-sequences",
+  ];
+
+  function sessionDetail(id: string, deletedAt?: string) {
+    return {
+      id,
+      project: "proj-a",
+      machine: "local",
+      agent: "claude",
+      first_message: "Fix the sync watcher",
+      started_at: "2026-06-01T09:00:00Z",
+      ended_at: "2026-06-01T09:10:00Z",
+      ...(deletedAt ? { deleted_at: deletedAt } : {}),
+      health_grade: "B",
+      message_count: 2,
+      user_message_count: 1,
+      total_output_tokens: 0,
+      peak_context_tokens: 0,
+      is_automated: false,
+      created_at: "2026-06-01T09:00:00Z",
+    };
+  }
+
+  function transcriptMessage(sessionId: string, ordinal: number, role: string): Message {
+    const content =
+      role === "user" ? "Why does the watcher stall?" : "The poll loop holds the lock.";
+    return {
+      id: ordinal + 101,
+      session_id: sessionId,
+      ordinal,
+      role,
+      content,
+      content_length: content.length,
+      timestamp: "2026-06-01T09:00:00Z",
+      has_thinking: false,
+      thinking_text: "",
+      has_tool_use: false,
+      model: "",
+      context_tokens: 0,
+      output_tokens: 0,
+      has_context_tokens: false,
+      has_output_tokens: false,
+      is_system: false,
+    };
+  }
+
+  // Serves one session the way the server does: its detail and messages,
+  // and a 404 from every trash-excluding endpoint when it is trashed.
+  function stubSessionServer(detail: ReturnType<typeof sessionDetail>) {
+    const requested: string[] = [];
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    const base = `/api/v1/sessions/${detail.id}`;
+    const trashed = "deleted_at" in detail;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(requestUrl(input), window.location.origin);
+        requested.push(url.pathname);
+        if (url.pathname === base) {
+          if (trashed && url.searchParams.get("include_trashed") !== "true") {
+            return json({ error: "session not found" }, 404);
+          }
+          return json(detail);
+        }
+        if (url.pathname === `${base}/messages`) {
+          const rows = [
+            transcriptMessage(detail.id, 0, "user"),
+            transcriptMessage(detail.id, 1, "assistant"),
+          ];
+          return json({ messages: rows, count: rows.length });
+        }
+        if (url.pathname === "/api/v1/openers") return json({ openers: [] });
+        if (trashed && TRASH_EXCLUDING.some((suffix) => url.pathname === base + suffix)) {
+          return json({ error: "session not found" }, 404);
+        }
+        return json({ error: "unavailable" }, 503);
+      }),
+    );
+    return requested;
+  }
+
+  function stubShell() {
+    stubAppDependencies();
+    vi.spyOn(sessions, "load").mockResolvedValue();
+    vi.mocked(messages.loadSession).mockRestore();
+    vi.mocked(sessionTiming.load).mockRestore();
+    ui.vitalsOpen = true;
+    ui.signalPanelOpen = true;
+    onTestFinished(() => {
+      ui.vitalsOpen = false;
+      ui.signalPanelOpen = false;
+      sessions.details.clear();
+      messages.clear();
+      sessionTiming.reset();
+    });
+  }
+
+  it("skips the reads a trashed session answers with 404", async () => {
+    stubShell();
+    const detail = sessionDetail("trashed-session", "2026-06-01T10:00:00Z");
+    const requested = stubSessionServer(detail);
+    sessions.sessions = [];
+    router.route = "sessions";
+    router.sessionId = detail.id;
+
+    component = mount(App, { target: document.body });
+    await vi.waitFor(() => expect(messages.messages).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(document.querySelector(".session-trashed-notice")).not.toBeNull(),
+    );
+    await flushEffects();
+
+    const base = `/api/v1/sessions/${detail.id}`;
+    expect(requested).toContain(`${base}/messages`);
+    expect(
+      requested.filter((path) => TRASH_EXCLUDING.some((suffix) => path === base + suffix)),
+    ).toEqual([]);
+  });
+
+  // Trashed in another tab or by the CLI after the sidebar listed and
+  // hydrated it: opening the cached row must show it as trashed.
+  it("shows a session trashed behind its cached sidebar row as trashed", async () => {
+    stubShell();
+    const detail = sessionDetail("stale-row", "2026-06-01T10:00:00Z");
+    stubSessionServer(detail);
+    const { deleted_at: _trashedAt, ...cached } = detail;
+    sessions.sessions = [sidebarIndexRowToSession(cached)];
+    sessions.details.set(detail.id, { ...cached, is_index_only: false } as Session);
+    router.route = "sessions";
+    router.sessionId = detail.id;
+
+    component = mount(App, { target: document.body });
+    await vi.waitFor(() => expect(messages.messages).toHaveLength(2));
+
+    await vi.waitFor(() =>
+      expect(document.querySelector(".session-trashed-notice")).not.toBeNull(),
+    );
+    expect(sessions.activeSession?.deleted_at).toBe("2026-06-01T10:00:00Z");
+    expect(sessions.sessions.map((row) => row.id)).not.toContain(detail.id);
+  });
+
+  it("still reads timing, usage, and branch points for a live session", async () => {
+    stubShell();
+    const detail = sessionDetail("live-session");
+    const requested = stubSessionServer(detail);
+    sessions.sessions = [sidebarIndexRowToSession(detail)];
+    router.route = "sessions";
+    router.sessionId = detail.id;
+
+    component = mount(App, { target: document.body });
+    await vi.waitFor(() => expect(messages.messages).toHaveLength(2));
+
+    const base = `/api/v1/sessions/${detail.id}`;
+    await vi.waitFor(() => {
+      expect(requested).toContain(`${base}/timing`);
+      expect(requested).toContain(`${base}/usage`);
+      expect(requested).toContain(`${base}/branch-points`);
+    });
   });
 });

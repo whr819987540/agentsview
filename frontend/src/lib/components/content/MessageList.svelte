@@ -164,13 +164,19 @@
     scrollToOrdinal(-1);
   }
 
+  // Branch-point and continuation reads skip trashed sessions and answer
+  // 404, so they wait until the session is known to be live. A trashed
+  // session opened from search is shown read-only.
+  let sessionLive = $derived(sessions.activeSessionTrashed === false);
+  let sessionTrashed = $derived(sessions.activeSessionTrashed === true);
+
   // Where conversations branch off this transcript, and where it leaves
   // its own parent. Refetched when the transcript changes.
   let branchPoints = $state<BranchPoints | null>(null);
   $effect(() => {
     const sid = messages.sessionId;
     void messages.loadedRevision;
-    if (!sid) {
+    if (!sid || !sessionLive) {
       branchPoints = null;
       return;
     }
@@ -195,7 +201,7 @@
   $effect(() => {
     const sid = sessions.activeSessionId;
     void sessionContinuations.revision;
-    if (!sid || !sessionContinuations.hasRelation(sid)) {
+    if (!sid || !sessionLive || !sessionContinuations.hasRelation(sid)) {
       continuationChain = null;
       return;
     }
@@ -1669,6 +1675,7 @@
                 skillMessage={item.skill}
                 searchOrdinal={item.message.ordinal}
                 revealed={item.message.ordinal === sessionScope.revealedOrdinal}
+                allowMutations={!sessionTrashed}
               />
             {/if}
             {#if !ui.sortNewestFirst}

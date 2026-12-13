@@ -238,7 +238,6 @@
         void ready.then((seen) => {
           if (!seen && current) sessions.loadChildSessions(id);
         });
-        sessionTiming.load(id);
         pins.loadForSession(id);
       } else {
         sessionActivity.clear();
@@ -252,6 +251,21 @@
     return () => {
       current = false;
     };
+  });
+
+  // Timing reads skip trashed sessions and answer 404, so load timing only
+  // once the session is known to be live. Until then, drop the snapshot of
+  // the session shown before, so its timing never shows under another one.
+  $effect(() => {
+    const id = sessions.activeSessionId;
+    const trashed = sessions.activeSessionTrashed;
+    const onSessions = router.route === "sessions";
+    void sessions.activeSessionLoadVersion;
+    untrack(() => {
+      if (!id || !onSessions) return;
+      if (trashed === false) void sessionTiming.load(id);
+      else if (!sessionTiming.isForSession(id)) sessionTiming.reset();
+    });
   });
 
   // Scroll to pending ordinal once messages finish loading.
@@ -1048,14 +1062,19 @@
 
     {#snippet vitals()}
       {#if sessions.activeSessionId}
-        <SessionRelationshipTree sessionId={sessions.activeSessionId} />
-        <SessionContinuationTree
-          sessionId={sessions.activeSessionId}
-          session={sessions.activeSession}
-        />
+        <!-- The tree reads skip trashed sessions, and the continuation
+             tree edits links, so a trashed session shows neither. -->
+        {#if sessions.activeSessionTrashed === false}
+          <SessionRelationshipTree sessionId={sessions.activeSessionId} />
+          <SessionContinuationTree
+            sessionId={sessions.activeSessionId}
+            session={sessions.activeSession}
+          />
+        {/if}
         <SessionVitals
           sessionId={sessions.activeSessionId}
           session={sessions.activeSession}
+          timingReadable={sessions.activeSessionTrashed === false}
           onFilterLabel={(label) => sessions.addLabelFilter(label)}
         />
       {/if}

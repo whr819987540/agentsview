@@ -1526,6 +1526,13 @@ Click **Trash** in the header navigation to view trashed sessions. From the
 trash page, you can restore individual sessions or delete them permanently.
 Click **Empty Trash** to permanently delete every trashed session at once.
 
+The command palette can still find trashed sessions while its **Include trash**
+toggle is on. Opening one shows its transcript read-only under a Trash notice.
+Its actions menu offers only **Restore**. Renaming, pins, marks, continuation
+links, publishing, HTML and Markdown exports, and the usage, timing, and session
+tree panels come back once you restore it. **Copy source file path** still
+works.
+
 ### Batch selection
 
 Click the **Multi-select** toggle in the sidebar header to enter selection mode.

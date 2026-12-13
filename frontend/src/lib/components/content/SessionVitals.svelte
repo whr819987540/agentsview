@@ -37,15 +37,18 @@
     session: Session | undefined;
     /** Called when a label chip is clicked; chips are static without it. */
     onFilterLabel?: (label: string) => void;
+    /** False while the session's timing cannot be read: timing reads skip
+     *  trashed sessions and answer 404. */
+    timingReadable?: boolean;
   }
 
-  let { sessionId, session, onFilterLabel }: Props = $props();
+  let { sessionId, session, onFilterLabel, timingReadable = true }: Props = $props();
 
   let prLinks = $derived(displayPRLinks(session?.pr_links));
   let labels = $derived(session?.labels ?? []);
 
   $effect(() => {
-    void sessionTiming.load(sessionId);
+    if (timingReadable) void sessionTiming.load(sessionId);
   });
 
   let timing = $derived(sessionTiming.timing);

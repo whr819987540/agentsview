@@ -35,6 +35,7 @@ vi.mock("../api/runtime.js", async (importOriginal) => ({
 
 const sessionsStore = vi.hoisted(() => ({
   markActiveSessionMissing: vi.fn(),
+  syncActiveTrashState: vi.fn(),
 }));
 
 vi.mock("./sessions.svelte.js", () => ({
@@ -568,6 +569,18 @@ describe("MessagesStore", () => {
     await messages.loadSession("s1");
 
     expect(sessionsStore.markActiveSessionMissing).toHaveBeenCalledWith("s1", err);
+  });
+
+  it("hands the probed session, trashed ones included, to the sessions store", async () => {
+    const trashed = { ...makeSession("s1", 1), deleted_at: "2026-06-01T10:00:00Z" };
+    vi.mocked(api.getSession).mockResolvedValue(trashed);
+    vi.mocked(api.getMessages).mockResolvedValue(makeMessagesResponse([makeMessage(0)]));
+
+    await messages.loadSession("s1");
+
+    expect(messages.messages).toHaveLength(1);
+    expect(sessionsStore.syncActiveTrashState).toHaveBeenCalledExactlyOnceWith("s1", trashed);
+    expect(sessionsStore.markActiveSessionMissing).not.toHaveBeenCalled();
   });
 
   it("does not report aborted metadata fetches", async () => {
