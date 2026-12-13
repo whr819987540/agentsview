@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 )
 
@@ -482,10 +481,10 @@ func loadDirectContinuationChildren(
 func findLogicalContinuationRoot(
 	ctx context.Context, r *readerHandle, sessionID string,
 ) (string, error) {
-	path := []string{sessionID}
-	pos := map[string]int{sessionID: 0}
+	// step records how many links the walk took to reach each session.
+	step := map[string]int{sessionID: 0}
 	cur := sessionID
-	for len(path) <= maxSessionContinuationChainNodes {
+	for len(step) <= maxSessionContinuationChainNodes {
 		var prev string
 		err := r.QueryRowContext(ctx, `
 			SELECT sc.previous_session_id
@@ -502,11 +501,17 @@ func findLogicalContinuationRoot(
 		if prev == "" {
 			return cur, nil
 		}
-		if i, seen := pos[prev]; seen {
-			return slices.Min(path[i:]), nil
+		if start, seen := step[prev]; seen {
+			// The cycle is every session reached from prev's step onward.
+			root := prev
+			for id, s := range step {
+				if s >= start {
+					root = min(root, id)
+				}
+			}
+			return root, nil
 		}
-		pos[prev] = len(path)
-		path = append(path, prev)
+		step[prev] = len(step)
 		cur = prev
 	}
 	return cur, nil
