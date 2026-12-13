@@ -989,8 +989,9 @@ trimmed. Read-only SQLite and hosted or borrowed PostgreSQL views read directly.
 ### Session end marks
 
 A session end mark has a `kind` that says which sessions it covers. Both kinds
-count descendants through `parent_session_id` that have messages, trashed ones
-included:
+count descendants that have messages, trashed ones included. On the SQLite
+archive, ancestors and descendants follow `parent_session_id` and the logical
+continuation links in `session_continuations`; replicas have no logical links:
 
 | Kind     | Covers                                                                                 | Set from                   |
 | -------- | -------------------------------------------------------------------------------------- | -------------------------- |
@@ -1003,6 +1004,22 @@ A mark also has a `state` that says what it means:
 | ------- | ---------------------------------------- | ------------------------------------------------------------- |
 | `done`  | The covered sessions ended.              | They have activity after the mark, or the user removes it.    |
 | `later` | Come back to the covered sessions later. | The user removes it or marks it done; new activity leaves it. |
+
+A logical continuation link is a user edit that can be undone, so activity
+reached through one ends a done mark only when it happened after the link was
+made (`session_continuations.updated_at`):
+
+- Activity in sessions above a link that the marked session's own tree hangs
+  from never ends the mark.
+- Activity in a session below a link ends the mark only when it is newer than
+  the latest link on the way down.
+- Activity reached through `parent_session_id` alone always counts.
+
+Linking a session under another and unlinking it again therefore leaves both
+sessions' marks as they were, while work done after the link still ends them.
+A mark outlived only by activity from before a link stays listed. The client
+compares each mark with the row it shows, so the linked row does not show it as
+ended, and the client reads the marks again only when a mark is newly outlived.
 
 A session holds at most one mark, so marking it with one kind or state replaces
 a mark of the other. Unmarking removes only a mark of the requested kind and

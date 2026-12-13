@@ -482,6 +482,56 @@ describe("SessionEndMarksStore kinds", () => {
   });
 });
 
+describe("SessionEndMarksStore logical continuations", () => {
+  /** A session the user linked as the logical continuation of `previous`. */
+  function linked(id: string, endedAt: string, previous: string): EndMarkSession {
+    return { ...session(id, endedAt), logical_parent_id: previous };
+  }
+  let store: ReturnType<typeof createSessionEndMarksStore>;
+
+  beforeEach(() => {
+    store = createSessionEndMarksStore();
+  });
+
+  it("does not read again for a mark whose session is linked under a newer one", async () => {
+    server.marks.set("early", "2026-10-01T10:00:00Z");
+    await store.load();
+    service.getApiV1SessionEndMarks.mockClear();
+    const early = linked("early", "2026-10-01T10:00:00Z", "late");
+
+    store.syncWithRows([[session("late", "2026-10-01T12:00:00Z"), early]]);
+    store.syncWithRows([[session("late", "2026-10-01T13:00:00Z"), early]]);
+    await settle();
+
+    // The server keeps the mark through activity above the link, so the
+    // row's newer activity is no reason to read again.
+    expect(service.getApiV1SessionEndMarks).not.toHaveBeenCalled();
+    expect(store.isEnded([session("late", "2026-10-01T13:00:00Z"), early])).toBe(false);
+    expect(store.isEnded([session("early", "2026-10-01T10:00:00Z")])).toBe(true);
+  });
+
+  it("reads once, not on every load, for a mark the server keeps", async () => {
+    server.marks.set("early", "2026-10-01T10:00:00Z");
+    await store.load();
+    service.getApiV1SessionEndMarks.mockClear();
+    const early = session("early", "2026-10-01T10:00:00Z");
+
+    // A newer session linked below: the server keeps the mark, as its
+    // activity predates the link.
+    store.syncWithRows([[early, linked("late", "2026-10-01T12:00:00Z", "early")]]);
+    await settle();
+    store.syncWithRows([[early, linked("late", "2026-10-01T12:00:00Z", "early")]]);
+    await settle();
+    expect(service.getApiV1SessionEndMarks).toHaveBeenCalledTimes(1);
+    expect(store.marks.has("early")).toBe(true);
+
+    // New activity below the link can end the mark: read again.
+    store.syncWithRows([[early, linked("late", "2026-10-01T13:00:00Z", "early")]]);
+    await settle();
+    expect(service.getApiV1SessionEndMarks).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("SessionEndMarksStore later marks", () => {
   const root = session("root", "2026-10-01T09:00:00Z");
   const fork = session("fork", "2026-10-01T10:00:00Z", null, "root");
