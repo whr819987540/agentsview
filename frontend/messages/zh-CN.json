@@ -2807,6 +2807,8 @@
   ],
   "settings_image_cleanup_compact_note": "删除载荷会重写存储的行。在运行 agentsview db compact 之前，存档文件大小保持不变。",
   "appearance_render_unknown_xml_blocks": "将未知 XML 块渲染为预格式化文本",
+  "appearance_agent_filter_whole_tree": "按 Agent 筛选时保留整棵会话树",
+  "appearance_agent_filter_whole_tree_description": "按 Agent 筛选时，只要会话树中包含任意匹配节点，就对同树其他 Agent 会话豁免并完整显示整棵树。",
   "go_to_session_title": "跳转到会话",
   "go_to_session_input_label": "会话 ID 或 UUID",
   "go_to_session_placeholder": "粘贴会话 ID 或 UUID",

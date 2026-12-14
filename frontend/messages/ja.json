@@ -2862,6 +2862,8 @@
   ],
   "settings_image_cleanup_compact_note": "ペイロードの削除は保存済み行を書き換えます。agentsview db compact を実行するまでアーカイブファイルのサイズは変わりません。",
   "appearance_render_unknown_xml_blocks": "不明なXMLブロックを整形済みテキストとして表示",
+  "appearance_agent_filter_whole_tree": "エージェント絞り込み時にセッションツリー全体を維持",
+  "appearance_agent_filter_whole_tree_description": "エージェントで絞り込む際、ツリー内に一致するセッションが1つでもあれば、他エージェントのセッションを含めツリー全体を表示します。",
   "go_to_session_title": "セッションへ移動",
   "go_to_session_input_label": "セッションIDまたはUUID",
   "go_to_session_placeholder": "セッションIDまたはUUIDを貼り付け",

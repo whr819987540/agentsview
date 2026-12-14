@@ -1261,6 +1261,34 @@ describe("SessionsStore", () => {
       expect(params.outcome).toBeUndefined();
       expect(params.min_tool_failures).toBeUndefined();
       expect(params.starred).toBeUndefined();
+      expect(params.agent_tree_exempt).toBe(true);
+    });
+
+    it("sends agent_tree_exempt only when an agent filter is active and whole-tree exemption is enabled", async () => {
+      const { ui } = await import("./ui.svelte.js");
+      const prev = ui.agentFilterWholeTree;
+      try {
+        ui.setAgentFilterWholeTree(true);
+        sessions.filters.agent = "";
+        await sessions.load();
+        expect(
+          vi.mocked(api.getSidebarSessionIndex).mock.calls.at(-1)?.[0]?.agent_tree_exempt,
+        ).toBeUndefined();
+
+        sessions.filters.agent = "antigravity-cli";
+        await sessions.load();
+        expect(
+          vi.mocked(api.getSidebarSessionIndex).mock.calls.at(-1)?.[0]?.agent_tree_exempt,
+        ).toBe(true);
+
+        ui.setAgentFilterWholeTree(false);
+        await sessions.load();
+        expect(
+          vi.mocked(api.getSidebarSessionIndex).mock.calls.at(-1)?.[0]?.agent_tree_exempt,
+        ).toBeUndefined();
+      } finally {
+        ui.setAgentFilterWholeTree(prev);
+      }
     });
 
     it("requests a server-side starred sidebar page when starred-only is active", async () => {

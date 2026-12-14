@@ -157,3 +157,51 @@ func TestSessionContinuationsOnReplicaAreEmptyAndReadOnly(t *testing.T) {
 	require.Equal(t, http.StatusNotImplemented, w.Code, "body: %s", w.Body.String())
 	assertErrorResponse(t, w, "not available in remote mode")
 }
+
+func TestSidebarIndexAgentTreeExemptHTTP(t *testing.T) {
+	te := setup(t)
+	te.seedSession(t, "agy-root", "alpha", 4, func(s *db.Session) {
+		s.Agent = "antigravity-cli"
+		s.UserMessageCount = 2
+	})
+	te.seedSession(t, "claude-child", "alpha", 4, func(s *db.Session) {
+		s.Agent = "claude"
+		s.UserMessageCount = 2
+	})
+	te.seedSession(t, "solo-claude", "alpha", 4, func(s *db.Session) {
+		s.Agent = "claude"
+		s.UserMessageCount = 2
+	})
+
+	w := te.put(t, "/api/v1/sessions/claude-child/continuation", `{"previous_session_id":"agy-root"}`)
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+
+	// Without agent_tree_exempt, only the matching agent row is returned.
+	w = te.get(t, "/api/v1/sessions/sidebar-index?agent=antigravity-cli&limit=10")
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	strict := decode[db.SidebarSessionIndex](t, w)
+	require.Len(t, strict.Sessions, 1)
+	assert.Equal(t, "agy-root", strict.Sessions[0].ID)
+
+	// With agent_tree_exempt=true, the full tree (including its claude child) is returned.
+	w = te.get(t, "/api/v1/sessions/sidebar-index?agent=antigravity-cli&agent_tree_exempt=true&limit=10")
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	exemptAgy := decode[db.SidebarSessionIndex](t, w)
+	assert.Equal(t, 1, exemptAgy.Total)
+	gotIDs := make([]string, 0, len(exemptAgy.Sessions))
+	for _, s := range exemptAgy.Sessions {
+		gotIDs = append(gotIDs, s.ID)
+	}
+	assert.ElementsMatch(t, []string{"agy-root", "claude-child"}, gotIDs)
+
+	// Filtering by claude with agent_tree_exempt=true also keeps agy-root with its claude child.
+	w = te.get(t, "/api/v1/sessions/sidebar-index?agent=claude&agent_tree_exempt=true&limit=10")
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+	exemptClaude := decode[db.SidebarSessionIndex](t, w)
+	assert.Equal(t, 2, exemptClaude.Total)
+	gotClaudeIDs := make([]string, 0, len(exemptClaude.Sessions))
+	for _, s := range exemptClaude.Sessions {
+		gotClaudeIDs = append(gotClaudeIDs, s.ID)
+	}
+	assert.ElementsMatch(t, []string{"agy-root", "claude-child", "solo-claude"}, gotClaudeIDs)
+}

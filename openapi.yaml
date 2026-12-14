@@ -22978,6 +22978,13 @@ paths:
           schema:
             description: Default sort direction for keys in order_by that carry no explicit :asc/:desc suffix
             type: boolean
+        - description: Keep whole session trees when any visible session in the tree matches the agent filter
+          explode: false
+          in: query
+          name: agent_tree_exempt
+          schema:
+            description: Keep whole session trees when any visible session in the tree matches the agent filter
+            type: boolean
       responses:
         "200":
           content:

@@ -21,6 +21,7 @@ import { events } from "./events.svelte.js";
 import { starred } from "./starred.svelte.js";
 import { sessionEndMarks } from "./sessionEndMarks.svelte.js";
 import { activeLogicalParents, sessionContinuations } from "./sessionContinuations.svelte.js";
+import { ui } from "./ui.svelte.js";
 import { yokedDates } from "./yokedDates.svelte.js";
 import {
   SESSION_ANALYTICS_WINDOW_PARAM,
@@ -254,6 +255,7 @@ class SessionsStore {
       exclude_project: exclude,
       machine: f.machine || undefined,
       agent: f.agent || undefined,
+      agent_tree_exempt: f.agent && ui.agentFilterWholeTree ? true : undefined,
       termination: f.termination || undefined,
       date: f.date || undefined,
       date_from: f.dateFrom || undefined,

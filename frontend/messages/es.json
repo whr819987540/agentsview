@@ -2891,6 +2891,8 @@
   ],
   "settings_image_cleanup_compact_note": "Quitar las cargas útiles reescribe las filas almacenadas. El archivo de almacenamiento conserva su tamaño hasta que ejecutes agentsview db compact.",
   "appearance_render_unknown_xml_blocks": "Mostrar los bloques XML desconocidos como texto preformateado",
+  "appearance_agent_filter_whole_tree": "Conservar árboles de sesiones completos al filtrar por agente",
+  "appearance_agent_filter_whole_tree_description": "Al filtrar por agente, muestra el árbol completo siempre que al menos una sesión coincida, incluidas las sesiones de otros agentes.",
   "go_to_session_title": "Ir a sesión",
   "go_to_session_input_label": "ID o UUID de sesión",
   "go_to_session_placeholder": "Pega un ID o UUID de sesión",

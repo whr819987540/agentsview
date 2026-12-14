@@ -116,7 +116,11 @@
   });
 
   let groups = $derived.by(() => {
-    const out = sessions.groupedSessions;
+    let out = sessions.groupedSessions;
+    if (!ui.agentFilterWholeTree && sessions.filters.agent) {
+      const allowed = new Set(sessions.filters.agent.split(",").filter(Boolean));
+      out = filterGroupSessions(out, (s) => allowed.has(s.agent));
+    }
     if (!starred.filterOnly) return out;
     return filterGroupSessions(out, (s) => starred.isStarred(s.id));
   });

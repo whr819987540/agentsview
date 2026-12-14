@@ -124,4 +124,8 @@ export type GetApiV1SessionsSidebarIndexParams = {
    * Default sort direction for keys in order_by that carry no explicit :asc/:desc suffix
    */
   descending?: boolean;
+  /**
+   * Keep whole session trees when any visible session in the tree matches the agent filter
+   */
+  agent_tree_exempt?: boolean;
 };

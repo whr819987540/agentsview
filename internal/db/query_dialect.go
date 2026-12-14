@@ -624,14 +624,21 @@ func BuildSessionBaseFilterSQL(
 	if !f.IncludeTrashed {
 		preds = append(preds, "deleted_at IS NULL")
 	}
-	filterPreds, oneShotPred := sessionFilterPredicates(f, b, func(col string) string { return col })
+	baseF := f
+	if f.AgentTreeExempt && f.Agent != "" {
+		baseF.Agent = ""
+	}
+	filterPreds, oneShotPred := sessionFilterPredicates(baseF, b, func(col string) string { return col })
 	preds = append(preds, filterPreds...)
 	if oneShotPred != "" {
 		preds = append(preds, oneShotPred)
 	}
-	// Callers select roots themselves, so label and pull request filters
-	// keep a root whose tree holds a match.
+	// Callers select roots themselves, so label, pull request, and whole-tree
+	// agent filters keep a root whose tree holds a match.
 	if pred := annotationTreePredicate(f, b, "id"); pred != "" {
+		preds = append(preds, pred)
+	}
+	if pred := agentTreePredicate(f, b, "id"); pred != "" {
 		preds = append(preds, pred)
 	}
 	if len(preds) == 0 {
@@ -800,7 +807,11 @@ func buildSessionFilterWithBuilder(
 		basePreds = append(basePreds, b.dialect.TrueLiteral())
 	}
 	baseWhere := strings.Join(basePreds, " AND ")
-	rootFilter, oneShotPred := sessionFilterPredicates(f, b, func(col string) string {
+	rootF := f
+	if f.AgentTreeExempt && f.Agent != "" {
+		rootF.Agent = ""
+	}
+	rootFilter, oneShotPred := sessionFilterPredicates(rootF, b, func(col string) string {
 		return "root_session." + col
 	})
 	rootMatchParts := append([]string{}, rootFilter...)
@@ -808,6 +819,9 @@ func buildSessionFilterWithBuilder(
 		rootMatchParts = append(rootMatchParts, oneShotPred)
 	}
 	if pred := annotationTreePredicate(f, b, "root_session.id"); pred != "" {
+		rootMatchParts = append(rootMatchParts, pred)
+	}
+	if pred := agentTreePredicate(f, b, "root_session.id"); pred != "" {
 		rootMatchParts = append(rootMatchParts, pred)
 	}
 	rootMatchParts = append(rootMatchParts,
@@ -1058,6 +1072,30 @@ func annotationTreePredicate(
 		" JOIN annotated ON annotated_child.id = annotated.id" +
 		" WHERE " + SessionTreeMemberPredicate(f, b.dialect, "annotated_parent") +
 		") SELECT id FROM annotated)"
+}
+
+// agentTreePredicate keeps idExpr when it names a session matching f.Agent or
+// a visible native ancestor of one. Non-SQLite sidebar index reads use it on
+// canonical roots when AgentTreeExempt is set; SQLite handles both native and
+// logical continuation trees in getSidebarSessionIndexAgentTreeExempt.
+func agentTreePredicate(
+	f SessionFilter, b *QueryBuilder, idExpr string,
+) string {
+	if !f.AgentTreeExempt || f.Agent == "" {
+		return ""
+	}
+	agentPred := inPredicate("agent_session.agent", splitCSV(f.Agent), b)
+	return idExpr + " IN (WITH RECURSIVE agent_matched(id) AS (" +
+		"SELECT agent_session.id FROM sessions agent_session" +
+		" WHERE " + SessionTreeMemberPredicate(f, b.dialect, "agent_session") +
+		" AND " + agentPred +
+		" " + b.dialect.RecursiveUnionSQL() + " " +
+		"SELECT agent_parent.id FROM sessions agent_parent" +
+		" JOIN sessions agent_child ON " +
+		b.dialect.ParentRelation("agent_child", "agent_parent") +
+		" JOIN agent_matched ON agent_child.id = agent_matched.id" +
+		" WHERE " + SessionTreeMemberPredicate(f, b.dialect, "agent_parent") +
+		") SELECT id FROM agent_matched)"
 }
 
 // ExcludeActiveSincePredicate returns a boolean expression that is true when

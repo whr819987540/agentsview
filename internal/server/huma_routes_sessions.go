@@ -117,6 +117,11 @@ type sessionFilterInput struct {
 // which skips unexported anonymous fields.
 type SessionListFilters = sessionFilterInput
 
+type sidebarSessionIndexInput struct {
+	SessionListFilters
+	AgentTreeExempt bool `query:"agent_tree_exempt" doc:"Keep whole session trees when any visible session in the tree matches the agent filter"`
+}
+
 // Batch selection belongs only to the session list, not sidebar discovery.
 type listSessionsInput struct {
 	Flat            bool              `query:"flat" doc:"Match child sessions individually when include_children is true"`
@@ -363,12 +368,13 @@ func (s *Server) humaListSessions(
 
 func (s *Server) humaSidebarSessionIndex(
 	ctx context.Context,
-	in *sessionFilterInput,
+	in *sidebarSessionIndexInput,
 ) (*jsonOutput[db.SidebarSessionIndex], error) {
 	filter, err := in.dbFilter(true)
 	if err != nil {
 		return nil, err
 	}
+	filter.AgentTreeExempt = in.AgentTreeExempt
 	filter.Machine, err = db.ResolveMachineFilter(ctx, s.db, filter.Machine)
 	if err != nil {
 		return nil, serverError(err)
