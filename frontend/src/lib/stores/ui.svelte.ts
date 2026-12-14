@@ -115,6 +115,7 @@ const BLOCK_FILTER_KEY = "agentsview-block-filters";
 const TRANSCRIPT_MODE_KEY = "agentsview-transcript-mode";
 const ALWAYS_SHOW_YEAR_KEY = "agentsview-always-show-year";
 const UNKNOWN_XML_PREFORMATTED_KEY = "agentsview-unknown-xml-preformatted";
+const AGENT_FILTER_WHOLE_TREE_KEY = "agentsview-agent-filter-whole-tree";
 const VITALS_KEY = "agentsview-session-vitals";
 const VITALS_CALLS_EXPANDED_KEY = "agentsview-session-vitals-calls-expanded";
 const SIGNAL_PANEL_KEY = "agentsview-signal-panel";
@@ -411,6 +412,8 @@ class UIStore {
   renderUnknownXmlBlocksAsPreformatted: boolean = $state(
     readStoredBool(UNKNOWN_XML_PREFORMATTED_KEY, false),
   );
+  /** Keep whole session trees visible under an agent filter when any session in the tree matches. */
+  agentFilterWholeTree: boolean = $state(readStoredBool(AGENT_FILTER_WHOLE_TREE_KEY, true));
 
   sidebarOpen: boolean = $state(true);
   isMobileViewport: boolean = $state(false);
@@ -560,6 +563,14 @@ class UIStore {
             UNKNOWN_XML_PREFORMATTED_KEY,
             String(this.renderUnknownXmlBlocksAsPreformatted),
           );
+        } catch {
+          // ignore
+        }
+      });
+
+      $effect(() => {
+        try {
+          localStorage?.setItem(AGENT_FILTER_WHOLE_TREE_KEY, String(this.agentFilterWholeTree));
         } catch {
           // ignore
         }
@@ -734,6 +745,14 @@ class UIStore {
 
   toggleUnknownXmlBlocksAsPreformatted() {
     this.renderUnknownXmlBlocksAsPreformatted = !this.renderUnknownXmlBlocksAsPreformatted;
+  }
+
+  toggleAgentFilterWholeTree() {
+    this.agentFilterWholeTree = !this.agentFilterWholeTree;
+  }
+
+  setAgentFilterWholeTree(value: boolean) {
+    this.agentFilterWholeTree = value;
   }
 
   setSidebarWidth(width: number) {

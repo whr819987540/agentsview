@@ -42,6 +42,7 @@ export function settingsPanels(): SettingsPanelMeta[] {
         m.appearance_message_layout(),
         m.appearance_reading_width(),
         m.appearance_always_show_year(),
+        m.appearance_agent_filter_whole_tree(),
       ].join(" "),
     },
     {

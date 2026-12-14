@@ -1857,3 +1857,231 @@ func TestSidebarShowsLaunchedAutomatedRun(t *testing.T) {
 		requireSidebarIndexIDs(t, index.Sessions, []string{"launcher"})
 	}
 }
+
+func TestSidebarSessionIndexAgentTreeExempt(t *testing.T) {
+	d := testDB(t)
+	ctx := t.Context()
+
+	insertSession(t, d, "agy-root", "alpha", func(s *Session) {
+		s.Agent = "antigravity-cli"
+		s.MessageCount, s.UserMessageCount = 6, 3
+		s.EndedAt = new("2026-05-01T10:00:00Z")
+	})
+	insertSession(t, d, "claude-child", "alpha", func(s *Session) {
+		s.Agent = "claude"
+		s.MessageCount, s.UserMessageCount = 6, 3
+		s.EndedAt = new("2026-05-05T10:00:00Z")
+	})
+	insertSession(t, d, "claude-sub", "alpha", func(s *Session) {
+		s.Agent = "claude"
+		s.ParentSessionID = new("claude-child")
+		s.RelationshipType = "subagent"
+		s.MessageCount, s.UserMessageCount = 2, 1
+		s.EndedAt = new("2026-05-06T10:00:00Z")
+	})
+
+	insertSession(t, d, "agy-parent", "alpha", func(s *Session) {
+		s.Agent = "antigravity-cli"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-02T10:00:00Z")
+	})
+	insertSession(t, d, "agy-fork", "alpha", func(s *Session) {
+		s.Agent = "antigravity-cli"
+		s.ParentSessionID = new("agy-parent")
+		s.RelationshipType = "fork"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-03T10:00:00Z")
+	})
+	insertSession(t, d, "claude-exec", "alpha", func(s *Session) {
+		s.Agent = "claude"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-04T10:00:00Z")
+	})
+
+	insertSession(t, d, "native-root", "alpha", func(s *Session) {
+		s.Agent = "antigravity-cli"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-01T08:00:00Z")
+	})
+	insertSession(t, d, "native-claude", "alpha", func(s *Session) {
+		s.Agent = "claude"
+		s.ParentSessionID = new("native-root")
+		s.RelationshipType = "continuation"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-01T09:00:00Z")
+	})
+
+	insertSession(t, d, "solo-agy", "alpha", func(s *Session) {
+		s.Agent = "antigravity-cli"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-04T12:00:00Z")
+	})
+	insertSession(t, d, "solo-claude", "alpha", func(s *Session) {
+		s.Agent = "claude"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-04T13:00:00Z")
+	})
+
+	// Cross-project logical tree: beta parent -> alpha child.
+	insertSession(t, d, "beta-agy", "beta", func(s *Session) {
+		s.Agent = "antigravity-cli"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-01T05:00:00Z")
+	})
+	insertSession(t, d, "alpha-claude", "alpha", func(s *Session) {
+		s.Agent = "claude"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-01T06:00:00Z")
+	})
+
+	// Soft-deleted logical predecessor must not pull in its active successor.
+	insertSession(t, d, "deleted-agy", "alpha", func(s *Session) {
+		s.Agent = "antigravity-cli"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-01T01:00:00Z")
+	})
+	insertSession(t, d, "after-deleted-claude", "alpha", func(s *Session) {
+		s.Agent = "claude"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-01T02:00:00Z")
+	})
+
+	_, err := d.SetSessionContinuation(ctx, "claude-child", "agy-root")
+	require.NoError(t, err)
+	_, err = d.SetSessionContinuation(ctx, "claude-exec", "agy-fork")
+	require.NoError(t, err)
+	_, err = d.SetSessionContinuation(ctx, "alpha-claude", "beta-agy")
+	require.NoError(t, err)
+	_, err = d.SetSessionContinuation(ctx, "after-deleted-claude", "deleted-agy")
+	require.NoError(t, err)
+	require.NoError(t, d.SoftDeleteSession(ctx, "deleted-agy"))
+
+	// Without exemption, logical continuation children are not pulled across agents.
+	strictAgy, err := d.GetSidebarSessionIndex(ctx, SessionFilter{
+		Project: "alpha",
+		Agent:   "antigravity-cli",
+		Limit:   50,
+	})
+	require.NoError(t, err)
+	requireSidebarIndexIDs(t, strictAgy.Sessions, []string{
+		"agy-root", "agy-parent", "agy-fork", "native-root", "native-claude", "solo-agy",
+	})
+
+	// With exemption, every alpha tree containing an antigravity-cli session stays complete,
+	// while beta-agy/alpha-claude and deleted-agy/after-deleted-claude stay excluded.
+	wantAgyAlpha := []string{
+		"agy-root", "claude-child", "claude-sub",
+		"agy-parent", "agy-fork", "claude-exec",
+		"native-root", "native-claude",
+		"solo-agy",
+	}
+	for _, limit := range []int{0, 50} {
+		exemptAgy, err := d.GetSidebarSessionIndex(ctx, SessionFilter{
+			Project:         "alpha",
+			Agent:           "antigravity-cli",
+			AgentTreeExempt: true,
+			Limit:           limit,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 4, exemptAgy.Total)
+		requireSidebarIndexIDs(t, exemptAgy.Sessions, wantAgyAlpha)
+	}
+
+	// Pagination orders unified trees by their freshest member (claude-sub at May 6 puts agy-root first)
+	// and never duplicates or splits a tree across pages.
+	var pagedIDs []string
+	var pageSizes []int
+	cursor := ""
+	for {
+		page, err := d.GetSidebarSessionIndex(ctx, SessionFilter{
+			Project:         "alpha",
+			Agent:           "antigravity-cli",
+			AgentTreeExempt: true,
+			Limit:           1,
+			Cursor:          cursor,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 4, page.Total)
+		pageSizes = append(pageSizes, len(page.Sessions))
+		for _, row := range page.Sessions {
+			pagedIDs = append(pagedIDs, row.ID)
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	assert.Equal(t, []int{3, 1, 3, 2}, pageSizes, "expected tree order: agy-root (May 6), solo-agy (May 4 12:00), agy-parent (May 4 10:00), native-root (May 1)")
+	require.ElementsMatch(t, wantAgyAlpha, pagedIDs)
+
+	// Filtering by claude with exemption also pulls in antigravity-cli parents (native and logical),
+	// and without project filter includes beta-agy + alpha-claude as one tree.
+	exemptClaude, err := d.GetSidebarSessionIndex(ctx, SessionFilter{
+		Agent:           "claude",
+		AgentTreeExempt: true,
+		Limit:           50,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 6, exemptClaude.Total)
+	requireSidebarIndexIDs(t, exemptClaude.Sessions, []string{
+		"agy-root", "claude-child", "claude-sub",
+		"agy-parent", "agy-fork", "claude-exec",
+		"native-root", "native-claude",
+		"solo-claude",
+		"beta-agy", "alpha-claude",
+		"after-deleted-claude",
+	})
+
+	// Starred filter composes with AgentTreeExempt across the whole unified tree.
+	_, err = d.StarSession(ctx, "claude-child")
+	require.NoError(t, err)
+	starredAgy, err := d.GetSidebarSessionIndex(ctx, SessionFilter{
+		Project:         "alpha",
+		Agent:           "antigravity-cli",
+		AgentTreeExempt: true,
+		Starred:         true,
+		Limit:           50,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, starredAgy.Total)
+	requireSidebarIndexIDs(t, starredAgy.Sessions, []string{"agy-root", "claude-child", "claude-sub"})
+}
+
+func TestSidebarSessionIndexAgentTreeExemptCycle(t *testing.T) {
+	d := testDB(t)
+	ctx := t.Context()
+
+	insertSession(t, d, "cyc-a", "alpha", func(s *Session) {
+		s.Agent = "antigravity-cli"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-01T10:00:00Z")
+	})
+	insertSession(t, d, "cyc-b", "alpha", func(s *Session) {
+		s.Agent = "claude"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-02T10:00:00Z")
+	})
+	insertSession(t, d, "cyc-tail", "alpha", func(s *Session) {
+		s.Agent = "codex"
+		s.MessageCount, s.UserMessageCount = 4, 2
+		s.EndedAt = new("2026-05-03T10:00:00Z")
+	})
+
+	// Seed a legacy cycle directly in session_continuations: cyc-a <-> cyc-b <- cyc-tail.
+	_, err := d.getWriter().Exec(ctx, `
+		INSERT INTO session_continuations (session_id, previous_session_id)
+		VALUES ('cyc-a', 'cyc-b'), ('cyc-b', 'cyc-a'), ('cyc-tail', 'cyc-b')`)
+	require.NoError(t, err)
+
+	for _, limit := range []int{0, 1} {
+		idx, err := d.GetSidebarSessionIndex(ctx, SessionFilter{
+			Agent:           "antigravity-cli",
+			AgentTreeExempt: true,
+			Limit:           limit,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 1, idx.Total)
+		assert.Empty(t, idx.NextCursor)
+		requireSidebarIndexIDs(t, idx.Sessions, []string{"cyc-a", "cyc-b", "cyc-tail"})
+	}
+}

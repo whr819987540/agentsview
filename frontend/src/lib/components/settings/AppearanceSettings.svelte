@@ -11,6 +11,7 @@
   import { getLocale, m } from "../../i18n/index.js";
   import { TriangleAlertIcon } from "../../icons.js";
   import { messageColors } from "../../stores/messageColors.svelte.js";
+  import { sessions } from "../../stores/sessions.svelte.js";
   import { settings } from "../../stores/settings.svelte.js";
   import {
     ui,
@@ -229,6 +230,19 @@
       ariaLabel={m.appearance_render_unknown_xml_blocks()}
       label={m.appearance_render_unknown_xml_blocks()}
     />
+  </div>
+
+  <div class="setting-row column">
+    <Checkbox
+      checked={ui.agentFilterWholeTree}
+      onchange={() => {
+        ui.toggleAgentFilterWholeTree();
+        if (sessions.filters.agent) sessions.refreshSidebarIfAttached();
+      }}
+      ariaLabel={m.appearance_agent_filter_whole_tree()}
+      label={m.appearance_agent_filter_whole_tree()}
+    />
+    <p class="setting-hint">{m.appearance_agent_filter_whole_tree_description()}</p>
   </div>
 
   <div class="setting-row column message-colors">

@@ -659,6 +659,68 @@ describe("UIStore", () => {
     });
   });
 
+  describe("agent filter whole tree", () => {
+    const AGENT_FILTER_WHOLE_TREE_KEY = "agentsview-agent-filter-whole-tree";
+
+    async function importWithStoredFlag(stored: string | null, cacheKey: string) {
+      const setItem = vi.fn();
+      Object.defineProperty(globalThis, "localStorage", {
+        value: {
+          getItem: vi.fn((key: string) => (key === AGENT_FILTER_WHOLE_TREE_KEY ? stored : null)),
+          setItem,
+        },
+        writable: true,
+        configurable: true,
+      });
+      const mod = await import(/* @vite-ignore */ `./ui.svelte.js?${cacheKey}`);
+      return { ui: mod.ui as typeof ui, setItem };
+    }
+
+    it("defaults to true and respects stored values", async () => {
+      const original = globalThis.localStorage;
+
+      try {
+        const missing = await importWithStoredFlag(null, "agentFilterWholeTreeMissing");
+        const off = await importWithStoredFlag("false", "agentFilterWholeTreeFalse");
+        const on = await importWithStoredFlag("true", "agentFilterWholeTreeTrue");
+
+        expect(missing.ui.agentFilterWholeTree).toBe(true);
+        expect(off.ui.agentFilterWholeTree).toBe(false);
+        expect(on.ui.agentFilterWholeTree).toBe(true);
+      } finally {
+        Object.defineProperty(globalThis, "localStorage", {
+          value: original,
+          writable: true,
+          configurable: true,
+        });
+      }
+    });
+
+    it("persists changes through toggleAgentFilterWholeTree", async () => {
+      const original = globalThis.localStorage;
+
+      try {
+        const { ui: store, setItem } = await importWithStoredFlag(
+          null,
+          "agentFilterWholeTreePersist",
+        );
+        setItem.mockClear();
+
+        store.toggleAgentFilterWholeTree();
+        await tick();
+
+        expect(store.agentFilterWholeTree).toBe(false);
+        expect(setItem).toHaveBeenCalledWith(AGENT_FILTER_WHOLE_TREE_KEY, "false");
+      } finally {
+        Object.defineProperty(globalThis, "localStorage", {
+          value: original,
+          writable: true,
+          configurable: true,
+        });
+      }
+    });
+  });
+
   describe("session input outline height", () => {
     const SESSION_INPUT_OUTLINE_HEIGHT_KEY = "agentsview-session-input-outline-height";
 

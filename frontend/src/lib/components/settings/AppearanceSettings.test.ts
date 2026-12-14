@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import AppearanceSettings from "./AppearanceSettings.svelte";
 import { SettingsService } from "../../api/generated/index";
 import { messageColors } from "../../stores/messageColors.svelte.js";
+import { sessions } from "../../stores/sessions.svelte.js";
 import { settings } from "../../stores/settings.svelte.js";
 import { sync } from "../../stores/sync.svelte.js";
 import { ui } from "../../stores/ui.svelte.js";
@@ -52,7 +53,9 @@ describe("AppearanceSettings", () => {
     messageColors.applyPreset("default");
     ui.setZoomLevel(100);
     ui.renderUnknownXmlBlocksAsPreformatted = false;
+    ui.agentFilterWholeTree = true;
     ui.alwaysShowYear = false;
+    sessions.filters.agent = "";
     if (ui.highContrast) ui.toggleHighContrast();
     settings.chartPalette = "agentsview";
     settings.readOnly = false;
@@ -343,5 +346,23 @@ describe("AppearanceSettings", () => {
       expect(queryByText(/hard to see|hard to read/)).toBeNull();
       expect(messageColors.isDefault).toBe(true);
     });
+  });
+
+  it("toggles whole-tree agent filter exemption and refreshes an active agent filter", async () => {
+    const refreshSpy = vi.spyOn(sessions, "refreshSidebarIfAttached").mockImplementation(() => {});
+    sessions.filters.agent = "antigravity-cli";
+
+    render(AppearanceSettings);
+    const checkbox = screen.getByRole("checkbox", {
+      name: "Keep whole session trees under agent filters",
+    }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(true);
+
+    await fireEvent.click(checkbox);
+    expect(ui.agentFilterWholeTree).toBe(false);
+    expect(checkbox.checked).toBe(false);
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    refreshSpy.mockRestore();
   });
 });

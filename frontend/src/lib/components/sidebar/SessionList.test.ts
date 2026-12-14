@@ -1996,6 +1996,49 @@ describe("SessionList visible hydration", () => {
     await tick();
     expect(unreadRows()).toEqual(["leaf"]);
   });
+
+  it("keeps mixed-agent descendants visible under an agent filter when whole-tree exemption is on and filters them when off", async () => {
+    const prevExempt = ui.agentFilterWholeTree;
+    try {
+      sessions.filters.agent = "antigravity-cli";
+      sessions.sessions = [
+        makeSession({
+          id: "agy-root",
+          agent: "antigravity-cli",
+          ended_at: "2024-01-01T01:00:00Z",
+          is_index_only: true,
+        }),
+        makeSession({
+          id: "claude-child",
+          agent: "claude",
+          parent_session_id: "agy-root",
+          relationship_type: "continuation",
+          ended_at: "2024-01-01T02:00:00Z",
+          is_index_only: true,
+        }),
+      ];
+      vi.spyOn(sessions, "hydrateVisibleSessions").mockResolvedValue(undefined);
+
+      ui.setAgentFilterWholeTree(true);
+      component = mount(SessionList, { target: document.body });
+      await tick();
+
+      const toggle = document.querySelector<HTMLButtonElement>(
+        '[data-session-id="agy-root"] .tree-toggle',
+      );
+      expect(toggle).not.toBeNull();
+      toggle!.click();
+      await tick();
+      expect(document.querySelector('[data-session-id="claude-child"]')).not.toBeNull();
+
+      ui.setAgentFilterWholeTree(false);
+      await tick();
+      expect(document.querySelector('[data-session-id="claude-child"]')).toBeNull();
+    } finally {
+      ui.setAgentFilterWholeTree(prevExempt);
+      sessions.filters.agent = "";
+    }
+  });
 });
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {

@@ -613,8 +613,12 @@ type SessionFilter struct {
 	GitBranch string
 	// GitBranchExact matches one raw branch name in any project. It is ANDed
 	// with GitBranch when both are set.
-	GitBranchExact     string
-	Agent              string
+	GitBranchExact string
+	Agent          string
+	// AgentTreeExempt keeps whole session trees (across native parent_session_id
+	// and SQLite logical session_continuations edges) when any visible session
+	// in the tree matches Agent.
+	AgentTreeExempt    bool
 	Date               string // date overlapped by session activity, YYYY-MM-DD
 	DateFrom           string // activity range start (inclusive)
 	DateTo             string // activity range end (inclusive)
@@ -877,6 +881,10 @@ func (db *DB) GetSidebarSessionIndex(
 	f.IncludeChildren = true
 	f.IncludeOrphans = true
 	f.SidebarTree = true
+
+	if f.Agent != "" && f.AgentTreeExempt {
+		return db.getSidebarSessionIndexAgentTreeExempt(ctx, f)
+	}
 
 	if f.Limit > 0 || f.Cursor != "" || f.Starred {
 		return db.getSidebarSessionIndexPage(ctx, f)
@@ -1251,6 +1259,406 @@ func (db *DB) getSidebarSessionIndexPage(
 			fmt.Errorf("iterating sidebar tree page: %w", err)
 	}
 
+	return index, nil
+}
+
+const sidebarIndexSelectColsS = `
+			s.id,
+			s.parent_session_id,
+			s.relationship_type,
+			s.project,
+			EXISTS (
+				SELECT 1 FROM session_project_assignments spa
+				WHERE spa.session_id = s.id
+			) AS project_assigned,
+			s.machine,
+			s.agent,
+			s.agent_label,
+			s.entrypoint,
+			s.session_kind,
+			COALESCE(s.display_name, s.session_name) AS display_name,
+			s.started_at,
+			s.ended_at,
+			s.created_at,
+			s.termination_status,
+			s.message_count,
+			s.user_message_count,
+			s.transcript_revision,
+			s.is_automated,
+			INSTR(COALESCE(s.first_message, ''), '<teammate-message') > 0`
+
+func scanSidebarIndexRows(rows *sql.Rows) ([]SidebarSessionIndexRow, error) {
+	out := []SidebarSessionIndexRow{}
+	for rows.Next() {
+		var row SidebarSessionIndexRow
+		if err := rows.Scan(
+			&row.ID,
+			&row.ParentSessionID,
+			&row.RelationshipType,
+			&row.Project,
+			&row.ProjectAssigned,
+			&row.Machine,
+			&row.Agent,
+			&row.AgentLabel,
+			&row.Entrypoint,
+			&row.SessionKind,
+			&row.DisplayName,
+			&row.StartedAt,
+			&row.EndedAt,
+			&row.CreatedAt,
+			&row.TerminationStatus,
+			&row.MessageCount,
+			&row.UserMessageCount,
+			&row.TranscriptRevision,
+			&row.IsAutomated,
+			&row.IsTeammate,
+		); err != nil {
+			return nil, fmt.Errorf("scanning sidebar session index: %w", err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating sidebar session index: %w", err)
+	}
+	return out, nil
+}
+
+type agentTreeExemptParts struct {
+	logicalEdgesCTE  string
+	rootArgs         []any
+	fullCTE          string
+	fullArgs         []any
+	treeMemberWhereS string
+}
+
+func buildAgentTreeExemptParts(f SessionFilter) agentTreeExemptParts {
+	rootFilter := f
+	rootFilter.Cursor = ""
+	rootFilter.Starred = false
+	rootFilter.IncludeChildren = false
+	rootFilter.Agent = ""
+	rootFilter.AgentTreeExempt = false
+	rootWhere, rootArgs := buildSessionBaseFilter(rootFilter)
+	canonicalRootWhere := buildCanonicalRootWhere(f.IncludeOrphans)
+	treeMemberWhereS := SessionTreeMemberPredicate(f, SQLiteQueryDialect(), "s")
+	treeMemberWhereP := SessionTreeMemberPredicate(f, SQLiteQueryDialect(), "p")
+	treeMemberWhereGP := SessionTreeMemberPredicate(f, SQLiteQueryDialect(), "gp")
+
+	agentBuilder := NewQueryBuilder(SQLiteQueryDialect(), len(rootArgs))
+	agentPred := inPredicate("s.agent", splitCSV(f.Agent), agentBuilder)
+
+	logicalEdgesCTE := `WITH RECURSIVE
+		valid_native_root(id) AS (
+			SELECT id
+			FROM sessions
+			WHERE ` + rootWhere + `
+			  AND ` + canonicalRootWhere + `
+		),
+		sc_prev_anc(prev_id, anc_id) AS (
+			SELECT sc.previous_session_id, p.id
+			FROM session_continuations sc
+			JOIN sessions p ON p.id = sc.previous_session_id
+			WHERE ` + treeMemberWhereP + `
+			UNION
+			SELECT a.prev_id, gp.id
+			FROM sc_prev_anc a
+			JOIN sessions c ON c.id = a.anc_id
+			JOIN sessions gp ON gp.id = c.parent_session_id
+			WHERE COALESCE(c.parent_session_id, '') != ''
+			  AND ` + treeMemberWhereGP + `
+		),
+		active_logical_edge(child_root, parent_root) AS (
+			SELECT sc.session_id, MIN(a.anc_id)
+			FROM session_continuations sc
+			JOIN sessions c ON c.id = sc.session_id
+			JOIN valid_native_root cr ON cr.id = sc.session_id
+			JOIN sc_prev_anc a ON a.prev_id = sc.previous_session_id
+			JOIN valid_native_root pr ON pr.id = a.anc_id
+			WHERE ` + activeContinuationChildSQL("c") + `
+			  AND a.anc_id != sc.session_id
+			GROUP BY sc.session_id
+		)`
+
+	fullCTE := logicalEdgesCTE + `,
+		logical_edge_sym(a, b) AS (
+			SELECT child_root, parent_root FROM active_logical_edge
+			UNION
+			SELECT parent_root, child_root FROM active_logical_edge
+		),
+		agent_anc(id) AS (
+			SELECT s.id
+			FROM sessions s
+			WHERE ` + agentPred + `
+			  AND ` + treeMemberWhereS + `
+			UNION
+			SELECT p.id
+			FROM agent_anc a
+			JOIN sessions c ON c.id = a.id
+			JOIN sessions p ON p.id = c.parent_session_id
+			WHERE COALESCE(c.parent_session_id, '') != ''
+			  AND ` + treeMemberWhereP + `
+		),
+		seed_roots(id) AS (
+			SELECT v.id
+			FROM valid_native_root v
+			JOIN agent_anc a ON a.id = v.id
+		),
+		reached_roots(id) AS (
+			SELECT id FROM seed_roots
+			UNION
+			SELECT e.b
+			FROM reached_roots r
+			JOIN logical_edge_sym e ON e.a = r.id
+		),
+		logical_anc(node_id, anc_id) AS (
+			SELECT id, id FROM reached_roots
+			UNION
+			SELECT la.node_id, e.parent_root
+			FROM logical_anc la
+			JOIN active_logical_edge e ON e.child_root = la.anc_id
+		),
+		cycle_nodes(id) AS (
+			SELECT DISTINCT la.anc_id
+			FROM logical_anc la
+			JOIN active_logical_edge e ON e.child_root = la.anc_id
+			WHERE EXISTS (
+				SELECT 1 FROM logical_anc la2
+				WHERE la2.node_id = e.parent_root AND la2.anc_id = la.anc_id
+			)
+		),
+		root_to_tree(native_root_id, tree_root_id) AS (
+			SELECT la.node_id, la.anc_id
+			FROM logical_anc la
+			WHERE NOT EXISTS (
+				SELECT 1 FROM active_logical_edge e WHERE e.child_root = la.anc_id
+			)
+			UNION ALL
+			SELECT la.node_id, MIN(la.anc_id)
+			FROM logical_anc la
+			JOIN cycle_nodes cn ON cn.id = la.anc_id
+			WHERE NOT EXISTS (
+				SELECT 1 FROM logical_anc la2
+				WHERE la2.node_id = la.node_id
+				  AND NOT EXISTS (
+					  SELECT 1 FROM active_logical_edge e WHERE e.child_root = la2.anc_id
+				  )
+			)
+			GROUP BY la.node_id
+		),
+		tree(root_id, id) AS (
+			SELECT tree_root_id, native_root_id FROM root_to_tree
+			UNION
+			SELECT t.root_id, s.id
+			FROM tree t
+			CROSS JOIN sessions s ON s.parent_session_id = t.id
+			WHERE ` + treeMemberWhereS + `
+		)`
+
+	fullArgs := append([]any{}, rootArgs...)
+	fullArgs = append(fullArgs, agentBuilder.Args()...)
+	return agentTreeExemptParts{
+		logicalEdgesCTE:  logicalEdgesCTE,
+		rootArgs:         rootArgs,
+		fullCTE:          fullCTE,
+		fullArgs:         fullArgs,
+		treeMemberWhereS: treeMemberWhereS,
+	}
+}
+
+func (db *DB) getSidebarSessionIndexAgentTreeExempt(
+	ctx context.Context, f SessionFilter,
+) (SidebarSessionIndex, error) {
+	parts := buildAgentTreeExemptParts(f)
+
+	if f.Limit <= 0 && f.Cursor == "" && !f.Starred {
+		var total int
+		countQuery := parts.fullCTE + ` SELECT COUNT(DISTINCT root_id) FROM tree`
+		if err := db.getReader().QueryRowContext(
+			ctx, countQuery, parts.fullArgs...,
+		).Scan(&total); err != nil {
+			return SidebarSessionIndex{},
+				fmt.Errorf("counting sidebar roots: %w", err)
+		}
+
+		query := parts.fullCTE + `,
+			tree_ids(id) AS (
+				SELECT DISTINCT id FROM tree
+			)
+			SELECT ` + sidebarIndexSelectColsS + `
+			FROM sessions s
+			JOIN tree_ids t ON s.id = t.id
+			ORDER BY ` + sidebarActivityExprSQLiteS + ` DESC, s.id DESC`
+		rows, err := db.getReader().QueryContext(ctx, query, parts.fullArgs...)
+		if err != nil {
+			return SidebarSessionIndex{},
+				fmt.Errorf("querying sidebar session index: %w", err)
+		}
+		defer rows.Close()
+
+		sessions, err := scanSidebarIndexRows(rows)
+		if err != nil {
+			return SidebarSessionIndex{}, err
+		}
+		return SidebarSessionIndex{
+			Sessions: sessions,
+			Total:    total,
+		}, nil
+	}
+
+	f.Limit = NormalizeSessionLimit(f.Limit)
+
+	var total int
+	var cur SessionCursor
+	if f.Cursor != "" {
+		var err error
+		cur, err = db.DecodeCursor(f.Cursor)
+		if err != nil {
+			return SidebarSessionIndex{}, err
+		}
+		total = cur.Total
+	}
+	if total <= 0 {
+		var countQuery string
+		if f.Starred {
+			countQuery = parts.fullCTE + `,
+				eligible_roots(id) AS (
+					SELECT DISTINCT t.root_id
+					FROM tree t
+					JOIN starred_sessions ss ON ss.session_id = t.id
+				)
+				SELECT COUNT(*) FROM eligible_roots`
+		} else {
+			countQuery = parts.fullCTE + ` SELECT COUNT(DISTINCT root_id) FROM tree`
+		}
+		if err := db.getReader().QueryRowContext(
+			ctx, countQuery, parts.fullArgs...,
+		).Scan(&total); err != nil {
+			return SidebarSessionIndex{},
+				fmt.Errorf("counting sidebar roots: %w", err)
+		}
+	}
+
+	pageBuilder := NewQueryBuilder(SQLiteQueryDialect(), len(parts.fullArgs))
+	cursorWhere := ""
+	if f.Cursor != "" {
+		cursorWhere = "WHERE (activity, id) < (" +
+			pageBuilder.Add(cur.EndedAt) + ", " +
+			pageBuilder.Add(cur.ID) + ")"
+	}
+	rootQuery := parts.fullCTE +
+		sidebarStarredRootCTE(f.Starred) + `,
+		root_activity(id, activity) AS (
+			SELECT t.root_id AS id, MAX(` + sidebarActivityExprSQLiteS + `) AS activity
+			FROM tree t
+			` + sidebarStarredRootJoin(f.Starred) + `
+			JOIN sessions s ON s.id = t.id
+			GROUP BY t.root_id
+		)
+		SELECT id, activity
+		FROM root_activity
+		` + cursorWhere + `
+		ORDER BY activity DESC, id DESC
+		` + pageBuilder.Limit(f.Limit+1)
+	rootQueryArgs := append([]any{}, parts.fullArgs...)
+	rootQueryArgs = append(rootQueryArgs, pageBuilder.Args()...)
+
+	rows, err := db.getReader().QueryContext(ctx, rootQuery, rootQueryArgs...)
+	if err != nil {
+		return SidebarSessionIndex{},
+			fmt.Errorf("querying sidebar root page: %w", err)
+	}
+	defer rows.Close()
+
+	type rootRow struct {
+		id       string
+		activity string
+	}
+	roots := []rootRow{}
+	for rows.Next() {
+		var row rootRow
+		if err := rows.Scan(&row.id, &row.activity); err != nil {
+			return SidebarSessionIndex{},
+				fmt.Errorf("scanning sidebar root page: %w", err)
+		}
+		roots = append(roots, row)
+	}
+	if err := rows.Err(); err != nil {
+		return SidebarSessionIndex{},
+			fmt.Errorf("iterating sidebar root page: %w", err)
+	}
+
+	index := SidebarSessionIndex{
+		Sessions: []SidebarSessionIndexRow{},
+		Total:    total,
+	}
+	if len(roots) == 0 {
+		return index, nil
+	}
+	selected := roots
+	if len(roots) > f.Limit {
+		selected = roots[:f.Limit]
+		last := selected[f.Limit-1]
+		index.NextCursor = db.EncodeCursor(SessionCursor{
+			EndedAt: last.activity, ID: last.id, Total: total,
+		})
+	}
+
+	cteParts := make([]string, 0, len(selected))
+	treeArgs := make([]any, 0, len(parts.rootArgs)+len(selected)*2)
+	treeArgs = append(treeArgs, parts.rootArgs...)
+	for i, root := range selected {
+		if i == 0 {
+			cteParts = append(cteParts, "SELECT ? AS id, ? AS ord")
+		} else {
+			cteParts = append(cteParts, "UNION ALL SELECT ?, ?")
+		}
+		treeArgs = append(treeArgs, root.id, i)
+	}
+
+	treeQuery := parts.logicalEdgesCTE + `,
+		root_page(id, ord) AS (
+			` + strings.Join(cteParts, "\n") + `
+		),
+		selected_native_roots(id, ord) AS (
+			SELECT id, ord FROM root_page
+			UNION
+			SELECT e.child_root, sr.ord
+			FROM selected_native_roots sr
+			JOIN active_logical_edge e ON e.parent_root = sr.id
+		),
+		page_tree(id, ord) AS (
+			SELECT id, ord FROM selected_native_roots
+			UNION
+			SELECT s.id, pt.ord
+			FROM page_tree pt
+			CROSS JOIN sessions s ON s.parent_session_id = pt.id
+			WHERE ` + parts.treeMemberWhereS + `
+		),
+		ranked_tree(id, ord) AS (
+			SELECT id, MIN(ord) AS ord
+			FROM page_tree
+			GROUP BY id
+		)
+		SELECT ` + sidebarIndexSelectColsS + `
+		FROM sessions s
+		JOIN ranked_tree t ON s.id = t.id
+		ORDER BY
+			t.ord ASC,
+			` + sidebarActivityExprSQLiteS + ` DESC,
+			s.id DESC`
+
+	treeRows, err := db.getReader().QueryContext(ctx, treeQuery, treeArgs...)
+	if err != nil {
+		return SidebarSessionIndex{},
+			fmt.Errorf("querying sidebar tree page: %w", err)
+	}
+	defer treeRows.Close()
+
+	sessions, err := scanSidebarIndexRows(treeRows)
+	if err != nil {
+		return SidebarSessionIndex{}, err
+	}
+	index.Sessions = sessions
 	return index, nil
 }
 

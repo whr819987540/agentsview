@@ -2807,6 +2807,8 @@
   ],
   "settings_image_cleanup_compact_note": "刪除有效載荷會改寫儲存的資料列。在執行 agentsview db compact 之前，封存檔大小保持不變。",
   "appearance_render_unknown_xml_blocks": "將未知 XML 區塊以預格式化文字呈現",
+  "appearance_agent_filter_whole_tree": "依 Agent 篩選時保留整棵工作階段樹",
+  "appearance_agent_filter_whole_tree_description": "依 Agent 篩選時，只要工作階段樹中包含任意符合的節點，便豁免同樹其他 Agent 工作階段並完整顯示整棵樹。",
   "go_to_session_title": "跳轉至對話",
   "go_to_session_input_label": "對話 ID 或 UUID",
   "go_to_session_placeholder": "貼上對話 ID 或 UUID",
