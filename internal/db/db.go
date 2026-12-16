@@ -779,7 +779,12 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // fidelity when every own step carries structured fields and timestamps; skip
 // /btw side_question_boundary steps in brain-transcript coverage; and inherit
 // fork and /btw workspaces across parent_references. Unscoped like 198-202.)
-const dataVersion = 203
+// (204: skip Antigravity CLI client-side slash commands from history.jsonl
+// ("type": "slash_command", e.g. /model, /effort, /resume) and bare
+// no-argument slash commands (e.g. /compact) when selecting FirstMessage and
+// history-fallback project prompts, while keeping prompt-carrying slash
+// invocations like "/boost <task>". Unscoped like 198-203.)
+const dataVersion = 204
 
 const archiveOnlyVersionBase = 1 << 20
 

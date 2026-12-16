@@ -86,10 +86,11 @@ func collectAntigravityHistoryRows(
 
 func (r antigravityHistoryRow) message() ParsedMessage {
 	return ParsedMessage{
-		Role:          RoleUser,
-		Content:       r.content,
-		ContentLength: len(r.content),
-		Timestamp:     r.timestamp,
+		Role:                    RoleUser,
+		Content:                 r.content,
+		ContentLength:           len(r.content),
+		Timestamp:               r.timestamp,
+		antigravitySlashCommand: r.slash,
 	}
 }
 
