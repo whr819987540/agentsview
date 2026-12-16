@@ -1867,8 +1867,9 @@ type ParsedMessage struct {
 	IsCompactBoundary bool
 
 	// claudeChannelOrigin limits preview unwrapping to channel entries.
-	claudeChannelOrigin    bool
-	antigravityTypedPrompt bool
+	claudeChannelOrigin     bool
+	antigravityTypedPrompt  bool
+	antigravitySlashCommand bool
 
 	// StopReason is the reason the assistant stopped generating
 	// (Claude: "end_turn", "tool_use", "max_tokens", "stop_sequence";

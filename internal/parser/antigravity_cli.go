@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/tidwall/gjson"
 )
@@ -471,9 +472,9 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 	var userCount int
 	var startedAt, endedAt time.Time
 	for _, m := range messages {
-		if m.Role == RoleUser && !isAntigravityToolResultCarrier(m) {
+		if m.Role == RoleUser && !m.IsSystem && !isAntigravityToolResultCarrier(m) {
 			userCount++
-			if firstMessage == "" && m.Content != "" {
+			if firstMessage == "" && m.Content != "" && !isAntigravitySkippablePreview(m) {
 				firstMessage = truncate(
 					strings.ReplaceAll(m.Content, "\n", " "),
 					300,
@@ -570,6 +571,38 @@ func (p *antigravityCLIProvider) parseSessionWithStatus(
 		return sess, nil, usageEvents, status, nil
 	}
 	return sess, messages, usageEvents, status, nil
+}
+
+// isAntigravitySkippablePreview reports whether a user message is a
+// client-side slash command that should not be used as a session's
+// FirstMessage preview. History rows tagged with "type": "slash_command"
+// (such as /model, /effort xhigh, /resume <id>, /usage, /fork, /btw) are
+// always skipped, as are bare single-token slash commands with no prompt
+// arguments (such as untyped /compact). Prompt-carrying invocations like
+// "/boost <task>" and filesystem paths like "/path/to/file ..." are kept.
+func isAntigravitySkippablePreview(m ParsedMessage) bool {
+	if m.antigravitySlashCommand {
+		return true
+	}
+	return isBareAntigravitySlashCommand(m.Content)
+}
+
+func isBareAntigravitySlashCommand(content string) bool {
+	trimmed := strings.TrimSpace(content)
+	if !strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	rest := trimmed[1:]
+	if rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) &&
+			r != '-' && r != '_' && r != ':' {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeAntigravityCLIWorkspace(workspace string) string {
@@ -1002,7 +1035,9 @@ func inferAntigravityProjectFromHistoryFallback(
 	var sessionPrompt string
 	var sessionTime time.Time
 	for _, msg := range messages {
-		if msg.Role == RoleUser && msg.Content != "" {
+		if msg.Role == RoleUser && !msg.IsSystem &&
+			!isAntigravityToolResultCarrier(msg) &&
+			msg.Content != "" && !isAntigravitySkippablePreview(msg) {
 			sessionPrompt = msg.Content
 			sessionTime = msg.Timestamp
 			break

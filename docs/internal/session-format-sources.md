@@ -5815,7 +5815,17 @@ schemas keep their existing ordering behavior.
   dated at or after it (same text first, then any step within 10 s), lets an
   untagged row claim only a step of the same text within 30 s, keeps unpaired
   slash commands as transcript messages, and stores an unpaired prompt as a
-  rewound input only when a recorded rewind resumed in its gap. A step without
+  rewound input only when a recorded rewind resumed in its gap. Checked
+  2026-12-16 on local Antigravity CLI `history.jsonl` logs: client-side slash
+  commands (`/model`, `/effort`, `/effort xhigh`, `/usage`, `/resume`, `/fork`,
+  `/btw`, `/exit`) carry `"type": "slash_command"` (while `/compact` can appear
+  bare without that field), whereas prompt-carrying invocations (`/boost ...`,
+  `/swarm ...`, `/plan ...`, `/teamwork ...`) carry no `type` and become normal
+  `USER_INPUT` steps. Agentsview preserves the `slash_command` flag on history
+  messages so slash commands remain in the transcript timeline while being
+  skipped (along with bare no-argument slash commands and system rows) when
+  selecting `FirstMessage` and history-fallback project prompts; data version
+  204 rebuilds the archive so existing sessions reparse. A step without
   `user_response` falls back to the typed item text (field 19 → 3 → 1, see the
   `antigravity` entry). Neither prompt is rewritten from history, and an
   undated one pairs only with a row of the same text. A brain transcript that

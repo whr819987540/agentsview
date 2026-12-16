@@ -543,3 +543,139 @@ func TestAntigravityCLIRewindGapSpansAnUndatedKeptStep(t *testing.T) {
 	assert.Equal(t, agyHistoryUUID("1"), sess.RewoundInputs[0].AfterUUID,
 		"the gap is bounded by step order, not by the undated step's time")
 }
+
+func TestAntigravityCLIFirstMessageSkipsSlashCommands(t *testing.T) {
+	tests := []struct {
+		name             string
+		steps            []agyHistoryStep
+		refs             [][]byte
+		history          []agyHistoryRowLine
+		wantFirstMessage string
+		wantContents     []string
+	}{
+		{
+			name: "fork leading /model slash command before first prompt",
+			steps: []agyHistoryStep{
+				agyHistoryUser("parent prompt", 0),
+				agyHistoryPlanner("parent reply from before the fork", 10),
+				agyHistoryUser("why is local_steps fixed to 5?", 100),
+				agyHistoryPlanner("because fixed steps bound per-round drift", 110),
+			},
+			refs: [][]byte{
+				agyForkReference(agyForkParentID, 1, agTrajectoryReferenceTypeFork),
+			},
+			history: []agyHistoryRowLine{
+				{conversation: agyHistoryConvID, display: "/model", offset: 80, slash: true},
+				{conversation: agyHistoryConvID, display: "why is local_steps fixed to 5?", offset: 100},
+			},
+			wantFirstMessage: "why is local_steps fixed to 5?",
+			wantContents: []string{
+				"/model",
+				"why is local_steps fixed to 5?",
+				"because fixed steps bound per-round drift",
+			},
+		},
+		{
+			name: "multiple slash commands with arguments before first prompt",
+			steps: []agyHistoryStep{
+				agyHistoryUser("check the cache eviction metrics", 60),
+				agyHistoryPlanner("the eviction rate stayed below 1 percent", 70),
+			},
+			history: []agyHistoryRowLine{
+				{conversation: agyHistoryConvID, display: "/model", offset: 10, slash: true},
+				{conversation: agyHistoryConvID, display: "/effort xhigh", offset: 20, slash: true},
+				{conversation: agyHistoryConvID, display: "/resume 11111111-2222-3333-4444-555555555555", offset: 30, slash: true},
+				{conversation: agyHistoryConvID, display: "check the cache eviction metrics", offset: 60},
+			},
+			wantFirstMessage: "check the cache eviction metrics",
+			wantContents: []string{
+				"/model",
+				"/effort xhigh",
+				"/resume 11111111-2222-3333-4444-555555555555",
+				"check the cache eviction metrics",
+				"the eviction rate stayed below 1 percent",
+			},
+		},
+		{
+			name: "untyped bare /compact command before first prompt",
+			steps: []agyHistoryStep{
+				agyHistoryUser("summarize open issues", 40),
+				agyHistoryPlanner("three open issues remain in the queue", 50),
+			},
+			history: []agyHistoryRowLine{
+				{conversation: agyHistoryConvID, display: "/compact", offset: 10},
+				{conversation: agyHistoryConvID, display: "summarize open issues", offset: 40},
+			},
+			wantFirstMessage: "summarize open issues",
+			wantContents: []string{
+				"/compact",
+				"summarize open issues",
+				"three open issues remain in the queue",
+			},
+		},
+		{
+			name: "prompt-carrying slash invocation is kept",
+			steps: []agyHistoryStep{
+				agyHistoryUser("/boost audit the retry loop", 10),
+				agyHistoryPlanner("found one unbounded retry path", 20),
+			},
+			history: []agyHistoryRowLine{
+				{conversation: agyHistoryConvID, display: "/model", offset: 5, slash: true},
+				{conversation: agyHistoryConvID, display: "/boost audit the retry loop", offset: 10},
+			},
+			wantFirstMessage: "/boost audit the retry loop",
+			wantContents: []string{
+				"/model",
+				"/boost audit the retry loop",
+				"found one unbounded retry path",
+			},
+		},
+		{
+			name: "file path starting with slash is kept",
+			steps: []agyHistoryStep{
+				agyHistoryUser("/tmp/capture.png inspect this screenshot", 10),
+				agyHistoryPlanner("the sidebar row shows the wrong title", 20),
+			},
+			history: []agyHistoryRowLine{
+				{display: "/tmp/capture.png inspect this screenshot", offset: 10},
+			},
+			wantFirstMessage: "/tmp/capture.png inspect this screenshot",
+			wantContents: []string{
+				"/tmp/capture.png inspect this screenshot",
+				"the sidebar row shows the wrong title",
+			},
+		},
+		{
+			name: "slash-only session leaves FirstMessage empty",
+			steps: []agyHistoryStep{
+				agyHistoryUser("parent prompt", 0),
+				agyHistoryPlanner("parent reply from before the fork", 10),
+			},
+			refs: [][]byte{
+				agyForkReference(agyForkParentID, 1, agTrajectoryReferenceTypeFork),
+			},
+			history: []agyHistoryRowLine{
+				{conversation: agyHistoryConvID, display: "/model", offset: 30, slash: true},
+				{conversation: agyHistoryConvID, display: "/effort xhigh", offset: 40, slash: true},
+			},
+			wantFirstMessage: "",
+			wantContents: []string{
+				"/model",
+				"/effort xhigh",
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := writeAgyHistoryTestDB(t, root, agyHistoryConvID, tc.steps, tc.refs)
+			writeAgyHistoryRows(t, root, tc.history)
+
+			sess, msgs, err := parseAntigravityCLITestSession(t, path, "", "m")
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantFirstMessage, sess.FirstMessage)
+			assert.Equal(t, tc.wantContents, agyForkContents(msgs))
+		})
+	}
+}
