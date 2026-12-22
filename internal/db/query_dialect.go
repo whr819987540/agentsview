@@ -1077,7 +1077,7 @@ func annotationTreePredicate(
 // agentTreePredicate keeps idExpr when it names a session matching f.Agent or
 // a visible native ancestor of one. Non-SQLite sidebar index reads use it on
 // canonical roots when AgentTreeExempt is set; SQLite handles both native and
-// logical continuation trees in getSidebarSessionIndexAgentTreeExempt.
+// logical continuation trees in getSidebarSessionIndexLogicalTrees.
 func agentTreePredicate(
 	f SessionFilter, b *QueryBuilder, idExpr string,
 ) string {

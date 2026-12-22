@@ -1008,6 +1008,11 @@ archive stores them; replicas have no logical links.
 - Archives written before that check can hold a cycle of links. The chain and
   the sidebar break it at the cycle's smallest session ID, which heads the tree
   without a predecessor.
+- The sidebar pages by whole trees across native and active logical links, so a
+  page that lists a session also lists its predecessor, however old it is. A
+  link joins two trees only when the current filter keeps both roots; otherwise
+  the successor heads its own row. An archive without links pages by native
+  trees alone.
 - A sync that gives a predecessor a native parent path back to its successor
   can still close a loop of native and logical edges. Reads stay bounded: the
   chain follows only logical links, and the sidebar and end marks stop at a
