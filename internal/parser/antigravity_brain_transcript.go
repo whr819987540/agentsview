@@ -222,6 +222,7 @@ func readAntigravityBrainTranscript(
 		)
 	}
 
+	encodedArgs := filepath.Base(path) == antigravityBrainTranscriptName
 	entries := make([]antigravityBrainTranscriptEntry, 0)
 	byStepIndex := make(map[int64]int)
 	for line := range strings.SplitSeq(string(data), "\n") {
@@ -242,7 +243,7 @@ func readAntigravityBrainTranscript(
 			status:       parsed.Get("status").Str,
 			content:      parsed.Get("content").Str,
 			thinking:     parsed.Get("thinking").Str,
-			toolCalls:    antigravityBrainToolCalls(parsed.Get("tool_calls")),
+			toolCalls:    antigravityBrainToolCalls(parsed.Get("tool_calls"), encodedArgs),
 		}
 		if entry.source == "" && entry.stepType == "" {
 			continue
@@ -267,11 +268,10 @@ func readAntigravityBrainTranscript(
 	return entries, nil
 }
 
-// antigravityBrainToolCalls reads the tool_calls array of one step. Arguments
-// are normalized when Antigravity CLI encodes each map entry's value as a
-// JSON literal inside a string (for example {"Path":"\"/a/b\""} ->
-// {"Path":"/a/b"}), while leaving plain JSON objects untouched.
-func antigravityBrainToolCalls(calls gjson.Result) []ParsedToolCall {
+// antigravityBrainToolCalls reads the tool_calls array of one step. encodedArgs
+// is set for the compact transcript.jsonl, whose arguments may carry an extra
+// layer of JSON encoding.
+func antigravityBrainToolCalls(calls gjson.Result, encodedArgs bool) []ParsedToolCall {
 	if !calls.IsArray() {
 		return nil
 	}
@@ -281,74 +281,71 @@ func antigravityBrainToolCalls(calls gjson.Result) []ParsedToolCall {
 		if name == "" {
 			continue
 		}
+		args := call.Get("args").Raw
+		if encodedArgs {
+			args = unwrapAntigravityCompactToolArgs(args)
+		}
 		out = append(out, ParsedToolCall{
 			ToolName:  name,
 			Category:  NormalizeToolCategory(name),
-			InputJSON: normalizeAntigravityBrainToolArgs(call.Get("args").Raw),
+			InputJSON: args,
 		})
 	}
 	return out
 }
 
-// normalizeAntigravityBrainToolArgs unwraps Antigravity CLI's JSON-in-string
-// protobuf map encoding for tool_calls[].args, where string values are wrapped
-// in an extra layer of JSON quotes and numbers/booleans/arrays/objects are
-// serialized as JSON strings. Objects that already hold plain JSON values are
-// returned verbatim.
-func normalizeAntigravityBrainToolArgs(raw string) string {
+// antigravityBrainTruncationMarker starts the "<truncated N bytes>" text that
+// the compact transcript leaves where it cut a long value.
+const antigravityBrainTruncationMarker = "<truncated "
+
+// unwrapAntigravityCompactToolArgs undoes the compact transcript.jsonl encoding
+// of tool_calls[].args, which writes every value as a JSON literal inside a
+// string: {"Path":"\"/a/b\"","Lines":"5"} becomes {"Path":"/a/b","Lines":5}.
+// A value cut short by truncation is no longer a literal and stays as logged.
+//
+// Older builds logged plain values, where a string that holds JSON, such as the
+// content of a .json file, is the text the agent sent. An object is therefore
+// unwrapped only when every value is a string holding a literal or a truncated
+// one. transcript_full.jsonl and the SQLite steps always hold plain JSON, so
+// callers must not pass their arguments here.
+func unwrapAntigravityCompactToolArgs(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(trimmed, "{") {
 		return raw
 	}
 	var obj map[string]jsontext.Value
-	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || len(obj) == 0 {
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
 		return raw
 	}
-	decodedStrings := make(map[string]string, len(obj))
+	unwrapped := make(map[string]jsontext.Value, len(obj))
 	hasEncodedValue := false
 	for k, v := range obj {
 		var s string
 		if err := json.Unmarshal(v, &s); err != nil {
-			continue
+			return raw
 		}
-		decodedStrings[k] = s
-		if antigravityBrainArgLooksEncoded(s) {
-			hasEncodedValue = true
+		literal := strings.TrimSpace(s)
+		switch {
+		case literal != "" && gjson.Valid(literal):
+			unwrapped[k] = jsontext.Value(literal)
+			// A bare number or boolean also appears in plain logs, so it does
+			// not identify the encoding by itself.
+			hasEncodedValue = hasEncodedValue || strings.ContainsRune(`"{[`, rune(literal[0]))
+		case strings.Contains(s, antigravityBrainTruncationMarker):
+			unwrapped[k] = v
+		default:
+			return raw
 		}
 	}
 	if !hasEncodedValue {
 		return raw
 	}
-	normalized := make(map[string]jsontext.Value, len(obj))
-	for k, v := range obj {
-		if s, ok := decodedStrings[k]; ok {
-			trimmedVal := strings.TrimSpace(s)
-			if trimmedVal != "" && gjson.Valid(trimmedVal) {
-				normalized[k] = jsontext.Value(trimmedVal)
-				continue
-			}
-		}
-		normalized[k] = v
-	}
 	// Deterministic key order keeps parsed-output digests stable.
-	out, err := json.Marshal(normalized, json.Deterministic(true))
+	out, err := json.Marshal(unwrapped, json.Deterministic(true))
 	if err != nil {
 		return raw
 	}
 	return string(out)
-}
-
-func antigravityBrainArgLooksEncoded(s string) bool {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
-		return false
-	}
-	switch trimmed[0] {
-	case '"', '{', '[':
-		return gjson.Valid(trimmed)
-	default:
-		return false
-	}
 }
 
 // stripAntigravityBrainToolResultTimestamps removes leading RFC3339

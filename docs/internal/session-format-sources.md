@@ -5862,7 +5862,8 @@ schemas keep their existing ordering behavior.
   fields mid-text with `<truncated N bytes>` markers and a `truncated_fields`
   list (which can split Markdown tables), while sibling `transcript_full.jsonl`
   carries the same `step_index` sequence without field truncation. Agentsview
-  prefers `transcript_full.jsonl`, unwraps JSON-encoded tool arguments, pairs
+  prefers `transcript_full.jsonl`, unwraps the compact log's JSON-encoded tool
+  arguments (see the 2026-12-22 check below), pairs
   those `GENERIC` outputs with their preceding tool calls via synthetic
   tool-result carriers, strips the leading RFC3339 timestamp lines, and
   excludes synthetic carriers from user prompt counts and history/rewind
@@ -5902,7 +5903,18 @@ schemas keep their existing ordering behavior.
   system/ephemeral/checkpoint/error rows with `IsSystem: true`, marks SQLite
   sessions full-fidelity when every own step decodes via structured fields with
   timestamps (retaining heuristic summary mode as a fallback), and bumps data
-  version 203 (unscoped). Generation
+  version 203 (unscoped). Checked 2026-12-22 on about 650 local brain
+  transcripts and 20 conversation databases: only the compact `transcript.jsonl`
+  writes `tool_calls[].args` values as JSON literals inside strings.
+  `transcript_full.jsonl` (about 24,900 calls) and SQLite `arguments_json`
+  (about 1,300 calls) hold plain JSON, where a string argument can itself be
+  JSON text, such as the content of a `.json` file. Agentsview unwraps compact
+  arguments only, and only when every value is a literal or a truncated one,
+  because older builds logged plain values there too. A `list_directory` or
+  `grep_search` step that failed stores its `error` text, and the synthetic
+  description stands in only when the step has neither output nor error. Data
+  version 205 rebuilds the archive so stored arguments and errors are reparsed.
+  Generation
   metadata moves only onto the model's own transcript entries. Checkpointed WAL databases on read-only mounts without
   `.db-shm` or framed `-wal` sidecars fall back to `immutable=1`. An
   unreadable database fails the parse and keeps the archived session unless a
