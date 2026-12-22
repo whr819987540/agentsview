@@ -138,9 +138,10 @@ func AssertHourlyUsageParity(t *testing.T, store db.Store) {
 // SeedHourlyUsageDSTSessions populates usage around local midnights that
 // daylight saving time skips. America/Santiago jumps from 00:00 to 01:00 on
 // 2026-09-06 (UTC-4 to UTC-3), and Asia/Beirut jumps from 00:00 to 01:00 on
-// 2026-03-29 (UTC+2 to UTC+3). Each message sits in the first or last local
-// hour of a day, so a window that is off by one hour at either end moves a
-// message into the wrong day. Input token counts are distinct powers of two
+// 2026-03-29 (UTC+2 to UTC+3). Australia/Lord_Howe moves back 30 minutes on
+// 2026-04-05 (UTC+11 to UTC+10:30), so that day ends in a half-hour bucket.
+// Each message sits in the first or last local hour of a day, so a window that
+// is off by one hour at either end moves a message into the wrong day. Input token counts are distinct powers of two
 // so every total identifies the messages it counted.
 func SeedHourlyUsageDSTSessions(t *testing.T, d *db.DB) {
 	t.Helper()
@@ -179,6 +180,16 @@ func SeedHourlyUsageDSTSessions(t *testing.T, d *db.DB) {
 				"2026-03-29T21:30:00Z", // 2026-03-30 00:30 +03
 			},
 			inputs: []int{100, 200, 400, 800},
+		},
+		{
+			id:      "hourly-dst-lord-howe",
+			started: "2026-04-04T13:20:00Z",
+			stamps: []string{
+				"2026-04-04T13:20:00Z", // 2026-04-05 00:20 +11
+				"2026-04-05T13:10:00Z", // 2026-04-05 23:40 +10:30
+				"2026-04-05T13:40:00Z", // 2026-04-06 00:10 +10:30
+			},
+			inputs: []int{10, 20, 40},
 		},
 	}
 	for _, s := range sessions {
@@ -258,6 +269,16 @@ func AssertHourlyUsageDSTParity(t *testing.T, store db.Store) {
 			wantEnd:    "2026-03-29T21:00:00Z",
 			wantInput:  200 + 400,
 			wantBucket: []string{"2026-03-28T22:00:00Z", "2026-03-29T20:00:00Z"},
+		},
+		{
+			name: "Lord Howe day with a 30-minute shift keeps its last half hour",
+			filter: db.UsageFilter{
+				From: "2026-04-05", To: "2026-04-05", Timezone: "Australia/Lord_Howe",
+			},
+			wantStart:  "2026-04-04T13:00:00Z",
+			wantEnd:    "2026-04-05T13:30:00Z",
+			wantInput:  10 + 20,
+			wantBucket: []string{"2026-04-04T13:00:00Z", "2026-04-05T13:00:00Z"},
 		},
 	}
 	for _, tc := range tests {
