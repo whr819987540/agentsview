@@ -784,7 +784,12 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // no-argument slash commands (e.g. /compact) when selecting FirstMessage and
 // history-fallback project prompts, while keeping prompt-carrying slash
 // invocations like "/boost <task>". Unscoped like 198-203.)
-const dataVersion = 204
+// (205: store Antigravity tool arguments as the agent sent them. SQLite steps
+// and transcript_full.jsonl hold plain JSON, so a string argument that holds
+// JSON text, such as the content of a .json file, stays a string; only the
+// compact transcript.jsonl is unwrapped. A failed directory listing or grep
+// keeps its error text instead of a placeholder. Unscoped like 198-204.)
+const dataVersion = 205
 
 const archiveOnlyVersionBase = 1 << 20
 

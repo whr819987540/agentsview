@@ -1296,6 +1296,92 @@ func TestAntigravityStructuredTypedStepsDecode(t *testing.T) {
 	assert.NotContains(t, msgs[6].Content, "Headers: internal-trace")
 }
 
+// agyToolStepRow builds one structured steps row that answers tool call tc.
+// errText, when set, is recorded as the step's user-facing error.
+func agyToolStepRow(
+	idx, stepType int, tc pbChatToolCall, typedField int, typed []pbField, errText string,
+) rawSQLiteStepRow {
+	status := 3
+	if errText != "" {
+		status = 7
+	}
+	fields := []pbField{
+		{num: 1, wire: pbWireVarint, varint: uint64(stepType)},
+		{num: 4, wire: pbWireVarint, varint: uint64(status)},
+		{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(idx, 2, "exec-1", &tc)},
+		{num: typedField, wire: pbWireBytes, bytes: encodePB(typed)},
+	}
+	if errText != "" {
+		fields = append(fields, pbField{num: 31, wire: pbWireBytes, bytes: encodePB([]pbField{
+			{num: 1, wire: pbWireBytes, bytes: []byte(errText)},
+		})})
+	}
+	return rawSQLiteStepRow{idx: idx, stepType: stepType, status: status, payload: encodePB(fields)}
+}
+
+// agyToolFidelityRows is one conversation whose planner step writes a JSON
+// file, lists two directories, and greps twice. The first listing and the
+// first grep fail.
+func agyToolFidelityRows() []rawSQLiteStepRow {
+	calls := []pbChatToolCall{
+		{id: "call_write", name: "write_file", args: `{"Path":"/w/package.json","Content":"{\n  \"name\": \"x\"\n}\n","Tag":"123"}`},
+		{id: "call_ls_missing", name: "list_dir", args: `{"DirectoryPath":"/missing"}`},
+		{id: "call_ls", name: "list_dir", args: `{"DirectoryPath":"/w"}`},
+		{id: "call_grep_bad", name: "grep_search", args: `{"Query":"[","SearchPath":"/w"}`},
+		{id: "call_grep", name: "grep_search", args: `{"Query":"name","SearchPath":"/w"}`},
+	}
+	planner := make([]pbField, 0, len(calls))
+	for _, tc := range calls {
+		planner = append(planner, pbField{num: 7, wire: pbWireBytes, bytes: agyChatToolCallPB(tc)})
+	}
+	text := func(num int, value string) pbField {
+		return pbField{num: num, wire: pbWireBytes, bytes: []byte(value)}
+	}
+	return []rawSQLiteStepRow{
+		{idx: 0, stepType: 14, status: 3, payload: encodePB([]pbField{
+			{num: 1, wire: pbWireVarint, varint: 14},
+			{num: 4, wire: pbWireVarint, varint: 3},
+			{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(0, 4, "exec-1", nil)},
+			{num: 19, wire: pbWireBytes, bytes: encodePB([]pbField{text(2, "write the package file and look around")})},
+		})},
+		{idx: 1, stepType: 15, status: 3, payload: encodePB([]pbField{
+			{num: 1, wire: pbWireVarint, varint: 15},
+			{num: 4, wire: pbWireVarint, varint: 3},
+			{num: 5, wire: pbWireBytes, bytes: agyStepMetadataPB(1, 2, "exec-1", nil)},
+			{num: 20, wire: pbWireBytes, bytes: encodePB(planner)},
+		})},
+		agyToolStepRow(2, 9, calls[1], 15, []pbField{text(1, "file:///missing")}, "directory /missing does not exist"),
+		agyToolStepRow(3, 9, calls[2], 15, []pbField{text(1, "file:///w")}, ""),
+		agyToolStepRow(4, 7, calls[3], 13, []pbField{text(1, "["), text(11, "file:///w")}, "regex parse error: unclosed character class"),
+		agyToolStepRow(5, 7, calls[4], 13, []pbField{text(1, "name"), text(3, "package.json:2: \"name\": \"x\""), text(11, "file:///w")}, ""),
+	}
+}
+
+func TestAntigravityCLIStructuredToolCallsKeepArgsAndErrors(t *testing.T) {
+	path := writeRawAntigravitySQLiteStepsDB(
+		t, t.TempDir(), agyForkParentID, agyToolFidelityRows(), nil)
+	_, msgs, _, _, err := parseAntigravityCLITestSessionWithStatus(t, path, "", "m")
+	require.NoError(t, err)
+	require.Len(t, msgs, 6)
+
+	require.Len(t, msgs[1].ToolCalls, 5)
+	assert.JSONEq(t,
+		`{"Path":"/w/package.json","Content":"{\n  \"name\": \"x\"\n}\n","Tag":"123"}`,
+		msgs[1].ToolCalls[0].InputJSON)
+
+	results := map[string]string{}
+	for _, msg := range msgs[2:] {
+		require.Len(t, msg.ToolResults, 1)
+		results[msg.ToolResults[0].ToolUseID] = msg.ToolResults[0].DecodedContent()
+	}
+	assert.Equal(t, map[string]string{
+		"call_ls_missing": "directory /missing does not exist",
+		"call_ls":         "List directory: file:///w",
+		"call_grep_bad":   "regex parse error: unclosed character class",
+		"call_grep":       `package.json:2: "name": "x"`,
+	}, results)
+}
+
 func TestAntigravityCLIForkInheritsParentWorkspace(t *testing.T) {
 	root := t.TempDir()
 	workspace := filepath.Join(t.TempDir(), "alpha-repo")

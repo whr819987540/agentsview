@@ -224,7 +224,7 @@ func decodeAntigravityChatToolCall(fields []agProtoField) (antigravityDecodedToo
 		tc.name = strings.TrimSpace(name)
 	}
 	if args, ok := agProtoFindSanitizedString(fields, agChatToolCallArgumentsJSONField); ok {
-		tc.argumentsJSON = normalizeAntigravityBrainToolArgs(args)
+		tc.argumentsJSON = args
 	}
 	return tc, tc.name != "" || tc.id != ""
 }
@@ -390,14 +390,14 @@ func decodeAntigravityStructuredStep(
 		}
 		resultText, _ := agProtoFindSanitizedString(gsFields, agGrepSearchRawOutputField)
 		if resultText == "" {
+			resultText = formatAntigravityStepError(step.fields)
+		}
+		if resultText == "" {
 			query, _ := agProtoFindSanitizedString(gsFields, agGrepSearchQueryField)
 			uri, _ := agProtoFindSanitizedString(gsFields, agGrepSearchSearchPathURIField)
 			if query != "" || uri != "" {
 				resultText = fmt.Sprintf("Search for query %q in path %s", query, uri)
 			}
-		}
-		if resultText == "" {
-			resultText = formatAntigravityStepError(step.fields)
 		}
 		return buildAntigravityToolResultCarrier(
 			tuid, "GREP_SEARCH", resultText, step.timestamp, stepStatus,
@@ -409,12 +409,11 @@ func decodeAntigravityStructuredStep(
 		if !ok || tuid == "" {
 			return ParsedMessage{}, false, false, false, false
 		}
-		var resultText string
-		if uri, ok := agProtoFindSanitizedString(ldFields, agListDirectoryPathURIField); ok && uri != "" {
-			resultText = "List directory: " + uri
-		}
+		resultText := formatAntigravityStepError(step.fields)
 		if resultText == "" {
-			resultText = formatAntigravityStepError(step.fields)
+			if uri, ok := agProtoFindSanitizedString(ldFields, agListDirectoryPathURIField); ok && uri != "" {
+				resultText = "List directory: " + uri
+			}
 		}
 		return buildAntigravityToolResultCarrier(
 			tuid, "LIST_DIRECTORY", resultText, step.timestamp, stepStatus,

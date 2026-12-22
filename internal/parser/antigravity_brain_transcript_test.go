@@ -991,3 +991,60 @@ func TestAntigravityBrainTranscriptPrefersFullOverCompact(t *testing.T) {
 		assert.Contains(t, watch.IncludeGlobs, "transcript.jsonl")
 	})
 }
+
+// The compact transcript.jsonl writes every argument value as a JSON literal
+// inside a string; transcript_full.jsonl and older compact logs write plain
+// JSON, where a string holding JSON text is the text the agent sent.
+func TestAntigravityBrainTranscriptToolArgsFollowFileEncoding(t *testing.T) {
+	const id = "11112222-3333-4444-5555-666677779999"
+	tests := []struct {
+		name  string
+		write func(t *testing.T, root, id, body string) string
+		args  string
+		want  string
+	}{
+		{
+			name:  "full transcript keeps JSON file content as text",
+			write: testjsonl.WriteAntigravityBrainFullTranscript,
+			args:  `{"Path":"/w/package.json","Content":"{\n  \"name\": \"x\"\n}\n","Overwrite":true}`,
+			want:  `{"Path":"/w/package.json","Content":"{\n  \"name\": \"x\"\n}\n","Overwrite":true}`,
+		},
+		{
+			name:  "full transcript keeps a quoted phrase and its siblings",
+			write: testjsonl.WriteAntigravityBrainFullTranscript,
+			args:  `{"Query":"\"exact phrase\"","Tag":"123","Flag":"true"}`,
+			want:  `{"Query":"\"exact phrase\"","Tag":"123","Flag":"true"}`,
+		},
+		{
+			name:  "compact transcript unwraps every value once",
+			write: testjsonl.WriteAntigravityBrainTranscript,
+			args:  `{"Path":"\"/w/package.json\"","Content":"\"{\\\"name\\\": \\\"x\\\"}\"","Overwrite":"true","Lines":"[1,2]"}`,
+			want:  `{"Path":"/w/package.json","Content":"{\"name\": \"x\"}","Overwrite":true,"Lines":[1,2]}`,
+		},
+		{
+			name:  "compact transcript unwraps the values beside a truncated one",
+			write: testjsonl.WriteAntigravityBrainTranscript,
+			args:  `{"Path":"\"/w/notes.md\"","Content":"\"# Notes<truncated 900 bytes>","Overwrite":"true"}`,
+			want:  `{"Path":"/w/notes.md","Content":"\"# Notes<truncated 900 bytes>","Overwrite":true}`,
+		},
+		{
+			name:  "older compact transcript with plain values stays as logged",
+			write: testjsonl.WriteAntigravityBrainTranscript,
+			args:  `{"Path":"/w/package.json","Content":"{\"name\": \"x\"}","Tag":"123"}`,
+			want:  `{"Path":"/w/package.json","Content":"{\"name\": \"x\"}","Tag":"123"}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-07T12:00:00Z","content":"write the file"}` + "\n" +
+				`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:00:01Z","tool_calls":[{"name":"write_file","args":` + tc.args + `}]}` + "\n"
+			path := tc.write(t, t.TempDir(), id, body)
+
+			_, msgs, err := parseAntigravityBrainTranscriptSession(path, id, "proj", "devbox")
+			require.NoError(t, err)
+			require.Len(t, msgs, 2)
+			require.Len(t, msgs[1].ToolCalls, 1)
+			assert.JSONEq(t, tc.want, msgs[1].ToolCalls[0].InputJSON)
+		})
+	}
+}
