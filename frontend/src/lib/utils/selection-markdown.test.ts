@@ -149,8 +149,8 @@ describe("selection-markdown", () => {
         "",
         "1. First item",
         "2. Second item",
-        "  - Nested bullet",
-        "  - [x] Done task",
+        "   - Nested bullet",
+        "   - [x] Done task",
         "3. Third item",
       ].join("\n"),
     );
@@ -161,8 +161,47 @@ describe("selection-markdown", () => {
     range.setStartBefore(items[1]!);
     range.setEndAfter(items[2]!);
     expect(selectionToMarkdown(selectRange(range))?.markdown).toBe(
-      ["2. Second item", "  - Nested bullet", "  - [x] Done task", "3. Third item"].join("\n"),
+      ["2. Second item", "   - Nested bullet", "   - [x] Done task", "3. Third item"].join("\n"),
     );
+  });
+
+  it.each([
+    {
+      name: "a list nested under a two-digit marker",
+      source: ["9. Ninth", "10. Tenth", "    - Nested", "      1. Deeper", "11. Last"],
+    },
+    {
+      name: "a task item with a second paragraph",
+      source: ["- [ ] Do the thing", "", "  Details here", "- [x] Other"],
+    },
+    {
+      name: "a task item with a nested list",
+      source: ["- [ ] Parent", "  - [x] Child", "- [ ] Next"],
+    },
+    {
+      name: "a numbered item with a fenced code block",
+      source: [
+        "1. Run this",
+        "",
+        "   ```sh",
+        "   make test",
+        "",
+        "   make lint",
+        "   ```",
+        "2. Done",
+      ],
+    },
+  ])("copies $name so that pasting it renders the same", ({ source }) => {
+    const markdown = source.join("\n");
+    const container = document.createElement("div");
+    container.className = "markdown";
+    container.innerHTML = renderMarkdown(markdown);
+    document.body.appendChild(container);
+
+    const copied = selectionToMarkdown(selectElementContents(container))?.markdown ?? "";
+
+    expect(copied).toBe(markdown);
+    expect(renderMarkdown(copied)).toBe(renderMarkdown(markdown));
   });
 
   it("restores fenced code blocks across message-body prose and CodeBlock components while stripping UI chrome and search marks", () => {

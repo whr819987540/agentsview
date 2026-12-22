@@ -225,19 +225,24 @@ function extractTaskCheckbox(li: Element): { checked: boolean; input: HTMLInputE
   return null;
 }
 
-function serializeListItem(li: Element, marker: string, depth: number): string {
+/**
+ * Serialize one list item with its first line at column zero. Every later line
+ * is indented to the column where the item's content starts, which CommonMark
+ * requires for a nested list or a further block to stay inside the item. A task
+ * checkbox is part of the content, so it does not widen that indent.
+ */
+function serializeListItem(li: Element, marker: string): string {
   const task = extractTaskCheckbox(li);
-  const indent = "  ".repeat(depth);
-  const prefix = `${indent}${marker} ${task ? (task.checked ? "[x] " : "[ ] ") : ""}`;
-  const contIndent = " ".repeat(prefix.length);
+  const checkbox = task ? (task.checked ? "[x] " : "[ ] ") : "";
+  const contIndent = " ".repeat(marker.length + 1);
 
   const inlineBuf: string[] = [];
-  const blocks: string[] = [];
+  const blocks: { text: string; list: boolean }[] = [];
 
   const flushInline = () => {
     const text = inlineBuf.join("").trim();
     inlineBuf.length = 0;
-    if (text) blocks.push(text);
+    if (text) blocks.push({ text, list: false });
   };
 
   for (const child of Array.from(li.childNodes)) {
@@ -247,8 +252,8 @@ function serializeListItem(li: Element, marker: string, depth: number): string {
       if (childEl.matches(IGNORED_SELECTOR)) continue;
       if (childEl.tagName === "UL" || childEl.tagName === "OL") {
         flushInline();
-        const nested = serializeList(childEl, depth + 1);
-        if (nested) blocks.push(nested);
+        const nested = serializeList(childEl);
+        if (nested) blocks.push({ text: nested, list: true });
         continue;
       }
       if (childEl.tagName === "P") {
@@ -259,13 +264,13 @@ function serializeListItem(li: Element, marker: string, depth: number): string {
           pParts.push(serializeInlineNode(pChild));
         }
         const text = pParts.join("").trim();
-        if (text) blocks.push(text);
+        if (text) blocks.push({ text, list: false });
         continue;
       }
       if (isBlockElement(childEl)) {
         flushInline();
-        const block = serializeBlockElement(childEl, depth + 1);
-        if (block) blocks.push(block);
+        const text = serializeBlockElement(childEl);
+        if (text) blocks.push({ text, list: false });
         continue;
       }
     }
@@ -275,30 +280,18 @@ function serializeListItem(li: Element, marker: string, depth: number): string {
 
   if (blocks.length === 0) return "";
 
-  const lines: string[] = [];
-  for (let i = 0; i < blocks.length; i++) {
-    const block = blocks[i]!;
-    const isNestedList =
-      block.startsWith(`${"  ".repeat(depth + 1)}- `) || /^\s+\d+\.\s/.test(block);
-    if (i === 0) {
-      const subLines = block.split("\n");
-      lines.push(prefix + subLines[0]);
-      for (let j = 1; j < subLines.length; j++) {
-        lines.push(subLines[j] ? contIndent + subLines[j] : "");
-      }
-    } else if (isNestedList) {
-      lines.push(block);
-    } else {
-      lines.push("");
-      for (const sub of block.split("\n")) {
-        lines.push(sub ? contIndent + sub : "");
-      }
-    }
-  }
-  return lines.join("\n");
+  // A nested list follows its parent's text directly; other blocks need a
+  // blank line, or they would continue the paragraph above.
+  const body = blocks
+    .map((block, i) => (i === 0 ? "" : block.list ? "\n" : "\n\n") + block.text)
+    .join("");
+  return `${marker} ${checkbox}${body}`
+    .split("\n")
+    .map((line, i) => (i === 0 || !line ? line : contIndent + line))
+    .join("\n");
 }
 
-function serializeList(list: Element, depth: number): string {
+function serializeList(list: Element): string {
   const ordered = list.tagName === "OL";
   const parsedStart = Number.parseInt(list.getAttribute("start") ?? "1", 10);
   let index = Number.isFinite(parsedStart) ? parsedStart : 1;
@@ -307,14 +300,14 @@ function serializeList(list: Element, depth: number): string {
   for (const child of Array.from(list.children)) {
     if (child.tagName !== "LI") continue;
     const marker = ordered ? `${index}.` : "-";
-    const item = serializeListItem(child, marker, depth);
+    const item = serializeListItem(child, marker);
     if (item) items.push(item);
     index++;
   }
   return items.join("\n");
 }
 
-function serializeChildren(nodes: Node[], depth: number): string {
+function serializeChildren(nodes: Node[]): string {
   const blocks: string[] = [];
   const inlineBuf: string[] = [];
 
@@ -335,7 +328,7 @@ function serializeChildren(nodes: Node[], depth: number): string {
       if (el.matches(IGNORED_SELECTOR)) continue;
       if (isBlockElement(el)) {
         flushInline();
-        const block = serializeBlockElement(el, depth);
+        const block = serializeBlockElement(el);
         if (block) blocks.push(block);
         continue;
       }
@@ -347,7 +340,7 @@ function serializeChildren(nodes: Node[], depth: number): string {
   return blocks.join("\n\n");
 }
 
-function serializeBlockElement(el: Element, depth: number): string {
+function serializeBlockElement(el: Element): string {
   if (el.matches(IGNORED_SELECTOR)) return "";
 
   if (el.hasAttribute("data-code-block")) {
@@ -381,10 +374,10 @@ function serializeBlockElement(el: Element, depth: number): string {
     return formatFencedCode(code.textContent ?? "", extractCodeLanguage(el));
   }
   if (tag === "UL" || tag === "OL") {
-    return serializeList(el, depth);
+    return serializeList(el);
   }
   if (tag === "BLOCKQUOTE") {
-    const inner = serializeChildren(Array.from(el.childNodes), depth);
+    const inner = serializeChildren(Array.from(el.childNodes));
     if (!inner) return "";
     return inner
       .split("\n")
@@ -394,7 +387,7 @@ function serializeBlockElement(el: Element, depth: number): string {
   if (tag === "TABLE") {
     return serializeTable(el);
   }
-  return serializeChildren(Array.from(el.childNodes), depth);
+  return serializeChildren(Array.from(el.childNodes));
 }
 
 function orderedListStartOffset(ol: Element, range: Range): number {
@@ -531,9 +524,9 @@ export function selectionToMarkdown(
   if (singleRowCells) {
     markdown = serializeTableRow(singleRowCells, singleRowCells.length);
   } else if (node.nodeType === Node.ELEMENT_NODE) {
-    markdown = serializeBlockElement(node as Element, 0);
+    markdown = serializeBlockElement(node as Element);
   } else {
-    markdown = serializeChildren(Array.from(node.childNodes), 0);
+    markdown = serializeChildren(Array.from(node.childNodes));
   }
 
   markdown = markdown.trim();
