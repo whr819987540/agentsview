@@ -883,10 +883,17 @@ func (db *DB) GetSidebarSessionIndex(
 	f.SidebarTree = true
 
 	if f.Agent != "" && f.AgentTreeExempt {
-		return db.getSidebarSessionIndexAgentTreeExempt(ctx, f)
+		return db.getSidebarSessionIndexLogicalTrees(ctx, f)
 	}
 
 	if f.Limit > 0 || f.Cursor != "" || f.Starred {
+		linked, err := db.hasSessionContinuations(ctx)
+		if err != nil {
+			return SidebarSessionIndex{}, err
+		}
+		if linked {
+			return db.getSidebarSessionIndexLogicalTrees(ctx, f)
+		}
 		return db.getSidebarSessionIndexPage(ctx, f)
 	}
 
@@ -1124,6 +1131,20 @@ func sidebarTreePageQuery(predicates sidebarPredicates, cteParts []string) strin
 			s.id DESC`
 }
 
+// hasSessionContinuations reports whether the archive holds any logical link,
+// so an archive without links pages by native trees alone.
+func (db *DB) hasSessionContinuations(ctx context.Context) (bool, error) {
+	var exists bool
+	if err := db.getReader().QueryRowContext(ctx,
+		"SELECT EXISTS(SELECT 1 FROM session_continuations)",
+	).Scan(&exists); err != nil {
+		return false, fmt.Errorf("checking session continuations: %w", err)
+	}
+	return exists, nil
+}
+
+// getSidebarSessionIndexPage pages by native trees. GetSidebarSessionIndex
+// uses it only when the archive has no logical links to follow.
 func (db *DB) getSidebarSessionIndexPage(
 	ctx context.Context, f SessionFilter,
 ) (SidebarSessionIndex, error) {
@@ -1323,7 +1344,7 @@ func scanSidebarIndexRows(rows *sql.Rows) ([]SidebarSessionIndexRow, error) {
 	return out, nil
 }
 
-type agentTreeExemptParts struct {
+type logicalTreeParts struct {
 	logicalEdgesCTE  string
 	rootArgs         []any
 	fullCTE          string
@@ -1331,12 +1352,20 @@ type agentTreeExemptParts struct {
 	treeMemberWhereS string
 }
 
-func buildAgentTreeExemptParts(f SessionFilter) agentTreeExemptParts {
+// buildLogicalTreeParts builds the CTEs that join native trees across active
+// logical links into the trees the sidebar shows. A link joins two trees only
+// when the filter keeps both roots; otherwise the successor heads its own tree.
+// With AgentTreeExempt, the agent filter selects trees with any matching
+// session instead of filtering roots.
+func buildLogicalTreeParts(f SessionFilter) logicalTreeParts {
 	rootFilter := f
 	rootFilter.Cursor = ""
 	rootFilter.Starred = false
 	rootFilter.IncludeChildren = false
-	rootFilter.Agent = ""
+	agentTreeExempt := f.Agent != "" && f.AgentTreeExempt
+	if agentTreeExempt {
+		rootFilter.Agent = ""
+	}
 	rootFilter.AgentTreeExempt = false
 	rootWhere, rootArgs := buildSessionBaseFilter(rootFilter)
 	canonicalRootWhere := buildCanonicalRootWhere(f.IncludeOrphans)
@@ -1344,8 +1373,56 @@ func buildAgentTreeExemptParts(f SessionFilter) agentTreeExemptParts {
 	treeMemberWhereP := SessionTreeMemberPredicate(f, SQLiteQueryDialect(), "p")
 	treeMemberWhereGP := SessionTreeMemberPredicate(f, SQLiteQueryDialect(), "gp")
 
-	agentBuilder := NewQueryBuilder(SQLiteQueryDialect(), len(rootArgs))
-	agentPred := inPredicate("s.agent", splitCSV(f.Agent), agentBuilder)
+	// Trees without a logical link keep their native root, so only the linked
+	// ones need the ancestor walk below.
+	fullArgs := append([]any{}, rootArgs...)
+	treeSeedsCTE := `
+		reached_roots(id) AS (
+			SELECT child_root FROM active_logical_edge
+			UNION
+			SELECT parent_root FROM active_logical_edge
+		),`
+	unlinkedRoots := `
+			UNION ALL
+			SELECT id, id FROM valid_native_root
+			WHERE id NOT IN (SELECT id FROM reached_roots)`
+	if agentTreeExempt {
+		agentBuilder := NewQueryBuilder(SQLiteQueryDialect(), len(rootArgs))
+		agentPred := inPredicate("s.agent", splitCSV(f.Agent), agentBuilder)
+		fullArgs = append(fullArgs, agentBuilder.Args()...)
+		unlinkedRoots = ""
+		treeSeedsCTE = `
+		logical_edge_sym(a, b) AS (
+			SELECT child_root, parent_root FROM active_logical_edge
+			UNION
+			SELECT parent_root, child_root FROM active_logical_edge
+		),
+		agent_anc(id) AS (
+			SELECT s.id
+			FROM sessions s
+			WHERE ` + agentPred + `
+			  AND ` + treeMemberWhereS + `
+			UNION
+			SELECT p.id
+			FROM agent_anc a
+			JOIN sessions c ON c.id = a.id
+			JOIN sessions p ON p.id = c.parent_session_id
+			WHERE COALESCE(c.parent_session_id, '') != ''
+			  AND ` + treeMemberWhereP + `
+		),
+		seed_roots(id) AS (
+			SELECT v.id
+			FROM valid_native_root v
+			JOIN agent_anc a ON a.id = v.id
+		),
+		reached_roots(id) AS (
+			SELECT id FROM seed_roots
+			UNION
+			SELECT e.b
+			FROM reached_roots r
+			JOIN logical_edge_sym e ON e.a = r.id
+		),`
+	}
 
 	logicalEdgesCTE := `WITH RECURSIVE
 		valid_native_root(id) AS (
@@ -1379,37 +1456,7 @@ func buildAgentTreeExemptParts(f SessionFilter) agentTreeExemptParts {
 			GROUP BY sc.session_id
 		)`
 
-	fullCTE := logicalEdgesCTE + `,
-		logical_edge_sym(a, b) AS (
-			SELECT child_root, parent_root FROM active_logical_edge
-			UNION
-			SELECT parent_root, child_root FROM active_logical_edge
-		),
-		agent_anc(id) AS (
-			SELECT s.id
-			FROM sessions s
-			WHERE ` + agentPred + `
-			  AND ` + treeMemberWhereS + `
-			UNION
-			SELECT p.id
-			FROM agent_anc a
-			JOIN sessions c ON c.id = a.id
-			JOIN sessions p ON p.id = c.parent_session_id
-			WHERE COALESCE(c.parent_session_id, '') != ''
-			  AND ` + treeMemberWhereP + `
-		),
-		seed_roots(id) AS (
-			SELECT v.id
-			FROM valid_native_root v
-			JOIN agent_anc a ON a.id = v.id
-		),
-		reached_roots(id) AS (
-			SELECT id FROM seed_roots
-			UNION
-			SELECT e.b
-			FROM reached_roots r
-			JOIN logical_edge_sym e ON e.a = r.id
-		),
+	fullCTE := logicalEdgesCTE + `,` + treeSeedsCTE + `
 		logical_anc(node_id, anc_id) AS (
 			SELECT id, id FROM reached_roots
 			UNION
@@ -1443,7 +1490,7 @@ func buildAgentTreeExemptParts(f SessionFilter) agentTreeExemptParts {
 					  SELECT 1 FROM active_logical_edge e WHERE e.child_root = la2.anc_id
 				  )
 			)
-			GROUP BY la.node_id
+			GROUP BY la.node_id` + unlinkedRoots + `
 		),
 		tree(root_id, id) AS (
 			SELECT tree_root_id, native_root_id FROM root_to_tree
@@ -1454,9 +1501,7 @@ func buildAgentTreeExemptParts(f SessionFilter) agentTreeExemptParts {
 			WHERE ` + treeMemberWhereS + `
 		)`
 
-	fullArgs := append([]any{}, rootArgs...)
-	fullArgs = append(fullArgs, agentBuilder.Args()...)
-	return agentTreeExemptParts{
+	return logicalTreeParts{
 		logicalEdgesCTE:  logicalEdgesCTE,
 		rootArgs:         rootArgs,
 		fullCTE:          fullCTE,
@@ -1465,14 +1510,14 @@ func buildAgentTreeExemptParts(f SessionFilter) agentTreeExemptParts {
 	}
 }
 
-func (db *DB) getSidebarSessionIndexAgentTreeExempt(
+func (db *DB) getSidebarSessionIndexLogicalTrees(
 	ctx context.Context, f SessionFilter,
 ) (SidebarSessionIndex, error) {
-	parts := buildAgentTreeExemptParts(f)
+	parts := buildLogicalTreeParts(f)
 
 	if f.Limit <= 0 && f.Cursor == "" && !f.Starred {
 		var total int
-		countQuery := parts.fullCTE + ` SELECT COUNT(DISTINCT root_id) FROM tree`
+		countQuery := parts.fullCTE + ` SELECT COUNT(DISTINCT tree_root_id) FROM root_to_tree`
 		if err := db.getReader().QueryRowContext(
 			ctx, countQuery, parts.fullArgs...,
 		).Scan(&total); err != nil {
@@ -1528,7 +1573,7 @@ func (db *DB) getSidebarSessionIndexAgentTreeExempt(
 				)
 				SELECT COUNT(*) FROM eligible_roots`
 		} else {
-			countQuery = parts.fullCTE + ` SELECT COUNT(DISTINCT root_id) FROM tree`
+			countQuery = parts.fullCTE + ` SELECT COUNT(DISTINCT tree_root_id) FROM root_to_tree`
 		}
 		if err := db.getReader().QueryRowContext(
 			ctx, countQuery, parts.fullArgs...,

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import {
     IconButton,
     SearchInput,
@@ -7,6 +7,8 @@
     showFlash,
     type SegmentedControlOption,
   } from "@kenn-io/kit-ui";
+  import { SessionsService } from "../../api/generated/index.js";
+  import type { Session } from "../../api/types.js";
   import { m } from "../../i18n/index.js";
   import { CheckIcon, CornerDownRightIcon, XIcon } from "../../icons.js";
   import { sessions } from "../../stores/sessions.svelte.js";
@@ -15,6 +17,7 @@
   import { ui } from "../../stores/ui.svelte.js";
   import { agentColor, agentLabel } from "../../utils/agents.js";
   import { formatRelativeTime } from "../../utils/format.js";
+  import { LatestRead } from "../../utils/latest-read.js";
   import { previewMessage } from "../../utils/messages.js";
   import {
     filterContinuationCandidates,
@@ -33,6 +36,10 @@
   }
 
   let { x, y, session, mode, onclose, onlinked }: Props = $props();
+
+  const PAGE_SIZE = 500;
+  /** Keep reading pages until the list offers this many sessions. */
+  const WANTED_CANDIDATES = 50;
 
   let query = $state("");
   let scope = $state<ContinuationPickerScope>("project");
@@ -60,11 +67,72 @@
     return s.id || m.continuation_picker_untitled();
   }
 
+  // The sidebar holds only the sessions its filters and loaded pages allow, so
+  // the picker reads its own scope from the server. Sidebar rows show at once.
+  let fetched: Session[] = $state.raw([]);
+  /** Cursor of the next page: "" before the first, null after the last. */
+  let nextCursor: string | null = $state("");
+  let loading = $state(false);
+  let loadFailed = $state(false);
+  const pageRead = new LatestRead();
+
+  const selectable = $derived.by(() => {
+    const byId = new Map<string, Session>(sessions.sessions.map((s) => [s.id, s]));
+    for (const s of fetched) byId.set(s.id, s);
+    return [...byId.values()];
+  });
+
+  async function loadPage() {
+    const signal = pageRead.begin();
+    const filters = sessions.filters;
+    loading = true;
+    try {
+      const page = await SessionsService.getApiV1Sessions(
+        {
+          project: scope === "project" ? session.project || undefined : undefined,
+          include_children: true,
+          include_one_shot: filters.includeOneShot,
+          include_automated:
+            filters.includeAutomated || filters.automatedFilterSet
+              ? filters.includeAutomated
+              : undefined,
+          limit: PAGE_SIZE,
+          cursor: nextCursor || undefined,
+        },
+        { signal },
+      );
+      if (!pageRead.finish(signal)) return;
+      fetched = [...fetched, ...(page.sessions as Session[])];
+      nextCursor = page.next_cursor || null;
+    } catch {
+      if (!pageRead.finish(signal)) return;
+      loadFailed = true;
+      nextCursor = null;
+    }
+    loading = false;
+  }
+
+  function selectScope(next: ContinuationPickerScope) {
+    if (next === scope) return;
+    pageRead.cancel();
+    scope = next;
+    fetched = [];
+    nextCursor = "";
+    loading = false;
+    loadFailed = false;
+  }
+
+  $effect(() => {
+    if (loading || nextCursor === null) return;
+    if (nextCursor !== "" && candidates.length >= WANTED_CANDIDATES) return;
+    untrack(() => void loadPage());
+  });
+
   const candidates = $derived.by(() =>
     filterContinuationCandidates({
       anchor: session,
       mode,
-      sessions: sessions.sessions,
+      sessions: selectable,
       previousBySession: sessionContinuations.previousBySession,
       scope,
       query,
@@ -112,6 +180,7 @@
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("keydown", onKeyDown);
     return () => {
+      pageRead.cancel();
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("keydown", onKeyDown);
     };
@@ -176,18 +245,24 @@
         options={scopeOptions}
         value={scope}
         ariaLabel={m.continuation_picker_scope_label()}
-        onchange={(next) => (scope = next as ContinuationPickerScope)}
+        onchange={(next) => selectScope(next as ContinuationPickerScope)}
       />
     </div>
   </div>
 
   {#if error}
     <p class="picker-error" role="alert">{error}</p>
+  {:else if loadFailed}
+    <p class="picker-error" role="alert">{m.shared_failed_to_load()}</p>
   {/if}
 
   <div class="picker-list" role="list">
     {#if candidates.length === 0}
-      <p class="picker-empty">{m.continuation_picker_empty()}</p>
+      {#if loading}
+        <p class="picker-empty" role="status">{m.subagent_inline_loading()}</p>
+      {:else if !loadFailed}
+        <p class="picker-empty">{m.continuation_picker_empty()}</p>
+      {/if}
     {:else}
       {#each candidates as item (item.session.id)}
         {@const cand = item.session}

@@ -2085,3 +2085,80 @@ func TestSidebarSessionIndexAgentTreeExemptCycle(t *testing.T) {
 		requireSidebarIndexIDs(t, idx.Sessions, []string{"cyc-a", "cyc-b", "cyc-tail"})
 	}
 }
+
+// A linked continuation belongs to its predecessor's sidebar tree, so a page
+// that lists one lists the other, however old the predecessor is.
+func TestSidebarSessionIndexPagesLogicalTreesWhole(t *testing.T) {
+	d := testDB(t)
+	ctx := t.Context()
+
+	for _, s := range []struct{ id, project, agent, ended string }{
+		{"plan", "alpha", "claude", "2026-01-01T10:00:00Z"},
+		{"middle", "alpha", "claude", "2026-05-01T10:00:00Z"},
+		{"exec", "alpha", "claude", "2026-05-03T10:00:00Z"},
+		{"other", "alpha", "claude", "2026-05-02T10:00:00Z"},
+		{"beta-plan", "beta", "codex", "2026-01-02T10:00:00Z"},
+		{"alpha-exec", "alpha", "claude", "2026-04-01T10:00:00Z"},
+	} {
+		insertSession(t, d, s.id, s.project, func(row *Session) {
+			row.Agent = s.agent
+			row.MessageCount, row.UserMessageCount = 4, 2
+			row.EndedAt = new(s.ended)
+		})
+	}
+	insertSession(t, d, "exec-fork", "alpha", func(row *Session) {
+		row.Agent = "claude"
+		row.ParentSessionID = new("exec")
+		row.RelationshipType = "fork"
+		row.MessageCount, row.UserMessageCount = 4, 2
+		row.EndedAt = new("2026-05-04T10:00:00Z")
+	})
+	for _, link := range [][2]string{{"exec", "plan"}, {"alpha-exec", "beta-plan"}} {
+		_, err := d.SetSessionContinuation(ctx, link[0], link[1])
+		require.NoError(t, err)
+	}
+	_, err := d.StarSession(ctx, "exec")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name   string
+		filter SessionFilter
+		pages  [][]string
+	}{
+		{
+			name: "no filter",
+			pages: [][]string{
+				{"exec-fork", "exec", "plan"}, {"other"}, {"middle"}, {"alpha-exec", "beta-plan"},
+			},
+		},
+		{
+			name:   "a filter that hides the predecessor lists the successor alone",
+			filter: SessionFilter{Project: "alpha"},
+			pages:  [][]string{{"exec-fork", "exec", "plan"}, {"other"}, {"middle"}, {"alpha-exec"}},
+		},
+		{
+			name:   "strict agent filter",
+			filter: SessionFilter{Agent: "claude"},
+			pages:  [][]string{{"exec-fork", "exec", "plan"}, {"other"}, {"middle"}, {"alpha-exec"}},
+		},
+		{
+			name:   "starred only",
+			filter: SessionFilter{Starred: true},
+			pages:  [][]string{{"exec-fork", "exec", "plan"}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			filter := tc.filter
+			filter.Limit = 1
+			for i, want := range tc.pages {
+				page, err := d.GetSidebarSessionIndex(ctx, filter)
+				require.NoError(t, err)
+				assert.Equal(t, len(tc.pages), page.Total, "page %d", i)
+				requireSidebarIndexIDs(t, page.Sessions, want)
+				filter.Cursor = page.NextCursor
+			}
+			assert.Empty(t, filter.Cursor, "no page after the last tree")
+		})
+	}
+}
