@@ -3242,6 +3242,46 @@ describe("UsageStore hourly granularity", () => {
     expect(usageServiceMocks.getApiV1UsageHourly).toHaveBeenCalledTimes(1);
   });
 
+  it("reads hourly data again after a refresh in day mode, and reuses it otherwise", async () => {
+    const response = (inputTokens: number) => ({
+      from: "2026-12-10",
+      to: "2026-12-11",
+      timezone: "UTC",
+      start: "2026-12-10T00:00:00Z",
+      end: "2026-12-12T00:00:00Z",
+      projects: {},
+      hourly: [],
+      totals: {
+        inputTokens,
+        outputTokens: 0,
+        cacheCreationTokens: 0,
+        cacheReadTokens: 0,
+        totalCost: testMoney(0),
+        cacheSavings: testMoney(0),
+      },
+    });
+    usageServiceMocks.getApiV1UsageHourly
+      .mockResolvedValueOnce(response(100))
+      .mockResolvedValueOnce(response(250));
+    const { usage } = await loadStore();
+    usage.applyDateRange("2026-12-10", "2026-12-11");
+    usage.setTimeSeriesGranularity("hour");
+    await vi.waitFor(() => expect(usage.hourly?.totals.inputTokens).toBe(100));
+
+    // Nothing was refreshed in between, so the loaded data is still current.
+    usage.setTimeSeriesGranularity("day");
+    usage.setTimeSeriesGranularity("hour");
+    await vi.waitFor(() => expect(usage.isQuerying).toBe(false));
+    expect(usageServiceMocks.getApiV1UsageHourly).toHaveBeenCalledTimes(1);
+
+    usage.setTimeSeriesGranularity("day");
+    await usage.fetchAll();
+    usage.setTimeSeriesGranularity("hour");
+    await vi.waitFor(() => expect(usage.isQuerying).toBe(false));
+    expect(usageServiceMocks.getApiV1UsageHourly).toHaveBeenCalledTimes(2);
+    expect(usage.hourly?.totals.inputTokens).toBe(250);
+  });
+
   it("falls back to daily and clears hourly data when the date range exceeds 31 days", async () => {
     const { usage } = await loadStore();
     usage.applyDateRange("2026-12-10", "2026-12-11");

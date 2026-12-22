@@ -43,7 +43,6 @@ func (s *Store) hourlyUsageForCatalog(
 	if err != nil {
 		return db.HourlyUsageResult{}, err
 	}
-	totalHours := int64(rangeEnd.Sub(rangeStart) / time.Hour)
 
 	catalog := snapshot.catalog
 	rateResolver, priceContexts, customModels, err := s.usagePricingForCatalog(ctx, snapshot)
@@ -100,9 +99,6 @@ func (s *Store) hourlyUsageForCatalog(
 			&r.RecordedCost,
 		); err != nil {
 			return db.HourlyUsageResult{}, fmt.Errorf("scanning clickhouse hourly usage aggregate: %w", err)
-		}
-		if hourIdx < 0 || hourIdx >= totalHours {
-			continue
 		}
 		r.Explicit = explicitKey != ""
 		r.TS = formatDBTime(ts)

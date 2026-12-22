@@ -837,10 +837,16 @@ class UsageStore {
       options.refreshTimeSeriesContext === false &&
       this.hourly !== null &&
       refreshScopeKey(hourlyQuery) === this.hourlyScope;
-    const hourlyPromise =
-      this.effectiveTimeSeriesGranularity === "hour" && !reuseHourly
-        ? this.fetchHourly(hourlyQuery)
-        : Promise.resolve<FetchResult>("ok");
+    let hourlyPromise = Promise.resolve<FetchResult>("ok");
+    if (!reuseHourly) {
+      if (this.effectiveTimeSeriesGranularity === "hour") {
+        hourlyPromise = this.fetchHourly(hourlyQuery);
+      } else {
+        // This refresh leaves the hourly data behind the other panels. Drop it
+        // so switching back to hours reads it again.
+        this.clearHourlyState();
+      }
+    }
     const loadedSummary = await summaryPromise;
     if (fetchVersion !== this.fetchAllVersion) {
       await Promise.all([topSessionsPromise, zoomPromise, hourlyPromise]);
