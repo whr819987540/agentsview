@@ -12,6 +12,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -145,6 +146,13 @@ func claudeParseFile(
 	if err != nil {
 		return nil, nil, fmt.Errorf("stat %s: %w", path, err)
 	}
+	// Claude Code can append while this parse runs. Read only the bytes the
+	// stored size covers, or the next incremental parse returns the extra
+	// records again. A tail cut inside a record leaves the session truncated.
+	size, mtime := info.Size(), info.ModTime().UnixNano()
+	if opts.snapshotSize > 0 && opts.snapshotSize < size {
+		size, mtime = opts.snapshotSize, opts.snapshotMTimeNS
+	}
 
 	sessionID := strings.TrimSuffix(filepath.Base(path), ".jsonl")
 
@@ -244,7 +252,7 @@ func claudeParseFile(
 		}
 	}
 
-	lr := newLineReaderContext(ctx, f, maxLineSize)
+	lr := newLineReaderContext(ctx, io.NewSectionReader(f, 0, size), maxLineSize)
 	defer releaseLineReader(lr)
 	lastLineFailed := false
 	for {
@@ -591,7 +599,7 @@ func claudeParseFile(
 	// record, not a truncated write.
 	isTruncated := lastLineHasData &&
 		!lastLineValid &&
-		!fileEndsWithNewline(f, info.Size())
+		!fileEndsWithNewline(f, size)
 
 	// Merge consecutive assistant entries that share the same
 	// message.id. Claude Code writes both cumulative streaming
@@ -608,8 +616,8 @@ func claudeParseFile(
 
 	fileInfo := FileInfo{
 		Path:  path,
-		Size:  info.Size(),
-		Mtime: info.ModTime().UnixNano(),
+		Size:  size,
+		Mtime: mtime,
 	}
 	if opts.compatibleTitleEvents {
 		displayName = firstNonEmptyJSONLString(

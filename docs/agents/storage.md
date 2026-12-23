@@ -516,6 +516,16 @@ checks cheaply, over the parsed messages and before any store read, whether
 anything is flagged before loading the archived session. Rebuilds read the old
 archive, and S3 Claude sessions follow the same rule.
 
+### Claude transcripts written during a parse
+
+Claude Code appends to a transcript while a full parse reads it. The parse stops
+at the size its fingerprint describes, so the stored `file_size`, `file_mtime`,
+and `file_hash` all describe the parsed bytes, and the next sync appends the
+rest from that offset. A size that ends inside a record leaves the session
+truncated; see [Claude truncated rewrites](#claude-truncated-rewrites). Do not
+read past the stored size: a compacted session skips the fork check that would
+otherwise notice a record stored twice.
+
 ### Claude truncated rewrites
 
 When a Claude-format `.jsonl` reparse reports `IsTruncated` (a non-empty invalid

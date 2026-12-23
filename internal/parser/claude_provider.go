@@ -283,6 +283,8 @@ func (p *claudeProvider) Parse(
 		persistedOutputPathResolver: persistedOutputPathResolver,
 		aiTitleFallback:             true,
 		subagentMetaTitle:           true, claudeCode: true,
+		snapshotSize:    req.Fingerprint.Size,
+		snapshotMTimeNS: req.Fingerprint.MTimeNS,
 	}
 	results, excludedIDs, err := claudeParseFile(ctx, path, project, machine, opts)
 	if err != nil {
@@ -927,7 +929,7 @@ func (s claudeSourceSet) Fingerprint(
 	if s.spec.sidecarSources {
 		hash, size, mtime, err = claudeLayoutCompositeFingerprint(ctx, path, info)
 	} else {
-		hash, err = hashJSONLSourceFileContext(ctx, path)
+		hash, err = hashJSONLSourcePrefixContext(ctx, path, size)
 	}
 	if err != nil {
 		return SourceFingerprint{}, err

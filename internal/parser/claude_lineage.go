@@ -179,6 +179,12 @@ type claudeParseOptions struct {
 	subagentMetaTitle bool
 	// claudeCode marks a transcript Claude Code wrote.
 	claudeCode bool
+	// snapshotSize and snapshotMTimeNS are the size and modified time that the
+	// caller's fingerprint describes. The parse stops at snapshotSize when the
+	// file has grown since, so the stored size, time, and hash describe the
+	// same bytes. Zero parses the file at its current size.
+	snapshotSize    int64
+	snapshotMTimeNS int64
 }
 
 // claudeLineagePlan describes an established fork lineage: the leading
