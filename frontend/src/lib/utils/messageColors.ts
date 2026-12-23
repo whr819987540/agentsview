@@ -25,8 +25,7 @@ export type MessageColorPreset = "default" | "colorblind";
 
 /**
  * Okabe-Ito hues, the colors behind matplotlib's seaborn-v0_8-colorblind
- * style. User and assistant use them unchanged. Tool slightly darkens green
- * to keep its marker visible on the theme's light surface. Thinking and code
+ * style. User, assistant, and tool use them unchanged. Thinking and code
  * darken its pink (#cc79a7) and yellow (#f0e442), which fail the contrast
  * checks below on light surfaces. Blue against vermillion is the pair that
  * stays apart under all common forms of color blindness, so it marks the
@@ -36,7 +35,7 @@ export const COLORBLIND_COLORS: Readonly<Record<MessageRole, string>> = {
   user: "#0072b2",
   assistant: "#d55e00",
   thinking: "#b8689a",
-  tool: "#00996f",
+  tool: "#009e73",
   code: "#8f7d00",
 };
 
@@ -58,6 +57,26 @@ const INK_WEIGHT = 0.72;
 // Mirror --code-bg in app.css.
 const CODE_BG = { light: "#1e1e2e", dark: "#0d0d14" };
 
+// Mirror the fork's tokens in app.css (--bg-surface, --text-primary,
+// --text-secondary, --accent-blue, --accent-amber), which stay at these values
+// while kit-ui's brand palette moves on.
+const FORK_COLORS = {
+  light: {
+    backgroundSurface: "#ffffff",
+    textPrimary: "#181b24",
+    textSecondary: "#555b6e",
+    action: "#2563eb",
+    warning: "#d97706",
+  },
+  dark: {
+    backgroundSurface: "#16161e",
+    textPrimary: "#ececf1",
+    textSecondary: "#b4bcd0",
+    action: "#60a5fa",
+    warning: "#fbbf24",
+  },
+};
+
 interface ModePalette {
   surface: string;
   text: string;
@@ -68,7 +87,9 @@ interface ModePalette {
 
 function modePalette(mode: ContrastMode): ModePalette {
   const dark = mode === "dark" || mode === "high-contrast-dark";
-  const base = dark ? brand.colors.dark : brand.colors.light;
+  const base = dark
+    ? { ...brand.colors.dark, ...FORK_COLORS.dark }
+    : { ...brand.colors.light, ...FORK_COLORS.light };
   const colors =
     mode === "high-contrast-light"
       ? { ...base, ...brand.colors.highContrastLight }

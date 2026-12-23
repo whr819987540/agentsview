@@ -93,7 +93,7 @@ describe("messageColors store", () => {
     expect(document.documentElement.hasAttribute("data-message-role-patterns")).toBe(false);
   });
 
-  it("restores the previous color-blind preset with the corrected tool marker", async () => {
+  it("keeps the fork's tool green in a stored color-blind preset", async () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -110,13 +110,15 @@ describe("messageColors store", () => {
 
     const store = await loadStore();
     expect(store.preset).toBe("colorblind");
-    expect(rootProperty("--role-tool-accent")).toBe("#00996f");
+    // Upstream darkens this green for its cream surface and rewrites stored
+    // presets; the fork's surface stays white.
+    expect(rootProperty("--role-tool-accent")).toBe("#009e73");
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({
       colors: {
         user: "#0072b2",
         assistant: "#d55e00",
         thinking: "#b8689a",
-        tool: "#00996f",
+        tool: "#009e73",
         code: "#8f7d00",
       },
       patterns: true,

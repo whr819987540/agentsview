@@ -12,14 +12,6 @@ import {
 import { isRecord } from "../utils/is-record.js";
 
 const STORAGE_KEY = "agentsview-message-colors";
-// Exact preset saved before the kit-ui light-surface contrast correction.
-const PREVIOUS_COLORBLIND_COLORS: Readonly<Record<MessageRole, string>> = {
-  user: "#0072b2",
-  assistant: "#d55e00",
-  thinking: "#b8689a",
-  tool: "#009e73",
-  code: "#8f7d00",
-};
 // Root attribute that switches the role bars from color alone to distinct
 // line patterns (see app.css).
 const PATTERNS_ATTRIBUTE = "data-message-role-patterns";
@@ -37,10 +29,7 @@ const colorsCodec = {
       const colors = parseStoredColors(stored.colors);
       const patterns = stored.patterns === true;
       return {
-        colors:
-          patterns && sameColors(colors, PREVIOUS_COLORBLIND_COLORS)
-            ? { ...COLORBLIND_COLORS }
-            : colors,
+        colors,
         patterns,
       };
     } catch {

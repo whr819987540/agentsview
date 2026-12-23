@@ -411,6 +411,13 @@ svg.lucide:where(:not([stroke-width="0"])) > :where(*) {
   text-box-edge: ex alphabetic;
 }
 
+/* Text passed as a button's children kept its full line box; kit-ui now trims
+   it too, which moves the text up by about 1px and makes a medium button 3px
+   shorter. */
+:root .kit-button__children-text.kit-button__children-text {
+  text-box-trim: none;
+}
+
 /* The count on a FilterDropdown chip stays white in dark theme too. */
 :root .kit-filter-dropdown__badge.kit-filter-dropdown__badge {
   color: #fff; /* kit-ui-check-ignore: the fork's badge ink on the accent fill */
