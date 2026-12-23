@@ -645,8 +645,9 @@ func (b *directBackend) messagesWithForkContext(
 ) (*MessageList, error) {
 	// The revision is the forked session's own, read before its rows so a
 	// sync that lands in between makes the next bound page fail rather than
-	// mix revisions.
-	sess, err := b.db.GetSession(ctx, id)
+	// mix revisions. A trashed session stays readable, as it is without
+	// fork context.
+	sess, err := b.db.GetSessionFull(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -720,11 +721,18 @@ func findMessagePageStart(
 	return -1
 }
 
+// buildForkContextMessages returns a session's messages after the parent
+// prefix it inherits as a fork. The session may be in the trash; a trashed
+// ancestor still ends the prefix.
 func (b *directBackend) buildForkContextMessages(
 	ctx context.Context, id string,
 ) ([]db.Message, error) {
-	current, currentMsgs, contextMsgs, err := b.forkContext(ctx, b.db, id)
+	current, err := b.db.GetSessionFull(ctx, id)
 	if err != nil || current == nil {
+		return nil, err
+	}
+	currentMsgs, contextMsgs, err := b.forkContext(ctx, b.db, current)
+	if err != nil {
 		return nil, err
 	}
 	if len(contextMsgs) == 0 {
@@ -778,23 +786,19 @@ type forkMessageSource interface {
 	GetAllMessages(ctx context.Context, sessionID string) ([]db.Message, error)
 }
 
-// forkContext returns a session, its own messages, and the parent prefix it
+// forkContext returns a session's own messages and the parent prefix it
 // inherits as a fork. Inherited messages keep their own session IDs and
 // ordinals. The prefix is empty when the session is not a fork. Callers must
 // not modify the returned messages, which may be shared with src.
 func (b *directBackend) forkContext(
-	ctx context.Context, src forkMessageSource, id string,
-) (*db.Session, []db.Message, []db.Message, error) {
-	current, err := src.GetSession(ctx, id)
-	if err != nil || current == nil {
-		return nil, nil, nil, err
-	}
-	currentMsgs, err := src.GetAllMessages(ctx, id)
+	ctx context.Context, src forkMessageSource, current *db.Session,
+) (own, inherited []db.Message, err error) {
+	currentMsgs, err := src.GetAllMessages(ctx, current.ID)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	if !isForkWithParent(current) {
-		return current, currentMsgs, nil, nil
+		return currentMsgs, nil, nil
 	}
 
 	contextMsgs, err := ancestorMessages(
@@ -802,19 +806,19 @@ func (b *directBackend) forkContext(
 		src,
 		*current.ParentSessionID,
 		b.leaveBoundary(ctx, current, currentMsgs),
-		map[string]bool{id: true},
+		map[string]bool{current.ID: true},
 		isForkWithParent,
 		b.forkPoint,
 	)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	if replay, ok := b.codexForkReplayMessages(ctx, *current); ok {
 		contextMsgs = truncateForkContextToReplay(
 			contextMsgs, replay,
 		)
 	}
-	return current, currentMsgs, contextMsgs, nil
+	return currentMsgs, contextMsgs, nil
 }
 
 func isForkWithParent(s *db.Session) bool {

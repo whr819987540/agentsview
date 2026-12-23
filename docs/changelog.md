@@ -412,6 +412,14 @@ The latest release is
   that picks up from an earlier turn, for example after you rewound right
   after moving it to the background, now attaches to the turn it really
   continues from.
+- A forked session you open from the trash shows its transcript again, with the
+  turns it inherited from its parent, and the **User inputs** list works for
+  every trashed session. Both used to be empty, even though search found the
+  text.
+- A new or changed session no longer goes missing from the sidebar for up to
+  five minutes while you watch another session. When new messages in the open
+  session arrived within ten seconds of the change, AgentsView told the browser
+  only about the messages.
 - Sessions that stopped mid tool call more than an hour ago no longer drop to
   the bottom of the sidebar below sessions from earlier days. Once a session has
   been idle for an hour, it sorts with the other inactive sessions by its last
