@@ -2698,9 +2698,8 @@ func (p *codexProvider) parseCodexSessionSnapshotStreaming(
 	}
 	b.rolledBackLines = rolledBackLines
 	if sawRollback {
-		// A rolled-back file must never be resumed from a cursor: a
-		// later append has to be read together with the rollback that
-		// precedes it.
+		// An append to a rolled-back file rebuilds its state from the
+		// records before it, rollbacks applied, instead of a checkpoint.
 		b.checkpointUnsafe = true
 	}
 	malformedLines := 0
@@ -3134,7 +3133,7 @@ func (p *codexProvider) seedCodexIncrementalState(ctx context.Context,
 	}
 	defer f.Close()
 	seed, err := seedCodexIncrementalStateFromReader(ctx, p.spec.agent,
-		io.LimitReader(f, offset),
+		io.NewSectionReader(f, 0, offset),
 		p.parentTurnResolver(ctx, path),
 	)
 	if err != nil {
@@ -3146,13 +3145,23 @@ func (p *codexProvider) seedCodexIncrementalState(ctx context.Context,
 }
 
 func seedCodexIncrementalStateFromReader(ctx context.Context, agent AgentType,
-	r io.Reader,
+	r io.ReadSeeker,
 	resolveParentTurns codexParentTurnResolver,
 ) (codexIncrementalSeed, error) {
+	// Rolled-back records hold no stored message, so counting them would
+	// shift the position of every call that follows them.
+	rolledBackLines, _, err := codexRolledBackLines(ctx, r)
+	if err != nil {
+		return codexIncrementalSeed{}, err
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return codexIncrementalSeed{}, err
+	}
 	sink := newCodexSeedSink()
 	b := newCodexSessionBuilder(
 		agent, false, resolveParentTurns, sink,
 	)
+	b.rolledBackLines = rolledBackLines
 	lr := newLineReaderContext(ctx, r, maxLineSize)
 	defer releaseLineReader(lr)
 	for {

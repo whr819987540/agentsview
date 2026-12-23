@@ -205,3 +205,33 @@ func TestCodexRollbackCountsAgentMessages(t *testing.T) {
 		})
 	}
 }
+
+// An append is read without the records before it, so its results name their
+// call by the position the full parse stored it at.
+func TestCodexAppendAfterRollbackTargetsStoredCall(t *testing.T) {
+	t.Parallel()
+	prefix := testjsonl.JoinJSONL(
+		testjsonl.CodexSessionMetaJSON("rollback", "/tmp", "user", tsEarly),
+		testjsonl.CodexMsgJSON("user", "keep question", tsEarly),
+		testjsonl.CodexMsgJSON("assistant", "keep answer", tsEarly),
+		testjsonl.CodexMsgJSON("user", "wrong question", tsEarly),
+		testjsonl.CodexMsgJSON("assistant", "wrong answer", tsEarly),
+		testjsonl.CodexThreadRolledBackJSON(tsEarly, 1),
+		testjsonl.CodexMsgJSON("user", "right question", tsEarly),
+		testjsonl.CodexFunctionCallWithCallIDJSON("exec_command", "call", map[string]any{"cmd": "ls"}, tsEarly),
+	)
+	_, stored := runCodexParserTest(t, "prefix.jsonl", prefix, false)
+	require.Len(t, stored, 4)
+	require.Len(t, stored[3].ToolCalls, 1)
+
+	path := createTestFile(t, "rollback.jsonl", prefix+testjsonl.JoinJSONL(
+		testjsonl.CodexFunctionCallOutputJSON("call", "output", tsEarly),
+	))
+	result, err := newCodexTestProvider(t).parseSessionFromDetailed(
+		t.Context(), path, int64(len(prefix)), len(stored), false,
+	)
+	require.NoError(t, err)
+	require.Len(t, result.toolCallUpdates, 1)
+	assert.Equal(t, stored[3].Ordinal, result.toolCallUpdates[0].MessageOrdinal)
+	assert.True(t, result.toolCallUpdates[0].TargetKnown)
+}
