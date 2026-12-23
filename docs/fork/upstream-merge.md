@@ -305,6 +305,17 @@ gh workflow run fork-cjk-fts.yml --repo <owner>/<repo> --ref <分支>
 1. 合并 PR 推送后，确认 Fork Checks 和 Fork CJK FTS 都运行了，见上文"改动很多的
    PR"。
 
+### kit-ui 升级
+
+kit-ui 的函数和常量也会改变 fork 界面的样子，不只是 CSS。升级后逐项核对：
+
+- token 数格式用 fork 自己的 `formatTokenCount`（`frontend/src/lib/utils/format.ts`，
+  例如 `343.1k`），不要从 kit-ui 导入。
+- 消息颜色的默认值在 `frontend/src/lib/utils/messageColors.ts` 的 `FORK_COLORS` 里，
+  和 `app.css` 的变量保持一致，不跟随 kit-ui 的 `brand.json`。
+- 用合并前后的两个程序打开同一份测试归档（`cmd/testfixture` 生成），固定浏览器
+  时钟，按浅色和深色逐页截图比较像素。会话详情应该一致，状态栏的版本号除外。
+
 ### 多语言文件
 
 `frontend/messages/*.json` 的 key 集合必须和 `en.json` 完全一致，包括 upstream
@@ -361,6 +372,13 @@ gh workflow run fork-cjk-fts.yml --repo <owner>/<repo> --ref <分支>
   `internal/rawderive` 编译失败。只在本机的 `CGO_CFLAGS` 里加
   `-DSYS_close_range=436`（amd64 和 arm64 的调用号都是 436），不要改源码。rolling
   release 使用的 `manylinux_2_28` 镜像已经定义了它。
+- **`compile: version "go1.x" does not match go tool version`**：环境变量 `GOROOT`
+  （例如 mise 设置的）指向比 `go.mod` 要求更旧的 Go。运行 `make` 前 `unset GOROOT`，
+  或先把版本管理器里的 Go 升到 `go.mod` 要求的版本。
+- **`bun.lock` 里出现镜像地址**：`bun install` 会把本机配置的 npm 镜像地址写进
+  `bun.lock`，提交前把这些 URL 改回空字符串。
+- **硬盘慢，本机测试跑不动**：把 `GOCACHE` 和 `TMPDIR` 放到 `/dev/shm` 并定期清理
+  旧缓存。全量测试推送分支后交给 GitHub 上的 Fork Checks，大约 12 分钟。
 - **Go 模块或前端依赖下载失败**：在配置了代理的用户 shell 里运行下载命令。
 - **`vp fmt` 极慢或卡住**：oxfmt 默认按 CPU 核数起线程，在受限沙箱里可能卡住。改用
   `bunx vp fmt --threads 4 <dir>`。
@@ -372,4 +390,4 @@ gh workflow run fork-cjk-fts.yml --repo <owner>/<repo> --ref <分支>
 | 2026-09-22 | `89c7d8d9` | v0.36 到 v0.44（到 `e5582c3b`）                     | 591    |
 | 2026-10-09 | `7cca11d3` | v0.44.0 之后的 main（到 `413277eb`）                | 169    |
 | 2026-12-01 | `ecbc290f` | v0.45 到 v0.49.1 之后的 main（到 `9536813f`）       | 1041   |
-| 2026-12-23 | 待填       | v0.49.1 之后到 v0.53.0 之后的 main（到 `76a440a8`） | 607    |
+| 2026-12-23 | `8919eef3` | v0.49.1 之后到 v0.53.0 之后的 main（到 `76a440a8`） | 607    |
