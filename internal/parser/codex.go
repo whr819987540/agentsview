@@ -120,6 +120,9 @@ type codexSessionBuilder struct {
 	// sourceLine counts the same records, so record sourceLine-1 is
 	// the one processLine is handling.
 	rolledBackLines map[int]struct{}
+	// rolledBackOrigins identifies those records for a fork, whose archived
+	// history otherwise outlives a source that no longer yields it.
+	rolledBackOrigins map[CodexMessageOrigin]time.Time
 }
 
 // codexForkGate drops replayed parent history at the top of a Codex
@@ -422,6 +425,12 @@ func (b *codexSessionBuilder) processLine(ctx context.Context,
 		// file but no longer part of the thread. The source
 		// position above still counts it, so origins keep matching
 		// the file.
+		if b.forkGate.lineagePositive {
+			if b.rolledBackOrigins == nil {
+				b.rolledBackOrigins = make(map[CodexMessageOrigin]time.Time)
+			}
+			b.rolledBackOrigins[b.sourceOrigin()] = parseTimestamp(gjson.Get(line, "timestamp").Str)
+		}
 		return false, nil
 	}
 	tsStr := gjson.Get(line, "timestamp").Str
@@ -488,6 +497,11 @@ func (b *codexSessionBuilder) processLine(ctx context.Context,
 		b.handleCompacted(payload, ts)
 	}
 	return false, nil
+}
+
+// sourceOrigin locates the record being processed in its rollout.
+func (b *codexSessionBuilder) sourceOrigin() CodexMessageOrigin {
+	return CodexMessageOrigin{Line: b.sourceLine, TurnID: b.sourceTurnID, InTurn: b.sourceInTurn, TurnContext: len(b.sourceTurnContexts)}
 }
 
 // handleCompacted records a compaction as a system boundary carrying the
@@ -2868,7 +2882,7 @@ func (p *codexProvider) parseCodexSessionSnapshotStreaming(
 	}
 
 	if b.forkGate.lineagePositive {
-		sess.CodexFork = &CodexForkInfo{ParentID: b.forkGate.parentSessionID, Resolved: b.forkGate.resolvedOnce, ParentTurns: b.parentTurnIDs, TurnContexts: b.sourceTurnContexts}
+		sess.CodexFork = &CodexForkInfo{ParentID: b.forkGate.parentSessionID, Resolved: b.forkGate.resolvedOnce, ParentTurns: b.parentTurnIDs, TurnContexts: b.sourceTurnContexts, RolledBack: b.rolledBackOrigins}
 	}
 	if err := accumulateMessageTokenUsageContext(ctx, sess, msgs); err != nil {
 		return nil, nil, codexCursorState{}, false, nil, "", "", err

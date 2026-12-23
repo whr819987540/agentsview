@@ -187,7 +187,9 @@ fallback transcript stays visible and may include copied parent messages. Sync
 warns about this uncertainty and withholds unverified token usage. The original
 token metadata stays in local provenance for later reconciliation. Saved
 messages and tool results absent from a shortened source remain archived.
-Retained historical usage events also survive.
+Retained historical usage events also survive. A message leaves when the source
+still holds its record at the same origin and timestamp but a rollback removed
+that record from the thread.
 
 Reconciliation matches storage-normalized message content and consumes each
 occurrence once, including when a TraeX record emits several messages. Restored

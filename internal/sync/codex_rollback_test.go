@@ -13,6 +13,7 @@ import (
 
 const (
 	rollbackThread = "019f329b-a65a-7a61-ae6d-9eea81fc4e18"
+	rollbackParent = "019f328a-9b2b-7592-bba5-49045a177ca9"
 	rollbackFile   = "rollout-2026-07-05T14-08-11-" + rollbackThread + ".jsonl"
 	rollbackTime   = "2026-07-05T14:09:00Z"
 )
@@ -108,4 +109,36 @@ func TestCodexOutputForMissingCallReparsesOnce(t *testing.T) {
 	after, err := env.db.TranscriptRevision(t.Context(), "codex:"+rollbackThread)
 	require.NoError(t, err)
 	assert.Equal(t, revision, after)
+}
+
+// A fork whose parent is gone keeps saved messages its source no longer
+// yields. A rollback removes messages on purpose, so those must go.
+func TestCodexForkWithoutParentAppliesRollback(t *testing.T) {
+	t.Parallel()
+	env := setupTestEnv(t)
+	turn := func(id, text string) []string {
+		return []string{
+			testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", id, rollbackTime),
+			testjsonl.CodexMsgJSON("user", text+" question", rollbackTime),
+			testjsonl.CodexMsgJSON("assistant", text+" answer", rollbackTime),
+		}
+	}
+	lines := append([]string{
+		testjsonl.CodexForkedSessionMetaJSON(rollbackThread, rollbackParent, "/tmp", "user", rollbackTime),
+	}, turn("019f329c-1116-71e3-8642-dd342794a025", "keep")...)
+	lines = append(lines, turn("019f329d-1116-71e3-8642-dd342794a025", "wrong")...)
+	path := env.writeCodexSession(t, "2026/07/05", rollbackFile, testjsonl.JoinJSONL(lines...))
+	env.engine.SyncAll(t.Context(), nil)
+
+	rollbackAppend(t, path, append(
+		[]string{testjsonl.CodexThreadRolledBackJSON(rollbackTime, 1)},
+		turn("019f329e-1116-71e3-8642-dd342794a025", "right")...,
+	)...)
+	env.engine.SyncPaths([]string{path})
+
+	var contents []string
+	for _, m := range fetchMessages(t, env.db, "codex:"+rollbackThread) {
+		contents = append(contents, m.Content)
+	}
+	assert.Equal(t, []string{"keep question", "keep answer", "right question", "right answer"}, contents)
 }
