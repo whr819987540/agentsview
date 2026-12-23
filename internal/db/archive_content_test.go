@@ -123,6 +123,7 @@ func TestUsageOnlyUpsertsPreserveAutomationWithoutPreview(t *testing.T) {
 }
 
 func TestUsageOnlyStoragePolicyOwnsDirectAndBatchWrites(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	database.SetArchiveContent(config.ArchiveContentUsage)
 	require.Equal(t, config.ArchiveContentUsage, database.ArchiveContent())
@@ -336,6 +337,7 @@ func assertUsageOnlyStoredSession(
 }
 
 func TestTranscriptsArchiveContentKeepsTextAndDropsToolPayloads(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	database.SetArchiveContent(config.ArchiveContentTranscripts)
 
@@ -514,6 +516,19 @@ func TestTranscriptsArchiveContentKeepsTextAndDropsToolPayloads(t *testing.T) {
 	assert.Empty(t, link.ResultEvents[0].Content)
 	assert.Equal(t, 15, link.ResultEvents[0].ContentLength)
 	assert.Equal(t, "errored", link.ResultEvents[0].Status)
+
+	origin, id := "peer-example", "peer-example~imported"
+	imported := ArtifactImportedSession{Origin: origin, GID: id, ImportedSessionID: id, ManifestHash: strings.Repeat("a", 64)}
+	write := SessionBatchWrite{Session: Session{ID: id, Machine: origin, Agent: "claude"}, Messages: []Message{{SessionID: id, Role: "assistant", ToolCalls: []ToolCall{{ToolName: "Read", ResultContent: "error: failed"}}}}, Signals: SessionSignalUpdate{ToolFailureSignalCount: 1, ToolRetryCount: 1, QualitySignals: QualitySignals{Version: CurrentQualitySignalVersion}}, ReplaceMessages: true}
+	result, err := database.ApplyArtifactImportedSession(t.Context(), imported, write)
+	require.NoError(t, err)
+	require.True(t, result.Written)
+	importedSession, err := database.GetSessionFull(t.Context(), id)
+	require.NoError(t, err)
+	require.NotNil(t, importedSession)
+	assert.Zero(t, importedSession.ToolFailureSignalCount)
+	assert.Zero(t, importedSession.ToolRetryCount)
+	assert.Zero(t, importedSession.QualitySignalVersion)
 }
 
 func TestTranscriptArchiveRedactsQuotedToolRenderingFromDialogue(t *testing.T) {
@@ -1097,17 +1112,24 @@ func TestCopyOrphanedDataProjectsArchiveContent(t *testing.T) {
 	})
 }
 
-func TestTranscriptArchiveRefusesImageText(t *testing.T) {
+func TestArchiveContentImageText(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
-	database.SetArchiveContent(config.ArchiveContentTranscripts)
+	source := testDB(t)
 	identity, err := ocr.NewIdentity("test", "model", "revision")
 	require.NoError(t, err)
+	database.SetArchiveContent(config.ArchiveContentTranscripts)
+	require.NoError(t, database.SaveImageText(t.Context(), "hash", identity, "text", false))
+	_, err = database.CopyImageTextFrom(t.Context(), source.Path())
+	require.NoError(t, err)
+	database.SetArchiveContent(config.ArchiveContentUsage)
 	require.ErrorIs(t, database.SaveImageText(t.Context(), "hash", identity, "text", false), ErrArchiveContentExcluded)
-	_, err = database.CopyImageTextFrom(t.Context(), database.Path())
+	_, err = database.CopyImageTextFrom(t.Context(), source.Path())
 	require.ErrorIs(t, err, ErrArchiveContentExcluded)
 }
 
 func TestUsageArchiveRefusesDerivedText(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	database.SetArchiveContent(config.ArchiveContentUsage)
 
@@ -1189,6 +1211,7 @@ func TestUsageArchiveRefusesDerivedText(t *testing.T) {
 // rebuilt yet: every write path must drop the titles and pin notes the rows
 // still carry, not only the fields the write itself supplies.
 func TestUsageArchiveClearsTextLeftByAnEarlierPolicy(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sessions.db")
 	full := testDBAtPath(t, path, "full")
@@ -1513,4 +1536,125 @@ func TestUsageOnlyReplyBoundariesOnlySupportedAgents(t *testing.T) {
 			require.Equal(t, tc.want, len(projected) > 0)
 		})
 	}
+}
+
+func TestCodexUsageProjectionRetainsClassification(t *testing.T) {
+	for _, agent := range parser.CodexFormatAgents() {
+		t.Run(string(agent), func(t *testing.T) {
+			input := []Message{
+				{SessionID: "s", Ordinal: 0, Role: "user", Content: "prompt"},
+				{SessionID: "s", Ordinal: 1, Role: "assistant", Model: "model-a", HasThinking: true, ThinkingText: "reasoning"},
+				{SessionID: "s", Ordinal: 2, Role: "assistant", Model: "model-a", HasToolUse: true, Content: "tool call", ToolCalls: []ToolCall{{ToolName: "shell", ToolUseID: "call-1"}}},
+				{SessionID: "s", Ordinal: 3, Role: "assistant", Model: "model-a", IsSystem: true, TokenUsage: []byte(`{"output_tokens":5}`)},
+			}
+			_, messages := ProjectSessionForStoragePolicy(Session{ID: "s", Agent: string(agent)}, input, config.ArchiveContentUsage)
+			require.Len(t, messages, 4)
+			if agent != parser.AgentCodex {
+				assert.Equal(t, usageReplyBoundarySource, messages[0].SourceType)
+			}
+			assert.True(t, messages[1].HasThinking)
+			assert.True(t, messages[2].HasToolUse)
+			assert.True(t, messages[3].IsSystem)
+			for _, msg := range messages {
+				assert.Empty(t, msg.Content)
+				assert.Empty(t, msg.ThinkingText)
+			}
+		})
+	}
+}
+
+func TestCopyCodexUsagePreservesClassification(t *testing.T) {
+	t.Parallel()
+	source := testDB(t)
+	require.NoError(t, source.UpsertSession(t.Context(), Session{ID: "codex-test", Agent: "traex", FilePath: new("/synthetic/session.jsonl")}))
+	require.NoError(t, source.InsertMessages(t.Context(), []Message{
+		{SessionID: "codex-test", Ordinal: 0, Role: "user", Content: "prompt"},
+		{SessionID: "codex-test", Ordinal: 1, Role: "assistant", Model: "model-a", HasThinking: true, ThinkingText: "reasoning"},
+		{SessionID: "codex-test", Ordinal: 2, Role: "assistant", Model: "model-a", HasToolUse: true, Content: "call", ToolCalls: []ToolCall{{ToolName: "shell", ToolUseID: "call-1"}}},
+		{SessionID: "codex-test", Ordinal: 3, Role: "assistant", Model: "model-a", IsSystem: true, TokenUsage: []byte(`{"output_tokens":5}`)},
+	}))
+	destination := testDB(t)
+	destination.SetArchiveContent(config.ArchiveContentUsage)
+	copied, err := destination.CopyOrphanedDataFromExcluding(t.Context(), source.Path(), nil)
+	require.NoError(t, err)
+	require.Len(t, copied, 1)
+	messages, err := destination.GetAllMessages(t.Context(), "codex-test")
+	require.NoError(t, err)
+	require.Len(t, messages, 4)
+	assert.Equal(t, usageReplyBoundarySource, messages[0].SourceType)
+	assert.True(t, messages[1].HasThinking)
+	assert.True(t, messages[2].HasToolUse)
+	assert.True(t, messages[3].IsSystem)
+	for _, msg := range messages {
+		assert.Empty(t, msg.Content)
+		assert.Empty(t, msg.ThinkingText)
+	}
+}
+
+func harnessDeliveryMessages(sessionID string) []Message {
+	messages := []Message{{SessionID: sessionID, Ordinal: 0, Role: "user", Content: "typed prompt", Timestamp: "2026-01-01T00:00:00Z"}}
+	for i := 1; i <= 4; i++ {
+		messages = append(messages, Message{
+			SessionID: sessionID, Ordinal: i, Role: "user", Content: "delivery",
+			Timestamp:     "2026-01-01T00:00:0" + string(rune('0'+i)) + "Z",
+			SourceSubtype: parser.SourceSubtypeHarnessMessage,
+		})
+	}
+	return messages
+}
+
+func countPromptRows(t *testing.T, database *DB, sessionID string) int {
+	t.Helper()
+	var n int
+	require.NoError(t, database.getReader().QueryRow(t.Context(),
+		`SELECT COUNT(*) FROM messages WHERE session_id = ? AND role = 'user' AND is_system = 0 AND `+CountsAsPromptSQL("source_subtype"),
+		sessionID).Scan(&n))
+	return n
+}
+
+func TestUsageOnlyBoundariesExcludeInheritedAndHarnessPrompts(t *testing.T) {
+	rows := append(harnessDeliveryMessages("s"), Message{SessionID: "s", Ordinal: 5, Role: "user", Content: "copied", SourceType: parser.SourceTypeInherited}, Message{SessionID: "s", Ordinal: 6, Role: "assistant", Content: "copied", SourceType: parser.SourceTypeInherited})
+	t.Run("projection", func(t *testing.T) {
+		database := testDB(t)
+		database.SetArchiveContent(config.ArchiveContentUsage)
+		require.NoError(t, database.UpsertSession(t.Context(), Session{ID: "s", Agent: "claude"}))
+		require.NoError(t, database.InsertMessages(t.Context(), rows))
+		assert.Equal(t, 1, countPromptRows(t, database, "s"))
+		messages, err := database.GetAllMessages(t.Context(), "s")
+		require.NoError(t, err)
+		require.Len(t, messages, 5)
+	})
+	t.Run("copy", func(t *testing.T) {
+		source := testDB(t)
+		require.NoError(t, source.UpsertSession(t.Context(), Session{ID: "s", Agent: "claude", FilePath: new("/synthetic/session.jsonl")}))
+		require.NoError(t, source.InsertMessages(t.Context(), rows))
+		destination := testDB(t)
+		destination.SetArchiveContent(config.ArchiveContentUsage)
+		copied, err := destination.CopyOrphanedDataFromExcluding(t.Context(), source.Path(), nil)
+		require.NoError(t, err)
+		require.Len(t, copied, 1)
+		assert.Equal(t, 1, countPromptRows(t, destination, "s"))
+		messages, err := destination.GetAllMessages(t.Context(), "s")
+		require.NoError(t, err)
+		require.Len(t, messages, 5)
+	})
+}
+
+func TestArchiveHiddenUsage(t *testing.T) {
+	msg := Message{SessionID: "pi-test", Role: "assistant", Model: "model", IsSystem: true, TokenUsage: []byte(`{"output_tokens":7}`)}
+	projected := usageOnlyMessages([]Message{msg}, "pi", false)
+	require.Len(t, projected, 1)
+	assert.True(t, projected[0].IsSystem)
+
+	source := testDB(t)
+	require.NoError(t, source.UpsertSession(t.Context(), Session{ID: msg.SessionID, Agent: "pi", FilePath: new("/synthetic/session.jsonl")}))
+	require.NoError(t, source.InsertMessages(t.Context(), []Message{msg}))
+	dest := testDB(t)
+	dest.SetArchiveContent(config.ArchiveContentUsage)
+	_, err := dest.CopyOrphanedDataFromExcluding(t.Context(), source.Path(), nil)
+	require.NoError(t, err)
+	rows, err := dest.GetAllMessages(t.Context(), msg.SessionID)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.True(t, rows[0].IsSystem)
 }

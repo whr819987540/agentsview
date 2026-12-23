@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 )
 
@@ -61,6 +62,7 @@ func TestShellQuote(t *testing.T) {
 }
 
 func TestResumeCommandAugureCode(t *testing.T) {
+	t.Parallel()
 	assert.True(t, resumeAgentNeedsModel("augure-code"))
 
 	// Model selection mirrors the frontend: codex-shaped -m flag,
@@ -73,6 +75,7 @@ func TestResumeCommandAugureCode(t *testing.T) {
 }
 
 func TestResumeCommandOpenInterpreter(t *testing.T) {
+	t.Parallel()
 	assert.True(t, resumeAgentNeedsModel("open-interpreter"))
 
 	tmpl := resumeAgents["open-interpreter"]
@@ -83,9 +86,15 @@ func TestResumeCommandOpenInterpreter(t *testing.T) {
 }
 
 func TestResumeCommandAltSession(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, "gemini --resume abc", resumeCommand("gemini", resumeAgents["gemini"], "abc_alt-0a1b2c3d4e5f6a7b", ""))
 	assert.Equal(t, "gemini --resume abc_alt-notahash", resumeCommand("gemini", resumeAgents["gemini"], "abc_alt-notahash", ""))
 	assert.Equal(t, "amp --resume abc_alt-0a1b2c3d4e5f6a7b", resumeCommand("amp", resumeAgents["amp"], "abc_alt-0a1b2c3d4e5f6a7b", ""))
+}
+
+func TestResumeCommandCopilotSubagent(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, "copilot --resume=parent", resumeCommand("copilot", resumeAgents["copilot"], "parent:subagent:worker", ""))
 }
 
 func TestResumeCommandCodexRevertPage(t *testing.T) {
@@ -114,7 +123,19 @@ func TestResumeCommandCodexRevertPage(t *testing.T) {
 	}
 }
 
+func TestCommandWithDir(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ dir, want string }{
+		{"/work/it's", `cd '/work/it'"'"'s' && agy`},
+		{`C:\work\it's`, `Set-Location -LiteralPath 'C:\work\it''s' -ErrorAction Stop; agy`},
+		{`\\server\share`, `Set-Location -LiteralPath '\\server\share' -ErrorAction Stop; agy`},
+	} {
+		assert.Equal(t, tc.want, commandWithDir("agy", tc.dir))
+	}
+}
+
 func TestCommandWithCleanup(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t,
 		"claude < prompt.txt; rm -f -- 'prompt.txt'",
 		commandWithCleanup("claude < prompt.txt", "prompt.txt"),
@@ -128,6 +149,9 @@ func TestCommandWithCleanup(t *testing.T) {
 func TestClaudeMessagePointResponseCommandUsesPOSIXShellOffWindows(
 	t *testing.T,
 ) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX paths")
+	}
 	cwd := t.TempDir()
 	promptPath := filepath.Join(t.TempDir(), "prompt file.txt")
 
@@ -168,6 +192,13 @@ func TestClaudeMessagePointResponseCommandUsesPowerShellOnWindows(
 			"-Force -ErrorAction SilentlyContinue")
 	assert.NotContains(t, script, " < ")
 	assert.NotContains(t, script, "rm -f --")
+	assert.True(t, strings.HasPrefix(script,
+		"$OutputEncoding = [System.Text.UTF8Encoding]::new($false); "+
+			"$ErrorActionPreference = 'Stop'; "))
+	assert.Contains(t, script, "; if ($LASTEXITCODE -eq 0) { Remove-Item")
+	assert.Less(t, strings.Index(script, "& 'claude'"),
+		strings.Index(script, "Remove-Item"))
+	assert.NotContains(t, script, "finally")
 }
 
 func decodePowerShellEncodedCommandForTest(
@@ -186,6 +217,7 @@ func decodePowerShellEncodedCommandForTest(
 }
 
 func TestClaudeMessagePointPromptPathIsUniquePerLaunch(t *testing.T) {
+	t.Parallel()
 	first, err := claudeMessagePointPromptPath("sess-1", 2)
 	require.NoError(t, err)
 	second, err := claudeMessagePointPromptPath("sess-1", 2)
@@ -285,6 +317,7 @@ func TestLaunchClaudeDesktop(t *testing.T) {
 }
 
 func TestReadSessionCwd_LargeLine(t *testing.T) {
+	t.Parallel()
 	// Verify that readSessionCwd handles lines larger than the
 	// old 2MB scanner limit without losing the cwd field.
 	dir := t.TempDir()
@@ -305,6 +338,7 @@ func TestReadSessionCwd_LargeLine(t *testing.T) {
 }
 
 func TestReadSessionCwd_CopilotFormat(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cwdDir := filepath.Join(dir, "project")
 	require.NoError(t, os.Mkdir(cwdDir, 0o755))
@@ -321,6 +355,7 @@ func TestReadSessionCwd_CopilotFormat(t *testing.T) {
 }
 
 func TestReadCursorLastWorkingDir(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	workspaceDir := filepath.Join(dir, "project")
 	lastDir := filepath.Join(workspaceDir, "frontend")
@@ -383,6 +418,7 @@ func TestCursorProjectDirNameFromTranscriptPath(t *testing.T) {
 }
 
 func TestResolveCursorProjectDirNameFromRoot(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	want := filepath.Join(
 		root, "Users", "alice", "code", "li",
@@ -747,6 +783,7 @@ func TestResolveSessionDir(t *testing.T) {
 }
 
 func TestResolveResumeDir(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 
 	cursorProject := filepath.Join(
@@ -780,6 +817,7 @@ func TestResolveResumeDir(t *testing.T) {
 }
 
 func TestResolveCursorWorkspaceDirUsesLastWorkingDirHint(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 
 	cursorProject := filepath.Join(
@@ -895,6 +933,7 @@ func TestResolveCursorWorkspaceDirStaleHintReturnsEmpty(
 }
 
 func TestResolveSessionDirDoesNotUseCursorLastWorkingDirHint(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 	pathA := filepath.Join(tmpDir, "li-tools")
 	pathB := filepath.Join(tmpDir, "li", "tools")
@@ -983,6 +1022,7 @@ func TestResolveCursorResumePathsUsesProvidedLastWorkingDir(
 }
 
 func TestResolveCursorResumePathsUsesStoredWorkspace(t *testing.T) {
+	t.Parallel()
 	workspaceDir := t.TempDir()
 	lastCwd := filepath.Join(workspaceDir, "frontend")
 	require.NoError(t, os.MkdirAll(lastCwd, 0o755))
@@ -1018,6 +1058,7 @@ func TestResolveCursorResumePathsFallbackWorkspaceToLastWorkingDir(
 }
 
 func TestResolveResumeDirCanonicalizesSymlink(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 
 	realProject := filepath.Join(tmpDir, "repos", "openhouse")
@@ -1044,6 +1085,7 @@ func TestResolveResumeDirCanonicalizesSymlink(t *testing.T) {
 }
 
 func TestResolveSessionDirCursorProjectFallbackCanonicalizesSymlink(t *testing.T) {
+	t.Parallel()
 	tmpDir := t.TempDir()
 
 	realProject := filepath.Join(tmpDir, "repos", "openhouse")
@@ -1150,4 +1192,61 @@ func encodeCursorProjectPathForTest(path string) string {
 		})...)
 	}
 	return strings.Join(tokens, "-")
+}
+
+func TestDetectTerminalWindows(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cmd.exe")
+	psPath := filepath.Join(dir, "powershell.exe")
+	require.NoError(t, os.WriteFile(path, []byte("x"), 0o755))
+	require.NoError(t, os.WriteFile(psPath, []byte("x"), 0o755))
+	t.Setenv("PATH", dir)
+	t.Setenv("PATHEXT", ".EXE")
+
+	bin, args, name, err := detectTerminalWindows("claude --resume 'abc'", `C:\work\O'Brien`)
+	require.NoError(t, err)
+	assert.Equal(t, "PowerShell", name)
+	assert.Equal(t, path, bin)
+	require.Len(t, args, 8)
+	assert.Equal(t, []string{
+		"/c", "start", "", psPath, "-NoLogo",
+		"-NoExit", "-EncodedCommand",
+	}, args[:7])
+	assert.Equal(t,
+		"$ErrorActionPreference = 'Stop'; "+
+			"Set-Location -LiteralPath 'C:\\work\\O''Brien'; "+
+			"$ErrorActionPreference = 'Continue'; claude --resume 'abc'",
+		decodePowerShellEncodedCommandForTest(t, args[7]))
+
+	_, args, _, err = detectTerminalWindows("x", "")
+	require.NoError(t, err)
+	assert.Equal(t, "x", decodePowerShellEncodedCommandForTest(t, args[7]))
+
+	require.NoError(t, os.Remove(psPath))
+	_, _, _, err = detectTerminalWindows("x", "")
+	require.EqualError(t, err, "powershell.exe not found")
+
+	require.NoError(t, os.Remove(path))
+	_, _, _, err = detectTerminalWindows("x", "")
+	require.EqualError(t, err, "cmd.exe not found")
+}
+
+func TestResumeCommandQuotedAppliesQuote(t *testing.T) {
+	t.Parallel()
+	quote := func(v string) string { return "<" + v + ">" }
+	assert.Equal(t, "pi --session <abc>",
+		resumeCommandQuoted("pi", "pi --session %s", "abc", "", quote))
+	assert.Equal(t, "claude --resume <abc> --model <m>",
+		resumeCommandQuoted("claude", "claude --resume %s", "abc", "m", quote))
+}
+
+func TestWindowsDefaultTerminal(t *testing.T) {
+	t.Parallel()
+	auto := config.TerminalConfig{Mode: "auto"}
+	custom := config.TerminalConfig{Mode: "custom", CustomBin: "x"}
+	assert.True(t, windowsDefaultTerminal("windows", auto))
+	assert.False(t, windowsDefaultTerminal("windows", custom))
+	assert.True(t, windowsDefaultTerminal("windows",
+		config.TerminalConfig{Mode: "custom"}))
+	assert.False(t, windowsDefaultTerminal("linux", auto))
 }

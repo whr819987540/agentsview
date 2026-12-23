@@ -46,8 +46,13 @@ func ConvertSessionContext(
 		FileInode:         int64Ptr(parsed.File.Inode),
 		FileDevice:        int64Ptr(parsed.File.Device),
 		FileHash:          stringPtr(parsed.File.Hash),
+		LaunchedRuns:      slices.Clone(parsed.LaunchedRuns),
+	}
+	if parsed.Agent == parser.AgentClaude || parsed.Agent == parser.AgentCodex {
+		session.StartCwd = parsed.StartCwd
 	}
 	db.ApplyParsedSessionIdentity(&session, parsed)
+	session.SetGrokLegacyTurns(parsed.GrokLegacyTurns)
 	if parsed.FirstMessage != "" {
 		session.FirstMessage = &parsed.FirstMessage
 	}
@@ -114,6 +119,7 @@ func ConvertMessagesContext(
 			Role: string(message.Role), Content: message.Content,
 			ThinkingText: message.ThinkingText,
 			DialogueText: message.DialogueText,
+			Images:       message.Images,
 			Timestamp:    timeutil.Format(message.Timestamp),
 			HasThinking:  message.HasThinking, HasToolUse: message.HasToolUse,
 			ContentLength: message.ContentLength, IsSystem: message.IsSystem,
@@ -124,6 +130,7 @@ func ConvertMessagesContext(
 			ClaudeMessageID: message.ClaudeMessageID,
 			ClaudeRequestID: message.ClaudeRequestID,
 			SourceType:      message.SourceType, SourceSubtype: message.SourceSubtype,
+			DirectSkills: message.DirectSkills,
 			PromptSource: message.PromptSource, SourceUUID: message.SourceUUID,
 			SourceParentUUID:  message.SourceParentUUID,
 			IsSidechain:       message.IsSidechain,

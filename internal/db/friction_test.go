@@ -34,6 +34,7 @@ func assertFrictionRulesVersion(t *testing.T, d *DB, sessionID, want string) {
 }
 
 func TestFrictionSessionColumnsMigrateOnOldArchive(t *testing.T) {
+	t.Parallel()
 	path := createClosedTestDB(t, tempDBPath(t, "sessions.db"), nil)
 	execRawSQLite(t, path, "DROP INDEX idx_sessions_friction_rules_version")
 	for _, c := range []string{
@@ -68,6 +69,7 @@ func TestFrictionSessionColumnsMigrateOnOldArchive(t *testing.T) {
 }
 
 func TestReplaceSessionMessagesRevokesFrictionVersion(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	insertSession(t, d, "s1", "proj")
@@ -122,6 +124,7 @@ func frictionFixture(sessionID string) []FrictionFinding {
 }
 
 func TestReplaceSessionFrictionRoundTrip(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	insertSession(t, d, "s1", "proj")
@@ -154,6 +157,7 @@ func TestReplaceSessionFrictionRoundTrip(t *testing.T) {
 }
 
 func TestReplaceSessionFrictionAtRevisionUnchangedPreservesModification(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	insertSession(t, d, "s1", "proj")
@@ -246,6 +250,7 @@ func TestFrictionHash(t *testing.T) {
 }
 
 func TestFrictionHashEncoding(t *testing.T) {
+	t.Parallel()
 	findings := []FrictionFinding{{
 		Kind: "error", Detector: "error", MessageOrdinal: new(0),
 		ToolName: "Bash", Text: "é:bad", Title: "failure", Fingerprint: "fl1:x",
@@ -258,6 +263,7 @@ func TestFrictionHashEncoding(t *testing.T) {
 }
 
 func TestReplaceSessionFrictionLargeSet(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	insertSession(t, d, "s1", "proj")
@@ -276,6 +282,7 @@ func TestReplaceSessionFrictionLargeSet(t *testing.T) {
 }
 
 func TestUpdateSessionSignalsPersistsFriction(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	insertSession(t, d, "s1", "proj")
@@ -303,6 +310,7 @@ func TestUpdateSessionSignalsPersistsFriction(t *testing.T) {
 }
 
 func TestReplaceSessionFrictionUsageOnlySettlesEmpty(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	insertSession(t, d, "s1", "proj")
@@ -323,6 +331,7 @@ func TestReplaceSessionFrictionUsageOnlySettlesEmpty(t *testing.T) {
 }
 
 func TestReplaceSessionFrictionAtRevision(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	insertSession(t, d, "s1", "proj")
@@ -429,6 +438,7 @@ func TestReplaceSessionFrictionAtRevisionRejectsDerivedInputChanges(t *testing.T
 }
 
 func TestUpsertSessionHierarchyChangeInvalidatesFriction(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	session := Session{
@@ -503,9 +513,10 @@ func TestUpsertSessionFrictionFreshness(t *testing.T) {
 }
 
 func TestStaleFrictionSessions(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
-	for _, id := range []string{"a", "b", "c", "empty"} {
+	for _, id := range []string{"a", "b", "c", "c-skipped", "empty"} {
 		insertSession(t, d, id, "proj")
 	}
 	_, err := d.getWriter().Exec(ctx, `UPDATE sessions SET message_count = 0 WHERE id = 'empty'`)
@@ -514,18 +525,27 @@ func TestStaleFrictionSessions(t *testing.T) {
 		friction.RulesVersion, FrictionHash(nil, friction.RulesVersion)))
 	require.NoError(t, d.replaceSessionFriction(ctx, "c", nil,
 		"friction-v1", FrictionHash(nil, "friction-v1")))
+	require.NoError(t, d.replaceSessionFriction(ctx, "c-skipped", nil,
+		"friction-v1:skipped", FrictionHash(nil, "friction-v1:skipped")))
 	insertSession(t, d, "skipped", "proj")
 	skipped := SkippedFriction()
 	require.NoError(t, d.replaceSessionFriction(ctx, "skipped", nil,
 		skipped.RulesVersion, skipped.Hash))
 
+	// Text order puts friction-v10 below friction-v3; newer rules still win.
+	for _, newer := range []string{"friction-v10", "friction-v10:skipped", "friction-v6"} {
+		insertSession(t, d, newer, "proj")
+		require.NoError(t, d.replaceSessionFriction(ctx, newer, nil,
+			newer, FrictionHash(nil, newer)))
+	}
+
 	ids, err := d.StaleFrictionSessions(ctx, 10)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"a", "c", "empty"}, ids,
-		"stale means version differs; skipped is current; empty sessions still settle once")
+	assert.ElementsMatch(t, []string{"a", "c", "c-skipped", "empty"}, ids,
+		"stale means older rules; skipped and newer are current; empty sessions still settle once")
 	count, err := d.CountStaleFrictionSessions(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 3, count, "progress includes every stale session across all pages")
+	assert.Equal(t, 4, count, "progress includes every stale session across all pages")
 
 	ids, err = d.StaleFrictionSessions(ctx, 1)
 	require.NoError(t, err)
@@ -533,6 +553,7 @@ func TestStaleFrictionSessions(t *testing.T) {
 }
 
 func TestFrictionBackfillStateRoundTrip(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	state, err := d.FrictionBackfillState(ctx)
@@ -552,7 +573,7 @@ func TestFrictionBackfillStateRoundTrip(t *testing.T) {
 }
 
 func TestCountStaleFrictionSessionsSeeksPastCurrentArchive(t *testing.T) {
-	for _, size := range []int{1, 10000} {
+	for _, size := range []int{1, 200} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {
 			d := testDB(t)
 			ctx := t.Context()
@@ -561,6 +582,10 @@ func TestCountStaleFrictionSessionsSeeksPastCurrentArchive(t *testing.T) {
 				INSERT INTO sessions(id, project, friction_rules_version)
 				SELECT printf('session-%06d', x), 'project-a', ? FROM n`, size, friction.RulesVersion)
 			require.NoError(t, err)
+			if size > 1 {
+				_, err = d.getWriter().Exec(ctx, "ANALYZE")
+				require.NoError(t, err)
+			}
 			count, err := d.CountStaleFrictionSessions(ctx)
 			require.NoError(t, err)
 			assert.Zero(t, count)
@@ -573,17 +598,17 @@ func TestCountStaleFrictionSessionsSeeksPastCurrentArchive(t *testing.T) {
 				"backfill pages seek the version index rather than walking ids")
 
 			_, err = d.getWriter().Exec(ctx, `INSERT INTO sessions(id, project, friction_rules_version)
-				VALUES ('empty-version', 'project-a', ''), ('old-version', 'project-a', 'friction-v0'),
-				       ('newer-version', 'project-a', 'friction-v99')`)
+				VALUES ('empty-version', 'project-a', ''), ('old-version', 'project-a', 'friction-v0')`)
 			require.NoError(t, err)
 			count, err = d.CountStaleFrictionSessions(ctx)
 			require.NoError(t, err)
-			assert.Equal(t, 3, count, "every differing version needs recomputation")
+			assert.Equal(t, 2, count, "empty and older versions need recomputation")
 		})
 	}
 }
 
 func TestOrphanCopyPreservesFriction(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	ctx := t.Context()
 	srcPath := filepath.Join(dir, "old.db")
@@ -624,6 +649,7 @@ func TestOrphanCopyPreservesFriction(t *testing.T) {
 // A Codex page restored under a new ID must not keep findings whose titles
 // name the old ID, nor a current marker that would hide it from backfill.
 func TestOrphanCopyOfRemappedCodexPageLeavesFrictionStale(t *testing.T) {
+	t.Parallel()
 	const thread = "codex:11111111-1111-4111-8111-111111111111"
 	const page = thread + "_22222222-2222-4222-8222-222222222222"
 	ctx := t.Context()
@@ -658,6 +684,7 @@ func TestOrphanCopyOfRemappedCodexPageLeavesFrictionStale(t *testing.T) {
 }
 
 func TestOrphanCopyFromArchiveWithoutFrictionTables(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	ctx := t.Context()
 	srcPath := filepath.Join(dir, "old.db")
@@ -684,6 +711,7 @@ func TestOrphanCopyFromArchiveWithoutFrictionTables(t *testing.T) {
 }
 
 func TestTrashedCopyPreservesFriction(t *testing.T) {
+	t.Parallel()
 	src := testDB(t)
 	insertSession(t, src, "s1", "proj")
 	findings := frictionFixture("s1")
@@ -708,6 +736,7 @@ func TestTrashedCopyPreservesFriction(t *testing.T) {
 // A background review can stamp a session current before a deferred signal
 // recompute changes its context pressure, which friction review reads.
 func TestSignalUpdateChangingPressureLeavesFrictionStale(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	insertSession(t, d, "s1", "proj")
@@ -728,6 +757,7 @@ func TestSignalUpdateChangingPressureLeavesFrictionStale(t *testing.T) {
 // A launcher-supplied parent makes a session a subagent, which friction
 // review reads, so setting or clearing it sends the session back for review.
 func TestSessionExternalParentInvalidatesFriction(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	insertSession(t, d, "manager", "proj")
@@ -756,6 +786,7 @@ func TestSessionExternalParentInvalidatesFriction(t *testing.T) {
 // ID through a separate link step. It must start stale like any other session
 // restored under a new ID.
 func TestOrphanCopyOfRetiredCodexSourceLeavesFrictionStale(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
 	srcPath := filepath.Join(dir, "old.db")

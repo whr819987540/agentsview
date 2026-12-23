@@ -39,9 +39,26 @@ func (e *Engine) syncNewest(ctx context.Context, onProgress ProgressFunc, onWrit
 }
 
 // RunFirstImport publishes recent sessions before completing startup reconciliation.
+// Tool text remains searchable by scan until the background index build finishes.
 func (e *Engine) RunFirstImport(ctx context.Context, onProgress ProgressFunc) (SyncStats, bool, error) {
-	if err := e.db.SetSyncState(ctx, FirstImportPendingKey, "1"); err != nil {
+	pending, err := e.db.GetSyncState(ctx, FirstImportPendingKey)
+	if err != nil {
 		return SyncStats{}, false, err
+	}
+	// The marker can outlive the index build, so a built index is never dropped.
+	if pending == "" || !e.db.ToolIndexReady(ctx) {
+		if err := e.db.SetSyncState(ctx, FirstImportPendingKey, "1"); err != nil {
+			return SyncStats{}, false, err
+		}
+		if err := e.db.DropToolIndex(ctx); err != nil {
+			log.Printf("first import: defer tool indexing: %v", err)
+		} else {
+			defer func() {
+				if err := e.db.QueueToolIndexRepair(context.WithoutCancel(ctx)); err != nil {
+					log.Printf("first import: queue tool index repair: %v", err)
+				}
+			}()
+		}
 	}
 	refresh := make(chan struct{}, 1)
 	done := make(chan struct{})
@@ -64,7 +81,15 @@ func (e *Engine) RunFirstImport(ctx context.Context, onProgress ProgressFunc) (S
 func (e *Engine) emitFirstImportRefreshes(ctx context.Context, refresh <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
 	var lastRefresh time.Time
-	for range refresh {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-refresh:
+			if !ok {
+				return
+			}
+		}
 		if delay := time.Until(lastRefresh.Add(time.Second)); delay > 0 {
 			timer := time.NewTimer(delay)
 			select {
@@ -73,6 +98,9 @@ func (e *Engine) emitFirstImportRefreshes(ctx context.Context, refresh <-chan st
 				return
 			case <-timer.C:
 			}
+		}
+		if ctx.Err() != nil {
+			return
 		}
 		e.emit("sessions")
 		lastRefresh = time.Now()
@@ -97,7 +125,7 @@ func (e *Engine) firstImportSelect(ctx context.Context, files []parser.Discovere
 	}
 	err := e.forEachFirstImportDBFile(ctx, scope, func(file parser.DiscoveredFile) {
 		candidates = append(candidates, firstImportCandidate{firstImportSource{file.Agent, file.Path}, max(file.ProviderSource.DiscoveryMTimeNS, 0)})
-	})
+	}, nil)
 	if err != nil {
 		return err
 	}
@@ -124,8 +152,12 @@ func (e *Engine) firstImportSelect(ctx context.Context, files []parser.Discovere
 	return nil
 }
 
-func (e *Engine) forEachFirstImportDBFile(ctx context.Context, scope *rootSyncScope, visit func(parser.DiscoveredFile)) error {
-	for _, agent := range []parser.AgentType{parser.AgentWarp, parser.AgentForge, parser.AgentPiebald, parser.AgentZCode, parser.AgentGoose, parser.AgentCrush} {
+func (e *Engine) forEachFirstImportDBFile(ctx context.Context, scope *rootSyncScope, visit func(parser.DiscoveredFile), done func(parser.AgentType, error)) error {
+	for _, agent := range []parser.AgentType{
+		parser.AgentWarp, parser.AgentForge, parser.AgentPiebald,
+		parser.AgentZCode, parser.AgentGoose, parser.AgentCrush,
+		parser.AgentFreebuffDesktop,
+	} {
 		var roots []string
 		for _, root := range e.sources().agentDirs[agent] {
 			if root != "" && scope.includes(root) {
@@ -141,14 +173,20 @@ func (e *Engine) forEachFirstImportDBFile(ctx context.Context, scope *rootSyncSc
 		if !ok || provider.Capabilities().Source.StreamingDiscovery != parser.CapabilitySupported {
 			continue
 		}
-		if err := discoverer.DiscoverEach(ctx, func(source parser.SourceRef) error {
+		err := discoverer.DiscoverEach(ctx, func(source parser.SourceRef) error {
 			visit(parser.DiscoveredFile{Agent: agent, Path: providerDiscoveredPath(source), ProviderSource: &source, ProviderProcess: true})
 			return ctx.Err()
-		}); err != nil {
+		})
+		if done != nil {
+			done(agent, err)
+		}
+		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			log.Printf("sync %s first import discovery: %v", agent, err)
+			if _, permErr, otherErr := parser.SplitDiscoveryPermissionErrors(err); otherErr != nil || permErr == nil {
+				log.Printf("sync %s first import discovery: %v", agent, err)
+			}
 		}
 	}
 	return nil

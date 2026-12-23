@@ -123,7 +123,7 @@ var endMarkLatestCTE = `
 		  AND s.message_count > 0
 	),
 	activity(mark_id, at, ends_after) AS (
-		SELECT f.mark_id, ` + sidebarActivityExprSQLiteS + `, f.ends_after
+		SELECT f.mark_id, ` + sidebarActivityTimeSQLiteS + `, f.ends_after
 		FROM family f JOIN sessions s ON s.id = f.id
 	),
 	latest(mark_id, at) AS (

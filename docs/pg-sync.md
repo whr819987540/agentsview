@@ -156,7 +156,11 @@ agentsview replica pg push
 ```
 
 This one-shot command syncs all local sessions, messages, and tool calls to
-PostgreSQL and creates the schema automatically on the first push.
+PostgreSQL and creates the schema automatically on the first push. On an empty
+PostgreSQL database, the first push defers the three content-search indexes on
+`messages` until rows finish loading and then builds them concurrently; if that
+step is interrupted, `pg serve` can rebuild the missing indexes. CockroachDB
+and populated databases keep up-front index creation.
 
 After the owner upgrades the schema, repeat pushes recheck automation only for
 new sessions, changed evidence, or different automation settings. On the first
@@ -258,6 +262,8 @@ push to every configured target in sequence. `--all --watch` is rejected.
 
 **What happens on push:**
 
+1. Connects to PostgreSQL. If the server is unreachable, the push stops here,
+   before it scans any local session files.
 1. Runs a local sync to pick up any new or modified session files.
 1. Compares local sessions against the PostgreSQL watermark to find what changed
    since the last push.
@@ -342,13 +348,27 @@ available provider roots. The interval sets a floor: even if filesystem events
 are missed or a root cannot be watched because of OS watch limits, the next
 interval push catches up.
 
+When the watcher owns the local archive, it also pulls each configured remote
+host with a positive `interval` before the first push and on that interval.
+Hosts with an omitted or zero interval remain manual, and their stored sessions
+survive a full rebuild. An offline host keeps its stored sessions; other host
+failures are logged and retried. A failed rebuild holds pushes until it succeeds.
+Each scheduled host attempt is bounded by a 1-hour timeout once it starts.
+Do not run another archive-writing sync beside the owning watcher.
+When a daemon owns the archive, its own host loop collects on the configured
+interval; the first push can precede that collection by one interval.
+
 Operational details:
 
 - Only one watcher can run per AgentsView data directory; a runtime lock
   prevents competing pushes from racing watermarks.
-- PostgreSQL connections open lazily and reset after errors, so a transiently
-  unavailable database is retried on the next trigger instead of crashing the
-  watcher.
+- PostgreSQL connections reset after errors, so a transiently unavailable
+  database does not crash the watcher. After a failed push, the watcher waits
+  before it tries again. The first wait is the debounce window, and each
+  further failure doubles it, up to `--interval`. With the defaults, retries
+  come after 30 seconds, 1, 2, 4, and 8 minutes, and then every 15 minutes.
+  New changes do not cut a wait short. The first successful push returns the
+  watcher to its normal debounce.
 - On shutdown (`Ctrl+C`, `SIGTERM`), the watcher attempts one bounded final
   flush.
 - Logs go to `pg-watch.log` under the AgentsView data directory.
@@ -477,6 +497,13 @@ even if an older generation is still active locally. While another process holds
 watcher keeps pushing sessions, logs that embeddings have not started, and
 starts them on the first push after the lock frees.
 
+Both modes honor the local
+[`[vector.embed] settle_after`](/docs/semantic-search/#enabling-vector) even
+when they adopt a published recipe. Sessions still push immediately. One
+pending document can delay the entire vector export for the selected sessions.
+Run `pg push --embed` again after the wait, or let watch mode build the settled
+documents and push them on a later interval.
+
 A one-shot `pg push --embed` checks for a published recipe before it syncs, so a
 missing or ambiguous recipe fails before any session work. It then pushes
 sessions, builds embeddings with progress output, and pushes vectors in the same
@@ -567,7 +594,12 @@ Supported service managers:
 
 The generated unit runs `agentsview replica pg push --watch`. It pins
 `AGENTSVIEW_DATA_DIR` to the data directory used at install time and writes logs
-to `~/.agentsview/pg-watch.log` unless you changed the data directory.
+to `~/.agentsview/pg-watch.log` unless you changed the data directory. On
+Homebrew installations, `install` records the stable Homebrew symlink path
+(`<prefix>/bin/agentsview` or `<prefix>/opt/<formula>/bin/agentsview`) instead
+of a versioned Cellar path so the service keeps running across `brew upgrade`
+and cleanup. Reinstall services created before this change to update their unit
+file.
 
 If you run your own collector service, install with
 `agentsview replica pg service install --no-start-daemon`. The push service
@@ -904,3 +936,9 @@ ______________________________________________________________________
   `fastupdate = off` and alters existing indexes automatically, stopping further
   growth, though space already consumed is reclaimed only by a one-time
   `REINDEX INDEX idx_messages_content_trgm;`.
+
+### Checking a session's replica revision
+
+Request `GET /api/v1/sessions/{id}/source-revision` from the local server and the PostgreSQL replica. Check that all four fields match: `transcript_revision`, `source_archive_id`, `source_database_generation`, and `created_at`. Deleting and reimporting a session can restart its revision at 1. The creation time distinguishes the new import from the old replica copy. Read the local server first, and check again after a local edit. A missing or deleted session returns 404; an unavailable revision returns 501. Revision zero is unavailable; older replica rows can have that default without having received a revision. Hosted PostgreSQL and other replica backends do not support this query.
+
+Copies of the same archive can diverge and reach the same revision number with different transcripts, including when a backup is restored and then modified. In that case these fields cannot distinguish the copies.

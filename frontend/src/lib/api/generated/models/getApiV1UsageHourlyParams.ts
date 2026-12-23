@@ -4,15 +4,11 @@
 
 export type GetApiV1UsageHourlyParams = {
   /**
-   * Group model aliases in report rows
-   */
-  group_models?: boolean;
-  /**
-   * Range start date
+   * Range start date (defaults to to, or today in timezone when both omitted)
    */
   from?: string;
   /**
-   * Range end date
+   * Range end date (defaults to from, or today in timezone when both omitted; max 31 days inclusive)
    */
   to?: string;
   /**
@@ -36,9 +32,13 @@ export type GetApiV1UsageHourlyParams = {
    */
   machine?: string;
   /**
-   * Filter by git branch; opaque (project, branch) tokens from the /branches endpoint
+   * Filter by branch name; multiple names use the branch list separator, and legacy project-qualified values remain accepted
    */
   git_branch?: string;
+  /**
+   * Second branch include list, matched against git_branch by branch name and project; project-qualified values may use opaque project keys
+   */
+  selected_git_branch?: string;
   /**
    * Exclude a project
    */
@@ -81,15 +81,15 @@ export type GetApiV1UsageHourlyParams = {
    */
   include_automated?: boolean;
   /**
-   * Preserve omitted from/to without applying default range
+   * Reject a request that omits from or to instead of filling it in
    */
   no_default_range?: boolean;
   /**
-   * Include per-model, per-project, and per-agent breakdowns
+   * Include per-project, per-agent, and per-machine breakdowns
    */
   breakdowns?: boolean;
   /**
-   * Include distinct session counts
+   * Group model aliases in report rows
    */
-  session_counts?: boolean;
+  group_models?: boolean;
 };

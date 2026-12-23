@@ -109,6 +109,43 @@ func TestProcessS3CodexNamespacesIDsBySourceMachine(t *testing.T) {
 	assert.Nil(t, raw)
 }
 
+func TestProcessS3UnknownOriginOmitsStartFolder(t *testing.T) {
+	const folder = "/work/project"
+	tests := []struct {
+		name    string
+		agent   parser.AgentType
+		path    string
+		content string
+		machine string
+	}{
+		{"claude", parser.AgentClaude, "s3://bucket/raw/claude/project/remote.jsonl", testjsonl.NewSessionBuilder().AddClaudeUser("2024-01-01T00:00:00Z", "Hello", folder).String(), ""},
+		{"scoped claude", parser.AgentClaude, "s3://bucket/raw/claude/project/remote.jsonl", testjsonl.NewSessionBuilder().AddClaudeUser("2024-01-01T00:00:00Z", "Hello", folder).String(), "central"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			database := openTestDB(t)
+			oldFetch := fetchS3Object
+			t.Cleanup(func() { fetchS3Object = oldFetch })
+			fetchS3Object = func(got string) (io.ReadCloser, error) {
+				if got != tt.path {
+					return nil, missingS3ObjectError()
+				}
+				return io.NopCloser(strings.NewReader(tt.content)), nil
+			}
+			e := &Engine{db: database, machine: "central"}
+			res := e.processFile(t.Context(), parser.DiscoveredFile{Agent: tt.agent, Path: tt.path, Project: "project", Machine: tt.machine, SourceSize: int64(len(tt.content)), SourceMtime: time.Now().UnixNano()})
+			t.Cleanup(res.releaseStaged)
+			require.NoError(t, res.err)
+			require.Len(t, res.results, 1)
+			if tt.machine == "" {
+				assert.Empty(t, res.results[0].Session.StartCwd)
+			} else {
+				assert.Equal(t, folder, res.results[0].Session.StartCwd)
+			}
+		})
+	}
+}
+
 func TestProcessS3CursorNamespacesIDsBySourceMachine(t *testing.T) {
 	database := openTestDB(t)
 	path := "s3://bucket/laptop/raw/cursor/demo-proj/shared-id.jsonl"
@@ -534,6 +571,7 @@ func TestProcessS3CodexChangedSessionIndexTitleBypassesStoredSkip(t *testing.T) 
 		}
 	}
 
+	logs := captureCompressedRolloutLog(t)
 	e := &Engine{db: database, machine: "central"}
 	res := e.processFile(t.Context(), parser.DiscoveredFile{
 		Agent:             parser.AgentCodex,
@@ -550,6 +588,7 @@ func TestProcessS3CodexChangedSessionIndexTitleBypassesStoredSkip(t *testing.T) 
 	require.True(t, fetchedRollout)
 	require.Len(t, res.results, 1)
 	assert.Equal(t, "New title", res.results[0].Session.SessionName)
+	assert.Contains(t, logs.String(), "full parse codex "+path+": session index title changed")
 }
 
 func TestProcessS3CodexStoredSkipCachesSessionIndex(t *testing.T) {
@@ -1286,4 +1325,148 @@ func TestProcessS3CodexRevertPageUsesThreadIndexTitle(t *testing.T) {
 	require.Len(t, res.results, 1)
 	assert.Equal(t, storedID, res.results[0].Session.ID)
 	assert.Equal(t, "New title", res.results[0].Session.SessionName)
+}
+
+func TestS3ClaudeTruncatedSnapshotsPreserveStaleDAGFork(t *testing.T) {
+	database := openTestDB(t)
+	const (
+		remoteRoot = "s3://bucket/remote-box/raw/claude"
+		uri        = remoteRoot + "/proj/forked.jsonl"
+		mainID     = "remote-box~forked"
+		// This fork of AgentsView follows the branch written last (f1), so the
+		// earlier u2 chain is the separate session.
+		forkID = "remote-box~forked-u2"
+	)
+
+	assistantLine := func(uuid, parentUUID, msgID, ts, text string) string {
+		return fmt.Sprintf(
+			`{"type":"assistant","timestamp":%q,"uuid":%q,"parentUuid":%q,"message":{"id":%q,"model":"claude-sonnet-4-20250514","content":[{"type":"text","text":%q}],"usage":{"input_tokens":100,"output_tokens":10}}}`,
+			ts, uuid, parentUUID, msgID, text,
+		)
+	}
+	lines := []string{
+		testjsonl.ClaudeEntryJSON("user", "root prompt", "2026-01-01T00:00:00Z", "u1", ""),
+		assistantLine("a1", "u1", "m1", "2026-01-01T00:00:01Z", "root reply"),
+		testjsonl.ClaudeEntryJSON("user", "main two", "2026-01-01T00:00:02Z", "u2", "a1"),
+		assistantLine("a2", "u2", "m2", "2026-01-01T00:00:03Z", "main two reply"),
+		testjsonl.ClaudeEntryJSON("user", "main three", "2026-01-01T00:00:04Z", "u3", "a2"),
+		assistantLine("a3", "u3", "m3", "2026-01-01T00:00:05Z", "main three reply"),
+		testjsonl.ClaudeEntryJSON("user", "main four", "2026-01-01T00:00:06Z", "u4", "a3"),
+		assistantLine("a4", "u4", "m4", "2026-01-01T00:00:07Z", "main four reply"),
+		testjsonl.ClaudeEntryJSON("user", "main five", "2026-01-01T00:00:08Z", "u5", "a4"),
+		assistantLine("a5", "u5", "m5", "2026-01-01T00:00:09Z", "main five reply"),
+		testjsonl.ClaudeEntryJSON("user", "fork prompt", "2026-01-01T00:01:00Z", "f1", "a1"),
+		assistantLine("fa1", "f1", "mf1", "2026-01-01T00:01:01Z", "fork reply"),
+		testjsonl.ClaudeEntryJSON("user", "fork follow up", "2026-01-01T00:01:02Z", "f2", "fa1"),
+		assistantLine("fa2", "f2", "mf2", "2026-01-01T00:01:03Z", "fork follow up reply"),
+	}
+
+	currentContent := testjsonl.JoinJSONL(lines...)
+	currentMtime := time.Date(2026, 1, 1, 0, 2, 0, 0, time.UTC).UnixNano()
+	currentFingerprint := "s3:fingerprint:v1"
+
+	oldFetch := fetchS3Object
+	oldStat := statS3Object
+	t.Cleanup(func() {
+		fetchS3Object = oldFetch
+		statS3Object = oldStat
+	})
+	fetchS3Object = func(got string) (io.ReadCloser, error) {
+		require.Equal(t, uri, got)
+		return io.NopCloser(strings.NewReader(currentContent)), nil
+	}
+	statS3Object = func(string) (parser.S3Object, error) {
+		return parser.S3Object{}, missingS3ObjectError()
+	}
+
+	factory := &scopeRecordingS3Factory{}
+	setSnapshot := func(content, fp string, sec int) {
+		currentContent = content
+		currentFingerprint = fp
+		currentMtime = time.Date(2026, 1, 1, 0, 2, sec, 0, time.UTC).UnixNano()
+		factory.source = parser.SourceRef{
+			Provider:       parser.AgentClaude,
+			Key:            uri,
+			DisplayPath:    uri,
+			FingerprintKey: uri,
+			ProjectHint:    "proj",
+			Opaque: parser.S3DiscoveredSource{
+				URI:         uri,
+				Project:     "proj",
+				Machine:     "remote-box",
+				Size:        int64(len(currentContent)),
+				MtimeNS:     currentMtime,
+				Fingerprint: currentFingerprint,
+			},
+		}
+	}
+	setSnapshot(currentContent, currentFingerprint, 0)
+
+	engine := NewEngine(t.Context(), database, EngineConfig{
+		AgentDirs: map[parser.AgentType][]string{
+			parser.AgentClaude: {remoteRoot},
+		},
+		Machine:           "local",
+		ProviderFactories: []parser.ProviderFactory{factory},
+		ProviderMigrationModes: map[parser.AgentType]parser.ProviderMigrationMode{
+			parser.AgentClaude: parser.ProviderMigrationProviderAuthoritative,
+		},
+	})
+	t.Cleanup(engine.Close)
+
+	assertCounts := func(main, fork int) (mainSess, forkSess *db.Session) {
+		t.Helper()
+		mainSess, err := database.GetSessionFull(t.Context(), mainID)
+		require.NoError(t, err)
+		require.NotNil(t, mainSess)
+		assert.Equal(t, main, mainSess.MessageCount)
+		forkSess, err = database.GetSessionFull(t.Context(), forkID)
+		require.NoError(t, err)
+		require.NotNil(t, forkSess)
+		assert.Equal(t, fork, forkSess.MessageCount)
+		assert.Nil(t, forkSess.SourceMissingAt)
+		return mainSess, forkSess
+	}
+
+	// 1. Complete snapshot ingests both main and fork branches.
+	stats := engine.SyncRootsSince(t.Context(), []string{remoteRoot}, time.Time{}, nil)
+	require.Zero(t, stats.Failed)
+	assertCounts(6, 8)
+
+	// 2. First incomplete snapshot cuts off inside the branch written last,
+	// which is the main session here. It is preserved, and its lowered
+	// data_version asks for a full reparse. The complete u2 branch stays too.
+	setSnapshot(testjsonl.JoinJSONL(lines[:12]...)+lines[12][:24], "s3:fingerprint:v2", 10)
+	stats = engine.SyncRootsSince(t.Context(), []string{remoteRoot}, time.Time{}, nil)
+	require.Zero(t, stats.Failed)
+	mainSess, forkSess := assertCounts(6, 8)
+	assert.Less(t, mainSess.DataVersion, db.CurrentDataVersion())
+
+	// Make the fork stale with active source-ownership baseline authority, so a
+	// missing truncated-parse guard would immediately mark it source-missing.
+	require.NoError(t, database.SetSessionDataVersion(t.Context(), forkID, db.CurrentDataVersion()-1))
+	require.NoError(t, database.BaselineActiveSessionSourceOwnerships(
+		t.Context(), []db.SessionSourceOwnership{{
+			ID: forkID, Machine: forkSess.Machine, Agent: forkSess.Agent, FilePath: uri,
+		}},
+	))
+
+	// 3. Shorter incomplete snapshot omits both branches completely; the
+	// preserved stale fork must stay active instead of being tombstoned.
+	setSnapshot(testjsonl.JoinJSONL(lines[0], lines[1])+lines[2][:32], "s3:fingerprint:v3", 20)
+	stats = engine.SyncRootsSince(t.Context(), []string{remoteRoot}, time.Time{}, nil)
+	require.Zero(t, stats.Failed)
+	assertCounts(6, 8)
+
+	// 4. Complete snapshot omitting the stale fork tombstones it once baselined,
+	// confirming complete S3 snapshots retain stale-fork cleanup.
+	setSnapshot(testjsonl.JoinJSONL(lines[0], lines[1]), "s3:fingerprint:v4", 30)
+	stats = engine.SyncRootsSince(t.Context(), []string{remoteRoot}, time.Time{}, nil)
+	require.Zero(t, stats.Failed)
+	stats = engine.SyncRootsSince(t.Context(), []string{remoteRoot}, time.Time{}, nil)
+	require.Zero(t, stats.Failed)
+	forkSess, err := database.GetSessionFull(t.Context(), forkID)
+	require.NoError(t, err)
+	require.NotNil(t, forkSess)
+	assert.NotNil(t, forkSess.SourceMissingAt)
 }

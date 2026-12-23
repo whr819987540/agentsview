@@ -33,16 +33,22 @@ type reportingExportSource struct {
 	activityEvents      []activity.ActivityEvent
 	usageSessions       []activity.SessionMeta
 	usageCandidates     []activityReportUsageCandidate
+	reportedUsage       map[time.Time][]activity.UsageRow
 	standaloneUsage     []activity.UsageRow
 	accountUsage        []reportingAccountRow
 	cursorEvents        []reportingCursorEventRow
 	cursorPolls         []reportingCursorPollRow
 	pricing             []export.EffectivePricingRow
+	pricingDigest       string
+	rateMemo            *usageRateMemo
 	createdAt           map[string]time.Time
 	projectObservations []export.ProjectIdentityObservation
 	archiveScope        export.IdentityScope
 	references          map[string]export.ProjectReference
 	localProjectKeys    map[string]string
+	// startedInFolder holds the sessions whose saved start folder was
+	// requested; nil when no folder was.
+	startedInFolder map[string]bool
 
 	loadStats reportingSourceLoadStats
 }
@@ -66,11 +72,14 @@ type reportingDaySource struct {
 	activityEvents     []activity.ActivityEvent
 	usageSessions      []activity.SessionMeta
 	usageCandidates    []activityReportUsageCandidate
+	reportedUsage      []activity.UsageRow
 	standaloneUsage    []activity.UsageRow
 	accountUsage       []reportingAccountRow
 	cursorEvents       []reportingCursorEventRow
 	cursorPolls        []reportingCursorPollRow
 	pricing            []export.EffectivePricingRow
+	pricingDigest      string
+	rateMemo           *usageRateMemo
 	createdAt          map[string]time.Time
 	projects           map[string]export.ProjectMapEntry
 	references         map[string]export.ProjectReference
@@ -82,6 +91,7 @@ type reportingDaySource struct {
 	// holds more than once that no origin reports.
 	codexCloudAccounts map[string]string
 	codexCloudRepeats  reportingCodexCloudRepeats
+	startedInFolder    map[string]bool
 }
 
 // reportingCodexCloudRepeats records how a Codex cloud chat that the
@@ -99,6 +109,7 @@ func (db *DB) loadReportingExportSource(
 	start, end time.Time,
 	schemaVersion int,
 	projectKeys []string,
+	startFolders []string,
 ) (reportingExportSource, error) {
 	source := reportingExportSource{
 		activityEvents:  []activity.ActivityEvent{},
@@ -140,7 +151,7 @@ func (db *DB) loadReportingExportSource(
 	if err != nil {
 		return source, err
 	}
-	if schemaVersion != export.ReportingTouchSchemaVersion {
+	if !export.IsTouchReportingSchema(schemaVersion) {
 		events = slices.DeleteFunc(events, func(event activity.ActivityEvent) bool { return event.UsageBoundary })
 	}
 	createdAtRaw, createdAt, err := reportingCreatedAtFrom(ctx, tx, activityIDs)
@@ -162,11 +173,101 @@ func (db *DB) loadReportingExportSource(
 	if err != nil {
 		return source, err
 	}
-	usageCandidates, pricing, err := db.loadReportingUsageCandidates(
-		ctx, tx, usageIDs, lowerBound, upperBound,
+	pricing, pricingDigest, err := db.loadExportPricingSnapshot(ctx, tx, "")
+	if err != nil {
+		return source, err
+	}
+	rateMemo := newUsageRateMemo(export.NewPricingResolverWithDigest(pricing, pricingDigest))
+	usageCandidates, err := db.queryActivityReportUsageCandidatesFrom(
+		ctx, tx, usageIDs, lowerBound, upperBound, true,
 	)
 	if err != nil {
 		return source, err
+	}
+	// A reported cost belongs to the whole session, even when its carrier
+	// falls outside the padded range used for ordinary usage.
+	inRange := make(map[string]bool)
+	for _, candidate := range usageCandidates {
+		if candidate.validTS && !candidate.ts.Before(start) && candidate.ts.Before(end) {
+			inRange[candidate.scan.sessionID] = true
+		}
+	}
+	reportedIDs := make(map[string]bool)
+	if err := queryChunked(SortedKeys(inRange), func(chunk []string) error {
+		placeholders, args := InPlaceholders(chunk)
+		args = append([]any{CopilotReportedCostSource}, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT session_id FROM usage_events WHERE cost_source = ? AND cost_microdollars IS NOT NULL AND session_id IN `+placeholders, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sessionID string
+			if err := rows.Scan(&sessionID); err != nil {
+				return err
+			}
+			reportedIDs[sessionID] = true
+		}
+		return rows.Err()
+	}); err != nil {
+		return source, fmt.Errorf("querying reported session costs: %w", err)
+	}
+	var complete []activityReportUsageCandidate
+	if len(reportedIDs) > 0 {
+		complete, err = db.queryActivityReportUsageCandidatesFrom(ctx, tx, SortedKeys(reportedIDs), "", "9999", true)
+		if err != nil {
+			return source, err
+		}
+		spans := make(map[string][2]time.Time)
+		for _, candidate := range complete {
+			if !candidate.validTS {
+				continue
+			}
+			day := candidate.ts.UTC().Truncate(24 * time.Hour)
+			span := spans[candidate.scan.sessionID]
+			if span[0].IsZero() || day.Before(span[0]) {
+				span[0] = day
+			}
+			if day.After(span[1]) {
+				span[1] = day
+			}
+			spans[candidate.scan.sessionID] = span
+		}
+		usageCandidates = slices.DeleteFunc(usageCandidates, func(row activityReportUsageCandidate) bool {
+			return reportedIDs[row.scan.sessionID]
+		})
+		rows, _, err := materializeActivityReportUsageCandidates(complete, nil, nil, nil, rateMemo.resolver, rateMemo, false)
+		if err != nil {
+			return source, err
+		}
+		source.reportedUsage = make(map[time.Time][]activity.UsageRow)
+		bySession := make(map[string][]activity.UsageRow)
+		for _, row := range rows {
+			bySession[row.SessionID] = append(bySession[row.SessionID], row)
+		}
+		for _, id := range SortedKeys(reportedIDs) {
+			span, ok := spans[id]
+			if !ok {
+				continue
+			}
+			end := span[1].Add(24 * time.Hour)
+			selected, err := finalizeReportingUsage(activity.Query{RangeStart: span[0], RangeEnd: end, EffectiveEnd: end}, bySession[id], nil)
+			if err != nil {
+				return source, err
+			}
+			selected, err = allocateReportingUsageCosts(selected)
+			if err != nil {
+				return source, err
+			}
+			for _, row := range selected {
+				at, err := parseTimestamp(row.Timestamp)
+				if err != nil {
+					return source, fmt.Errorf("parsing selected reported usage timestamp: %w", err)
+				}
+				day := at.UTC().Truncate(24 * time.Hour)
+				source.reportedUsage[day] = append(source.reportedUsage[day], row)
+			}
+		}
 	}
 	standaloneUsage, err := db.reportingStandaloneUsageCandidatesFrom(
 		ctx, tx, query, schemaVersion, &source,
@@ -213,15 +314,11 @@ func (db *DB) loadReportingExportSource(
 	observations := []export.ProjectIdentityObservation{}
 	archiveScope := export.IdentityScope{}
 	if len(labels) > 0 || export.IsJointReportingSchema(schemaVersion) {
-		archiveID, archiveSalt, scopeErr := reportingArchiveScope(ctx, tx)
-		if scopeErr != nil {
-			return source, scopeErr
+		archiveScope, err = loadExportArchiveScope(ctx, tx)
+		if err != nil {
+			return source, err
 		}
-		archiveScope = export.IdentityScope{
-			ArchiveID:   archiveID,
-			ArchiveSalt: archiveSalt,
-		}
-		if schemaVersion == export.ReportingTouchSchemaVersion {
+		if export.IsTouchReportingSchema(schemaVersion) {
 			observations, err = db.listProjectIdentityObservationsFrom(ctx, tx, nil)
 			if err != nil {
 				return source, err
@@ -238,12 +335,12 @@ func (db *DB) loadReportingExportSource(
 	}
 	var references map[string]export.ProjectReference
 	if export.IsJointReportingSchema(schemaVersion) {
-		references, err = db.reportingSessionReferences(ctx, tx, allSessions)
+		references, err = db.reportingSessionReferences(ctx, tx, allSessions, archiveScope)
 		if err != nil {
 			return source, err
 		}
 	}
-	if schemaVersion == export.ReportingTouchSchemaVersion {
+	if export.IsTouchReportingSchema(schemaVersion) {
 		candidates, err := reportingReplyCandidates(ctx, tx, allSessions, references, observations, archiveScope, source.localProjectKeys, projectKeys, usageCandidates)
 		if err != nil {
 			return source, err
@@ -254,12 +351,46 @@ func (db *DB) loadReportingExportSource(
 		}
 	}
 
+	if len(startFolders) > 0 {
+		folders := make(map[string]bool, len(startFolders))
+		for _, folder := range startFolders {
+			folders[folder] = true
+		}
+		source.startedInFolder = make(map[string]bool)
+		ids := make([]string, len(allSessions))
+		for i, session := range allSessions {
+			ids[i] = session.SessionID
+		}
+		if err := queryChunked(ids, func(chunk []string) error {
+			placeholders, args := InPlaceholders(chunk)
+			rows, err := tx.QueryContext(ctx, `SELECT id, start_cwd FROM sessions WHERE id IN `+placeholders, args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id, cwd string
+				if err := rows.Scan(&id, &cwd); err != nil {
+					return err
+				}
+				if folders[cwd] {
+					source.startedInFolder[id] = true
+				}
+			}
+			return rows.Err()
+		}); err != nil {
+			return source, fmt.Errorf("querying reporting start folders: %w", err)
+		}
+	}
+
 	source.activitySessions = activitySessions
 	source.activityEvents = events
 	source.usageSessions = usageSessions
 	source.usageCandidates = usageCandidates
 	source.standaloneUsage = standaloneUsage
 	source.pricing = pricing
+	source.pricingDigest = pricingDigest
+	source.rateMemo = rateMemo
 	source.createdAt = createdAt
 	source.projectObservations = observations
 	source.archiveScope = archiveScope
@@ -301,11 +432,15 @@ func (src reportingExportSource) forDate(
 	usageCandidates := filterReportingRows(src.usageCandidates, func(candidate *activityReportUsageCandidate) bool {
 		return candidate.scan.ts >= lowerBound && candidate.scan.ts <= upperBound
 	})
+	reportedUsage := src.reportedUsage[date]
 	usageIDs := make(map[string]struct{}, len(usageCandidates))
 	for i := range usageCandidates {
 		if id := usageCandidates[i].scan.sessionID; id != "" {
 			usageIDs[id] = struct{}{}
 		}
+	}
+	for _, row := range reportedUsage {
+		usageIDs[row.SessionID] = struct{}{}
 	}
 	usageSessions := filterReportingRows(src.usageSessions, func(session *activity.SessionMeta) bool {
 		_, ok := usageIDs[session.SessionID]
@@ -358,11 +493,14 @@ func (src reportingExportSource) forDate(
 		activityEvents:     activityEvents,
 		usageSessions:      usageSessions,
 		usageCandidates:    usageCandidates,
+		reportedUsage:      reportedUsage,
 		standaloneUsage:    standaloneUsage,
 		accountUsage:       accountUsage,
 		cursorEvents:       filterReportingRows(src.cursorEvents, func(row *reportingCursorEventRow) bool { return !row.at.Before(date) && row.at.Before(end) }),
 		cursorPolls:        filterReportingRows(src.cursorPolls, func(row *reportingCursorPollRow) bool { return !row.at.Before(date) && row.at.Before(end) }),
 		pricing:            src.pricing,
+		pricingDigest:      src.pricingDigest,
+		rateMemo:           src.rateMemo,
 		createdAt:          createdAt,
 		projects:           projects,
 		references:         references,
@@ -370,6 +508,7 @@ func (src reportingExportSource) forDate(
 
 		codexCloudAccounts: src.codexCloudAccounts,
 		codexCloudRepeats:  src.codexCloudRepeats,
+		startedInFolder:    src.startedInFolder,
 	}
 }
 
@@ -396,21 +535,6 @@ func filterReportingRows[T any](rows []T, keep func(*T) bool) []T {
 func reportingRangeStringBounds(start, end time.Time) (string, string) {
 	const layout = "2006-01-02T15:04:05"
 	return start.UTC().Format(layout), end.UTC().Format(layout)
-}
-
-func (db *DB) loadReportingUsageCandidates(
-	ctx context.Context,
-	source sessionExportQuerier,
-	ids []string,
-	lowerBound, upperBound string,
-) ([]activityReportUsageCandidate, []export.EffectivePricingRow, error) {
-	candidates, pricing, _, err := db.loadActivityReportUsageCandidatesFrom(
-		ctx, source, ids, lowerBound, upperBound, true,
-	)
-	if err != nil {
-		return nil, nil, err
-	}
-	return candidates, pricing, nil
 }
 
 func reportingCreatedAtFrom(
@@ -614,25 +738,6 @@ func reportingTerminalTimestampsFrom(
 		return nil
 	})
 	return out, err
-}
-
-func reportingArchiveScope(
-	ctx context.Context,
-	q sessionExportQuerier,
-) (string, string, error) {
-	archiveID, err := sessionExportMetadataValue(
-		ctx, q, archiveMetadataArchiveIDKey, ErrArchiveIDMissing, "archive id",
-	)
-	if err != nil {
-		return "", "", err
-	}
-	archiveSalt, err := sessionExportMetadataValue(
-		ctx, q, archiveMetadataArchiveSaltKey, ErrArchiveSaltMissing, "archive salt",
-	)
-	if err != nil {
-		return "", "", err
-	}
-	return archiveID, archiveSalt, nil
 }
 
 func (src reportingExportSource) observerStats() reportingSourceLoadStats {

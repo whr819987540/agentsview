@@ -102,6 +102,14 @@ describe("filterDisplayItemsByTranscriptMode", () => {
     ).toEqual([0, 1, 3]);
   });
 
+  it("never takes attached output as the answer or lets it replace one", () => {
+    const output = (ordinal: number) => msg({ ordinal, role: "tool", content: "file body" });
+    expect(ordinalsOf([userMsg(0), output(1), userMsg(2)])).toEqual([0, 2]);
+    expect(ordinalsOf([userMsg(0), assistantMsg(1, "answer"), output(2), userMsg(3)])).toEqual([
+      0, 1, 3,
+    ]);
+  });
+
   it("keeps one turn across task notifications", () => {
     expect(
       ordinalsOf([
@@ -152,6 +160,26 @@ describe("filterDisplayItemsByTranscriptMode", () => {
         assistantMsg(4, "answer"),
       ]),
     ).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("keeps system-role delegation cards between assistant messages", () => {
+    const delegation = msg({
+      ordinal: 2,
+      role: "system",
+      is_system: true,
+      source_type: "SYSTEM_MESSAGE",
+      source_subtype: "DONE",
+      content: "[Message] sender=agent content=review this",
+    });
+    const items = buildDisplayItems([
+      userMsg(0),
+      assistantMsg(1, "before"),
+      delegation,
+      assistantMsg(3, "after"),
+    ]);
+    expect(
+      filterDisplayItemsByTranscriptMode(items, "focused").flatMap((item) => item.ordinals),
+    ).toEqual([0, 1, 2, 3]);
   });
 
   it("keeps the final assistant before the next user", () => {

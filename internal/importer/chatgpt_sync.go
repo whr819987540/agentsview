@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/parser"
 )
@@ -22,10 +24,14 @@ var chatGPTRequests = browserRequests(parser.AgentChatGPT)
 const (
 	chatGPTListRequest = iota
 	chatGPTDetailRequest
+	chatGPTProjectListRequest
 )
 
 // The list and detail endpoints stamp update_time independently; one real capture showed detail 0.68 s later.
-const chatGPTUpdateSkew = 5 * time.Second
+const (
+	chatGPTUpdateSkew = 5 * time.Second
+	chatGPTQuietAge   = 24 * time.Hour
+)
 
 func chatGPTRequest(shape int, conversation string, offset int, archived bool) string {
 	return browserRequest(chatGPTRequests, shape,
@@ -40,41 +46,71 @@ func chatGPTPlatform() BrowserPlatform {
 	}
 }
 
-func chatGPTFreshness(updatedAt time.Time, session *db.Session) uint64 {
-	return browserFreshness(strconv.FormatInt(updatedAt.UnixMilli(), 10), session)
+// A quiet conversation's list timestamp can trail the detail timestamp for
+// days. A successfully stored detail that is newer than that old list entry
+// can still be cached against the list timestamp for subsequent syncs.
+func canCacheChatGPTDetail(listUpdatedAt, detailUpdatedAt, syncStartedAt time.Time) bool {
+	if listUpdatedAt.IsZero() || detailUpdatedAt.IsZero() {
+		return false
+	}
+	skew := detailUpdatedAt.Sub(listUpdatedAt)
+	if skew.Abs() <= chatGPTUpdateSkew {
+		return true
+	}
+	return skew > 0 && !detailUpdatedAt.After(syncStartedAt.Add(-chatGPTQuietAge))
 }
 
-// chatGPTDetailGap delays each detail request by 3 s with jitter.
+func chatGPTFreshness(updatedAt time.Time, session *db.Session) uint64 {
+	marker := strconv.FormatInt(updatedAt.UnixMilli(), 10)
+	// Refetch chats cached before voice transcripts were readable.
+	return browserFreshness(marker+":voice", session)
+}
+
+// chatGPTDetailGap spaces detail request starts by 3 s with jitter.
 // Tests set it to zero to disable pacing.
 var chatGPTDetailGap = 3 * time.Second
 
+func paceChatGPTDetails(fetch BrowserFetch, gap time.Duration) BrowserFetch {
+	var next time.Time
+	return func(ctx context.Context, path string) (BrowserResponse, error) {
+		if err := waitBrowserDelay(ctx, time.Until(next)); err != nil {
+			return BrowserResponse{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return BrowserResponse{}, err
+		}
+		next = time.Now().Add(jitteredBrowserGap(gap))
+		return fetch(ctx, path)
+	}
+}
+
 // syncChatGPT appends new turns and replaces edited conversation branches.
 func syncChatGPT(ctx context.Context, store BrowserSyncStore, fetch BrowserFetch, opts BrowserSyncOptions, cb *ImportCallbacks) (stats ImportStats, retErr error) {
+	syncStartedAt := time.Now()
 	platform := chatGPTPlatform()
-	seen := make(map[string]struct{})
 	runner := newBrowserSync(store, platform, &stats, opts, cb)
-	for _, archived := range []bool{false, true} {
-		for offset := 0; ; {
-			raw, err := fetchBrowser(ctx, platform, fetch, chatGPTRequest(chatGPTListRequest, "", offset, archived))
-			if err != nil {
-				return stats, err
-			}
-			var page struct {
-				Items []jsontext.Value `json:"items"`
-				Total *int             `json:"total"`
-			}
-			if err := json.Unmarshal(raw, &page); err != nil {
-				return stats, err
-			}
-			if page.Items == nil {
-				return stats, errors.New("ChatGPT list had no items")
-			}
-			if len(page.Items) == 0 {
-				break
-			}
-			for _, item := range page.Items {
+	fetchDetail := paceChatGPTDetails(fetch, chatGPTDetailGap)
+	syncOne := func(id string, updatedAt time.Time) error {
+		sessionID := "chatgpt:" + id
+		return runner.conversation(ctx, sessionID, browserConversation{
+			freshness: func(session *db.Session) uint64 { return chatGPTFreshness(updatedAt, session) },
+			fetch: func(ctx context.Context) ([]byte, error) {
+				return fetchBrowser(ctx, platform, fetchDetail, chatGPTRequest(chatGPTDetailRequest, id, 0, false))
+			},
+			parse: func(detail []byte) (parser.ParseResult, error) {
+				return parseChatGPTSyncConversation(platform, detail, sessionID)
+			},
+			write: syncChatGPTConversation,
+			matches: func(_ []byte, result parser.ParseResult) bool {
+				return canCacheChatGPTDetail(updatedAt, result.Session.EndedAt, syncStartedAt)
+			},
+		})
+	}
+	visitItems := func(visit func(string, time.Time) error) func([]jsontext.Value) error {
+		return func(items []jsontext.Value) error {
+			for _, item := range items {
 				if err := ctx.Err(); err != nil {
-					return stats, err
+					return err
 				}
 				var marker struct {
 					ID        string         `json:"id"`
@@ -82,41 +118,101 @@ func syncChatGPT(ctx context.Context, store BrowserSyncStore, fetch BrowserFetch
 				}
 				parseErr := json.Unmarshal(item, &marker)
 				_, uuidErr := uuid.Parse(marker.ID)
-				if parseErr != nil || uuidErr != nil {
-					stats.Errors++
-					cb.progress(stats)
-					continue
-				}
 				updatedAt, validTime := chatGPTUpdateTime(marker.UpdatedAt)
-				if !validTime {
+				if parseErr != nil || uuidErr != nil || !validTime {
 					stats.Errors++
 					cb.progress(stats)
 					continue
 				}
-				if _, ok := seen[marker.ID]; ok {
-					continue
+				if err := visit(marker.ID, updatedAt); err != nil {
+					return err
 				}
-				seen[marker.ID] = struct{}{}
-				id := "chatgpt:" + marker.ID
-				err := runner.conversation(ctx, id, browserConversation{
-					freshness: func(session *db.Session) uint64 { return chatGPTFreshness(updatedAt, session) },
-					fetch: func(ctx context.Context) ([]byte, error) {
-						if err := waitBrowserGap(ctx, chatGPTDetailGap); err != nil {
-							return nil, err
-						}
-						return fetchBrowser(ctx, platform, fetch, chatGPTRequest(chatGPTDetailRequest, marker.ID, 0, false))
-					},
-					parse: func(detail []byte) (parser.ParseResult, error) {
-						return parseChatGPTSyncConversation(platform, detail, id)
-					},
-					write: syncChatGPTConversation,
-					matches: func(_ []byte, result parser.ParseResult) bool {
-						return result.Session.EndedAt.Sub(updatedAt).Abs() <= chatGPTUpdateSkew
-					},
-				})
-				if err != nil {
-					return stats, err
-				}
+			}
+			return nil
+		}
+	}
+	if len(opts.ChatGPTProjects) == 0 {
+		seen := make(map[string]bool)
+		visit := visitItems(func(id string, updatedAt time.Time) error {
+			if seen[id] {
+				return nil
+			}
+			seen[id] = true
+			return syncOne(id, updatedAt)
+		})
+		if err := syncChatGPTRegularPages(ctx, platform, fetch, visit); err != nil {
+			return stats, err
+		}
+		return stats, runner.formatErr
+	}
+
+	// Project and ordinary lists can report different timestamps for the same chat.
+	// Use its newest marker while preserving the order in which chats first appeared.
+	var order []string
+	newest := make(map[string]time.Time)
+	collect := visitItems(func(id string, updatedAt time.Time) error {
+		previous, seen := newest[id]
+		if !seen {
+			order = append(order, id)
+		}
+		if !seen || updatedAt.After(previous) {
+			newest[id] = updatedAt
+		}
+		return nil
+	})
+	// A Project the signed-in account cannot open (403) or that no longer
+	// exists (404) counts as one error and does not stop the other scopes.
+	var projectErrs []error
+	for _, project := range opts.ChatGPTProjects {
+		err := syncChatGPTProjectPages(ctx, platform, fetch, project, collect)
+		if httpErr, ok := errors.AsType[*browserHTTPError](err); ok && (httpErr.status == 403 || httpErr.status == 404) {
+			stats.Errors++
+			cb.progress(stats)
+			projectErrs = append(projectErrs, err)
+			continue
+		}
+		if err != nil {
+			return stats, err
+		}
+	}
+	if opts.ChatGPTIncludeRegular {
+		if err := syncChatGPTRegularPages(ctx, platform, fetch, collect); err != nil {
+			return stats, err
+		}
+	}
+	for _, id := range order {
+		if err := ctx.Err(); err != nil {
+			return stats, err
+		}
+		if err := syncOne(id, newest[id]); err != nil {
+			return stats, err
+		}
+	}
+	return stats, errors.Join(append(projectErrs, runner.formatErr)...)
+}
+
+func syncChatGPTRegularPages(ctx context.Context, platform BrowserPlatform, fetch BrowserFetch, visit func([]jsontext.Value) error) error {
+	for _, archived := range []bool{false, true} {
+		for offset := 0; ; {
+			raw, err := fetchBrowser(ctx, platform, fetch, chatGPTRequest(chatGPTListRequest, "", offset, archived))
+			if err != nil {
+				return err
+			}
+			var page struct {
+				Items []jsontext.Value `json:"items"`
+				Total *int             `json:"total"`
+			}
+			if err := json.Unmarshal(raw, &page); err != nil {
+				return err
+			}
+			if page.Items == nil {
+				return errors.New("ChatGPT list had no items")
+			}
+			if len(page.Items) == 0 {
+				break
+			}
+			if err := visit(page.Items); err != nil {
+				return err
 			}
 			if page.Total != nil && offset+len(page.Items) >= *page.Total {
 				break
@@ -124,7 +220,72 @@ func syncChatGPT(ctx context.Context, store BrowserSyncStore, fetch BrowserFetch
 			offset += len(page.Items)
 		}
 	}
-	return stats, runner.formatErr
+	return nil
+}
+
+func chatGPTProjectListPath(project, cursor string) string {
+	return browserRequest(chatGPTRequests, chatGPTProjectListRequest, "{project}", project, "{cursor}", url.QueryEscape(cursor))
+}
+
+func syncChatGPTProjectPages(ctx context.Context, platform BrowserPlatform, fetch BrowserFetch, project config.ChatGPTProject, visit func([]jsontext.Value) error) error {
+	if !config.ValidChatGPTProjectID(project.ID) {
+		return errors.New("invalid ChatGPT Project ID")
+	}
+	wrapProjectErr := func(err error) error {
+		return fmt.Errorf("ChatGPT Project %q (%s): %w", project.Name, project.ID, err)
+	}
+	cursor := "0"
+	seenCursors := map[string]struct{}{cursor: {}}
+	for {
+		path := chatGPTProjectListPath(project.ID, cursor)
+		raw, err := fetchBrowser(ctx, platform, fetch, path)
+		if err != nil {
+			return wrapProjectErr(err)
+		}
+		var page struct {
+			Items  []jsontext.Value `json:"items"`
+			Cursor jsontext.Value   `json:"cursor"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return wrapProjectErr(err)
+		}
+		if page.Items == nil {
+			return wrapProjectErr(errors.New("list had no items"))
+		}
+		if len(page.Items) == 0 {
+			return nil
+		}
+		if err := visit(page.Items); err != nil {
+			return err
+		}
+		next, err := chatGPTProjectCursor(page.Cursor)
+		if err != nil {
+			return wrapProjectErr(err)
+		}
+		if next == "" {
+			return nil
+		}
+		if _, exists := seenCursors[next]; exists {
+			return wrapProjectErr(errors.New("repeated pagination cursor"))
+		}
+		seenCursors[next] = struct{}{}
+		cursor = next
+	}
+}
+
+func chatGPTProjectCursor(raw jsontext.Value) (string, error) {
+	if len(raw) == 0 || raw.Kind() == 'n' {
+		return "", nil
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err == nil && len(value) <= 512 {
+		return value, nil
+	}
+	var numeric uint64
+	if err := json.Unmarshal(raw, &numeric); err == nil {
+		return strconv.FormatUint(numeric, 10), nil
+	}
+	return "", errors.New("ChatGPT Project returned an invalid pagination cursor")
 }
 
 func parseChatGPTSyncConversation(platform BrowserPlatform, detail []byte, id string) (parser.ParseResult, error) {
@@ -155,7 +316,8 @@ func syncChatGPTConversation(ctx context.Context, store db.Store, result parser.
 	if err != nil {
 		return importSkipped, err
 	}
-	keepChatGPTImages(result.Messages, archived)
+	result = alignChatGPTLegacyReplies(store, result, archived)
+	keepChatGPTResultImages(result, archived)
 	for _, message := range result.Messages {
 		if message.Role == parser.RoleUser && !message.IsSystem && message.Content != "" {
 			result.Session.FirstMessage = message.Content
@@ -169,7 +331,7 @@ func syncChatGPTConversation(ctx context.Context, store db.Store, result parser.
 		status, err := replaceSyncedConversation(ctx, store, result, msgs, true)
 		if errors.Is(err, db.ErrReplaceUnchanged) {
 			// Length-only changes still need a write under the transcripts policy.
-			err = writeChatGPTSession(ctx, store, importedSession(result.Session), msgs)
+			err = rewriteSessionMessages(ctx, store, importedSession(result.Session), msgs)
 		}
 		return status, err
 	}
@@ -185,10 +347,33 @@ func syncChatGPTConversation(ctx context.Context, store db.Store, result parser.
 }
 
 func keepArchivedChatGPTModels(msgs, archived []db.Message) {
-	for _, row := range archived {
-		if row.Model != "" && row.Ordinal >= 0 && row.Ordinal < len(msgs) && sameTurn(row, msgs[row.Ordinal]) {
-			msgs[row.Ordinal].Model = row.Model
+	find := archivedChatGPTTurns(archived)
+	for i := range msgs {
+		if row, ok := find(msgs[i].Ordinal, msgs[i].Role, msgs[i].Timestamp); ok && row.Model != "" && row.IsSystem == msgs[i].IsSystem {
+			msgs[i].Model = row.Model
 		}
+	}
+}
+
+// archivedChatGPTTurns finds the archived row for a turn. Voice replies that
+// earlier imports omitted move later turns, so a row that isn't at the same
+// position is matched by its role and time.
+func archivedChatGPTTurns(archived []db.Message) func(ordinal int, role, timestamp string) (db.Message, bool) {
+	type turn struct{ role, timestamp string }
+	byOrdinal := make(map[int]db.Message, len(archived))
+	byTurn := make(map[turn]db.Message, len(archived))
+	for _, row := range archived {
+		byOrdinal[row.Ordinal] = row
+		if row.Timestamp != "" {
+			byTurn[turn{row.Role, row.Timestamp}] = row
+		}
+	}
+	return func(ordinal int, role, timestamp string) (db.Message, bool) {
+		if row, ok := byOrdinal[ordinal]; ok && row.Role == role && row.Timestamp == timestamp {
+			return row, true
+		}
+		row, ok := byTurn[turn{role, timestamp}]
+		return row, ok
 	}
 }
 
@@ -219,9 +404,12 @@ func chatGPTToolsChanged(archived, incoming []db.Message) bool {
 		return false
 	}
 	for i := range min(len(archived), len(incoming)) {
+		if missingCodeCall(archived[i], incoming[i]) {
+			continue
+		}
 		if !slices.EqualFunc(archived[i].ToolCalls, incoming[i].ToolCalls, func(a, b db.ToolCall) bool {
 			return a.ToolName == b.ToolName && a.Category == b.Category &&
-				a.InputJSON == b.InputJSON && (emptyToolResult(a) ||
+				(a.InputJSON == b.InputJSON || a.ToolName == "code_interpreter" && (a.InputJSON == "" || b.InputJSON == "")) && (emptyToolResult(a) ||
 				a.ResultContent == b.ResultContent && a.ResultContentLength == b.ResultContentLength)
 		}) {
 			return true
@@ -233,30 +421,75 @@ func chatGPTToolsChanged(archived, incoming []db.Message) bool {
 var chatGPTImageLink = regexp.MustCompile(`!\[image\]\(asset://[^)]*\)`)
 
 func keepChatGPTImages(incoming []parser.ParsedMessage, archived []db.Message) {
-	byOrdinal := make(map[int]db.Message, len(archived))
-	for _, message := range archived {
-		byOrdinal[message.Ordinal] = message
-	}
+	find := archivedChatGPTTurns(archived)
 	for i := range incoming {
 		message := &incoming[i]
 		clean := db.SanitizeUTF8(message.Content)
 		message.ContentLength -= len(message.Content) - len(clean)
 		message.Content = clean
-		stored, ok := byOrdinal[message.Ordinal]
+		stored, ok := find(message.Ordinal, string(message.Role), message.Timestamp.UTC().Format(time.RFC3339Nano))
 		// Generated images can change without changing the assistant text.
 		// Only retain uploads on the same user turn.
-		if !ok || message.Role != parser.RoleUser || stored.Role != string(message.Role) ||
+		if !ok || message.Role != parser.RoleUser ||
 			message.Timestamp.IsZero() || stored.SourceUUID != "" && stored.SourceUUID != message.SourceUUID ||
 			stored.SourceParentUUID != "" && stored.SourceParentUUID != message.SourceParentUUID ||
-			stored.Timestamp != message.Timestamp.UTC().Format(time.RFC3339Nano) ||
 			!strings.Contains(message.Content, "[image unavailable]") {
 			continue
 		}
 		comparison := chatGPTImageLink.ReplaceAllString(stored.Content, "[image unavailable]")
-		if comparison == message.Content || db.IsTextExtension(comparison, message.Content) {
-			message.Content = stored.Content + message.Content[len(comparison):]
-			message.ContentLength = len(message.Content)
+		content := message.Content
+		if comparison != content && !db.IsTextExtension(comparison, content) {
+			if comparison == stored.Content {
+				continue
+			}
+			content = parser.NormalizeUnicode(content)
+			if comparison != content && !db.IsTextExtension(comparison, content) {
+				continue
+			}
 		}
+		message.Content = stored.Content + content[len(comparison):]
+		message.ContentLength = len(message.Content)
+	}
+}
+
+// keepChatGPTResultImages carries over archived images, also finding messages
+// that were archived before voice transcripts were read.
+func keepChatGPTResultImages(result parser.ParseResult, archived []db.Message) {
+	keepChatGPTImages(result.Messages, archived)
+	if result.ChatGPTUnvoiced != nil {
+		keepChatGPTImages(result.ChatGPTUnvoiced.Messages, archived)
+		copyChatGPTImages(result.Messages, result.ChatGPTUnvoiced.Messages)
+	}
+}
+
+var chatGPTImage = regexp.MustCompile(`\[image unavailable\]|` + chatGPTImageLink.String())
+
+// copyChatGPTImages copies images kept in the parse without voice transcripts
+// to the same messages with them. Both parses list a message's images in the
+// same order; a differing count means a transcript contains the placeholder.
+func copyChatGPTImages(voiced, unvoiced []parser.ParsedMessage) {
+	images := make(map[string][]string, len(unvoiced))
+	for _, message := range unvoiced {
+		if message.SourceUUID != "" {
+			images[message.SourceUUID] = chatGPTImage.FindAllString(message.Content, -1)
+		}
+	}
+	for i := range voiced {
+		message := &voiced[i]
+		kept := images[message.SourceUUID]
+		if message.Role != parser.RoleUser || len(kept) == 0 ||
+			len(chatGPTImage.FindAllString(message.Content, -1)) != len(kept) {
+			continue
+		}
+		next := 0
+		message.Content = chatGPTImage.ReplaceAllStringFunc(message.Content, func(image string) string {
+			next++
+			if image != "[image unavailable]" {
+				return image
+			}
+			return kept[next-1]
+		})
+		message.ContentLength = len(message.Content)
 	}
 }
 

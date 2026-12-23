@@ -784,11 +784,42 @@ func TestExportToStorePublishesDependenciesBeforeCheckpointAndSkipsUnchanged(t *
 	assert.False(t, store.creates[1].Created)
 }
 
-func TestExportManifestVersionTracksPRLinks(t *testing.T) {
-	for _, links := range [][]db.PRLink{nil, {{URL: "https://github.com/owner/repo/pull/7", Host: "github.com", Repository: "owner/repo", Number: 7}}} {
+func TestExportSkipsPushedSessionWithLocalMachine(t *testing.T) {
+	database := testExportDB(t)
+	ctx := t.Context()
+	const origin = "push-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	require.NoError(t, database.SetSyncState(ctx, "artifact_local_machine_name", origin))
+	created, err := database.ApplySessionPush(ctx, db.SessionPushReceipt{SessionID: "pushed", SourceOrigin: origin, PayloadHash: strings.Repeat("a", 64)}, db.SessionBatchWrite{Session: db.Session{ID: "pushed", Agent: "claude", Machine: origin}, ReplaceMessages: true})
+	require.NoError(t, err)
+	require.True(t, created)
+	claims, err := database.PendingArtifactExports(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, claims, 1)
+	assert.Equal(t, "pushed", claims[0].SessionID)
+	store, err := newProtocolTestStore(t, t.TempDir())
+	require.NoError(t, err)
+	for _, full := range []bool{false, true} {
+		_, err := ExportToStore(ctx, database, store, ExportOptions{Origin: contractOrigin, Full: full})
+		require.NoError(t, err)
+		page, err := firstStoreEntryPage(ctx, store, contractOrigin, KindManifests, maxArtifactListPageSize)
+		require.NoError(t, err)
+		assert.Empty(t, page.Items)
+	}
+}
+
+func TestExportManifestVersionTracksOptionalFields(t *testing.T) {
+	links := []db.PRLink{{URL: "https://github.com/owner/repo/pull/7", Host: "github.com", Repository: "owner/repo", Number: 7}}
+	for _, tt := range []struct {
+		links      []db.PRLink
+		forkedFrom string
+		version    int
+	}{{version: 5}, {links: links, version: 6}, {forkedFrom: "original", version: 9}} {
 		database := testExportDB(t)
 		store := newTestArtifactStore(t)
-		seedSession(t, database, "sess-1", "alpha", func(sess *db.Session) { sess.PRLinks = links })
+		seedSession(t, database, "sess-1", "alpha", func(sess *db.Session) {
+			sess.PRLinks = tt.links
+			sess.ForkedFromSessionID = tt.forkedFrom
+		})
 		result, err := ExportToStore(t.Context(), database, store, ExportOptions{Origin: contractOrigin})
 		require.NoError(t, err)
 		require.Equal(t, 1, result.ExportedSessions)
@@ -798,12 +829,12 @@ func TestExportManifestVersionTracksPRLinks(t *testing.T) {
 		data := readContractArtifact(t, store, ref)
 		published, err := decodeManifestWithLimits(data, productionArtifactLimits())
 		require.NoError(t, err)
-		if len(links) == 0 {
-			assert.Equal(t, 5, published.Version)
+		assert.Equal(t, tt.version, published.Version)
+		assert.Equal(t, tt.forkedFrom, published.Session.ForkedFromSessionID)
+		if len(tt.links) == 0 {
 			assert.NotContains(t, string(data), `"pr_links"`)
 		} else {
-			assert.Equal(t, 6, published.Version)
-			assert.Equal(t, links, published.Session.PRLinks)
+			assert.Equal(t, tt.links, published.Session.PRLinks)
 		}
 	}
 }
@@ -1501,7 +1532,7 @@ func TestExportToStorePublicationRevisionRejectsPhysicallyCreatedStaleCheckpoint
 	usageA, err := first.GetUsageEvents(ctx, "session-a")
 	require.NoError(t, err)
 	manifestA, _, err := exportLoadedSessionToStore(
-		ctx, filesystem, contractOrigin, sessionA, messagesA, usageA, nil, productionArtifactLimits(),
+		ctx, filesystem, contractOrigin, sessionA, messagesA, usageA, nil, "", productionArtifactLimits(), false,
 	)
 	require.NoError(t, err)
 	revisionA, changed, err := first.ApplyArtifactPublicationChanges(ctx, contractOrigin,
@@ -1527,7 +1558,7 @@ func TestExportToStorePublicationRevisionRejectsPhysicallyCreatedStaleCheckpoint
 	usageB, err := second.GetUsageEvents(ctx, "session-b")
 	require.NoError(t, err)
 	manifestB, _, err := exportLoadedSessionToStore(
-		ctx, filesystem, contractOrigin, sessionB, messagesB, usageB, nil, productionArtifactLimits(),
+		ctx, filesystem, contractOrigin, sessionB, messagesB, usageB, nil, "", productionArtifactLimits(), false,
 	)
 	require.NoError(t, err)
 	revisionB, changed, err := second.ApplyArtifactPublicationChanges(ctx, contractOrigin,
@@ -2230,6 +2261,7 @@ func TestExportRoundTripsSessionQualitySignals(t *testing.T) {
 func TestExportMessageSegmentVersions(t *testing.T) {
 	plain := db.Message{Role: "user", Content: "ordinary"}
 	prompt := db.Message{Ordinal: 1, Role: "user", Content: "prompt", DialogueText: new("prompt")}
+	skill := db.Message{Ordinal: 1, Role: "user", Content: "review this", DirectSkills: db.SkillInvocations{{SkillName: "review"}, {SkillName: "test"}}}
 	touch := db.Message{Ordinal: 2, Role: "assistant", ToolCalls: []db.ToolCall{{RepositoryTouches: []export.ProjectReference{{DisplayLabel: "app", Resolution: export.ProjectResolutionResolved, Identity: &export.ProjectIdentity{Key: "p1:sha256:" + strings.Repeat("a", 64), RepositoryKey: "repo1:sha256:" + strings.Repeat("b", 64), Kind: export.ProjectKindGitRemote, NormalizedRemote: "example.com/app"}}}}}}
 	for _, tc := range []struct {
 		name            string
@@ -2238,6 +2270,9 @@ func TestExportMessageSegmentVersions(t *testing.T) {
 		want            [][]db.Message
 		versions        []string
 	}{
+		{
+			name: "direct skills survive a mixed segment", messages: []db.Message{plain, skill, touch}, want: [][]db.Message{{plain, skill, touch}}, versions: []string{`"v":7`},
+		},
 		{
 			name:     "repository reference raises every record to v6",
 			messages: []db.Message{plain, touch},
@@ -2288,6 +2323,7 @@ func TestExportMessageSegmentVersions(t *testing.T) {
 				require.Len(t, decoded, len(tc.want[i]))
 				for j, msg := range decoded {
 					assert.Equal(t, tc.want[i][j].DialogueText, msg.DialogueText)
+					assert.Equal(t, tc.want[i][j].DirectSkills, msg.DirectSkills)
 				}
 			}
 		})

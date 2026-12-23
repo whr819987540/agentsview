@@ -18,6 +18,7 @@ type ToolCallRow struct {
 	MessageOrdinal      int
 	CallIndex           int
 	ToolUseID           string
+	SourceSubtype       string
 	ResultContentLength int
 	EventStatus         string // Provider status; empty when no status was retained.
 	// ResultContentUnknown is set by ingestion for image-only or staged evidence.
@@ -56,7 +57,7 @@ var (
 func ComputeToolHealth(calls []ToolCallRow) ToolHealthSignals {
 	var s ToolHealthSignals
 
-	s.FailureSignalCount, s.ConsecutiveFailureMax = countFailures(calls)
+	s.FailureSignalCount, s.ConsecutiveFailureMax = countFailures(ProviderCalls(calls))
 	s.RetryCount = countRetries(calls)
 	s.EditChurnCount = countEditChurn(calls)
 
@@ -192,7 +193,7 @@ type ToolRun struct {
 // RetryRuns returns every maximal retry run in call order. It is the
 // per-occurrence form of countRetries: countRetries == Σ(Count-1).
 func RetryRuns(calls []ToolCallRow) []ToolRun {
-	var runs []ToolRun
+	runs, calls := []ToolRun(nil), ProviderCalls(calls)
 	start := 0
 	for i := 1; i <= len(calls); i++ {
 		if i < len(calls) && sameRetryInput(calls[i-1], calls[i]) {
@@ -209,6 +210,48 @@ func RetryRuns(calls []ToolCallRow) []ToolRun {
 		start = i
 	}
 	return runs
+}
+
+// ProviderCalls drops Codex patch presentation rows, which sit between calls
+// without being model tool calls and must not break failure streaks, retry
+// runs, or tool sequences. Edit churn still reads every row.
+// Full and incremental parses attach results to the first and last paths,
+// respectively. Cloud can report a result on every numbered path.
+func ProviderCalls(calls []ToolCallRow) []ToolCallRow {
+	provider := make([]ToolCallRow, 0, len(calls))
+	var previousPatch string
+	for _, call := range calls {
+		if call.SourceSubtype == parser.SourceSubtypeCodexPatchEvent {
+			continue
+		}
+		id := ""
+		if call.ToolName == "apply_patch" {
+			id = patchPathSuffix.ReplaceAllString(call.ToolUseID, "")
+		}
+		if id != "" && id == previousPatch && provider[len(provider)-1].MessageOrdinal == call.MessageOrdinal {
+			mergePatchRow(&provider[len(provider)-1], call)
+			continue
+		}
+		provider = append(provider, call)
+		previousPatch = id
+	}
+	return provider
+}
+
+var patchPathSuffix = regexp.MustCompile(`#[0-9]+$`)
+
+// mergePatchRow folds another file's row into its patch call. The row with
+// the result wins; InputJSON joins each distinct input so retries compare
+// the whole patch.
+func mergePatchRow(kept *ToolCallRow, row ToolCallRow) {
+	input := kept.InputJSON
+	if !strings.Contains("\n"+input+"\n", "\n"+row.InputJSON+"\n") {
+		input += "\n" + row.InputJSON
+	}
+	if (kept.EventStatus == "" && kept.ResultContent == "") || IsFailure(row) {
+		*kept = row
+	}
+	kept.InputJSON = input
 }
 
 // sameRetryInput reports whether b repeats a. A call without retained

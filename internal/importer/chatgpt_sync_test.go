@@ -2,6 +2,7 @@ package importer
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -18,6 +20,7 @@ import (
 
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/ingest"
 	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/testjsonl"
 )
@@ -36,6 +39,253 @@ func chatGPTSyncDetail(updated float64, extraTurn bool, firstQuestion string) st
 	}
 	body := strings.TrimSuffix(strings.TrimPrefix(chatGPTChainConvID(chatGPTSyncID, chain...), "["), "]")
 	return strings.Replace(body, `"update_time":1706745710.0`, fmt.Sprintf(`"update_time":%g`, updated), 1)
+}
+
+func TestChatGPTRecoverBlankVoiceChat(t *testing.T) {
+	const id = "chatgpt:" + chatGPTSyncID
+	blank := chatGPTChainConvID(chatGPTSyncID,
+		chatGPTNodeSpec{"user", "text", "Typed"},
+		chatGPTNodeSpec{"assistant", "text", "Reply"},
+		chatGPTNodeSpec{"user", "user_editable_context", ""},
+		chatGPTNodeSpec{"user", "multimodal_text", ""},
+	)
+	detail := chatGPTChainConvID(chatGPTSyncID,
+		chatGPTNodeSpec{"user", "text", "Typed"},
+		chatGPTNodeSpec{"assistant", "text", "Reply"},
+		chatGPTNodeSpec{"user", "user_editable_context", ""},
+		chatGPTNodeSpec{"user", "multimodal_text", "Question"},
+		chatGPTNodeSpec{"assistant", "multimodal_text", "Answer"},
+	)
+	voice := strings.NewReplacer(
+		`"text":"Question"`, `"parts":[{"content_type":"audio_transcription","text":"Question","direction":"in"}]`,
+		`"text":"Answer"`, `"parts":[{"content_type":"audio_transcription","text":"Answer","direction":"out"}]`,
+		`"update_time":1706745710.0`, `"update_time":1`,
+	).Replace(strings.Trim(detail, "[]"))
+
+	for _, mode := range []string{"import", "sync"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newChatGPTReplaceFixture(t, blank)
+			if mode == "import" {
+				f.write(t, "["+voice+"]")
+				assert.Equal(t, 1, f.importWith(t, f.d).Updated)
+			} else {
+				session, err := f.d.GetSessionFull(t.Context(), id)
+				require.NoError(t, err)
+				require.NoError(t, f.d.UpsertProviderStatHash(t.Context(), parser.AgentChatGPT, id, browserFreshness("1000", session)))
+				details := 0
+				stats, err := syncChatGPT(t.Context(), f.d, chatGPTSyncFetch(t, "1", voice, &details), BrowserSyncOptions{}, nil)
+				require.NoError(t, err)
+				assert.Equal(t, 1, stats.Updated)
+			}
+			rows, err := f.d.GetAllMessages(t.Context(), id)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"Typed", "Reply", "", "Question", "Answer"}, messageContents(rows))
+		})
+	}
+}
+
+// chatGPTVoiceConv renders chat "cg-1", with each multimodal_text node
+// holding its text as a voice transcript.
+func chatGPTVoiceConv(chain ...chatGPTNodeSpec) string {
+	conv := chatGPTChainConvID("cg-1", chain...)
+	for _, n := range chain {
+		if n.contentType == "multimodal_text" {
+			conv = strings.Replace(conv, `"multimodal_text","text":"`+n.text+`"`,
+				`"multimodal_text","parts":[{"content_type":"audio_transcription","text":"`+n.text+`"}]`, 1)
+		}
+	}
+	return conv
+}
+
+// An earlier parser skipped transcripts, so archiving the export with its
+// transcripts hidden reproduces what that parser saved.
+func TestImportChatGPTRecoverVoiceRows(t *testing.T) {
+	const id = "chatgpt:cg-1"
+	const markup = `Use <Entity category=\"software\" value=\"Example Synth\"/> now.`
+	question := chatGPTNodeSpec{"user", "multimodal_text", "Question"}
+	answer := chatGPTNodeSpec{"assistant", "multimodal_text", "Answer"}
+
+	for _, tc := range []struct {
+		name  string
+		chain []chatGPTNodeSpec
+		// older rewrites the archived typed reply in an earlier format.
+		older string
+		want  []string
+	}{
+		{name: "no reply", chain: []chatGPTNodeSpec{question}, want: []string{"Question"}},
+		{
+			name:  "typed reply",
+			chain: []chatGPTNodeSpec{question, {"assistant", "text", "Reply"}},
+			want:  []string{"Question", "Reply"},
+		},
+		{
+			name:  "voice reply using a tool",
+			chain: []chatGPTNodeSpec{question, answer, {"tool", "code", "print(1)"}},
+			want:  []string{"Question", "Answer"},
+		},
+		{
+			name:  "earlier reply saved with markup",
+			chain: []chatGPTNodeSpec{{"user", "text", "Typed"}, {"assistant", "text", markup}, question, answer},
+			older: `Use <Entity category="software" value="Example Synth"/> now.`,
+			want:  []string{"Typed", "Use Example Synth now.", "Question", "Answer"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			voice := chatGPTVoiceConv(tc.chain...)
+			f := newChatGPTReplaceFixture(t, strings.ReplaceAll(voice, "audio_transcription", "unread"))
+			if tc.older != "" {
+				storeOlderParse(t, f.d, tc.older)
+			}
+			f.write(t, voice)
+			stats := f.importWith(t, f.d)
+			assert.Empty(t, stats.Refusals)
+			assert.Equal(t, 1, stats.Updated)
+			rows, err := f.d.GetAllMessages(t.Context(), id)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, messageContents(rows))
+		})
+	}
+}
+
+// The recovered reply moves the photo and the typed reply down one row.
+func TestChatGPTRecoverVoiceKeepsImageAndModel(t *testing.T) {
+	const id = "chatgpt:" + chatGPTSyncID
+	const image = "file_0000000000000000000000000000abcd"
+	voice := strings.NewReplacer(
+		`"multimodal_text","text":"Question"`, `"multimodal_text","parts":[{"content_type":"audio_transcription","text":"Question"}]`,
+		`"multimodal_text","text":"Answer"`, `"multimodal_text","parts":[{"content_type":"audio_transcription","text":"Answer"}]`,
+		`"content_type":"text","parts":["Photo"]`, `"content_type":"multimodal_text","parts":["Photo",{"content_type":"image_asset_pointer","asset_pointer":"sediment://`+image+`"}]`,
+	).Replace(chatGPTChainConvID(chatGPTSyncID,
+		chatGPTNodeSpec{"user", "multimodal_text", "Question"},
+		chatGPTNodeSpec{"assistant", "multimodal_text", "Answer"},
+		chatGPTNodeSpec{"user", "text", "Photo"},
+		chatGPTNodeSpec{"assistant", "text", "Nice"},
+	))
+	for _, mode := range []string{"import", "sync"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newChatGPTReplaceFixture(t, "[]")
+			f.d.SetToolResultImages(config.ToolResultImagesKeep)
+			photo := filepath.Join(f.dir, image+".dat")
+			require.NoError(t, os.WriteFile(photo, []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), 0o644))
+			old := strings.ReplaceAll(voice, "audio_transcription", "unread")
+			head, tail, _ := strings.CutLast(old, `"metadata":{}`)
+			f.write(t, head+`"metadata":{"model_slug":"gpt-4o"}`+tail)
+			require.Equal(t, 1, f.importWith(t, f.d).Imported)
+			before, err := f.d.GetAllMessages(t.Context(), id)
+			require.NoError(t, err)
+			require.Len(t, before, 3)
+			require.Contains(t, before[1].Content, "asset://")
+			require.Equal(t, "gpt-4o", before[2].Model)
+
+			require.NoError(t, os.Remove(photo))
+			if mode == "import" {
+				f.write(t, voice)
+				stats := f.importWith(t, f.d)
+				assert.Empty(t, stats.Refusals)
+				assert.Equal(t, 1, stats.Updated)
+			} else {
+				details := 0
+				_, err := syncChatGPT(t.Context(), f.d, chatGPTSyncFetch(t, "1706745710", strings.Trim(voice, "[]"), &details), BrowserSyncOptions{}, nil)
+				require.NoError(t, err)
+			}
+			after, err := f.d.GetAllMessages(t.Context(), id)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"Question", "Answer", before[1].Content, "Nice"}, messageContents(after))
+			assert.Equal(t, "gpt-4o", after[3].Model)
+		})
+	}
+}
+
+func TestChatGPTRecoverVoiceKeepsImageAfterSpeech(t *testing.T) {
+	const id = "chatgpt:" + chatGPTSyncID
+	const image = "file_0000000000000000000000000000abcd"
+	voice := strings.Replace(chatGPTChainConvID(chatGPTSyncID,
+		chatGPTNodeSpec{"user", "text", "Photo"},
+		chatGPTNodeSpec{"assistant", "text", "Nice"},
+	), `"content_type":"text","parts":["Photo"]`,
+		`"content_type":"multimodal_text","parts":[{"content_type":"audio_transcription","text":"Look at this"},{"content_type":"image_asset_pointer","asset_pointer":"sediment://`+image+`"}]`, 1)
+	for _, mode := range []string{"import", "sync"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newChatGPTReplaceFixture(t, "[]")
+			f.d.SetToolResultImages(config.ToolResultImagesKeep)
+			photo := filepath.Join(f.dir, image+".dat")
+			require.NoError(t, os.WriteFile(photo, []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), 0o644))
+			f.write(t, strings.ReplaceAll(voice, "audio_transcription", "unread"))
+			require.Equal(t, 1, f.importWith(t, f.d).Imported)
+			before, err := f.d.GetAllMessages(t.Context(), id)
+			require.NoError(t, err)
+			require.Len(t, before, 2)
+			link := chatGPTImageLink.FindString(before[0].Content)
+			require.NotEmpty(t, link)
+
+			require.NoError(t, os.Remove(photo))
+			if mode == "import" {
+				f.write(t, voice)
+				stats := f.importWith(t, f.d)
+				assert.Empty(t, stats.Refusals)
+				assert.Equal(t, 1, stats.Updated)
+			} else {
+				details := 0
+				_, err := syncChatGPT(t.Context(), f.d, chatGPTSyncFetch(t, "1706745710", strings.Trim(voice, "[]"), &details), BrowserSyncOptions{}, nil)
+				require.NoError(t, err)
+			}
+			after, err := f.d.GetAllMessages(t.Context(), id)
+			require.NoError(t, err)
+			require.Len(t, after, 2)
+			assert.Contains(t, after[0].Content, "Look at this")
+			assert.Contains(t, after[0].Content, link)
+			assert.NotContains(t, after[0].Content, "[image unavailable]")
+
+			details := 0
+			_, err = syncChatGPT(t.Context(), f.d, chatGPTSyncFetch(t, "1706745720", strings.Trim(voice, "[]"), &details), BrowserSyncOptions{}, nil)
+			require.NoError(t, err)
+			require.Equal(t, 1, details)
+			again, err := f.d.GetAllMessages(t.Context(), id)
+			require.NoError(t, err)
+			assert.Equal(t, messageContents(after), messageContents(again), "a later sync keeps the recovered image")
+		})
+	}
+}
+
+func TestImportChatGPTRecoverVoiceKeepsCodeResultInTrash(t *testing.T) {
+	const id = "chatgpt:cg-1"
+	chain := []chatGPTNodeSpec{
+		{"user", "multimodal_text", "Run print(42)"},
+		{"assistant", "text", "Running it."},
+		{"tool", "code", "print(42)"},
+	}
+	old := chatGPTVoiceConv(append(chain, chatGPTNodeSpec{"tool", "execution_output", "42"})...)
+	f := newChatGPTReplaceFixture(t, strings.ReplaceAll(old, "audio_transcription", "unread"))
+	f.write(t, chatGPTVoiceConv(chain...))
+	require.Equal(t, 1, f.importWith(t, f.d).Updated)
+	copies := replacedCopies(t, f.d, id)
+	require.Len(t, copies, 1)
+	rows, err := f.d.GetAllMessages(t.Context(), copies[0].ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, rows)
+	reply := rows[len(rows)-1]
+	require.Len(t, reply.ToolCalls, 1)
+	assert.Equal(t, "```\n42\n```", reply.ToolCalls[0].ResultContent)
+}
+
+func TestImportChatGPTRefusesRewriteOfBlankPrompt(t *testing.T) {
+	const id = "chatgpt:cg-1"
+	f := newChatGPTReplaceFixture(t, chatGPTChainConvID("cg-1",
+		chatGPTNodeSpec{"user", "text", ""},
+		chatGPTNodeSpec{"assistant", "text", "Reply"},
+	))
+	f.write(t, chatGPTChainConvID("cg-1",
+		chatGPTNodeSpec{"user", "text", "Different"},
+		chatGPTNodeSpec{"assistant", "text", "Reply"},
+		chatGPTNodeSpec{"user", "text", "Another"},
+		chatGPTNodeSpec{"assistant", "text", "Exchange"},
+	))
+	stats := f.importWith(t, f.d)
+	assert.Len(t, stats.Refusals, 1)
+	assert.Zero(t, stats.Updated)
+	rows, err := f.d.GetAllMessages(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"", "Reply"}, messageContents(rows))
 }
 
 func TestSyncChatGPTAppendFreshnessAndBranchChanges(t *testing.T) {
@@ -113,8 +363,8 @@ func TestSyncChatGPTAppendFreshnessAndBranchChanges(t *testing.T) {
 	copies = replacedCopies(t, d, "chatgpt:"+chatGPTSyncID)
 	require.Len(t, copies, 2, "each replacement keeps its previous version")
 	var savedContents [][]string
-	for _, copy := range copies {
-		saved, err := d.GetAllMessages(t.Context(), copy.ID)
+	for _, replaced := range copies {
+		saved, err := d.GetAllMessages(t.Context(), replaced.ID)
 		require.NoError(t, err)
 		savedContents = append(savedContents, messageContents(saved))
 	}
@@ -590,6 +840,7 @@ func chatGPTSyncCapturedDetail(t *testing.T, id string, updated float64) string 
 }
 
 func TestSyncChatGPTEquivalentTimestampsSkipSecondDetail(t *testing.T) {
+	recent := time.Now().UTC().Truncate(time.Millisecond).Add(-2 * time.Minute)
 	for _, tc := range []struct {
 		name, listTime           string
 		detailTime               float64
@@ -598,7 +849,7 @@ func TestSyncChatGPTEquivalentTimestampsSkipSecondDetail(t *testing.T) {
 	}{
 		{"fractional", `"2025-01-02T03:04:05.678901+00:00"`, 1735787045.678901, 1, 1, chatGPTSyncID, ""},
 		{"millisecond boundary", `"2025-01-02T03:04:05.679+00:00"`, 1735787045.679, 1, 1, chatGPTSyncID, ""},
-		{"detail changed", `"2025-01-02T03:04:05.679+00:00"`, 1735787105.679, 2, 1, chatGPTSyncID, ""},
+		{"recent detail changed", strconv.Quote(recent.Format(time.RFC3339Nano)), float64(recent.Add(time.Minute).UnixMilli()) / 1000, 2, 1, chatGPTSyncID, ""},
 		{
 			name: "captured endpoint skew", listTime: `"2026-08-18T01:25:43.336713Z"`,
 			detailTime: 1787016344.016941, wantDetails: 1, wantSkipped: 1,
@@ -728,100 +979,68 @@ func TestSyncChatGPTRenameWithSameMessagesCountsUpdate(t *testing.T) {
 	}
 }
 
-// chatGPTPopulatedList returns a full first page of distinct conversation IDs.
-func chatGPTPopulatedList(t *testing.T) string {
+// chatGPTPopulatedList returns distinct conversation IDs.
+func chatGPTPopulatedList(t *testing.T, count int) string {
 	t.Helper()
-	items := make([]string, 0, 50)
-	for i := range 50 {
+	items := make([]string, 0, count)
+	for i := range count {
 		items = append(items, fmt.Sprintf(`{"id":"%08x-0000-4000-8000-000000000000","update_time":1}`, i+1))
 	}
 	return fmt.Sprintf(`{"items":[%s],"total":%d}`, strings.Join(items, ","), len(items))
 }
 
-func TestSyncChatGPTUnsupportedFormatCountsTowardDetailStop(t *testing.T) {
-	for _, tc := range []struct {
-		name, mapping string
-	}{
-		{"missing mapping", ""},
-		{"null mapping", `,"mapping":null`},
-		{"array mapping", `,"mapping":[]`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			d := testDB(t)
-			details := 0
-			stats, err := syncChatGPT(t.Context(), d, func(_ context.Context, path string) (BrowserResponse, error) {
-				if path == chatGPTRequest(chatGPTListRequest, "", 0, true) {
-					return BrowserResponse{Status: 200, Body: []byte(`{"items":[],"total":0}`)}, nil
-				}
-				if path == chatGPTRequest(chatGPTListRequest, "", 0, false) {
-					return BrowserResponse{Status: 200, Body: []byte(chatGPTPopulatedList(t))}, nil
-				}
-				details++
-				id := fmt.Sprintf("%08x-0000-4000-8000-000000000000", details)
-				require.Equal(t, chatGPTRequest(chatGPTDetailRequest, id, 0, false), path)
-				if details > 1 && details <= 3 {
-					return BrowserResponse{Status: 200, Body: []byte(`{"conversation_id":"` + id + `"` + tc.mapping + `}`)}, nil
-				}
-				return BrowserResponse{Status: 200, Body: []byte(strings.ReplaceAll(chatGPTSyncDetail(1, false, "Question"), chatGPTSyncID, id))}, nil
-			}, BrowserSyncOptions{}, nil)
-			require.EqualError(t, err, "ChatGPT returned a conversation format this version can't read. Update AgentsView and try again")
-			assert.Equal(t, 3, details)
-			assert.Equal(t, 1, stats.Imported)
-			assert.Equal(t, 2, stats.Errors)
-			require.Len(t, stats.Refusals, 2)
-			messages, err := d.GetAllMessages(t.Context(), "chatgpt:00000001-0000-4000-8000-000000000000")
-			require.NoError(t, err)
-			assert.Equal(t, []string{"Question", "Answer"}, messageContents(messages))
-		})
-	}
-}
-
-func TestSyncChatGPTSingleUnsupportedDetail(t *testing.T) {
+func TestSyncChatGPTFormatErrorReportedAfterListEnds(t *testing.T) {
 	for _, tc := range []struct {
 		name, detail string
 	}{
-		{"missing mapping", `{"id":"00000002-0000-4000-8000-000000000000"}`},
+		{"missing mapping", `{"conversation_id":"%s"}`},
+		{"null mapping", `{"conversation_id":"%s","mapping":null}`},
+		{"array mapping", `{"conversation_id":"%s","mapping":[]}`},
 		{"missing identity", `{"mapping":{},"update_time":1}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := testDB(t)
 			details := 0
 			fetch := func(_ context.Context, path string) (BrowserResponse, error) {
-				switch path {
-				case chatGPTRequest(chatGPTListRequest, "", 0, true):
+				if path == chatGPTRequest(chatGPTListRequest, "", 0, true) {
 					return BrowserResponse{Status: 200, Body: []byte(`{"items":[],"total":0}`)}, nil
-				case chatGPTRequest(chatGPTListRequest, "", 0, false):
-					return BrowserResponse{Status: 200, Body: []byte(`{"items":[{"id":"00000001-0000-4000-8000-000000000000","update_time":1},{"id":"00000002-0000-4000-8000-000000000000","update_time":1},{"id":"00000003-0000-4000-8000-000000000000","update_time":1}],"total":3}`)}, nil
-				case chatGPTRequest(chatGPTDetailRequest, "00000002-0000-4000-8000-000000000000", 0, false):
-					details++
-					return BrowserResponse{Status: 200, Body: []byte(tc.detail)}, nil
-				default:
-					for _, id := range []string{"00000001-0000-4000-8000-000000000000", "00000003-0000-4000-8000-000000000000"} {
-						if path == chatGPTRequest(chatGPTDetailRequest, id, 0, false) {
-							details++
-							return BrowserResponse{Status: 200, Body: []byte(strings.ReplaceAll(chatGPTSyncDetail(1, false, "Question"), chatGPTSyncID, id))}, nil
-						}
-					}
-					require.Failf(t, "unexpected ChatGPT request path", "%s", path)
-					return BrowserResponse{}, nil
 				}
+				if path == chatGPTRequest(chatGPTListRequest, "", 0, false) {
+					return BrowserResponse{Status: 200, Body: []byte(chatGPTPopulatedList(t, 50))}, nil
+				}
+				for i := 1; i <= 50; i++ {
+					id := fmt.Sprintf("%08x-0000-4000-8000-000000000000", i)
+					if path == chatGPTRequest(chatGPTDetailRequest, id, 0, false) {
+						details++
+						if i == 2 || i == 3 {
+							detail := tc.detail
+							if strings.Contains(detail, "%s") {
+								detail = fmt.Sprintf(detail, id)
+							}
+							return BrowserResponse{Status: 200, Body: []byte(detail)}, nil
+						}
+						return BrowserResponse{Status: 200, Body: []byte(strings.ReplaceAll(chatGPTSyncDetail(1, false, "Question"), chatGPTSyncID, id))}, nil
+					}
+				}
+				require.FailNow(t, "unexpected ChatGPT detail", path)
+				return BrowserResponse{}, nil
 			}
 			for run := range 2 {
 				stats, err := syncChatGPT(t.Context(), d, fetch, BrowserSyncOptions{}, nil)
 				require.ErrorIs(t, err, ErrBrowserFormat)
-				assert.Equal(t, 1, stats.Errors)
+				require.EqualError(t, err, "ChatGPT returned a conversation format this version can't read. Update AgentsView and try again")
+				assert.Equal(t, 50+2*run, details, "unsupported details must be fetched again")
 				if run == 0 {
-					assert.Equal(t, 2, stats.Imported)
+					assert.Equal(t, 48, stats.Imported)
 				} else {
-					assert.Equal(t, 2, stats.Skipped)
+					assert.Equal(t, 48, stats.Skipped)
 				}
-				assert.Equal(t, 3+run, details, "unsupported detail must be fetched again")
+				assert.Equal(t, 2, stats.Errors)
+				require.Len(t, stats.Refusals, 2)
 			}
-			for _, id := range []string{"00000001-0000-4000-8000-000000000000", "00000003-0000-4000-8000-000000000000"} {
-				messages, err := d.GetAllMessages(t.Context(), "chatgpt:"+id)
-				require.NoError(t, err)
-				assert.Equal(t, []string{"Question", "Answer"}, messageContents(messages))
-			}
+			messages, err := d.GetAllMessages(t.Context(), "chatgpt:00000001-0000-4000-8000-000000000000")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"Question", "Answer"}, messageContents(messages))
 		})
 	}
 }
@@ -834,6 +1053,7 @@ func TestSyncChatGPTLongRetryAfterKeepsEarlierWrites(t *testing.T) {
 		wantRequests int
 	}{
 		{"429 long retry after", 429, "120", 1},
+		{"429 overflowing retry after", 429, "99999999999999999999", 1},
 		{"503 long retry after", 503, "120", 1},
 		{"429 retries exhausted", 429, "0", 5},
 	} {
@@ -1113,6 +1333,31 @@ func TestSyncChatGPTUpdatesArchivedToolCalls(t *testing.T) {
 	}
 }
 
+func TestSyncChatGPTBlockedResultsStayUnchanged(t *testing.T) {
+	d := testDB(t)
+	d.SetBlockedResultFilter(ingest.BlockedResultFilter([]string{"bash"}), ingest.ComputeSignalsFromMessages)
+	body := strings.ReplaceAll(chatGPTToolRunConv("private output", false), "cg-tool", chatGPTSyncID)
+	body = strings.TrimSuffix(strings.TrimPrefix(body, "["), "]")
+	details := 0
+	for i := range 2 {
+		if i == 1 {
+			require.NoError(t, d.UpsertProviderStatHash(t.Context(), parser.AgentChatGPT, "chatgpt:"+chatGPTSyncID, 0))
+		}
+		stats, err := syncChatGPT(t.Context(), d, chatGPTSyncFetch(t, "1706745710", body, &details), BrowserSyncOptions{}, nil)
+		require.NoError(t, err)
+		assert.Zero(t, stats.Errors)
+		if i == 1 {
+			assert.Zero(t, stats.Updated)
+		}
+		messages, err := d.GetAllMessages(t.Context(), "chatgpt:"+chatGPTSyncID)
+		require.NoError(t, err)
+		require.Len(t, messages, 2)
+		require.Len(t, messages[1].ToolCalls, 1)
+		assert.Empty(t, messages[1].ToolCalls[0].ResultContent)
+	}
+	assert.Equal(t, 2, details)
+}
+
 func TestSyncChatGPTUpdatesToolResultLengthsUnderTranscriptsPolicy(t *testing.T) {
 	d := testDB(t)
 	d.SetArchiveContent(config.ArchiveContentTranscripts)
@@ -1195,13 +1440,13 @@ func TestSyncChatGPTPagesActiveAndArchivedLists(t *testing.T) {
 				case "/backend-api/conversations?offset=0&limit=50&order=updated&is_archived=false":
 					body = `{"items":[{"id":"` + chatGPTSyncID + `","update_time":1}]}`
 					if tc.withTotal {
-						body = strings.Replace(chatGPTPopulatedList(t), `"total":50`, `"total":51`, 1)
+						body = strings.Replace(chatGPTPopulatedList(t, 50), `"total":50`, `"total":51`, 1)
 					}
 				case "/backend-api/conversations?offset=0&limit=50&order=updated&is_archived=true":
 					body = `{"items":[]}`
 					if tc.withTotal {
 						// Shared summaries exercise deduplication when a chat moves between lists.
-						body = strings.Replace(chatGPTPopulatedList(t), `"total":50`, `"total":51`, 1)
+						body = strings.Replace(chatGPTPopulatedList(t, 50), `"total":50`, `"total":51`, 1)
 					}
 				case "/backend-api/conversations?offset=1&limit=50&order=updated&is_archived=false":
 					require.False(t, tc.withTotal, "unexpected request %s", path)
@@ -1376,4 +1621,136 @@ func TestSyncChatGPTUsageArchiveShorterCompatiblePrefixKeepsTrashedCopy(t *testi
 	require.Len(t, copies, 1)
 	assert.True(t, d.IsSessionTrashed(t.Context(), copies[0].ID))
 	assert.Equal(t, 5, copies[0].MessageCount)
+}
+
+func TestSyncChatGPTDetailVersionAge(t *testing.T) {
+	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+	old := now.Add(-chatGPTQuietAge)
+	recent := now.Add(-time.Minute)
+	for _, tc := range []struct {
+		name   string
+		listed time.Time
+		detail time.Time
+		want   bool
+	}{
+		{"recent within skew", recent, recent.Add(-5 * time.Second), true},
+		{"recent detail ahead", recent, recent.Add(6 * time.Second), false},
+		{"quiet detail ahead", old.Add(-time.Minute), old, true},
+		{"quiet detail still too recent", old.Add(-time.Minute), old.Add(time.Second), false},
+		{"quiet detail behind list", old, old.Add(-time.Minute), false},
+		{"missing detail time", old, time.Time{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, canCacheChatGPTDetail(tc.listed, tc.detail, now))
+		})
+	}
+}
+
+func TestSyncChatGPTCachesQuietDetailAheadOfList(t *testing.T) {
+	d := testDB(t)
+	quiet := time.Now().Add(-48 * time.Hour).Unix()
+	details := 0
+	id := "chatgpt:" + chatGPTSyncID
+
+	run := func(listTime, detailTime int64, followup bool) ImportStats {
+		t.Helper()
+		body := chatGPTSyncDetail(float64(detailTime), followup, "Question")
+		stats, err := syncChatGPT(t.Context(), d, chatGPTSyncFetch(t, strconv.FormatInt(listTime, 10), body, &details), BrowserSyncOptions{}, nil)
+		require.NoError(t, err)
+		require.Zero(t, stats.Errors)
+		return stats
+	}
+
+	assert.Equal(t, 1, run(quiet, quiet+90, false).Imported)
+	_, fresh, err := d.GetProviderStatHash(t.Context(), parser.AgentChatGPT, id)
+	require.NoError(t, err)
+	require.True(t, fresh, "a successful quiet import records the list's observed version")
+	assert.Equal(t, 1, run(quiet, quiet+90, false).Skipped)
+	assert.Equal(t, 1, details, "an unchanged list version must not fetch the quiet detail again")
+
+	assert.Equal(t, 1, run(quiet+180, quiet+240, true).Updated)
+	assert.Equal(t, 2, details, "a changed list version must fetch the detail")
+	assert.Equal(t, 1, run(quiet+180, quiet+240, true).Skipped)
+	assert.Equal(t, 2, details)
+}
+
+func TestSyncChatGPTRetriesRecentDetailAheadOfList(t *testing.T) {
+	d := testDB(t)
+	recent := time.Now().Add(-2 * time.Minute).Unix()
+	details := 0
+	for range 2 {
+		body := chatGPTSyncDetail(float64(recent+90), false, "Question")
+		fetch := chatGPTSyncFetch(t, strconv.FormatInt(recent, 10), body, &details)
+		stats, err := syncChatGPT(t.Context(), d, fetch, BrowserSyncOptions{}, nil)
+		require.NoError(t, err)
+		require.Zero(t, stats.Errors)
+	}
+	assert.Equal(t, 2, details)
+	_, fresh, err := d.GetProviderStatHash(t.Context(), parser.AgentChatGPT, "chatgpt:"+chatGPTSyncID)
+	require.NoError(t, err)
+	assert.False(t, fresh)
+}
+
+func TestChatGPTRepairsArchivedPrograms(t *testing.T) {
+	for _, role := range []string{"assistant", "tool"} {
+		for _, source := range []string{"export", "browser"} {
+			t.Run(role+"/"+source, func(t *testing.T) {
+				d := testDB(t)
+				ctx := t.Context()
+				dir := t.TempDir()
+				body := strings.ReplaceAll(chatGPTToolRunConv("42", false), "cg-tool", chatGPTSyncID)
+				if role == "assistant" {
+					body = strings.Replace(body, `"author":{"role":"tool"},"content":{"content_type":"code"`, `"author":{"role":"assistant"},"recipient":"python","content":{"content_type":"code"`, 1)
+				}
+				id := "chatgpt:" + chatGPTSyncID
+				details := 0
+				load := func() {
+					t.Helper()
+					if source == "browser" {
+						_, err := syncChatGPT(ctx, d, chatGPTSyncFetch(t, "1706745710", strings.Trim(body, "[]"), &details), BrowserSyncOptions{}, nil)
+						require.NoError(t, err)
+					} else {
+						require.NoError(t, os.WriteFile(filepath.Join(dir, "conversations.json"), []byte(body), 0o600))
+						stats, err := ImportChatGPT(ctx, d, dir, t.TempDir(), nil)
+						require.NoError(t, err)
+						require.Zero(t, stats.Errors)
+					}
+				}
+				read := func() db.Message {
+					t.Helper()
+					rows, err := d.GetAllMessages(ctx, id)
+					require.NoError(t, err)
+					require.NotEmpty(t, rows)
+					row := rows[len(rows)-1]
+					require.Len(t, row.ToolCalls, 1)
+					assert.JSONEq(t, `{"command":"print(42)"}`, row.ToolCalls[0].InputJSON)
+					assert.Contains(t, row.ToolCalls[0].ResultContent, "42")
+					return row
+				}
+				load()
+				before := read()
+				// Recreate the earlier parser's rows and browser freshness marker.
+				require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
+					query := "UPDATE tool_calls SET input_json = NULL WHERE session_id = ?"
+					if role == "assistant" {
+						query = "DELETE FROM tool_calls WHERE session_id = ?"
+					}
+					_, err := tx.ExecContext(ctx, query, id)
+					return err
+				}))
+				if source == "browser" {
+					session, err := d.GetSessionFull(ctx, id)
+					require.NoError(t, err)
+					require.NoError(t, d.UpsertProviderStatHash(ctx, parser.AgentChatGPT, id, browserFreshness("1706745709000", session)))
+				}
+				load()
+				assert.Equal(t, before.ID, read().ID)
+				for source, pattern := range map[string]string{"tool_input": "print(42)", "tool_result": "42"} {
+					hits, err := d.SearchContent(ctx, db.ContentSearchFilter{Pattern: pattern, Mode: "substring", Sources: []string{source}, Limit: 10, IncludeOneShot: true})
+					require.NoError(t, err)
+					assert.Len(t, hits.Matches, 1)
+				}
+			})
+		}
+	}
 }

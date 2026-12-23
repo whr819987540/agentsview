@@ -13,6 +13,7 @@ import (
 )
 
 func TestGzipMiddlewareCompressesAPIResponse(t *testing.T) {
+	t.Parallel()
 	body := strings.Repeat(`{"sessions":[{"id":"s"}]}`, 80)
 	handler := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -21,7 +22,8 @@ func TestGzipMiddlewareCompressesAPIResponse(t *testing.T) {
 	}))
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sessions/sidebar-index", nil)
-	req.Header.Set("Accept-Encoding", "gzip")
+	req.Header.Add("Accept-Encoding", "br")
+	req.Header.Add("Accept-Encoding", "gzip")
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
@@ -39,7 +41,23 @@ func TestGzipMiddlewareCompressesAPIResponse(t *testing.T) {
 	require.Equal(t, body, string(got))
 }
 
+func TestGzipMiddlewareHonorsGzipExclusion(t *testing.T) {
+	t.Parallel()
+	body := strings.Repeat("plain response ", 80)
+	handler := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, body)
+	}))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/sessions", nil)
+	req.Header.Set("Accept-Encoding", "br, gzip;q=0")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+
+	assert.Empty(t, w.Header().Get("Content-Encoding"))
+	assert.Equal(t, body, w.Body.String())
+}
+
 func TestGzipMiddlewareCompressesMultiWriteAPIResponse(t *testing.T) {
+	t.Parallel()
 	first := strings.Repeat(`{"sessions":[{"id":"s"}]}`, 80)
 	second := strings.Repeat(`{"sessions":[{"id":"t"}]}`, 80)
 	handler := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -66,6 +84,7 @@ func TestGzipMiddlewareCompressesMultiWriteAPIResponse(t *testing.T) {
 }
 
 func TestGzipMiddlewareSkipsEventStreams(t *testing.T) {
+	t.Parallel()
 	body := strings.Repeat("event: message\ndata: {}\n\n", 80)
 	handler := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -86,6 +105,7 @@ func TestGzipMiddlewareSkipsEventStreams(t *testing.T) {
 }
 
 func TestGzipMiddlewareKeepsFlushedEventStreamPlain(t *testing.T) {
+	t.Parallel()
 	body := strings.Repeat("event: progress\ndata: {}\n\n", 80)
 	handler := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -107,6 +127,7 @@ func TestGzipMiddlewareKeepsFlushedEventStreamPlain(t *testing.T) {
 }
 
 func TestGzipMiddlewareLeavesSmallAPIResponsePlain(t *testing.T) {
+	t.Parallel()
 	handler := gzipMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		_, _ = w.Write([]byte("ok"))

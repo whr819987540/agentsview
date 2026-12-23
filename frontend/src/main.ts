@@ -1,4 +1,4 @@
-import { mount } from "svelte";
+import { mount, unmount } from "svelte";
 import App from "./App.svelte";
 import "./fonts.css";
 import "@kenn-io/kit-ui/theme.css";
@@ -13,6 +13,8 @@ import { installPerfFetchInstrumentation } from "./lib/stores/perf.svelte.js";
 import "./lib/stores/messageColors.svelte.js";
 // kit-ui-check-ignore: primes runed's debounce for layerchart; not a local debounce implementation
 import { primeChartDebounce } from "./lib/utils/chart-debounce.js";
+import { restoreDesktopRemoteSelection } from "./lib/api/runtime.js";
+import { desktopSettings } from "./lib/api/browserHost.js";
 
 const target = document.getElementById("app");
 
@@ -20,9 +22,41 @@ if (!target) {
   throw new Error("Root element 'app' not found. Cannot mount application.");
 }
 
-installPerfFetchInstrumentation();
+async function chooseArchive(target: HTMLElement): Promise<void> {
+  try {
+    await restoreDesktopRemoteSelection();
+  } catch {
+    const { default: Recovery } = await import("./RemoteRecovery.svelte");
+    await new Promise<void>((resolve) => {
+      const recovery = mount(Recovery, {
+        target,
+        props: {
+          onready: () => {
+            void unmount(recovery);
+            resolve();
+          },
+        },
+      });
+    });
+  }
+}
+
+// Browsers mount synchronously so shortcuts are ready at page load. Desktop
+// must choose the archive before mounting anything that can issue requests.
 initI18n();
 // Must run before any chart mounts; see chart-debounce.ts.
 primeChartDebounce();
+if (desktopSettings()) await chooseArchive(target);
+
+installPerfFetchInstrumentation();
+
+const hostThemeChoice = (
+  globalThis as typeof globalThis & {
+    __KIT_UI_HOST_THEME_CHOICE__?: { subscribe?: unknown };
+  }
+).__KIT_UI_HOST_THEME_CHOICE__;
+if (typeof hostThemeChoice?.subscribe === "function") {
+  document.documentElement.setAttribute("data-kit-host", "");
+}
 
 mount(App, { target });

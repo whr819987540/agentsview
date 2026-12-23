@@ -22,12 +22,22 @@ var ErrConversationSessionNotFound = errors.New("conversation session not found"
 
 // ConversationSessionOptions selects one session's conversation stream.
 type ConversationSessionOptions struct {
+	Images    bool
+	Locality  bool
 	TextMode  string
 	SessionID string
 	// MaxBytes bounds the text in one chunk record.
 	MaxBytes int
 	// ToolSummaries adds the session's tool_summary record.
 	ToolSummaries bool
+	// Repositories adds first-touch references to the live tool summary; requires ToolSummaries.
+	Repositories bool
+	// Machines adds the session's originating machine and the archive's local
+	// machine identity to the header; requires visible text mode.
+	Machines bool
+	// DisplayNames adds the session's display name to the header; requires
+	// visible text mode.
+	DisplayNames bool
 	// RevealSecrets writes stored text unchanged instead of masking detected
 	// secrets.
 	RevealSecrets bool
@@ -39,35 +49,41 @@ type ConversationSessionOptions struct {
 // revision from the separate tool journal counter. Session and Project are nil
 // for a session the archive no longer holds.
 type ConversationSessionHeader struct {
-	Type          string                   `json:"type"`
-	SchemaVersion int                      `json:"schema_version"`
-	TextMode      string                   `json:"text_mode,omitempty"`
-	ArchiveID     string                   `json:"archive_id"`
-	DatabaseID    string                   `json:"database_id"`
-	SessionID     string                   `json:"session_id"`
-	Revision      string                   `json:"revision"`
-	Session       *ConversationSession     `json:"session"`
-	Project       *export.ProjectReference `json:"project"`
+	Locality      string `json:"locality,omitempty"`
+	Type          string `json:"type"`
+	SchemaVersion int    `json:"schema_version"`
+	TextMode      string `json:"text_mode,omitempty"`
+	ArchiveID     string `json:"archive_id"`
+	DatabaseID    string `json:"database_id"`
+	SessionID     string `json:"session_id"`
+	Revision      string `json:"revision"`
+	// LocalMachineID is this installation's machine identity, present only
+	// when machine IDs were requested.
+	LocalMachineID string                   `json:"local_machine_id,omitempty"`
+	Session        *ConversationSession     `json:"session"`
+	Project        *export.ProjectReference `json:"project"`
 }
 
 // ConversationSessionChange is one change row of the session, without the
 // session and project fields the header already carries. A message whose
 // text is readable is followed by its ConversationSessionText records.
 type ConversationSessionChange struct {
-	Type      string  `json:"type"`
-	MessageID string  `json:"message_id,omitempty"`
-	Revision  string  `json:"revision"`
-	Ordinal   int     `json:"ordinal"`
-	Role      string  `json:"role,omitempty"`
-	Timestamp *string `json:"timestamp"`
-	Deleted   bool    `json:"deleted"`
-	Gap       string  `json:"gap,omitempty"`
-	Digest    string  `json:"digest,omitempty"`
+	Images    []ConversationImage `json:"images,omitzero"`
+	Type      string              `json:"type"`
+	MessageID string              `json:"message_id,omitempty"`
+	Revision  string              `json:"revision"`
+	Ordinal   int                 `json:"ordinal"`
+	Role      string              `json:"role,omitempty"`
+	Timestamp *string             `json:"timestamp"`
+	Deleted   bool                `json:"deleted"`
+	Gap       string              `json:"gap,omitempty"`
+	Digest    string              `json:"digest,omitempty"`
 	// TextBytes counts the text the stream writes, which is masked when
 	// Redacted is set. Digest still names the stored text.
-	TextBytes   int64                    `json:"text_bytes"`
-	Redacted    bool                     `json:"redacted,omitzero"`
-	ToolSummary *ConversationToolSummary `json:"tool_summary,omitempty"`
+	TextBytes    int64                     `json:"text_bytes"`
+	Redacted     bool                      `json:"redacted,omitzero"`
+	ToolSummary  *ConversationToolSummary  `json:"tool_summary,omitempty"`
+	Repositories []export.ProjectReference `json:"repositories,omitzero"`
 }
 
 // ConversationSessionText is one bounded UTF-8 chunk of the message before it.
@@ -109,18 +125,8 @@ func (db *DB) ExportConversationSession(ctx context.Context, opts ConversationSe
 	if opts.MaxBytes < utf8.UTFMax {
 		return errors.New("max bytes must be at least 4")
 	}
-	// As with the changes listing, only a writable handle builds a cold
-	// archive's projection here; the CLI builds it through the writer owner.
-	if !db.readOnly {
-		active, err := db.ConversationExportActive(ctx)
-		if err != nil {
-			return err
-		}
-		if !active {
-			if _, err := db.EnsureConversationExportInitialized(ctx); err != nil {
-				return err
-			}
-		}
+	if err := db.prepareConversationExport(ctx, mode); err != nil {
+		return err
 	}
 	tx, err := db.getReader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -145,6 +151,20 @@ func (db *DB) ExportConversationSession(ctx context.Context, opts ConversationSe
 		return err
 	}
 	header.Revision = strconv.FormatInt(current, 10)
+	if opts.Locality {
+		values, err := conversationLocalities(ctx, tx, db, header.ArchiveID, []string{opts.SessionID})
+		if err != nil {
+			return err
+		}
+		header.Locality = values[opts.SessionID]
+	}
+	fields, err := conversationSessionFieldsTx(ctx, tx, mode, opts.Machines, opts.DisplayNames)
+	if err != nil {
+		return err
+	}
+	if fields.machines != nil {
+		header.LocalMachineID = fields.machines.local
+	}
 	var known bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?)`, opts.SessionID).Scan(&known); err != nil {
 		return err
@@ -153,7 +173,7 @@ func (db *DB) ExportConversationSession(ctx context.Context, opts ConversationSe
 		// Attach through a live change, as a walk would, so the header carries
 		// the classification and project a change row would carry.
 		probe := []ConversationChange{{SessionID: opts.SessionID}}
-		if err := db.attachConversationMetadata(ctx, tx, header.ArchiveID, probe, "visible"); err != nil {
+		if err := db.attachConversationMetadata(ctx, tx, header.ArchiveID, probe, "visible", fields); err != nil {
 			return err
 		}
 		header.Session, header.Project = probe[0].Session, &probe[0].Project
@@ -197,7 +217,7 @@ func (db *DB) ExportConversationSession(ctx context.Context, opts ConversationSe
 		}
 		if err == nil {
 			summary = []ConversationChange{change}
-			if err := attachConversationToolSummaries(ctx, tx, summary, time.Now().UTC()); err != nil {
+			if err := attachConversationToolSummaries(ctx, tx, summary, time.Now().UTC(), opts.Repositories); err != nil {
 				return err
 			}
 		}
@@ -220,21 +240,22 @@ func (db *DB) ExportConversationSession(ctx context.Context, opts ConversationSe
 		}
 		messages++
 		var text string
-		if change.Digest != "" && !change.Deleted {
-			// The projection holds the digest; the archived message holds the text.
-			var content string
-			if err := tx.QueryRowContext(ctx, `SELECT `+conversationBodyColumn(mode)+` FROM conversation_messages c JOIN messages m ON m.session_id = c.session_id AND m.ordinal = c.ordinal
-			 WHERE c.session_id = ? AND c.message_id = ?`, opts.SessionID, change.MessageID).Scan(&content); err != nil {
-				return fmt.Errorf("reading message %s text: %w", change.MessageID, err)
+		if !change.Deleted {
+			content, images, err := db.readConversationMessageBody(ctx, tx, mode, opts.SessionID, &change, opts.Images)
+			if err != nil {
+				return fmt.Errorf("reading message %s: %w", change.MessageID, err)
 			}
-			text = SanitizeUTF8(content)
-			if sum := sha256.Sum256([]byte(text)); hex.EncodeToString(sum[:]) != change.Digest {
-				return fmt.Errorf("message %s text does not match its digest", change.MessageID)
-			}
-			if !opts.RevealSecrets {
-				if masked := secrets.Redact(text); masked != text {
-					text, record.Redacted = masked, true
-					record.TextBytes = int64(len(text))
+			record.Images = images
+			if change.Digest != "" {
+				text = SanitizeUTF8(content)
+				if sum := sha256.Sum256([]byte(text)); hex.EncodeToString(sum[:]) != change.Digest {
+					return fmt.Errorf("message %s text does not match its digest", change.MessageID)
+				}
+				if !opts.RevealSecrets {
+					if masked := secrets.Redact(text); masked != text {
+						text, record.Redacted = masked, true
+						record.TextBytes = int64(len(text))
+					}
 				}
 			}
 		}
@@ -253,7 +274,7 @@ func (db *DB) ExportConversationSession(ctx context.Context, opts ConversationSe
 		}
 	}
 	for _, change := range summary {
-		if err := write(ConversationSessionChange{Type: change.Type, Revision: change.Revision, Deleted: change.Deleted, Gap: change.Gap, ToolSummary: change.ToolSummary}); err != nil {
+		if err := write(ConversationSessionChange{Type: change.Type, Revision: change.Revision, Deleted: change.Deleted, Gap: change.Gap, ToolSummary: change.ToolSummary, Repositories: change.Repositories}); err != nil {
 			return err
 		}
 	}

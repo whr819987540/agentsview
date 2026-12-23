@@ -16,9 +16,21 @@
   let homesSaving: string | null = $state(null);
   let hiddenSaving: string | null = $state(null);
 
+  // Unsaved text per scan-folder field, keyed by scanKey(); a field with
+  // no entry shows its saved folder.
+  let scanDrafts: Record<string, string> = $state({});
+  let scanSaving: string | null = $state(null);
+  // The field whose text was not saved and why: it names a folder the
+  // list already has, or the server refused it.
+  let fieldError: { key: string; message: string } | null = $state(null);
+  // Bumped to remount a field when its draft is dropped: kit-ui's
+  // TextInput keeps typed text when the value it is given returns to an
+  // earlier one, so a cleared draft would otherwise stay on screen.
+  let fieldRevision: Record<string, number> = $state({});
+
   let pendingDisabledAgents: string[] = $state([]);
   let providerSaving = $state(false);
-  let saveFailed = $state(false);
+  let saveError: string | null = $state(null);
   let changesApplied = $state(false);
 
   $effect(() => {
@@ -40,7 +52,7 @@
       : [...confirmed, id];
     pendingDisabledAgents = next;
     providerSaving = true;
-    saveFailed = false;
+    saveError = null;
 
     const saved = await settings.save({ disabled_agents: next });
     if (saved) {
@@ -48,7 +60,7 @@
       changesApplied = true;
     } else {
       pendingDisabledAgents = confirmed;
-      saveFailed = true;
+      saveError = m.settings_session_providers_save_failed();
     }
     providerSaving = false;
   }
@@ -56,11 +68,36 @@
   // Hiding a directory only changes what the web UI lists, so a read-only
   // server still accepts it.
   function hiddenBusy(): boolean {
-    return providerSaving || homesSaving !== null || hiddenSaving !== null || settings.saving;
+    return (
+      providerSaving ||
+      homesSaving !== null ||
+      scanSaving !== null ||
+      hiddenSaving !== null ||
+      settings.saving
+    );
   }
 
   function busy(): boolean {
     return hiddenBusy() || settings.readOnly;
+  }
+
+  /** The synced directory a scan folder stands for, or null when it can't be
+   *  told. The server expands "~/" itself, so those match by their ending. */
+  function scanRoot(provider: SessionProvider, dir: string): string | null {
+    if (provider.dirs.includes(dir)) return dir;
+    if (!dir.startsWith("~/")) return null;
+    const matches = provider.dirs.filter((root) => root.endsWith(dir.slice(1)));
+    return matches.length === 1 ? matches[0]! : null;
+  }
+
+  /** Synced directories that no scan folder or session_sources row shows,
+   *  such as the ones an alternate home adds. */
+  function otherDirs(provider: SessionProvider): string[] {
+    const shown = new Set([
+      ...provider.scan_dirs.map((dir) => scanRoot(provider, dir)),
+      ...(provider.session_sources ?? []).map((source) => source.dir),
+    ]);
+    return provider.dirs.filter((dir) => !shown.has(dir));
   }
 
   function dirHidden(provider: SessionProvider, dir: string): boolean {
@@ -72,11 +109,11 @@
     const current = provider.hidden_dirs ?? [];
     const next = hidden ? [...current, dir] : current.filter((entry) => entry !== dir);
     hiddenSaving = provider.id;
-    saveFailed = false;
+    saveError = null;
     const saved = await settings.save({ agent_hidden_dirs: { [provider.id]: next } });
     hiddenSaving = null;
     if (!saved) {
-      saveFailed = true;
+      saveError = m.settings_session_providers_save_failed();
       return;
     }
     sessions.invalidateProjectCache();
@@ -86,12 +123,12 @@
   async function saveHomes(id: string, next: string[]) {
     if (busy()) return false;
     homesSaving = id;
-    saveFailed = false;
+    saveError = null;
     const saved = await settings.save({ agent_homes: { [id]: next } });
     if (saved) {
       changesApplied = true;
     } else {
-      saveFailed = true;
+      saveError = m.settings_session_providers_save_failed();
     }
     homesSaving = null;
     return saved;
@@ -111,54 +148,269 @@
       current.filter((entry) => entry !== home),
     );
   }
+
+  const NEW_FIELD = "\u0000new";
+
+  function scanKey(id: string, dir: string): string {
+    return `${id}\u0000${dir}`;
+  }
+
+  /** Saves one agent's whole scan-folder list, or with `null` returns it
+   *  to the built-in folders. A refusal shows the server's reason beside
+   *  `field` when given, else below the list. */
+  async function saveScanDirs(
+    id: string,
+    next: string[] | null,
+    field?: string,
+  ): Promise<boolean> {
+    if (busy()) return false;
+    scanSaving = id;
+    saveError = null;
+    fieldError = null;
+    const saved = await settings.save(
+      next === null ? { reset_scan_dirs: [id] } : { scan_dirs: { [id]: next } },
+    );
+    if (saved) {
+      changesApplied = true;
+    } else {
+      const message = settings.saveError ?? m.settings_session_providers_save_failed();
+      if (field === undefined) saveError = message;
+      else fieldError = { key: field, message };
+    }
+    scanSaving = null;
+    return saved;
+  }
+
+  function setScanDraft(key: string, value: string) {
+    scanDrafts[key] = value;
+    if (fieldError?.key === key) fieldError = null;
+  }
+
+  function clearScanDraft(key: string) {
+    delete scanDrafts[key];
+    fieldRevision[key] = (fieldRevision[key] ?? 0) + 1;
+    if (fieldError?.key === key) fieldError = null;
+  }
+
+  async function commitScanEdit(provider: SessionProvider, dir: string) {
+    const key = scanKey(provider.id, dir);
+    const draft = scanDrafts[key];
+    if (draft === undefined || busy()) return;
+    const next = draft.trim();
+    // A cleared field goes back to its saved folder; removing is the X.
+    if (next === "" || next === dir) {
+      clearScanDraft(key);
+      return;
+    }
+    if (provider.scan_dirs.includes(next)) {
+      fieldError = { key, message: m.settings_scan_dirs_duplicate() };
+      return;
+    }
+    const list = provider.scan_dirs.map((entry) => (entry === dir ? next : entry));
+    if (await saveScanDirs(provider.id, list, key)) clearScanDraft(key);
+  }
+
+  async function addScanDir(provider: SessionProvider) {
+    const key = scanKey(provider.id, NEW_FIELD);
+    const next = (scanDrafts[key] ?? "").trim();
+    if (!next || busy()) return;
+    if (provider.scan_dirs.includes(next)) {
+      fieldError = { key, message: m.settings_scan_dirs_duplicate() };
+      return;
+    }
+    if (await saveScanDirs(provider.id, [...provider.scan_dirs, next], key)) {
+      clearScanDraft(key);
+    }
+  }
+
+  async function resetScanDirs(id: string) {
+    if (!(await saveScanDirs(id, null))) return;
+    const prefix = scanKey(id, "");
+    for (const key of Object.keys(scanDrafts)) {
+      if (key.startsWith(prefix)) clearScanDraft(key);
+    }
+  }
+
+  function keepScanFocus(button: HTMLElement) {
+    const preventFocus = (event: PointerEvent) => {
+      if (event.button === 0) event.preventDefault();
+    };
+    button.addEventListener("pointerdown", preventFocus);
+    return () => button.removeEventListener("pointerdown", preventFocus);
+  }
+
+  async function removeScanDir(provider: SessionProvider, dir: string) {
+    const list = provider.scan_dirs.filter((entry) => entry !== dir);
+    if (await saveScanDirs(provider.id, list)) clearScanDraft(scanKey(provider.id, dir));
+  }
 </script>
+
+{#snippet hideControl(provider: SessionProvider, dir: string)}
+  {@const hidden = dirHidden(provider, dir)}
+  {#if hidden}
+    <span class="provider-dir-hidden">
+      {m.settings_session_providers_dir_hidden()}
+    </span>
+  {/if}
+  <IconButton
+    {@attach keepScanFocus}
+    size="sm"
+    disabled={hiddenBusy()}
+    ariaPressed={hidden}
+    ariaLabel={m.settings_session_providers_dir_hide_aria({
+      provider: provider.display_name,
+      dir,
+    })}
+    title={hidden
+      ? m.settings_session_providers_dir_show_title()
+      : m.settings_session_providers_dir_hide_title()}
+    onclick={() => void setDirHidden(provider, dir, !hidden)}
+  >
+    {#if hidden}
+      <EyeOffIcon size="12" strokeWidth="2" aria-hidden="true" />
+    {:else}
+      <EyeIcon size="12" strokeWidth="2" aria-hidden="true" />
+    {/if}
+  </IconButton>
+{/snippet}
+
+{#snippet pathRow(provider: SessionProvider, dir: string, root: string | null, machine = "")}
+  <div class="provider-dir">
+    <code
+      class="provider-path"
+      class:provider-path-hidden={root !== null && dirHidden(provider, root)}>{dir}</code
+    >
+    <span class="provider-dir-controls">
+      {#if machine}<span class="provider-homes-hint">{machine}</span>{/if}
+      {#if root !== null}{@render hideControl(provider, root)}{/if}
+    </span>
+  </div>
+{/snippet}
 
 <div class="provider-list">
   <p class="provider-hidden-hint">{m.settings_session_providers_hidden_hint()}</p>
   {#each settings.sessionProviders as provider (provider.id)}
+    {@const others = otherDirs(provider)}
     <div class="provider-row">
       <div class="provider-details">
         <span class="provider-name">{provider.display_name}</span>
-        <div class="provider-paths">
-          {#if provider.dirs.length === 0}
-            <span class="provider-not-configured">
-              {m.settings_session_providers_not_configured()}
-            </span>
+        <div class="provider-scan">
+          <div class="provider-scan-header">
+            <span class="provider-homes-title">{m.settings_scan_dirs_title()}</span>
+            {#if provider.scan_dirs_state === "saved"}
+              <span {@attach keepScanFocus}>
+                <Button
+                  size="sm"
+                  surface="soft"
+                  disabled={busy()}
+                  onclick={() => void resetScanDirs(provider.id)}
+                >
+                  {m.settings_scan_dirs_use_defaults()}
+                </Button>
+              </span>
+            {/if}
+          </div>
+          {#if provider.scan_dirs.length === 0}
+            <span class="provider-not-configured">{m.settings_scan_dirs_empty()}</span>
+          {/if}
+          {#if provider.scan_dirs_state === "env"}
+            {#each provider.scan_dirs as dir (dir)}
+              {@render pathRow(provider, dir, scanRoot(provider, dir))}
+            {/each}
+            <p class="provider-scan-hint">{m.settings_scan_dirs_env_hint()}</p>
           {:else}
-            {#each provider.dirs as dir (dir)}
-              {@const hidden = dirHidden(provider, dir)}
-              <div class="provider-dir">
-                <code class="provider-path" class:provider-path-hidden={hidden}>{dir}</code>
+            {#each provider.scan_dirs as dir (dir)}
+              {@const key = scanKey(provider.id, dir)}
+              {@const root = scanRoot(provider, dir)}
+              <div class="provider-dir provider-scan-row">
+                {#key fieldRevision[key]}
+                <TextInput
+                  class={root !== null && dirHidden(provider, root) ? "provider-path-hidden" : undefined}
+                  size="sm"
+                  block
+                  disabled={busy()}
+                  invalid={fieldError?.key === key}
+                  ariaLabel={m.settings_scan_dirs_input_aria({
+                    provider: provider.display_name,
+                    dir,
+                  })}
+                  value={scanDrafts[key] ?? dir}
+                  oninput={(value) => setScanDraft(key, value)}
+                  onblur={() => void commitScanEdit(provider, dir)}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter") void commitScanEdit(provider, dir);
+                  }}
+                />
+                {/key}
                 <span class="provider-dir-controls">
-                  {#if hidden}
-                    <span class="provider-dir-hidden">
-                      {m.settings_session_providers_dir_hidden()}
-                    </span>
-                  {/if}
+                  {#if root !== null}{@render hideControl(provider, root)}{/if}
                   <IconButton
+                    {@attach keepScanFocus}
                     size="sm"
-                    disabled={hiddenBusy()}
-                    ariaPressed={hidden}
-                    ariaLabel={m.settings_session_providers_dir_hide_aria({
+                    disabled={busy()}
+                    ariaLabel={m.settings_scan_dirs_remove_aria({
                       provider: provider.display_name,
                       dir,
                     })}
-                    title={hidden
-                      ? m.settings_session_providers_dir_show_title()
-                      : m.settings_session_providers_dir_hide_title()}
-                    onclick={() => void setDirHidden(provider, dir, !hidden)}
+                    onclick={() => void removeScanDir(provider, dir)}
                   >
-                    {#if hidden}
-                      <EyeOffIcon size="12" strokeWidth="2" aria-hidden="true" />
-                    {:else}
-                      <EyeIcon size="12" strokeWidth="2" aria-hidden="true" />
-                    {/if}
+                    <XIcon size="12" strokeWidth="2" aria-hidden="true" />
                   </IconButton>
                 </span>
               </div>
+              {#if fieldError?.key === key}
+                <p class="provider-field-error" role="alert">{fieldError.message}</p>
+              {/if}
             {/each}
+            {@const newKey = scanKey(provider.id, NEW_FIELD)}
+            <div class="provider-home-add">
+              <TextInput
+                size="sm"
+                block
+                disabled={busy()}
+                invalid={fieldError?.key === newKey}
+                placeholder={m.settings_scan_dirs_placeholder()}
+                ariaLabel={m.settings_scan_dirs_new_aria({
+                  provider: provider.display_name,
+                })}
+                value={scanDrafts[newKey] ?? ""}
+                oninput={(value) => setScanDraft(newKey, value)}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") void addScanDir(provider);
+                }}
+              />
+              <Button
+                size="sm"
+                disabled={busy() || !(scanDrafts[newKey] ?? "").trim()}
+                onclick={() => void addScanDir(provider)}
+              >
+                {m.settings_scan_dirs_add()}
+              </Button>
+            </div>
+            {#if fieldError?.key === newKey}
+              <p class="provider-field-error" role="alert">{fieldError.message}</p>
+            {/if}
+            {#if provider.scan_dirs_state === "default"}
+              <p class="provider-scan-hint">{m.settings_scan_dirs_default_hint()}</p>
+            {/if}
+          {/if}
+          {#if provider.scan_dirs.some((dir) => dir.toLowerCase().startsWith("s3://"))}
+            <p class="provider-scan-hint">{m.settings_scan_dirs_s3_hint()}</p>
           {/if}
         </div>
+        {#if provider.session_sources?.length}
+          <div class="provider-homes">
+            <span class="provider-homes-title"><code>session_sources</code></span>
+            {#each provider.session_sources as source}
+              {@render pathRow(
+                provider,
+                source.dir,
+                provider.dirs.includes(source.dir) ? source.dir : null,
+                source.machine,
+              )}
+            {/each}
+          </div>
+        {/if}
         {#if provider.homes_supported}
           <div class="provider-homes">
             <span class="provider-homes-title">
@@ -214,6 +466,16 @@
             </p>
           </div>
         {/if}
+        {#if others.length > 0}
+          <div class="provider-homes">
+            <span class="provider-homes-title">
+              {m.settings_session_providers_other_dirs_title()}
+            </span>
+            {#each others as dir (dir)}
+              {@render pathRow(provider, dir, dir)}
+            {/each}
+          </div>
+        {/if}
       </div>
       <Toggle
         checked={providerEnabled(provider.id)}
@@ -235,10 +497,8 @@
       {m.settings_session_providers_applied_notice()}
     </p>
   {/if}
-  {#if saveFailed}
-    <p class="provider-error" role="alert">
-      {m.settings_session_providers_save_failed()}
-    </p>
+  {#if saveError}
+    <p class="provider-error" role="alert">{saveError}</p>
   {/if}
 </div>
 
@@ -264,6 +524,7 @@
 
   .provider-details {
     display: flex;
+    flex: 1 1 auto;
     flex-direction: column;
     gap: var(--space-1);
     min-width: 0;
@@ -275,11 +536,25 @@
     font-weight: 600;
   }
 
-  .provider-paths {
+  .provider-scan {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--space-1);
     min-width: 0;
+  }
+
+  .provider-scan-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+
+  .provider-field-error {
+    margin: 0;
+    color: var(--accent-red);
+    font-size: 11px;
+    line-height: 1.4;
   }
 
   .provider-path,
@@ -301,7 +576,19 @@
     min-width: 0;
   }
 
-  .provider-path-hidden {
+  /* The controls move under the field when it has too little room. */
+  .provider-scan-row {
+    flex-wrap: wrap;
+  }
+
+  .provider-scan-row > :global(.kit-text-input) {
+    flex: 1 1 180px;
+    min-width: 0;
+    max-width: 420px;
+  }
+
+  .provider-path-hidden,
+  .provider-scan-row > :global(.provider-path-hidden) {
     opacity: 0.6;
   }
 
@@ -310,6 +597,7 @@
     flex-shrink: 0;
     align-items: center;
     gap: var(--space-1);
+    margin-left: auto;
   }
 
   .provider-dir-hidden,
@@ -356,7 +644,8 @@
     max-width: 420px;
   }
 
-  .provider-homes-hint {
+  .provider-homes-hint,
+  .provider-scan-hint {
     margin: 0;
     color: var(--text-muted);
     font-size: 11px;

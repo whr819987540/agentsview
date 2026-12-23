@@ -42,6 +42,7 @@ func (e *Engine) writeIncremental(ctx context.Context,
 		return nil
 	}
 
+	e.captureT3Images(ctx, parser.ParsedSession{ID: inc.sessionID, Agent: inc.agent, Machine: inc.machine}, inc.msgs)
 	dbMsgs, err := toDBMessagesContext(
 		ctx,
 		pendingWrite{
@@ -265,16 +266,20 @@ func (e *Engine) writeIncremental(ctx context.Context,
 		Machine: inc.machine,
 		Cwd:     inc.cwd,
 	}
-	if err := e.writeProjectIdentityObservationWithSnapshotProject(
-		ctx,
-		identitySession,
-		inc.sourceProject,
-		inc.recordedGitRemote,
-	); err != nil {
-		log.Printf(
-			"incremental project identity observation %s: %v",
-			inc.sessionID, err,
-		)
+	// Appended lines hold no start cwd, so a Claude or Codex append could only
+	// guess from today's checkout. The full parse already stored the evidence.
+	if inc.agent != parser.AgentClaude && inc.agent != parser.AgentCodex {
+		if err := e.writeProjectIdentityObservationWithSnapshotProject(
+			ctx,
+			identitySession,
+			inc.sourceProject,
+			inc.recordedGitRemote,
+		); err != nil {
+			log.Printf(
+				"incremental project identity observation %s: %v",
+				inc.sessionID, err,
+			)
+		}
 	}
 
 	// Signal/secret maintenance normally ran inside the incremental write

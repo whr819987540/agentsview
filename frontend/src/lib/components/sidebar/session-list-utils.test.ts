@@ -901,6 +901,29 @@ describe("child classification precedence", () => {
     expect(childItems[2]!.session!.id).toBe("sub-old");
   });
 
+  it("sorts children that ended within the same second by their fraction", () => {
+    const fork = (id: string, ended_at: string) =>
+      makeSession({
+        id,
+        parent_session_id: "root",
+        relationship_type: "fork",
+        started_at: "2025-01-01T00:30:00Z",
+        ended_at,
+      });
+    // As plain text ".31Z" sorts after ".319Z", although it ended first.
+    const [group] = buildSessionGroups([
+      makeSession({ id: "root" }),
+      fork("earlier", "2025-01-01T02:00:00.31Z"),
+      fork("later", "2025-01-01T02:00:00.319Z"),
+    ]);
+    const items = buildDisplayItems([group!], [], "none", new Set(), new Set([group!.key]));
+
+    expect(items.filter((it) => it.isChild).map((it) => it.session?.id)).toEqual([
+      "later",
+      "earlier",
+    ]);
+  });
+
   it("flags only forks and continuations as branch rows", () => {
     const root = makeSession({ id: "root" });
     const fork = makeSession({ id: "fork", parent_session_id: "root", relationship_type: "fork" });

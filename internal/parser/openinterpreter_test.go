@@ -34,6 +34,7 @@ func openInterpreterRolloutName() string {
 // response, followed by the token_usage_record and token_count that Open
 // Interpreter persists for every response.
 func TestOpenInterpreterProviderParsesRollout(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeOpenInterpreterFixture(t, filepath.Join(
 		root, "2026", "11", "05", openInterpreterRolloutName(),
@@ -80,9 +81,9 @@ func TestOpenInterpreterProviderParsesRollout(t *testing.T) {
 		assert.Equal(t, "glm-5.2", msg.Model)
 		outputTokens += msg.OutputTokens
 	}
-	// token_usage_record repeats the usage token_count already carries. The
-	// parser counts token_count alone, as for Codex; reading both would bill
-	// the response once per tool call.
+	// token_usage_record carries the usage for this response. The mirrored
+	// token_count is suppressed separately, so both events still account for
+	// the response exactly once.
 	assert.Equal(t, 90, outputTokens)
 
 	for i, want := range []struct{ id, output string }{
@@ -108,6 +109,7 @@ func TestOpenInterpreterProviderParsesRollout(t *testing.T) {
 // archived_sessions directory `interpreter archive` moves rollouts into, the
 // second default root alongside the dated sessions tree.
 func TestOpenInterpreterProviderFindsArchivedRollout(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	sessions := filepath.Join(home, "sessions")
 	archived := filepath.Join(home, "archived_sessions")
@@ -140,6 +142,7 @@ func TestOpenInterpreterProviderFindsArchivedRollout(t *testing.T) {
 // surfaces the shared provider keeps from forks: session_index.jsonl watches
 // and fan-out, the S3 archive layout, and raw capture.
 func TestOpenInterpreterProviderKeepsCodexOnlySurfaces(t *testing.T) {
+	t.Parallel()
 	base := filepath.Join(t.TempDir(), ".openinterpreter")
 	root := filepath.Join(base, "sessions")
 	writeOpenInterpreterFixture(t, filepath.Join(
@@ -179,6 +182,7 @@ func TestOpenInterpreterProviderKeepsCodexOnlySurfaces(t *testing.T) {
 // and the incremental path (appended messages and late tool-result updates
 // with no session).
 func TestRelabelCodexResultAsOpenInterpreter(t *testing.T) {
+	t.Parallel()
 	sess := &ParsedSession{
 		ID:              "codex:child",
 		ParentSessionID: "codex:parent",

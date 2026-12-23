@@ -290,7 +290,8 @@ func ensureTransportContext(
 	if tr.Mode == transportHTTP {
 		if allowReplacement && (intent == transportIntentRead ||
 			intent == transportIntentArchiveWrite) &&
-			shouldReplaceDaemonRuntime(tr.Runtime, version) {
+			((autostartDisabled && shouldReplaceDaemonRuntime(tr.Runtime, version)) ||
+				(!autostartDisabled && shouldReplaceForLookup(ctx, cfg, tr.Runtime))) {
 			if autostartDisabled {
 				if intent == transportIntentRead {
 					return transport{}, errors.New(
@@ -303,7 +304,6 @@ func ensureTransportContext(
 			if err := guardDaemonAutoStartConfig(*cfg); err != nil {
 				return transport{}, err
 			}
-			cfg.NoSync = cfg.NoSync || tr.Runtime.NoSync
 			rt, err := startBackgroundServeForTransport(
 				ctx, cfg, waitTimeout, allowReplacement,
 			)
@@ -326,7 +326,6 @@ func ensureTransportContext(
 			if err := guardDaemonAutoStartConfig(*cfg); err != nil {
 				return transport{}, err
 			}
-			cfg.NoSync = cfg.NoSync || rt.NoSync
 			rt, err := startBackgroundServeForTransport(
 				ctx, cfg, waitTimeout, allowReplacement,
 			)
@@ -471,6 +470,17 @@ var rollingBuildRepo = update.RollingRepo
 func isRollingDaemonUpgradeVersion(currentVersion string) bool {
 	return rollingBuildRepo() != "" &&
 		update.IsRollingBuildVersion(currentVersion)
+}
+
+func shouldReplaceForLookup(ctx context.Context, cfg *config.Config, rt *DaemonRuntime) bool {
+	if shouldReplaceDaemonRuntime(rt, version) {
+		return true
+	}
+	if cfg.HostedRawMode() || !cfg.CollectOnNoSync || rt.ReadOnly || !rt.NoSync || !rt.temporary() || rt.Record.Version != version {
+		return false
+	}
+	archiveOnly, err := db.ArchiveOnlyAt(ctx, cfg.DBPath)
+	return err == nil && !archiveOnly
 }
 
 func shouldReplaceDaemonRuntime(rt *DaemonRuntime, currentVersion string) bool {
@@ -633,7 +643,8 @@ func newService(ctx context.Context,
 		// is handled via the HTTP daemon when one is running.
 		return service.NewDirectBackend(
 			d, nil, service.WithModelGroups(service.NewModelGroups(cfg.ModelAliases)),
-			service.WithConfiguredDocbank(cfg),
+			service.WithConfiguredDocbank(cfg), service.WithT3Code(cfg.T3StateDB),
+			service.WithLocalMachine(cfg.LocalSessionMachine()),
 		), cleanup, nil
 	}
 }
@@ -667,7 +678,7 @@ func appendDaemonCompatibilityHint(tr transport, err error) error {
 // --semantic|--hybrid` and `mcp --pg` get the same semantic search
 // the SQLite direct path wires via installDirectVectorSearcher.
 func newPGReadService(
-	ctx context.Context, cfg config.Config, pgCfg config.PGConfig,
+	ctx context.Context, cfg config.Config, pgCfg config.PGConfig, keepWarm bool,
 ) (service.SessionService, func(), error) {
 	store, cleanup, err := openPGReadStore(ctx, cfg, pgCfg)
 	if err != nil {
@@ -681,7 +692,14 @@ func newPGReadService(
 			priced.SetCustomPricing(cfg.CustomModelPricing)
 		}
 	}
-	wireReplicaReadVectorSearchFn(ctx, cfg, pgReplica{}, store)
+	var warmer *queryWarmer
+	if keepWarm {
+		warmCtx, cancel := context.WithCancel(ctx)
+		warmer = newQueryWarmer(warmCtx)
+		closeStore := cleanup
+		cleanup = func() { cancel(); warmer.wait(); closeStore() }
+	}
+	wireReplicaReadVectorSearchFn(ctx, cfg, pgReplica{}, store, warmer)
 	return service.NewReadOnlyBackend(
 		store, service.WithModelGroups(service.NewModelGroups(cfg.ModelAliases)),
 		service.WithConfiguredDocbank(cfg),

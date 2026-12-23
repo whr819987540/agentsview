@@ -63,13 +63,14 @@ BEGIN
  INSERT INTO conversation_session_changes(session_id,revision,deleted) SELECT NEW.session_id,CAST(value AS INTEGER),COALESCE((SELECT deleted_at IS NOT NULL FROM sessions WHERE id=NEW.session_id),1) FROM archive_metadata WHERE key='conversation_publication_revision'
  ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision,deleted=excluded.deleted;
 END;
+DROP TRIGGER IF EXISTS conversation_project_update;
 CREATE TRIGGER IF NOT EXISTS conversation_project_update AFTER UPDATE ON session_project_identity_snapshots
 WHEN (OLD.project IS NOT NEW.project OR OLD.machine IS NOT NEW.machine OR OLD.root_path IS NOT NEW.root_path
  OR OLD.git_remote IS NOT NEW.git_remote OR OLD.git_remote_name IS NOT NEW.git_remote_name
  OR OLD.repository_path IS NOT NEW.repository_path OR OLD.worktree_name IS NOT NEW.worktree_name
  OR OLD.worktree_root_path IS NOT NEW.worktree_root_path OR OLD.worktree_relationship IS NOT NEW.worktree_relationship
  OR OLD.checkout_state IS NOT NEW.checkout_state OR OLD.git_branch IS NOT NEW.git_branch
- OR OLD.remote_resolution IS NOT NEW.remote_resolution) AND (EXISTS(SELECT 1 FROM conversation_messages WHERE session_id=NEW.session_id AND removed=0) OR EXISTS(SELECT 1 FROM conversation_session_changes WHERE session_id=NEW.session_id))
+ OR OLD.remote_resolution IS NOT NEW.remote_resolution OR OLD.path_exact IS NOT NEW.path_exact) AND (EXISTS(SELECT 1 FROM conversation_messages WHERE session_id=NEW.session_id AND removed=0) OR EXISTS(SELECT 1 FROM conversation_session_changes WHERE session_id=NEW.session_id))
 BEGIN
  INSERT INTO archive_metadata(key,value) VALUES ('conversation_publication_revision','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1;
  INSERT INTO conversation_session_changes(session_id,revision,deleted) SELECT NEW.session_id,CAST(value AS INTEGER),COALESCE((SELECT deleted_at IS NOT NULL FROM sessions WHERE id=NEW.session_id),1) FROM archive_metadata WHERE key='conversation_publication_revision'
@@ -84,6 +85,10 @@ BEGIN
 END;`
 
 func ensureConversationSchemaLocked(ctx context.Context, w *writerHandle) error {
+	return ensureConversationSchemaOptionsLocked(ctx, w, false, false)
+}
+
+func ensureConversationSchemaOptionsLocked(ctx context.Context, w *writerHandle, deferBackfills, usageOnly bool) error {
 	tx, err := w.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -92,14 +97,59 @@ func ensureConversationSchemaLocked(ctx context.Context, w *writerHandle) error 
 	if _, err := tx.ExecContext(ctx, conversationSchemaSQL); err != nil {
 		return fmt.Errorf("creating conversation export state: %w", err)
 	}
-	if err := ensureConversationVisibleSchema(ctx, tx); err != nil {
+	columns := make(migrationColumns)
+	queryRow := func(query string, args ...any) rowScanner { return tx.QueryRowContext(ctx, query, args...) }
+	exec := func(query string, args ...any) (sql.Result, error) { return tx.ExecContext(ctx, query, args...) }
+	added, err := columns.applyColumnMigrations([]schemaColumnMigration{
+		{"conversation_messages", "visible_digest", "ALTER TABLE conversation_messages ADD COLUMN visible_digest TEXT NOT NULL DEFAULT ''"},
+		{"conversation_messages", "visible_text_bytes", "ALTER TABLE conversation_messages ADD COLUMN visible_text_bytes INTEGER NOT NULL DEFAULT 0"},
+		{"conversation_messages", "visible_gap", "ALTER TABLE conversation_messages ADD COLUMN visible_gap TEXT NOT NULL DEFAULT 'visible_text_unavailable'"},
+	}, queryRow, exec, nil)
+	if err != nil {
 		return err
 	}
-	if err := ensureConversationUsageSchema(ctx, tx); err != nil {
+	if err := ensureConversationVisibleSchema(ctx, tx, added["conversation_messages.visible_digest"], deferBackfills, usageOnly); err != nil {
 		return err
 	}
-	if err := ensureConversationToolSchema(ctx, tx); err != nil {
+	added, err = columns.applyColumnMigrations([]schemaColumnMigration{
+		{"conversation_messages", "usage_key", "ALTER TABLE conversation_messages ADD COLUMN usage_key TEXT"},
+		{"conversation_messages", "usage_revision", "ALTER TABLE conversation_messages ADD COLUMN usage_revision INTEGER NOT NULL DEFAULT 0"},
+	}, queryRow, exec, nil)
+	if err != nil {
 		return err
+	}
+	if err := ensureConversationUsageSchema(ctx, tx, added["conversation_messages.usage_key"], deferBackfills); err != nil {
+		return err
+	}
+	if err := ensureConversationToolSchema(ctx, tx, deferBackfills); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func runDeferredConversationBackfillsLocked(ctx context.Context, w *writerHandle, usageOnly bool) error {
+	tx, err := w.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := drainPendingConversationVisibleBackfillTx(ctx, tx, usageOnly); err != nil {
+		return err
+	}
+	if err := drainPendingConversationUsageKeyBackfillTx(ctx, tx); err != nil {
+		return err
+	}
+	if err := backfillUsageSessionChangesTx(ctx, tx); err != nil {
+		return err
+	}
+	active, err := conversationExportActiveTx(contextTransaction{ctx: ctx, tx: tx})
+	if err != nil {
+		return err
+	}
+	if active {
+		if err := journalConversationToolSessionsTx(ctx, tx); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -122,13 +172,34 @@ func (db *DB) ConversationExportActive(ctx context.Context) (bool, error) {
 	return active, err
 }
 
+// SetConversationBuildStartedForTest observes a cold build inside its transaction.
+// Call before starting builds.
+func (db *DB) SetConversationBuildStartedForTest(started func()) {
+	db.conversationTestHook = started
+}
+
 // EnsureConversationExportInitialized builds the message projection from the
 // stored archive the first time an export needs it, and reports whether this
 // call did so. Later writes maintain the projection in their own transactions.
 func (db *DB) EnsureConversationExportInitialized(ctx context.Context) (bool, error) {
+	// ready reports a built index with no visible backfill pending.
+	ready := func() (bool, error) {
+		active, err := db.ConversationExportActive(ctx)
+		if err != nil || !active {
+			return false, err
+		}
+		pending, err := conversationVisiblePending(ctx, db.getReader())
+		return !pending, err
+	}
+	if ok, err := ready(); err != nil || ok {
+		return false, err
+	}
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	if db.writerClosed.Load() {
+		if ok, err := ready(); err != nil || ok {
+			return false, err
+		}
 		return false, ErrWriterClosed
 	}
 	tx, err := db.getWriter().BeginTx(ctx, nil)
@@ -136,8 +207,16 @@ func (db *DB) EnsureConversationExportInitialized(ctx context.Context) (bool, er
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if active, err := conversationExportActiveTx(contextTransaction{ctx: ctx, tx: tx}); err != nil || active {
+	if active, err := conversationExportActiveTx(contextTransaction{ctx: ctx, tx: tx}); err != nil {
 		return false, err
+	} else if active {
+		if err := drainPendingConversationVisibleBackfillTx(ctx, tx, db.usageOnlyStorage()); err != nil {
+			return false, err
+		}
+		return false, tx.Commit()
+	}
+	if db.conversationTestHook != nil {
+		db.conversationTestHook()
 	}
 	if err := initializeConversationExportTx(ctx, tx, db.usageOnlyStorage()); err != nil {
 		return false, err
@@ -182,7 +261,7 @@ func initializeConversationExportTx(ctx context.Context, tx *sql.Tx, usageOnly b
 
 func conversationArchiveFilter(usageOnly bool) string {
 	if usageOnly {
-		return `NOT (role='user' AND content='' AND source_uuid='' AND COALESCE(model,'')='' AND (source_type='usage_reply_boundary' OR COALESCE(timestamp,'')=''))`
+		return `NOT (role='user' AND content='' AND COALESCE(model,'')='' AND (source_type='usage_reply_boundary' OR (source_uuid='' AND COALESCE(timestamp,'')='')))`
 	}
 	return "1=1"
 }

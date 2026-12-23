@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
+	"unicode"
+
+	"go.kenn.io/agentsview/internal/stringutil"
 )
 
 // termsSnippetSeparator joins the per-term windows of a terms snippet when
@@ -13,20 +17,84 @@ import (
 const termsSnippetSeparator = " ... "
 
 // ParseContentSearchTerms returns de-duplicated whitespace-separated literal
-// terms while preserving first-seen spelling and order.
+// terms in first-seen order. Spellings that differ only by case collapse into
+// one term, keeping the first spelling.
 func ParseContentSearchTerms(pattern string) []string {
+	return parseContentSearchTerms(pattern, false)
+}
+
+// SQLite prefers non-ASCII spellings to keep its matching order-independent.
+func parseContentSearchTerms(pattern string, preferNonASCII bool) []string {
 	fields := strings.Fields(pattern)
-	seen := make(map[string]struct{}, len(fields))
+	seen := make(map[string]int, len(fields))
 	terms := make([]string, 0, len(fields))
 	for _, field := range fields {
 		key := strings.ToLower(field)
-		if _, ok := seen[key]; ok {
-			continue
+		i, ok := seen[key]
+		if !ok {
+			seen[key] = len(terms)
+			terms = append(terms, field)
+		} else if preferNonASCII && isASCIITerm(terms[i]) && !isASCIITerm(field) {
+			terms[i] = field
 		}
-		seen[key] = struct{}{}
-		terms = append(terms, field)
 	}
 	return terms
+}
+
+func isASCIITerm(term string) bool {
+	return strings.IndexFunc(term, func(r rune) bool { return r > unicode.MaxASCII }) < 0
+}
+
+// termsContainsPredicate keeps SQLite's native LIKE path for ASCII terms.
+func termsContainsPredicate(b *QueryBuilder, col, term string) string {
+	if b.dialect.name == "sqlite" && !isASCIITerm(term) {
+		return "agentsview_terms_contains(" + col + ", " + b.Add(term) + ")"
+	}
+	return b.ContainsPredicate(col, term)
+}
+
+// sqliteFoldsLikeGo reports whether SQLite's trigram tokenizer folds r to the
+// token of its Go lower-case form. SQLite's fold table is older than Go's: it
+// leaves the pairs from U+0528 and U+037F on unfolded and keeps dotted I,
+// which Go lowers to i, distinct from i. TestTermsTrigramSafeMatchesSQLite
+// checks this against the bundled SQLite.
+func sqliteFoldsLikeGo(r rune) bool {
+	return r < 0x528 && r != 0x130 && r != 0x37f ||
+		r >= 0x1e00 && r < 0x1f00 || r >= 0x2126 && r <= 0x212b
+}
+
+// termsUnfoldedLower holds the lower-case runes that some case variant SQLite
+// does not fold to them.
+var termsUnfoldedLower = sync.OnceValue(func() map[rune]bool {
+	unfolded := make(map[rune]bool)
+	for _, cr := range unicode.CaseRanges {
+		for r := rune(cr.Lo); r <= rune(cr.Hi); r++ {
+			if l := unicode.ToLower(r); l != r && !sqliteFoldsLikeGo(r) {
+				unfolded[l] = true
+			}
+		}
+	}
+	return unfolded
+})
+
+// termsTrigramSafe reports whether every rune that Go lower-casing equates
+// with r folds to one SQLite trigram token, so an index lookup on r cannot
+// miss a message Go matches.
+func termsTrigramSafe(r rune) bool {
+	l := unicode.ToLower(r)
+	return !termsUnfoldedLower()[l]
+}
+
+// termsIndexQuery returns the trigram query for a term. An ASCII term matches
+// by LIKE, which SQLite's folding covers, so every trigram can be used; any
+// other term is matched by Go, so only runs of safely folded runes can be.
+func termsIndexQuery(term string) (string, bool) {
+	if isASCIITerm(term) {
+		return substringIndexQuery(term)
+	}
+	return substringIndexQuery(strings.FieldsFunc(term, func(r rune) bool {
+		return !termsTrigramSafe(r)
+	})...)
 }
 
 // ValidateTermsFilter validates the message-only, scope-aware terms mode.
@@ -40,9 +108,10 @@ func ValidateTermsFilter(f ContentSearchFilter) error {
 	return ValidateContentSearchScope(f.Scope)
 }
 
-// termsSQLFragments holds the SQL that differs between the backends that
-// implement terms mode. Everything else in the query is shared so the
-// exchange definition cannot drift between them.
+// termsSQLFragments holds the dialect-specific SQL of the SQLite terms
+// queries. PostgreSQL builds its own query (BuildTermsSearchSQLPG) on the
+// same exchange definition; the backend parity tests hold the two to the
+// same rows.
 type termsSQLFragments struct {
 	systemPrefix               func(contentCol, roleCol string) string
 	messageText, prefilterText string
@@ -63,42 +132,6 @@ var termsSQLByDialect = map[string]termsSQLFragments{
 		sessionSort:   "COALESCE(s.ended_at, s.started_at, s.created_at)",
 		orderBySort:   "julianday(sort_ts) DESC",
 	},
-	"postgres": {
-		systemPrefix:  PostgresSystemPrefixSQL,
-		messageText:   "COALESCE(m.dialogue_text, m.content)",
-		prefilterText: "content",
-		bodyAgg:       `STRING_AGG(content, E'\n' ORDER BY ordinal)`,
-		timestamp:     "m.timestamp",
-		sessionSort:   "COALESCE(s.ended_at, s.started_at, s.created_at)",
-		orderBySort:   "sort_ts DESC NULLS LAST",
-	},
-}
-
-// BuildTermsSearchSQL renders the terms-mode query for a dialect. It groups
-// embeddable user/assistant rows into a transient exchange: one user message
-// and the following assistant run on the same sidechain branch. Every term
-// must occur literally somewhere in that exchange. Tool and system content
-// never participates.
-//
-// Session scope follows the semantic modes: Scope governs subordinate
-// visibility, so the sidebar-child exclusion is omitted and child sessions
-// are exempt from the one-shot gate. Only sessions where each term occurs in
-// some message are grouped, which keeps the aggregation off the rest of the
-// archive; a term holds no whitespace, so it cannot span the newline that
-// joins two messages and the prefilter never drops a real match. For the
-// same reason, an exchange contains a term only when one of its messages
-// does, so bodies are built only for exchanges where each term has a hit.
-// Assistant rows before a session's first user message anchor no exchange,
-// so those groups are dropped and assistant-only sessions never match.
-//
-// Columns: session_id, project, agent, transcript_revision, location, role,
-// start_ordinal, timestamp, body, end_ordinal, relationship_type,
-// parent_session_id, is_sidechain, subordinate, machine, display_name,
-// deleted_at. ScanTermsMatches reads them.
-func BuildTermsSearchSQL(
-	f ContentSearchFilter, terms []string, dialect QueryDialect,
-) (string, []any, error) {
-	return buildTermsSearchSQL(f, terms, dialect, nil)
 }
 
 // termsScopeSQL renders the sessions WHERE clause that scopes a terms search,
@@ -119,12 +152,29 @@ func termsScopeSQL(f ContentSearchFilter, dialect QueryDialect) (string, []any) 
 	return where, append(scopeArgs, b.Args()...)
 }
 
-// buildTermsSearchSQL renders the terms query. indexed holds the SQLite
-// substring index query for each term the index should prefilter; the
-// session prefilter then reads only the messages the index lists.
+// buildTermsSearchSQL renders the SQLite terms-mode query. It groups
+// embeddable user/assistant rows into a transient exchange: one user message
+// and the following assistant run on the same sidechain branch. Every term
+// must occur literally somewhere in that exchange. Tool and system content
+// never participates.
+//
+// Session scope follows the semantic modes: Scope governs subordinate
+// visibility, so the sidebar-child exclusion is omitted and child sessions
+// are exempt from the one-shot gate. Only sessions where each term occurs in
+// some message are grouped, which keeps the aggregation off the rest of the
+// archive; a term holds no whitespace, so it cannot span the newline that
+// joins two messages and the prefilter never drops a real match. For the
+// same reason, an exchange contains a term only when one of its messages
+// does, so bodies are built only for exchanges where each term has a hit.
+// Assistant rows before a session's first user message anchor no exchange,
+// so those groups are dropped and assistant-only sessions never match.
+//
+// Columns: session_id, project, agent, transcript_revision, location, role,
+// start_ordinal, timestamp, body, end_ordinal, relationship_type,
+// parent_session_id, is_sidechain, subordinate, machine, display_name,
+// deleted_at. ScanTermsMatches reads them.
 func buildTermsSearchSQL(
 	f ContentSearchFilter, terms []string, dialect QueryDialect,
-	indexed map[string]string,
 ) (string, []any, error) {
 	frag, ok := termsSQLByDialect[dialect.name]
 	if !ok {
@@ -141,26 +191,21 @@ func buildTermsSearchSQL(
 	hitTests := make([]string, len(terms))
 	for i, term := range terms {
 		hitFlags[i] = fmt.Sprintf(",\n\t\t\t\tCASE WHEN %s THEN 1 ELSE 0 END AS hit_%d",
-			b.ContainsPredicate(frag.messageText, term), i)
+			termsContainsPredicate(b, frag.messageText, term), i)
 		exchangeHits[i] = fmt.Sprintf(",\n\t\t\t\tMAX(hit_%d) OVER exchange AS exchange_hit_%d", i, i)
 		hitTests[i] = fmt.Sprintf("h.exchange_hit_%d = 1", i)
 	}
 	var prefilter strings.Builder
 	for _, term := range terms {
-		listed := ""
-		if query, ok := indexed[term]; ok {
-			listed = "id IN (SELECT rowid FROM message_trigram_fts WHERE message_trigram_fts MATCH " +
-				b.Add(query) + ")\n\t\t\t\t  AND "
-		}
 		prefilter.WriteString(`
 			  AND m.session_id IN (
 				SELECT session_id FROM messages
-				WHERE ` + listed + `session_id IN (SELECT id FROM scoped)
-				  AND ` + b.ContainsPredicate(frag.prefilterText, term) + ")")
+				WHERE session_id IN (SELECT id FROM scoped)
+				  AND ` + termsContainsPredicate(b, frag.prefilterText, term) + ")")
 	}
 	predicates := make([]string, 0, len(terms)+1)
 	for _, term := range terms {
-		predicates = append(predicates, b.ContainsPredicate("body", term))
+		predicates = append(predicates, termsContainsPredicate(b, "body", term))
 	}
 	switch f.Scope {
 	case "top":
@@ -177,7 +222,7 @@ func buildTermsSearchSQL(
 				CASE WHEN m.role = 'user' THEN 1 ELSE 0 END AS user_start%s
 			FROM messages m
 			JOIN scoped sc ON sc.id = m.session_id
-			WHERE m.role IN ('user','assistant')
+			WHERE (m.role IN ('user','assistant') OR (m.role = 'tool' AND m.source_subtype = 'tool_result'))
 			  AND m.is_system = %s AND %s%s
 		), tagged AS (
 			SELECT *, SUM(user_start) OVER (
@@ -238,8 +283,8 @@ func buildTermsSearchSQL(
 	return query, append(scopeArgs, b.Args()...), nil
 }
 
-// ScanTermsMatches reads BuildTermsSearchSQL rows into a page. The timestamp
-// and deleted_at columns' Go types differ per backend, so the caller supplies
+// ScanTermsMatches reads terms query rows into a page. The timestamp and
+// deleted_at columns' Go types differ per backend, so the caller supplies
 // their scan destinations and formatters that read the values scanned for the
 // current row.
 func ScanTermsMatches(
@@ -247,7 +292,28 @@ func ScanTermsMatches(
 	timestampDest any, timestamp func() string,
 	deletedAtDest any, deletedAt func() *string,
 ) (ContentSearchPage, error) {
-	matches := make([]ContentMatch, 0, f.Limit+1)
+	matches, err := scanTermsMatches(rows, f, terms, timestampDest, timestamp, deletedAtDest, deletedAt)
+	if err != nil {
+		return ContentSearchPage{}, err
+	}
+	return f.Page(matches), nil
+}
+
+// scanSQLiteTermsMatches reads the rows of a SQLite terms query.
+func scanSQLiteTermsMatches(rows *sql.Rows, f ContentSearchFilter, terms []string) ([]ContentMatch, error) {
+	var timestamp string
+	var deletedAt sql.NullString
+	return scanTermsMatches(rows, f, terms,
+		&timestamp, func() string { return timestamp },
+		&deletedAt, func() *string { return nonEmptyNullStringPtr(deletedAt) })
+}
+
+func scanTermsMatches(
+	rows *sql.Rows, f ContentSearchFilter, terms []string,
+	timestampDest any, timestamp func() string,
+	deletedAtDest any, deletedAt func() *string,
+) ([]ContentMatch, error) {
+	matches := make([]ContentMatch, 0, min(f.Limit, 255)+1)
 	for rows.Next() {
 		var match ContentMatch
 		var body string
@@ -259,7 +325,7 @@ func ScanTermsMatches(
 			&match.Relationship, &match.ParentSessionID, &match.Sidechain,
 			&match.Subordinate, &match.Machine, &match.DisplayName, deletedAtDest,
 		); err != nil {
-			return ContentSearchPage{}, fmt.Errorf("scan terms match: %w", err)
+			return nil, fmt.Errorf("scan terms match: %w", err)
 		}
 		match.Timestamp = timestamp()
 		match.DeletedAt = deletedAt()
@@ -268,9 +334,9 @@ func ScanTermsMatches(
 		matches = append(matches, match)
 	}
 	if err := rows.Err(); err != nil {
-		return ContentSearchPage{}, fmt.Errorf("iterate terms matches: %w", err)
+		return nil, fmt.Errorf("iterate terms matches: %w", err)
 	}
-	return f.Page(matches), nil
+	return matches, nil
 }
 
 // TermsSnippet returns redacted context around the first occurrence of every
@@ -282,7 +348,7 @@ func (f ContentSearchFilter) TermsSnippet(body string, terms []string) string {
 	type window struct{ lo, hi int }
 	windows := make([]window, 0, len(terms))
 	for _, term := range terms {
-		start, end, ok := CaseInsensitiveSpan(body, term)
+		start, end, ok := stringutil.CaseInsensitiveSpan(body, term)
 		if !ok {
 			continue
 		}

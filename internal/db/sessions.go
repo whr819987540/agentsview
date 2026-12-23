@@ -20,6 +20,8 @@ import (
 
 	"go.kenn.io/agentsview/internal/lockctx"
 	"go.kenn.io/agentsview/internal/parser"
+	"go.kenn.io/agentsview/internal/timeutil"
+	"golang.org/x/sync/errgroup"
 )
 
 // ErrInvalidCursor is returned when a cursor cannot be decoded or verified.
@@ -30,9 +32,8 @@ var ErrInvalidCursor = errors.New("invalid cursor")
 // skip any follow-up writes (messages, tool_calls) for this session.
 var ErrSessionExcluded = errors.New("session excluded")
 
-// ErrSessionTrashed is returned by UpsertSession when the
-// session currently exists in the trash. Upload/import callers
-// should surface a conflict instead of silently overwriting it.
+// ErrSessionTrashed reports an exact session ID currently in the trash.
+// Upload/import callers should surface a conflict instead of overwriting it.
 var ErrSessionTrashed = errors.New("session trashed")
 
 // legacyDeletionCauseSourceMissing identifies rows written before source
@@ -72,15 +73,16 @@ const sessionBaseCols = `id, project, machine, agent,
 	missing_verification_count, duplicate_prompt_count,
 	no_code_context_count, runaway_tool_loop_count,
 	data_version,
-	cwd, git_branch, source_session_id, source_version,
+	cwd, git_branch, source_session_id, forked_from_session_id, source_version,
 	group_key, transcript_fidelity,
 	parser_malformed_lines, is_truncated,
 	deleted_at, termination_status, transcript_revision, created_at,
 	EXISTS (
 		SELECT 1 FROM session_project_assignments spa
-		WHERE spa.session_id = sessions.id
+		WHERE spa.session_id = sessions.id AND spa.inherited = 0
 	) AS project_assigned,
-	pr_links, ` + sessionLabelsSelectSQL
+	pr_links, ` + sessionLabelsSelectSQL + `,
+	spawn_linked`
 
 // sessionLabelsSelectSQL reads a session's labels as a sorted JSON array.
 // The correlated lookup seeks the session_labels primary key.
@@ -118,7 +120,7 @@ const sessionPruneCols = `id, project, machine, agent,
 	missing_verification_count, duplicate_prompt_count,
 	no_code_context_count, runaway_tool_loop_count,
 	data_version,
-	cwd, git_branch, source_session_id, source_version,
+	cwd, git_branch, source_session_id, forked_from_session_id, source_version,
 	group_key, transcript_fidelity,
 	parser_malformed_lines, is_truncated,
 	deleted_at, termination_status, transcript_revision,
@@ -157,10 +159,10 @@ const sessionFullColsAfterRelationship = `,
 	missing_verification_count, duplicate_prompt_count,
 	no_code_context_count, runaway_tool_loop_count,
 	data_version,
-	cwd, git_branch, source_session_id, source_version,
+	cwd, git_branch, source_session_id, forked_from_session_id, source_version,
 	group_key, transcript_fidelity,
 	parser_malformed_lines, is_truncated,
-	last_write_incremental,
+	last_write_incremental, grok_legacy_turns,
 	deleted_at, deletion_cause, source_missing_at, trash_includes_codex_pages,
 	termination_status, file_path, file_size, file_mtime,
 	next_ordinal, last_entry_uuid,
@@ -168,10 +170,14 @@ const sessionFullColsAfterRelationship = `,
 	file_hash, local_modified_at, transcript_revision, created_at,
 	EXISTS (
 		SELECT 1 FROM session_project_assignments spa
-		WHERE spa.session_id = sessions.id
+		WHERE spa.session_id = sessions.id AND spa.inherited = 0
 	) AS project_assigned,
 	pr_links, ` + sessionLabelsSelectSQL + `,
 	parser_relationship_type, relationship_inferred, spawn_linked`
+
+// sessionMirrorCols also marks sessions that follow a parent's project as
+// assigned, because mirrors use the mark to exclude them from folder rules.
+var sessionMirrorCols = strings.Replace(sessionFullCols, " AND spa.inherited = 0", "", 1)
 
 const (
 	// DefaultSessionLimit is the default number of sessions returned.
@@ -182,7 +188,7 @@ const (
 
 // rowScanner is satisfied by both *sql.Row and *sql.Rows,
 // allowing a single scan helper for both.
-type rowScanner interface {
+type rowScanner = interface {
 	Scan(dest ...any) error
 }
 
@@ -222,13 +228,14 @@ func scanSessionRowWithSource(rs rowScanner, includeSource bool) (Session, error
 		&s.NoCodeContextCount, &s.RunawayToolLoopCount,
 		&s.DataVersion,
 		&s.Cwd, &s.GitBranch,
-		&s.SourceSessionID, &s.SourceVersion,
+		&s.SourceSessionID, &s.ForkedFromSessionID, &s.SourceVersion,
 		&s.GroupKey, &s.TranscriptFidelity,
 		&s.ParserMalformedLines, &s.IsTruncated,
 		&s.DeletedAt, &s.TerminationStatus,
 		&s.TranscriptRevision, &s.CreatedAt, &s.ProjectAssigned,
 		prLinksColumn{&s.PRLinks},
 		labelsColumn{&s.Labels},
+		&s.spawnLinked,
 	}
 	if includeSource {
 		targets = append(targets, &s.FilePath, &s.FileSize, &s.LocalModifiedAt)
@@ -239,7 +246,13 @@ func scanSessionRowWithSource(rs rowScanner, includeSource bool) (Session, error
 
 // Version 6 stores per-call tool observations for effectiveness rates.
 // Version 7 stops calls without retained input from counting as retries.
-const CurrentQualitySignalVersion = 7
+// Version 8 skips token-drop compaction heuristics on stateless direct-api
+// sessions and adds 2026 model context windows.
+// Version 9 excludes Codex patch presentation rows from compaction windows.
+// Version 10 stops session commands and ticket lookups from counting as short
+// task starts.
+// Version 11 counts each multi-file patch once in health and tool observations.
+const CurrentQualitySignalVersion = 11
 
 // QualitySignals groups persisted deterministic quality-signal
 // columns for API callers while keeping the database representation
@@ -335,6 +348,7 @@ func (s *Session) UnmarshalJSON(data []byte) error {
 //
 //nolint:recvcheck // Value encoding and pointer decoding intentionally implement distinct interfaces.
 type Session struct {
+	activityAt      string
 	RecordedProject bool `json:"-"`
 	// WebURL is a client-derived browser link, never persisted.
 	WebURL  string `json:"web_url,omitempty"`
@@ -408,6 +422,7 @@ type Session struct {
 	RunawayToolLoopCount        int    `json:"-"`
 	DataVersion                 int    `json:"-"`
 	Cwd                         string `json:"cwd,omitempty"`
+	StartCwd                    string `json:"-"`
 	GitBranch                   string `json:"git_branch,omitempty"`
 	ProjectAssigned             bool   `json:"project_assigned,omitempty"`
 	// PRLinks lists pull or merge requests from structured records and retained
@@ -418,8 +433,12 @@ type Session struct {
 	// Labels are user- or tool-supplied tags. They are stored apart from
 	// parsed transcript data, so a reparse or resync never changes them.
 	// Always serialized, as [] when empty, like PRLinks.
-	Labels               []string `json:"labels" required:"false"`
+	Labels []string `json:"labels" required:"false"`
+	// Models lists the distinct models recorded on the session's messages or usage events,
+	// sorted. Set on list pages only; omitted elsewhere.
+	Models               []string `json:"models,omitempty"`
 	SourceSessionID      string   `json:"source_session_id,omitempty"`
+	ForkedFromSessionID  string   `json:"forked_from_session_id,omitempty"`
 	SourceVersion        string   `json:"source_version,omitempty"`
 	GroupKey             string   `json:"group_key,omitempty"`
 	TranscriptFidelity   string   `json:"transcript_fidelity,omitempty"`
@@ -453,7 +472,8 @@ type Session struct {
 	// continuation took over. Nil leaves the stored value unchanged on
 	// upsert; a non-nil value, including "", replaces it. Session reads do
 	// not load it; use GetSessionForkPoint.
-	ForkPointUUID *string `json:"-"`
+	ForkPointUUID   *string `json:"-"`
+	grokLegacyTurns int
 	// LastWriteIncremental is SQLite-only sync bookkeeping (like
 	// NextOrdinal): true when the last write to this row went through
 	// the incremental-append path (updateSessionIncrementalTx) instead
@@ -479,9 +499,19 @@ type Session struct {
 	// PreserveStoredAutomation is transient write intent set by the usage-only
 	// projection when metadata cannot reclassify a one-turn session.
 	PreserveStoredAutomation bool `json:"-"`
+	// acceptedPlanPrompt is transient write intent: the session's first prompt
+	// is one a person started by accepting a plan, so the built-in automation
+	// patterns skip its first-message preview. The stored source_subtype of
+	// that message keeps the fact across audits.
+	acceptedPlanPrompt bool
 	// UsageAutomationProjected keeps repeated projections from treating the
 	// prompt they already discarded as missing classification evidence.
 	UsageAutomationProjected bool `json:"-"`
+
+	// LaunchedRuns is transient write intent: the runs this session's
+	// transcript shows it started. A write saves each as the run's launcher
+	// link unless the run already has one.
+	LaunchedRuns []string `json:"-"`
 }
 
 // SessionCursor is the opaque pagination token. EndedAt carries the
@@ -609,6 +639,9 @@ type SessionFilter struct {
 	ProjectLabels  []string
 	ExcludeProject string // exclude sessions with this project name
 	Machine        string
+	// StartFolders matches exact stored paths on the supplied local machines.
+	StartFolders        []string
+	StartFolderMachines []string
 	// GitBranch is a branchListSep-joined list of opaque (project, branch) tokens (EncodeBranchFilterToken).
 	GitBranch string
 	// GitBranchExact matches one raw branch name in any project. It is ANDed
@@ -661,6 +694,9 @@ type SessionFilter struct {
 	HiddenSources []SessionSourceRoot
 	// Labels keeps sessions carrying every listed label (exact match).
 	Labels []string
+	// Model keeps sessions with at least one message or usage event recorded under this
+	// exact model name.
+	Model string
 	// PR keeps sessions linked to a repository, optionally narrowed to one
 	// pull request number.
 	PR PRFilter
@@ -698,14 +734,21 @@ const activeWindow = 10 * time.Minute
 // idle duration with an orphan tool call, the session is "unclean".
 const staleWindow = 60 * time.Minute
 
+const activityCoalesceSQLite = "COALESCE(NULLIF(ended_at, ''), " +
+	"NULLIF(started_at, ''), created_at)"
+
 // activityExprSQLite computes seconds-since-epoch of the most
 // recent activity timestamp. Used by both sessions and analytics
 // filters when classifying by status.
 const activityExprSQLite = "CAST(strftime('%s', " +
-	"COALESCE(NULLIF(ended_at, ''), NULLIF(started_at, ''), created_at)) AS INTEGER)"
+	activityCoalesceSQLite + ") AS INTEGER)"
 
-const sidebarActivityExprSQLiteS = "COALESCE(" +
+// sidebarActivityTimeSQLiteS is the activity timestamp as stored. End marks
+// keep and compare it as a time, which the trimmed sort key below is not.
+const sidebarActivityTimeSQLiteS = "COALESCE(" +
 	"NULLIF(s.ended_at, ''), NULLIF(s.started_at, ''), s.created_at)"
+
+var sidebarActivityExprSQLiteS = sqliteInstant(sidebarActivityTimeSQLiteS)
 
 func sidebarStarredRootCTE(enabled bool) string {
 	if !enabled {
@@ -821,29 +864,51 @@ func (db *DB) ListSessions(
 		}
 	}
 
-	// Paginated results
-	cursorArgs := append([]any{}, args...)
-	pageBuilder := NewQueryBuilder(dialect, len(args))
-	cursorWhere := where
+	var vals []any
 	if f.Cursor != "" {
-		vals, err := CursorPredicateValues(cur, rs)
+		var err error
+		vals, err = CursorPredicateValues(cur, rs)
 		if err != nil {
 			return SessionPage{}, err
 		}
-		cursorWhere += " AND " + pageBuilder.CursorPredicate(
-			rs, f, vals, cur.ID,
-		)
 	}
 
 	columns := sessionBaseCols
 	if f.IncludeSource {
 		columns += ", file_path, file_size, local_modified_at"
 	}
-	query := "SELECT " + columns +
-		" FROM sessions WHERE " + cursorWhere + " " +
-		pageBuilder.OrderByClause(rs, f) + " " +
-		pageBuilder.Limit(f.Limit+1)
-	cursorArgs = append(cursorArgs, pageBuilder.Args()...)
+	columns, activity := dialect.SessionPageColumns(columns, rs)
+	var cursorArgs []any
+	pageSQL := func(cols, predicate string, terms []ResolvedSort) string {
+		cursorArgs = append(cursorArgs, args...)
+		b := NewQueryBuilder(dialect, len(cursorArgs))
+		if f.Cursor != "" {
+			predicate += " AND " + b.CursorPredicate(terms, f, vals, cur.ID)
+		}
+		sql := "SELECT " + cols + " FROM sessions WHERE " + predicate + " " +
+			b.OrderByClause(terms, f) + " " + b.Limit(f.Limit+1)
+		cursorArgs = append(cursorArgs, b.Args()...)
+		return sql
+	}
+
+	var query string
+	if rs[0].Sort.key == "recent" {
+		// Only sessions without an end time need a message lookup. Take a
+		// page from each group so the larger group can walk the time index.
+		ended := append([]ResolvedSort(nil), rs...)
+		ended[0].Sort.expr = func(*QueryBuilder, SessionFilter) string {
+			return sqliteInstant(activityCoalesceSQLite)
+		}
+		withEnd := pageSQL("id", where+" AND ended_at IS NOT NULL AND ended_at != ''", ended)
+		withoutEnd := pageSQL("id", where+" AND (ended_at IS NULL OR ended_at = '')", rs)
+		b := NewQueryBuilder(dialect, len(cursorArgs))
+		query = "SELECT " + columns + " FROM sessions WHERE id IN (" +
+			"SELECT id FROM (" + withEnd + ") UNION ALL SELECT id FROM (" + withoutEnd + ")) " +
+			b.OrderByClause(rs, f) + " " + b.Limit(f.Limit+1)
+		cursorArgs = append(cursorArgs, b.Args()...)
+	} else {
+		query = pageSQL(columns, where, rs)
+	}
 
 	rows, err := db.getReader().QueryContext(ctx, query, cursorArgs...)
 	if err != nil {
@@ -852,13 +917,16 @@ func (db *DB) ListSessions(
 	}
 	defer rows.Close()
 
-	sessions, err := scanSessionRowsWithSource(rows, f.IncludeSource)
+	sessions, err := ScanSessionRows(rows, f.IncludeSource, activity, scanSessionRowWithSource)
 	if err != nil {
 		return SessionPage{}, err
 	}
 
 	exclusions.LoadChildren(ctx, db.getReader(), f, dialect, total)
 	page := BuildSessionPage(sessions, total, f, rs, db.EncodeCursor)
+	if err := LoadSessionModels(ctx, db.getReader(), dialect, page.Sessions); err != nil {
+		return SessionPage{}, err
+	}
 	page.ExclusionCounts = exclusions
 	return page, nil
 }
@@ -921,7 +989,7 @@ func (db *DB) GetSidebarSessionIndex(
 			project,
 			EXISTS (
 				SELECT 1 FROM session_project_assignments spa
-				WHERE spa.session_id = sessions.id
+				WHERE spa.session_id = sessions.id AND spa.inherited = 0
 			) AS project_assigned,
 			machine,
 			agent,
@@ -940,11 +1008,7 @@ func (db *DB) GetSidebarSessionIndex(
 			INSTR(COALESCE(first_message, ''), '<teammate-message') > 0
 		FROM sessions
 		WHERE ` + where + `
-		ORDER BY COALESCE(
-			NULLIF(ended_at, ''),
-			NULLIF(started_at, ''),
-			created_at
-		) DESC, id DESC`
+		ORDER BY ` + sqliteInstant(activityCoalesceSQLite) + ` DESC, id DESC`
 
 	rows, err := db.getReader().QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1016,12 +1080,23 @@ func buildSidebarPredicates(f SessionFilter) sidebarPredicates {
 	}
 }
 
+func sidebarUseRecentRoots(f SessionFilter) bool {
+	return !f.Starred && !f.IncludeTrashed && f.IDs == nil && f.SessionID == "" &&
+		f.Project == "" && f.ProjectLabels == nil && f.ExcludeProject == "" && f.Machine == "" &&
+		len(f.StartFolders) == 0 && f.GitBranch == "" && f.GitBranchExact == "" && f.Agent == "" &&
+		f.Date == "" && f.DateFrom == "" && f.DateTo == "" && f.ActiveSince == "" &&
+		f.MinMessages == 0 && f.MaxMessages == 0 && f.MinUserMessages == 0 && f.ExcludeActiveSince.IsZero() &&
+		(f.AutomatedScope == "" || f.AutomatedScope == "all") && len(f.Outcome) == 0 &&
+		len(f.HealthGrade) == 0 && f.MinToolFailures == nil && !f.HasSecret && len(f.Labels) == 0 &&
+		f.Model == "" && f.PR.IsZero() && (f.Termination == "" || f.Termination == "all")
+}
+
 func sidebarRootPageQuery(f SessionFilter, cur SessionCursor, predicates sidebarPredicates) (string, []any) {
 	pageBuilder := NewQueryBuilder(SQLiteQueryDialect(), len(predicates.rootArgs))
 	cursorWhere := ""
 	if f.Cursor != "" {
 		cursorWhere = "WHERE (activity, id) < (" +
-			pageBuilder.Add(cur.EndedAt) + ", " +
+			sqliteInstant(pageBuilder.Add(cur.EndedAt)) + ", " +
 			pageBuilder.Add(cur.ID) + ")"
 	}
 	query := `
@@ -1055,6 +1130,138 @@ func sidebarRootPageQuery(f SessionFilter, cur SessionCursor, predicates sidebar
 	args := append([]any{}, predicates.rootArgs...)
 	args = append(args, pageBuilder.Args()...)
 	return query, args
+}
+
+type sidebarRootRow struct {
+	id       string
+	activity string
+}
+
+func sidebarRecentWhere(f SessionFilter) string {
+	where := "deleted_at IS NULL"
+	if !f.IncludeEmpty {
+		// Keep SQLite on the activity index instead of sorting the message-count index.
+		where += " AND NOT (message_count <= 0)"
+	}
+	return where
+}
+
+// Exclude the boundary tie: unseen sessions may change its roots or their order.
+// Stale parent-index statistics can make SQLite scan all children once per
+// ancestor. Keep up on the outside and seek sessions by primary key.
+func sidebarRecentRootsQuery(f SessionFilter, predicates sidebarPredicates, window int) string {
+	recent, rootBound := sidebarRecentRootsCTE(f, predicates, window)
+	return `
+		WITH RECURSIVE ` + recent + `,
+		tree(root_id, id) AS (
+			SELECT id, id FROM root_candidates
+			UNION
+			SELECT t.root_id, s.id
+			FROM tree t
+			CROSS JOIN sessions s ON s.parent_session_id = t.id
+			WHERE ` + predicates.treeMemberWhere + `
+		)` + sidebarRecentRootsSelect(rootBound)
+}
+
+// sidebarRecentRootsCTE lists the native roots of the most recent window
+// sessions as root_candidates, and the activity below which unseen sessions
+// may lie as boundary. rootBound is the condition that keeps roots after the
+// cursor.
+func sidebarRecentRootsCTE(f SessionFilter, predicates sidebarPredicates, window int) (cte, rootBound string) {
+	activity := sqliteInstant(activityCoalesceSQLite)
+	bound, recentBound := "", ""
+	if f.Cursor != "" {
+		bound = "bound(activity, id) AS (SELECT " + sqliteInstant("?") + ", ?),"
+		recentBound = " AND " + activity + " <= (SELECT activity FROM bound)"
+		rootBound = " AND (root_activity.activity, root_activity.id) < (SELECT activity, id FROM bound)"
+	}
+	return fmt.Sprintf(`%s recent(src_id, src_activity) AS MATERIALIZED (
+			SELECT id, %s FROM sessions WHERE %s%s
+			ORDER BY %s DESC, id DESC LIMIT %d
+		),
+		boundary(activity) AS (
+			SELECT CASE WHEN COUNT(*) < %d THEN NULL ELSE MIN(src_activity) END FROM recent
+		),
+		up(node_id) AS (
+			SELECT src_id FROM recent
+			UNION
+			SELECT s.parent_session_id
+			FROM up CROSS JOIN sessions s INDEXED BY sqlite_autoindex_sessions_1 ON s.id = up.node_id
+			WHERE s.parent_session_id IS NOT NULL AND %s
+		),
+		root_candidates(id) AS (
+			SELECT sessions.id
+			FROM up CROSS JOIN sessions ON sessions.id = up.node_id
+			WHERE %s AND %s
+		)`, bound, activity, sidebarRecentWhere(f), recentBound, activity, window, window,
+		predicates.treeMemberWhere, predicates.rootWhere, predicates.canonicalRootWhere), rootBound
+}
+
+// sidebarRecentRootsSelect ranks the trees of a recent roots query. Every row
+// also says whether the window reached the oldest session.
+func sidebarRecentRootsSelect(rootBound string) string {
+	return `,
+		root_activity(id, activity) AS (
+			SELECT t.root_id, MAX(` + sidebarActivityExprSQLiteS + `)
+			FROM tree t JOIN sessions s ON s.id = t.id
+			GROUP BY t.root_id
+		)
+		SELECT root_activity.id, root_activity.activity, boundary.activity IS NULL
+		FROM boundary LEFT JOIN root_activity ON (boundary.activity IS NULL OR root_activity.activity > boundary.activity)` + rootBound + `
+		ORDER BY root_activity.activity DESC, root_activity.id DESC`
+}
+
+// A nil result asks the caller to use the full root query after two probes.
+func (db *DB) sidebarFirstRootPage(ctx context.Context, f SessionFilter, cur SessionCursor, predicates sidebarPredicates, window int) ([]sidebarRootRow, error) {
+	return db.sidebarProbeRecentRoots(ctx, f, cur, predicates.rootArgs, window, func(window int) string {
+		return sidebarRecentRootsQuery(f, predicates, window)
+	})
+}
+
+// sidebarProbeRecentRoots runs query over the most recent window sessions, and
+// once more over a wider window when the first holds too few roots. query takes
+// the cursor's activity and ID, when f has one, and then rootArgs.
+func (db *DB) sidebarProbeRecentRoots(ctx context.Context, f SessionFilter, cur SessionCursor, rootArgs []any, window int, query func(window int) string) ([]sidebarRootRow, error) {
+	args := []any{}
+	if f.Cursor != "" {
+		args = append(args, cur.EndedAt, cur.ID)
+	}
+	args = append(args, rootArgs...)
+	for range 2 {
+		roots, short, err := func() ([]sidebarRootRow, bool, error) {
+			rows, err := db.getReader().QueryContext(ctx, query(window), args...)
+			if err != nil {
+				return nil, false, fmt.Errorf("querying recent sidebar roots: %w", err)
+			}
+			defer rows.Close()
+			roots := []sidebarRootRow{}
+			var short bool
+			for rows.Next() {
+				var id, activity sql.NullString
+				if err := rows.Scan(&id, &activity, &short); err != nil {
+					return nil, false, fmt.Errorf("scanning recent sidebar roots: %w", err)
+				}
+				if id.Valid {
+					roots = append(roots, sidebarRootRow{id: id.String, activity: activity.String})
+					if len(roots) == f.Limit+1 {
+						break
+					}
+				}
+			}
+			if err := rows.Err(); err != nil {
+				return nil, false, fmt.Errorf("iterating recent sidebar roots: %w", err)
+			}
+			return roots, short, nil
+		}()
+		if err != nil {
+			return nil, err
+		}
+		if short || len(roots) >= f.Limit+1 {
+			return roots, nil
+		}
+		window *= 4
+	}
+	return nil, nil
 }
 
 func sidebarStarredRootCountQuery(predicates sidebarPredicates) string {
@@ -1106,7 +1313,7 @@ func sidebarTreePageQuery(predicates sidebarPredicates, cteParts []string) strin
 			s.project,
 			EXISTS (
 				SELECT 1 FROM session_project_assignments spa
-				WHERE spa.session_id = s.id
+				WHERE spa.session_id = s.id AND spa.inherited = 0
 			) AS project_assigned,
 			s.machine,
 			s.agent,
@@ -1162,52 +1369,51 @@ func (db *DB) getSidebarSessionIndexPage(
 		}
 		total = cur.Total
 	}
+	var roots []sidebarRootRow
+	group, groupCtx := errgroup.WithContext(ctx)
 	if total <= 0 {
-		if f.Starred {
-			countQuery := sidebarStarredRootCountQuery(predicates)
-			if err := db.getReader().QueryRowContext(
-				ctx, countQuery, predicates.rootArgs...,
-			).Scan(&total); err != nil {
-				return SidebarSessionIndex{},
-					fmt.Errorf("counting sidebar roots: %w", err)
+		group.Go(func() error {
+			countQuery := "SELECT COUNT(*) FROM sessions WHERE " + predicates.rootWhere + " AND " + predicates.canonicalRootWhere
+			if f.Starred {
+				countQuery = sidebarStarredRootCountQuery(predicates)
 			}
-		} else {
-			countQuery := "SELECT COUNT(*) FROM sessions WHERE " +
-				predicates.rootWhere + " AND " + predicates.canonicalRootWhere
-			if err := db.getReader().QueryRowContext(
-				ctx, countQuery, predicates.rootArgs...,
-			).Scan(&total); err != nil {
-				return SidebarSessionIndex{},
-					fmt.Errorf("counting sidebar roots: %w", err)
+			if err := db.getReader().QueryRowContext(groupCtx, countQuery, predicates.rootArgs...).Scan(&total); err != nil {
+				return fmt.Errorf("counting sidebar roots: %w", err)
+			}
+			return nil
+		})
+	}
+	group.Go(func() error {
+		if sidebarUseRecentRoots(f) {
+			var err error
+			roots, err = db.sidebarFirstRootPage(groupCtx, f, cur, predicates, 4*(f.Limit+1))
+			if err != nil || roots != nil {
+				return err
 			}
 		}
-	}
-
-	rootQuery, rootQueryArgs := sidebarRootPageQuery(f, cur, predicates)
-
-	rows, err := db.getReader().QueryContext(ctx, rootQuery, rootQueryArgs...)
-	if err != nil {
-		return SidebarSessionIndex{},
-			fmt.Errorf("querying sidebar root page: %w", err)
-	}
-	defer rows.Close()
-
-	type rootRow struct {
-		id       string
-		activity string
-	}
-	roots := []rootRow{}
-	for rows.Next() {
-		var row rootRow
-		if err := rows.Scan(&row.id, &row.activity); err != nil {
-			return SidebarSessionIndex{},
-				fmt.Errorf("scanning sidebar root page: %w", err)
+		rootQuery, rootQueryArgs := sidebarRootPageQuery(f, cur, predicates)
+		rows, err := db.getReader().QueryContext(groupCtx, rootQuery, rootQueryArgs...)
+		if err != nil {
+			return fmt.Errorf("querying sidebar root page: %w", err)
 		}
-		roots = append(roots, row)
+		defer rows.Close()
+		for rows.Next() {
+			var row sidebarRootRow
+			if err := rows.Scan(&row.id, &row.activity); err != nil {
+				return fmt.Errorf("scanning sidebar root page: %w", err)
+			}
+			roots = append(roots, row)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("iterating sidebar root page: %w", err)
+		}
+		return nil
+	})
+	if err := group.Wait(); err != nil {
+		return SidebarSessionIndex{}, err
 	}
-	if err := rows.Err(); err != nil {
-		return SidebarSessionIndex{},
-			fmt.Errorf("iterating sidebar root page: %w", err)
+	if f.Cursor == "" && len(roots) <= f.Limit {
+		total = len(roots)
 	}
 
 	index := SidebarSessionIndex{
@@ -1239,7 +1445,7 @@ func (db *DB) getSidebarSessionIndexPage(
 
 	treeQuery := sidebarTreePageQuery(predicates, cteParts)
 
-	rows, err = db.getReader().QueryContext(ctx, treeQuery, treeArgs...)
+	rows, err := db.getReader().QueryContext(ctx, treeQuery, treeArgs...)
 	if err != nil {
 		return SidebarSessionIndex{},
 			fmt.Errorf("querying sidebar tree page: %w", err)
@@ -1290,7 +1496,7 @@ const sidebarIndexSelectColsS = `
 			s.project,
 			EXISTS (
 				SELECT 1 FROM session_project_assignments spa
-				WHERE spa.session_id = s.id
+				WHERE spa.session_id = s.id AND spa.inherited = 0
 			) AS project_assigned,
 			s.machine,
 			s.agent,
@@ -1344,6 +1550,8 @@ func scanSidebarIndexRows(rows *sql.Rows) ([]SidebarSessionIndexRow, error) {
 	return out, nil
 }
 
+// logicalTreeParts holds the shared pieces of the logical tree queries. The CTE
+// fields hold the bodies that follow WITH RECURSIVE.
 type logicalTreeParts struct {
 	logicalEdgesCTE  string
 	rootArgs         []any
@@ -1356,8 +1564,10 @@ type logicalTreeParts struct {
 // logical links into the trees the sidebar shows. A link joins two trees only
 // when the filter keeps both roots; otherwise the successor heads its own tree.
 // With AgentTreeExempt, the agent filter selects trees with any matching
-// session instead of filtering roots.
-func buildLogicalTreeParts(f SessionFilter) logicalTreeParts {
+// session instead of filtering roots. seedRootsCTE names a CTE, defined before
+// these, that lists native roots; only the trees holding one of them are then
+// built. It is empty to build every tree.
+func buildLogicalTreeParts(f SessionFilter, seedRootsCTE string) logicalTreeParts {
 	rootFilter := f
 	rootFilter.Cursor = ""
 	rootFilter.Starred = false
@@ -1386,17 +1596,13 @@ func buildLogicalTreeParts(f SessionFilter) logicalTreeParts {
 			UNION ALL
 			SELECT id, id FROM valid_native_root
 			WHERE id NOT IN (SELECT id FROM reached_roots)`
+	agentSeedsCTE := ""
 	if agentTreeExempt {
 		agentBuilder := NewQueryBuilder(SQLiteQueryDialect(), len(rootArgs))
 		agentPred := inPredicate("s.agent", splitCSV(f.Agent), agentBuilder)
 		fullArgs = append(fullArgs, agentBuilder.Args()...)
-		unlinkedRoots = ""
-		treeSeedsCTE = `
-		logical_edge_sym(a, b) AS (
-			SELECT child_root, parent_root FROM active_logical_edge
-			UNION
-			SELECT parent_root, child_root FROM active_logical_edge
-		),
+		seedRootsCTE = "seed_roots"
+		agentSeedsCTE = `
 		agent_anc(id) AS (
 			SELECT s.id
 			FROM sessions s
@@ -1414,9 +1620,18 @@ func buildLogicalTreeParts(f SessionFilter) logicalTreeParts {
 			SELECT v.id
 			FROM valid_native_root v
 			JOIN agent_anc a ON a.id = v.id
-		),
+		),`
+	}
+	if seedRootsCTE != "" {
+		unlinkedRoots = ""
+		treeSeedsCTE = `
+		logical_edge_sym(a, b) AS (
+			SELECT child_root, parent_root FROM active_logical_edge
+			UNION
+			SELECT parent_root, child_root FROM active_logical_edge
+		),` + agentSeedsCTE + `
 		reached_roots(id) AS (
-			SELECT id FROM seed_roots
+			SELECT id FROM ` + seedRootsCTE + `
 			UNION
 			SELECT e.b
 			FROM reached_roots r
@@ -1424,8 +1639,11 @@ func buildLogicalTreeParts(f SessionFilter) logicalTreeParts {
 		),`
 	}
 
-	logicalEdgesCTE := `WITH RECURSIVE
-		valid_native_root(id) AS (
+	// NOT MATERIALIZED and the CROSS JOINs from session_continuations let each
+	// link check its two roots by ID. Materialized, the roots of every session
+	// would be listed first, on every page.
+	logicalEdgesCTE := `
+		valid_native_root(id) AS NOT MATERIALIZED (
 			SELECT id
 			FROM sessions
 			WHERE ` + rootWhere + `
@@ -1447,10 +1665,10 @@ func buildLogicalTreeParts(f SessionFilter) logicalTreeParts {
 		active_logical_edge(child_root, parent_root) AS (
 			SELECT sc.session_id, MIN(a.anc_id)
 			FROM session_continuations sc
-			JOIN sessions c ON c.id = sc.session_id
-			JOIN valid_native_root cr ON cr.id = sc.session_id
-			JOIN sc_prev_anc a ON a.prev_id = sc.previous_session_id
-			JOIN valid_native_root pr ON pr.id = a.anc_id
+			CROSS JOIN sessions c ON c.id = sc.session_id
+			CROSS JOIN valid_native_root cr ON cr.id = sc.session_id
+			CROSS JOIN sc_prev_anc a ON a.prev_id = sc.previous_session_id
+			CROSS JOIN valid_native_root pr ON pr.id = a.anc_id
 			WHERE ` + activeContinuationChildSQL("c") + `
 			  AND a.anc_id != sc.session_id
 			GROUP BY sc.session_id
@@ -1510,14 +1728,88 @@ func buildLogicalTreeParts(f SessionFilter) logicalTreeParts {
 	}
 }
 
+// sidebarLogicalRootPage reads the page of tree roots after cur from every
+// logical tree in the archive.
+func (db *DB) sidebarLogicalRootPage(
+	ctx context.Context, f SessionFilter, cur SessionCursor, parts logicalTreeParts,
+) ([]sidebarRootRow, error) {
+	pageBuilder := NewQueryBuilder(SQLiteQueryDialect(), len(parts.fullArgs))
+	cursorWhere := ""
+	if f.Cursor != "" {
+		cursorWhere = "WHERE (activity, id) < (" +
+			sqliteInstant(pageBuilder.Add(cur.EndedAt)) + ", " +
+			pageBuilder.Add(cur.ID) + ")"
+	}
+	query := "WITH RECURSIVE " + parts.fullCTE +
+		sidebarStarredRootCTE(f.Starred) + `,
+		root_activity(id, activity) AS (
+			SELECT t.root_id AS id, MAX(` + sidebarActivityExprSQLiteS + `) AS activity
+			FROM tree t
+			` + sidebarStarredRootJoin(f.Starred) + `
+			JOIN sessions s ON s.id = t.id
+			GROUP BY t.root_id
+		)
+		SELECT id, activity
+		FROM root_activity
+		` + cursorWhere + `
+		ORDER BY activity DESC, id DESC
+		` + pageBuilder.Limit(f.Limit+1)
+	args := append([]any{}, parts.fullArgs...)
+	args = append(args, pageBuilder.Args()...)
+
+	rows, err := db.getReader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("querying sidebar root page: %w", err)
+	}
+	defer rows.Close()
+	roots := []sidebarRootRow{}
+	for rows.Next() {
+		var row sidebarRootRow
+		if err := rows.Scan(&row.id, &row.activity); err != nil {
+			return nil, fmt.Errorf("scanning sidebar root page: %w", err)
+		}
+		roots = append(roots, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating sidebar root page: %w", err)
+	}
+	return roots, nil
+}
+
+// sidebarFirstLogicalRootPage is sidebarFirstRootPage for logical trees. A nil
+// result asks the caller to use sidebarLogicalRootPage.
+func (db *DB) sidebarFirstLogicalRootPage(
+	ctx context.Context, f SessionFilter, cur SessionCursor, window int,
+) ([]sidebarRootRow, error) {
+	predicates := buildSidebarPredicates(f)
+	parts := buildLogicalTreeParts(f, "root_candidates")
+	args := append(append([]any{}, predicates.rootArgs...), parts.fullArgs...)
+	return db.sidebarProbeRecentRoots(ctx, f, cur, args, window, func(window int) string {
+		return sidebarRecentLogicalRootsQuery(f, predicates, parts, window)
+	})
+}
+
+// sidebarRecentLogicalRootsQuery is sidebarRecentRootsQuery for logical trees:
+// it builds only the trees that hold one of the most recent window sessions. A
+// logical tree's freshest session decides its place, so a tree fresher than
+// the boundary has that session in the window, and the native root above it
+// seeds the whole tree.
+func sidebarRecentLogicalRootsQuery(
+	f SessionFilter, predicates sidebarPredicates, parts logicalTreeParts, window int,
+) string {
+	recentCTE, rootBound := sidebarRecentRootsCTE(f, predicates, window)
+	return `
+		WITH RECURSIVE ` + recentCTE + `,` + parts.fullCTE + sidebarRecentRootsSelect(rootBound)
+}
+
 func (db *DB) getSidebarSessionIndexLogicalTrees(
 	ctx context.Context, f SessionFilter,
 ) (SidebarSessionIndex, error) {
-	parts := buildLogicalTreeParts(f)
+	parts := buildLogicalTreeParts(f, "")
 
 	if f.Limit <= 0 && f.Cursor == "" && !f.Starred {
 		var total int
-		countQuery := parts.fullCTE + ` SELECT COUNT(DISTINCT tree_root_id) FROM root_to_tree`
+		countQuery := "WITH RECURSIVE " + parts.fullCTE + ` SELECT COUNT(DISTINCT tree_root_id) FROM root_to_tree`
 		if err := db.getReader().QueryRowContext(
 			ctx, countQuery, parts.fullArgs...,
 		).Scan(&total); err != nil {
@@ -1525,7 +1817,7 @@ func (db *DB) getSidebarSessionIndexLogicalTrees(
 				fmt.Errorf("counting sidebar roots: %w", err)
 		}
 
-		query := parts.fullCTE + `,
+		query := "WITH RECURSIVE " + parts.fullCTE + `,
 			tree_ids(id) AS (
 				SELECT DISTINCT id FROM tree
 			)
@@ -1562,74 +1854,43 @@ func (db *DB) getSidebarSessionIndexLogicalTrees(
 		}
 		total = cur.Total
 	}
+	var roots []sidebarRootRow
+	group, groupCtx := errgroup.WithContext(ctx)
 	if total <= 0 {
-		var countQuery string
-		if f.Starred {
-			countQuery = parts.fullCTE + `,
-				eligible_roots(id) AS (
-					SELECT DISTINCT t.root_id
-					FROM tree t
-					JOIN starred_sessions ss ON ss.session_id = t.id
-				)
-				SELECT COUNT(*) FROM eligible_roots`
-		} else {
-			countQuery = parts.fullCTE + ` SELECT COUNT(DISTINCT tree_root_id) FROM root_to_tree`
+		group.Go(func() error {
+			countQuery := "WITH RECURSIVE " + parts.fullCTE +
+				` SELECT COUNT(DISTINCT tree_root_id) FROM root_to_tree`
+			if f.Starred {
+				countQuery = "WITH RECURSIVE " + parts.fullCTE +
+					sidebarStarredRootCTE(true) + ` SELECT COUNT(*) FROM eligible_roots`
+			}
+			if err := db.getReader().QueryRowContext(
+				groupCtx, countQuery, parts.fullArgs...,
+			).Scan(&total); err != nil {
+				return fmt.Errorf("counting sidebar roots: %w", err)
+			}
+			return nil
+		})
+	}
+	group.Go(func() error {
+		if sidebarUseRecentRoots(f) {
+			var err error
+			roots, err = db.sidebarFirstLogicalRootPage(groupCtx, f, cur, 4*(f.Limit+1))
+			if err != nil || roots != nil {
+				return err
+			}
 		}
-		if err := db.getReader().QueryRowContext(
-			ctx, countQuery, parts.fullArgs...,
-		).Scan(&total); err != nil {
-			return SidebarSessionIndex{},
-				fmt.Errorf("counting sidebar roots: %w", err)
-		}
+		var err error
+		roots, err = db.sidebarLogicalRootPage(groupCtx, f, cur, parts)
+		return err
+	})
+	if err := group.Wait(); err != nil {
+		return SidebarSessionIndex{}, err
 	}
-
-	pageBuilder := NewQueryBuilder(SQLiteQueryDialect(), len(parts.fullArgs))
-	cursorWhere := ""
-	if f.Cursor != "" {
-		cursorWhere = "WHERE (activity, id) < (" +
-			pageBuilder.Add(cur.EndedAt) + ", " +
-			pageBuilder.Add(cur.ID) + ")"
-	}
-	rootQuery := parts.fullCTE +
-		sidebarStarredRootCTE(f.Starred) + `,
-		root_activity(id, activity) AS (
-			SELECT t.root_id AS id, MAX(` + sidebarActivityExprSQLiteS + `) AS activity
-			FROM tree t
-			` + sidebarStarredRootJoin(f.Starred) + `
-			JOIN sessions s ON s.id = t.id
-			GROUP BY t.root_id
-		)
-		SELECT id, activity
-		FROM root_activity
-		` + cursorWhere + `
-		ORDER BY activity DESC, id DESC
-		` + pageBuilder.Limit(f.Limit+1)
-	rootQueryArgs := append([]any{}, parts.fullArgs...)
-	rootQueryArgs = append(rootQueryArgs, pageBuilder.Args()...)
-
-	rows, err := db.getReader().QueryContext(ctx, rootQuery, rootQueryArgs...)
-	if err != nil {
-		return SidebarSessionIndex{},
-			fmt.Errorf("querying sidebar root page: %w", err)
-	}
-	defer rows.Close()
-
-	type rootRow struct {
-		id       string
-		activity string
-	}
-	roots := []rootRow{}
-	for rows.Next() {
-		var row rootRow
-		if err := rows.Scan(&row.id, &row.activity); err != nil {
-			return SidebarSessionIndex{},
-				fmt.Errorf("scanning sidebar root page: %w", err)
-		}
-		roots = append(roots, row)
-	}
-	if err := rows.Err(); err != nil {
-		return SidebarSessionIndex{},
-			fmt.Errorf("iterating sidebar root page: %w", err)
+	// The count and the page read separate snapshots; a page that holds every
+	// tree knows the total itself.
+	if f.Cursor == "" && len(roots) <= f.Limit {
+		total = len(roots)
 	}
 
 	index := SidebarSessionIndex{
@@ -1660,7 +1921,7 @@ func (db *DB) getSidebarSessionIndexLogicalTrees(
 		treeArgs = append(treeArgs, root.id, i)
 	}
 
-	treeQuery := parts.logicalEdgesCTE + `,
+	treeQuery := "WITH RECURSIVE " + parts.logicalEdgesCTE + `,
 		root_page(id, ord) AS (
 			` + strings.Join(cteParts, "\n") + `
 		),
@@ -1738,8 +1999,8 @@ func (db *DB) GetSessionFull(
 	}
 	// Expose the visible name (user rename, else agent session name)
 	// like the replica GetSessionFull and the sqlite base reads.
-	// The coalesce happens post-scan because sessionFullCols is shared
-	// with ListSessionsModifiedBetween, whose push consumers must see
+	// The coalesce happens post-scan because sessionMirrorCols derives from
+	// sessionFullCols, and push consumers must see
 	// display_name and session_name unmerged.
 	if s.DisplayName == nil {
 		s.DisplayName = s.SessionName
@@ -1752,6 +2013,25 @@ func (db *DB) GetSessionFull(
 func (db *DB) GetArtifactExportSession(
 	ctx context.Context, id string,
 ) (*Session, error) {
+	cols := artifactExportSessionCols()
+	s, err := scanSessionFullRow(db.getReader().QueryRowContext(ctx,
+		"SELECT "+cols+" FROM sessions WHERE id = ?", id), id)
+	if err != nil || s == nil {
+		return s, err
+	}
+	structured, err := db.GetSessionStructuredPRLinks(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	pushLinks, err := db.SessionBranchPushPRLinks(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	s.PRLinks = parser.CombinePRLinks(structured, pushLinks)
+	return s, nil
+}
+
+func artifactExportSessionCols() string {
 	launcherApplied := `COALESCE(parser_parent_session_id, '') = ''
 		AND NOT ` + spawnEdgeExistsSQL("sessions") + `
 		AND EXISTS (SELECT 1 FROM session_external_parents ep
@@ -1768,22 +2048,7 @@ func (db *DB) GetArtifactExportSession(
 		WHEN COALESCE(relationship_type, '') = '' AND parser_relationship_type = 'subagent' THEN 'subagent'
 		ELSE relationship_type
 	END`
-	cols := sessionFullColsBeforeParent + parent + `, parser_parent_session_id, ` + relationship + sessionFullColsAfterRelationship
-	s, err := scanSessionFullRow(db.getReader().QueryRowContext(ctx,
-		"SELECT "+cols+" FROM sessions WHERE id = ?", id), id)
-	if err != nil || s == nil {
-		return s, err
-	}
-	structured, err := db.GetSessionStructuredPRLinks(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	pushLinks, err := db.SessionBranchPushPRLinks(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	s.PRLinks = parser.CombinePRLinks(structured, pushLinks)
-	return s, nil
+	return sessionFullColsBeforeParent + parent + `, parser_parent_session_id, ` + relationship + sessionFullColsAfterRelationship
 }
 
 func (db *DB) getSessionFullUncoalesced(
@@ -1826,10 +2091,10 @@ func scanSessionFullRow(row interface{ Scan(...any) error }, id string) (*Sessio
 		&s.NoCodeContextCount, &s.RunawayToolLoopCount,
 		&s.DataVersion,
 		&s.Cwd, &s.GitBranch,
-		&s.SourceSessionID, &s.SourceVersion,
+		&s.SourceSessionID, &s.ForkedFromSessionID, &s.SourceVersion,
 		&s.GroupKey, &s.TranscriptFidelity,
 		&s.ParserMalformedLines, &s.IsTruncated,
-		&s.LastWriteIncremental,
+		&s.LastWriteIncremental, &s.grokLegacyTurns,
 		&s.DeletedAt, &s.DeletionCause, &s.SourceMissingAt, &s.TrashIncludesCodexPages,
 		&s.TerminationStatus, &s.FilePath, &s.FileSize,
 		&s.FileMtime, &s.NextOrdinal, &s.LastEntryUUID,
@@ -1990,10 +2255,7 @@ func purgeExcludedSessionsTx(ctx context.Context, tx *sql.Tx, permanentDelete bo
 	if err != nil {
 		return 0, fmt.Errorf("purging excluded sessions: %w", err)
 	}
-	if _, err := applySessionExternalParentsFor(ctx, tx.ExecContext,
-		func(ctx context.Context, query string, args ...any) rowScanner {
-			return tx.QueryRowContext(ctx, query, args...)
-		}, append(ids, children...)); err != nil {
+	if _, err := applySessionExternalParentsFor(ctx, tx, append(ids, children...)); err != nil {
 		return 0, err
 	}
 	return res.RowsAffected()
@@ -2055,6 +2317,114 @@ func (db *DB) DeleteParserExcludedSessions(ctx context.Context, ids []string) (i
 	return int(deleted), nil
 }
 
+// emptyPlaceholderSessionPredicateSQL matches stored sessions that are verified
+// to be empty, uncurated placeholders: zero messages, zero saved usage, no
+// custom display_name, not trashed, and no stars, sidebar folder, done or later
+// mark, logical continuation link, pinned messages, labels, manual project
+// assignments, commit links, recall references, or external parent links.
+const emptyPlaceholderSessionPredicateSQL = `
+	message_count = 0
+	AND total_output_tokens = 0
+	AND peak_context_tokens = 0
+	AND COALESCE(display_name, '') = ''
+	AND deleted_at IS NULL
+	AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM usage_events ue WHERE ue.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM session_usage_totals sut WHERE sut.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM session_plan_usage spu WHERE spu.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM starred_sessions ss WHERE ss.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM session_folder_members sfm WHERE sfm.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM session_end_marks sem WHERE sem.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM session_continuations sc WHERE sc.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM session_continuations sc WHERE sc.previous_session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM pinned_messages pm WHERE pm.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM session_labels sl WHERE sl.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM session_project_assignments spa WHERE spa.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM commit_links cl WHERE cl.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM recall_entries re WHERE re.source_session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM recall_evidence rev WHERE rev.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM session_external_parents ep WHERE ep.session_id = sessions.id)
+	AND NOT EXISTS (SELECT 1 FROM session_external_parents ep WHERE ep.parent_session_id = sessions.id)`
+
+// EmptyPlaceholderSessionIDs returns the subset of ids whose stored row in
+// sessions is verified to be an empty, uncurated placeholder eligible for
+// cleanup. It is read-only and never modifies the database.
+func (db *DB) EmptyPlaceholderSessionIDs(ctx context.Context, ids []string) ([]string, error) {
+	var eligible []string
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		var matched string
+		err := db.Reader().QueryRow(ctx, `
+			SELECT id FROM sessions
+			WHERE id = ?
+			  AND `+emptyPlaceholderSessionPredicateSQL+`
+			  AND NOT EXISTS (SELECT 1 FROM archive_session_provenance asp WHERE asp.session_id = sessions.id)
+			  AND NOT EXISTS (SELECT 1 FROM session_push_receipts spr WHERE spr.session_id = sessions.id)`,
+			id,
+		).Scan(&matched)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("checking empty-placeholder session %s: %w", id, err)
+		}
+		eligible = append(eligible, matched)
+	}
+	return eligible, nil
+}
+
+// DeleteEmptyPlaceholderSessions deletes rows from ids only when each stored
+// row is verified to be an empty, uncurated placeholder: zero messages, zero
+// saved usage, no custom display_name, not trashed, and no user curation or
+// references (see emptyPlaceholderSessionPredicateSQL). Previously populated or
+// curated rows are preserved intact, and deleted rows are not added to
+// excluded_sessions so future syncs can import them if source content appears
+// later.
+func (db *DB) DeleteEmptyPlaceholderSessions(ctx context.Context, ids []string) ([]string, error) {
+	if err := db.requireWritable(); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+
+	tx, err := db.getWriter().Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin empty-placeholder delete: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var deleted []string
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if err := db.checkArchiveSessionProvenanceTx(ctx, tx, SessionBatchWrite{Session: Session{ID: id}}); err != nil {
+			return nil, fmt.Errorf("checking empty-placeholder session ownership: %w", err)
+		}
+		res, err := tx.ExecContext(ctx, `
+			DELETE FROM sessions
+			WHERE id = ?
+			  AND `+emptyPlaceholderSessionPredicateSQL,
+			id,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("deleting empty-placeholder session %s: %w", id, err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			deleted = append(deleted, id)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit empty-placeholder delete: %w", err)
+	}
+	return deleted, nil
+}
+
 const insertSessionSQL = `
 		INSERT INTO sessions (
 			id, project, machine, agent, first_message, session_name,
@@ -2067,18 +2437,18 @@ const insertSessionSQL = `
 			has_total_output_tokens, has_peak_context_tokens,
 			is_automated,
 			termination_status,
-			cwd, git_branch, source_session_id,
+			cwd, start_cwd, git_branch, source_session_id, forked_from_session_id,
 			source_version, group_key, transcript_fidelity,
 			parser_malformed_lines,
 			is_truncated,
-			last_write_incremental,
+			last_write_incremental, grok_legacy_turns,
 			file_path, file_size, file_mtime,
 			next_ordinal, last_entry_uuid, claude_linear_parse,
 			rewound_inputs, fork_point_uuid,
 			file_inode, file_device, file_hash,
 			pr_links, structured_pr_links, parser_relationship_type,
 			relationship_inferred
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 // insertSessionIfAbsentSQL inserts a session only when its id does not already
 // exist, leaving an existing row untouched.
@@ -2120,8 +2490,10 @@ const upsertSessionBaseSQL = insertSessionSQL + `
 			is_automated = excluded.is_automated,
 			termination_status = excluded.termination_status,
 			cwd = excluded.cwd,
+			start_cwd = excluded.start_cwd,
 			git_branch = excluded.git_branch,
 			source_session_id = excluded.source_session_id,
+			forked_from_session_id = excluded.forked_from_session_id,
 			source_version = excluded.source_version,
 			group_key = excluded.group_key,
 			transcript_fidelity = excluded.transcript_fidelity,
@@ -2141,6 +2513,7 @@ const upsertSessionBaseSQL = insertSessionSQL + `
 			file_mtime = excluded.file_mtime,
 			next_ordinal = excluded.next_ordinal,
 			last_entry_uuid = excluded.last_entry_uuid,
+			grok_legacy_turns = excluded.grok_legacy_turns,
 			-- COALESCE keeps a known linearity verdict when a caller
 			-- upserts without one (e.g. non-parse session writers).
 			claude_linear_parse = COALESCE(
@@ -2160,12 +2533,27 @@ const upsertSessionBaseSQL = insertSessionSQL + `
 const upsertSessionSQL = upsertSessionBaseSQL + `,
 			source_missing_at = NULL`
 
+// GrokLegacyTurns is SQLite-only import state. Keep it out of the
+// exported session fields used to identify raw content across stores.
+func (s *Session) GrokLegacyTurns() int { return s.grokLegacyTurns }
+
+func (s *Session) SetGrokLegacyTurns(turns int) { s.grokLegacyTurns = turns }
+
+// SetAcceptedPlanPrompt records that the session's first prompt is an
+// accepted plan, so its first-message preview skips the built-in automation
+// patterns when the session is written.
+func (s *Session) SetAcceptedPlanPrompt(accepted bool) {
+	s.acceptedPlanPrompt = accepted
+}
+
 func sessionIsAutomated(s Session) bool {
 	return s.IsAutomated ||
 		IsAutomatedSessionMetadata(s.SessionKind, s.Entrypoint) ||
 		(s.UserMessageCount <= 1 &&
 			s.FirstMessage != nil &&
-			IsAutomatedSession(*s.FirstMessage))
+			SnapshotAutomationClassifier().patterns.matches(
+				*s.FirstMessage, s.acceptedPlanPrompt,
+			))
 }
 
 func parserParentSessionID(s Session) *string {
@@ -2224,7 +2612,7 @@ func upsertSessionArgs(s Session) []any {
 		s.HasTotalOutputTokens, s.HasPeakContextTokens,
 		s.IsAutomated,
 		s.TerminationStatus,
-		s.Cwd, s.GitBranch, s.SourceSessionID,
+		s.Cwd, s.StartCwd, s.GitBranch, s.SourceSessionID, s.ForkedFromSessionID,
 		s.SourceVersion, s.GroupKey, s.TranscriptFidelity,
 		s.ParserMalformedLines,
 		s.IsTruncated,
@@ -2232,7 +2620,7 @@ func upsertSessionArgs(s Session) []any {
 		// row starts fully normalized. On conflict the column is left as-is
 		// (see upsertSessionSQL) because a bare upsert does not re-normalize
 		// the stored messages; only a full message replacement clears it.
-		false,
+		false, s.grokLegacyTurns,
 		s.FilePath, s.FileSize, s.FileMtime,
 		s.NextOrdinal, s.LastEntryUUID, s.ClaudeLinearParse,
 		rewoundInputsColumn(s.RewoundInputs), s.ForkPointUUID,
@@ -2327,12 +2715,18 @@ func (db *DB) UpsertSession(ctx context.Context, s Session) error {
 // The returned bool reports whether the row was source-missing before the
 // upsert, so callers can replace rather than append its retained content.
 func (db *DB) UpsertSessionPendingContent(ctx context.Context, s Session) (bool, error) {
-	result, err := db.upsertSession(ctx, s, false)
+	result, err := db.upsertSessionWithOptions(ctx, s, false, true)
 	return result.sourceMissing, err
 }
 
 func (db *DB) upsertSession(ctx context.Context,
 	s Session, reviveSourceMissing bool,
+) (sessionUpsertResult, error) {
+	return db.upsertSessionWithOptions(ctx, s, reviveSourceMissing, false)
+}
+
+func (db *DB) upsertSessionWithOptions(ctx context.Context,
+	s Session, reviveSourceMissing, preserveSnapshotBranch bool,
 ) (sessionUpsertResult, error) {
 	s = db.sessionForStorage(s)
 	db.mu.Lock()
@@ -2346,16 +2740,27 @@ func (db *DB) upsertSession(ctx context.Context,
 		return sessionUpsertResult{}, fmt.Errorf("beginning session upsert: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if preserveSnapshotBranch && strings.TrimSpace(s.GitBranch) == "" {
+		if s.GitBranch, err = resolveSessionGitBranchTx(ctx, tx, s.ID, s.Agent, ""); err != nil {
+			return sessionUpsertResult{}, err
+		}
+	}
+	result, err := db.upsertSessionTx(ctx, tx, s, reviveSourceMissing)
+	if err != nil {
+		return result, err
+	}
+	if err := tx.Commit(); err != nil {
+		return result, fmt.Errorf("committing session upsert: %w", err)
+	}
+	return result, nil
+}
+
+func (db *DB) upsertSessionTx(ctx context.Context, tx *sql.Tx, s Session, reviveSourceMissing bool) (sessionUpsertResult, error) {
 	if err := db.checkArchiveSessionProvenanceTx(ctx, tx, SessionBatchWrite{Session: s}); err != nil {
 		return sessionUpsertResult{}, err
 	}
 
-	result, err := upsertSessionExec(
-		ctx,
-		tx.ExecContext,
-		func(ctx context.Context, query string, args ...any) rowScanner {
-			return tx.QueryRowContext(ctx, query, args...)
-		},
+	result, err := upsertSessionExec(ctx, tx,
 		s,
 		reviveSourceMissing,
 	)
@@ -2372,9 +2777,6 @@ func (db *DB) upsertSession(ctx context.Context,
 			return result, err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return result, fmt.Errorf("committing session upsert: %w", err)
-	}
 	return result, nil
 }
 
@@ -2382,14 +2784,19 @@ type sessionUpsertResult struct {
 	inserted                 bool
 	structuredPRLinksChanged bool
 	sourceMissing            bool
+	stale                    bool
 	previousProject          string
 	currentProject           string
 }
 
+type sessionWriter interface {
+	sqlContextExecer
+	sessionExportQuerier
+}
+
 func upsertSessionExec(
 	ctx context.Context,
-	exec func(context.Context, string, ...any) (sql.Result, error),
-	queryRow func(context.Context, string, ...any) rowScanner,
+	tx sessionWriter,
 	s Session,
 	reviveSourceMissing bool,
 ) (sessionUpsertResult, error) {
@@ -2400,7 +2807,7 @@ func upsertSessionExec(
 	// Check exclusion/trash state under the write lock to avoid a race with
 	// concurrent DeleteSession/EmptyTrash/RestoreSession.
 	var excluded int
-	err := queryRow(ctx,
+	err := tx.QueryRowContext(ctx,
 		sessionExcludedQuery, s.ID,
 	).Scan(&excluded)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -2416,17 +2823,19 @@ func upsertSessionExec(
 	var previousParent sql.NullString
 	var previousRelationship, previousStructuredPRLinks string
 	var previousSpawnLinked bool
+	var previousDataVersion int
 	var deletedAt, sourceMissingAt sql.NullString
-	err = queryRow(ctx,
-		"SELECT project, session_name, deleted_at, source_missing_at, is_automated, parent_session_id, relationship_type, structured_pr_links, spawn_linked "+
+	err = tx.QueryRowContext(ctx,
+		"SELECT project, session_name, deleted_at, source_missing_at, is_automated, parent_session_id, relationship_type, structured_pr_links, spawn_linked, data_version "+
 			"FROM sessions WHERE id = ?", s.ID,
 	).Scan(
 		&previousProject, &previousSessionName, &deletedAt, &sourceMissingAt, &previousAutomated,
-		&previousParent, &previousRelationship, &previousStructuredPRLinks, &previousSpawnLinked,
+		&previousParent, &previousRelationship, &previousStructuredPRLinks, &previousSpawnLinked, &previousDataVersion,
 	)
 	result := sessionUpsertResult{
 		inserted:                 errors.Is(err, sql.ErrNoRows),
 		structuredPRLinksChanged: err == nil && previousStructuredPRLinks != EncodePRLinks(s.PRLinks),
+		stale:                    err == nil && previousDataVersion > 0 && previousDataVersion < dataVersion,
 		previousProject:          previousProject,
 		currentProject:           s.Project,
 	}
@@ -2455,7 +2864,7 @@ func upsertSessionExec(
 	// retain the exact-row check above without another database query.
 	if len(s.ID) > 37 && s.ID[len(s.ID)-37] == '_' {
 		var trashed bool
-		if err := queryRow(ctx, sessionTrashedQuery, s.ID).Scan(&trashed); err != nil {
+		if err := tx.QueryRowContext(ctx, sessionTrashedQuery, s.ID).Scan(&trashed); err != nil {
 			return sessionUpsertResult{}, fmt.Errorf("checking trash for %s: %w", s.ID, err)
 		}
 		if trashed {
@@ -2475,7 +2884,7 @@ func upsertSessionExec(
 	if reviveSourceMissing {
 		query = upsertSessionSQL
 	}
-	_, err = exec(ctx,
+	_, err = tx.ExecContext(ctx,
 		query,
 		upsertSessionArgs(s)...,
 	)
@@ -2484,9 +2893,23 @@ func upsertSessionExec(
 			fmt.Errorf("upserting session %s: %w", s.ID, err)
 	}
 	parentChanged := !nullableStringEqual(previousParent, s.ParentSessionID)
+	var linked int
 	if result.inserted || parentChanged || previousRelationship != s.RelationshipType {
-		if _, err := applySessionExternalParentsFor(ctx, exec, queryRow, []string{s.ID}); err != nil {
+		if linked, err = applySessionExternalParentsFor(ctx, tx, []string{s.ID}); err != nil {
 			return sessionUpsertResult{}, err
+		}
+	}
+	if s.RelationshipType == "subagent" || s.spawnLinked {
+		if err := sweepSessionProjectTx(ctx, tx, s.ID); err != nil {
+			return result, err
+		}
+	}
+	if _, err := saveLaunchedRuns(ctx, tx, s.ID, s.LaunchedRuns); err != nil {
+		return sessionUpsertResult{}, err
+	}
+	if linked > 0 || s.RelationshipType == "subagent" || s.spawnLinked {
+		if err := tx.QueryRowContext(ctx, "SELECT project FROM sessions WHERE id = ?", s.ID).Scan(&result.currentProject); err != nil {
+			return result, err
 		}
 	}
 	return result, nil
@@ -2544,6 +2967,14 @@ func (db *DB) insertSessionIfAbsent(ctx context.Context, s Session) error {
 	return nil
 }
 
+// childUsageBatchSize bounds parent_session_id IN (...) chunks for SQLite.
+// Overridable in tests to exercise multi-chunk boundaries with small fixtures.
+var childUsageBatchSize = maxSQLVars
+
+const childUsageCols = `id, parent_session_id, relationship_type, agent,
+	user_message_count, total_output_tokens, peak_context_tokens,
+	has_total_output_tokens, has_peak_context_tokens`
+
 // GetChildSessions returns sessions whose parent_session_id
 // matches the given parentID, ordered by started_at ascending.
 func (db *DB) GetChildSessions(
@@ -2562,6 +2993,76 @@ func (db *DB) GetChildSessions(
 	defer rows.Close()
 
 	return scanSessionRows(rows)
+}
+
+// GetChildSessionsForUsage returns the lightweight usage fields of direct
+// non-deleted children for every supplied parent session ID, grouped by
+// parent_session_id and ordered by COALESCE(started_at, created_at) ASC, id ASC.
+func (db *DB) GetChildSessionsForUsage(
+	ctx context.Context, parentIDs []string,
+) (map[string][]UsageDescendant, error) {
+	unique := UniqueNonEmptyStrings(parentIDs)
+	out := make(map[string][]UsageDescendant, len(unique))
+	if len(unique) == 0 {
+		return out, ctx.Err()
+	}
+	err := QueryChunkedSize(unique, childUsageBatchSize, func(chunk []string) error {
+		ph, args := InPlaceholders(chunk)
+		query := "SELECT " + childUsageCols +
+			" FROM sessions" +
+			" WHERE parent_session_id IS NOT NULL" +
+			" AND parent_session_id IN " + ph +
+			" AND deleted_at IS NULL" +
+			" ORDER BY COALESCE(started_at, created_at) ASC, id ASC"
+		rows, err := db.getReader().QueryContext(ctx, query, args...)
+		if err != nil {
+			return fmt.Errorf("querying child sessions for usage: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var child UsageDescendant
+			if err := rows.Scan(
+				&child.ID,
+				&child.ParentSessionID,
+				&child.RelationshipType,
+				&child.Agent,
+				&child.UserMessageCount,
+				&child.TotalOutputTokens,
+				&child.PeakContextTokens,
+				&child.HasTotalOutputTokens,
+				&child.HasPeakContextTokens,
+			); err != nil {
+				return fmt.Errorf("scanning child session for usage: %w", err)
+			}
+			out[child.ParentSessionID] = append(out[child.ParentSessionID], child)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UniqueNonEmptyStrings returns the unique non-empty strings from values in
+// first-seen order.
+func UniqueNonEmptyStrings(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if v == "" {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
 }
 
 // subagentSpawnerExpr resolves the parent of the session aliased `s`
@@ -2628,12 +3129,18 @@ func (db *DB) GetChildSessions(
 // make the row its own parent and drop it from the hierarchy roots. The
 // same guard is applied wherever spawn edges are enumerated (the driver
 // sets below, clearDanglingSubagentParentQuery, SubagentChildSessionIDs).
+// Push references remain transcript metadata and never grant hierarchy writes.
+const activeSubagentSpawnerSQL = `NOT EXISTS (
+	SELECT 1 FROM session_push_receipts spr WHERE spr.session_id = tc.session_id
+)`
+
 const subagentSpawnerExpr = `
 		SELECT tc.session_id
 		FROM tool_calls tc
 		LEFT JOIN sessions ps ON ps.id = tc.session_id
 		WHERE tc.subagent_session_id = s.id
 		AND tc.session_id IS NOT s.id
+		AND ` + activeSubagentSpawnerSQL + `
 		ORDER BY
 			(strftime('%Y-%m-%dT%H:%M:%fZ', ps.started_at) IS NULL),
 			strftime('%Y-%m-%dT%H:%M:%fZ', ps.started_at),
@@ -2684,7 +3191,9 @@ const linkSubagentSessionsQuery = `
 		SELECT tc.subagent_session_id FROM tool_calls tc
 		WHERE tc.subagent_session_id IS NOT NULL
 		AND tc.session_id IS NOT tc.subagent_session_id
+		AND ` + activeSubagentSpawnerSQL + `
 	)
+	AND NOT EXISTS (SELECT 1 FROM session_push_receipts spr WHERE spr.session_id = s.id)
 	AND (
 		relationship_type != 'subagent'
 		OR parent_session_id IS NOT (` + subagentSpawnerExpr + `
@@ -2738,13 +3247,9 @@ func (db *DB) LinkSubagentSessionsContext(ctx context.Context) (int, error) {
 	// session after a mirror's cutoff would otherwise never re-push it
 	// (see updateSessionSignalsTx and ReplaceSessionUsageEvents for the
 	// same pattern).
-	res, err := tx.ExecContext(ctx, linkSubagentSessionsQuery)
+	linked, err := linkSubagentsTx(ctx, tx, linkSubagentSessionsQuery)
 	if err != nil {
 		return 0, fmt.Errorf("linking subagent sessions: %w", err)
-	}
-	updated, err := res.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("counting linked subagent sessions: %w", err)
 	}
 	launched, err := applySessionExternalParents(ctx, tx)
 	if err != nil {
@@ -2753,7 +3258,7 @@ func (db *DB) LinkSubagentSessionsContext(ctx context.Context) (int, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("committing subagent linking: %w", err)
 	}
-	return repaired + int(updated) + launched, nil
+	return repaired + len(linked) + launched, nil
 }
 
 // selfParentRepairStateKey marks the archive as having cleared the
@@ -2846,11 +3351,14 @@ func linkSubagentSessionsForSessionsQuery(ph string) string {
 		WHERE tc.session_id IN ` + ph + `
 		AND tc.subagent_session_id IS NOT NULL
 		AND tc.session_id IS NOT tc.subagent_session_id
+		AND ` + activeSubagentSpawnerSQL + `
 		UNION
 		SELECT tc.subagent_session_id FROM tool_calls tc
 		WHERE tc.subagent_session_id IN ` + ph + `
 		AND tc.session_id IS NOT tc.subagent_session_id
+		AND ` + activeSubagentSpawnerSQL + `
 	)
+	AND NOT EXISTS (SELECT 1 FROM session_push_receipts spr WHERE spr.session_id = s.id)
 	AND (
 		relationship_type != 'subagent'
 		OR parent_session_id IS NOT (` + subagentSpawnerExpr + `
@@ -2876,11 +3384,13 @@ func clearDanglingSubagentParentQuery(ph string) string {
 	friction_rules_version = '',
 	local_modified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
 	WHERE s.id IN ` + ph + `
+	AND NOT EXISTS (SELECT 1 FROM session_push_receipts spr WHERE spr.session_id = s.id)
 	AND s.relationship_type = 'subagent'
 	AND s.parent_session_id IS NOT NULL
 	AND NOT EXISTS (
 		SELECT 1 FROM tool_calls tc WHERE tc.subagent_session_id = s.id
 		AND tc.session_id IS NOT tc.subagent_session_id
+		AND ` + activeSubagentSpawnerSQL + `
 	)
 	AND NOT EXISTS (
 		SELECT 1 FROM sessions p WHERE p.id = s.parent_session_id
@@ -2921,6 +3431,24 @@ func (db *DB) LinkSubagentSessionsForSessions(ctx context.Context, ids []string)
 	return updated, nil
 }
 
+// Spawn evidence can establish the parent only after both transcripts arrive.
+func linkSubagentsTx(ctx context.Context, tx sessionWriter, query string, args ...any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, query+" RETURNING id", args...)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := scanStrings(rows)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if err := sweepSessionProjectTx(ctx, tx, id); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}
+
 func linkSubagentSessionsForSessionsTx(ctx context.Context, tx *sql.Tx, ids []string) (int, error) {
 	updated := 0
 	seeds := append([]string{}, ids...)
@@ -2930,33 +3458,18 @@ func linkSubagentSessionsForSessionsTx(ctx context.Context, tx *sql.Tx, ids []st
 	err := QueryChunkedSize(ids, maxSQLVars/2, func(chunk []string) error {
 		ph, args := InPlaceholders(chunk)
 		allArgs := append(append([]any{}, args...), args...)
-		rows, err := tx.QueryContext(ctx,
-			linkSubagentSessionsForSessionsQuery(ph)+" RETURNING id", allArgs...,
-		)
+		linked, err := linkSubagentsTx(ctx, tx, linkSubagentSessionsForSessionsQuery(ph), allArgs...)
 		if err != nil {
-			return fmt.Errorf(
-				"linking subagent sessions for %d changed sessions: %w",
-				len(chunk), err,
-			)
+			return fmt.Errorf("linking subagent sessions for %d changed sessions: %w", len(chunk), err)
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				return fmt.Errorf("reading scoped subagent link: %w", err)
-			}
-			seeds = append(seeds, id)
-			updated++
-		}
-		return rows.Err()
+		seeds = append(seeds, linked...)
+		updated += len(linked)
+		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
-	launched, err := applySessionExternalParentsFor(ctx, tx.ExecContext,
-		func(ctx context.Context, query string, args ...any) rowScanner {
-			return tx.QueryRowContext(ctx, query, args...)
-		}, seeds)
+	launched, err := applySessionExternalParentsFor(ctx, tx, seeds)
 	if err != nil {
 		return 0, err
 	}
@@ -3045,12 +3558,17 @@ func (db *DB) RepairQueuedSubagentParents() error {
 // RepairQueuedSubagentParentsContext is RepairQueuedSubagentParents with
 // caller-controlled cancellation and optional batch progress. Progress counts
 // checked queue entries, including missing sessions and unchanged parents. The
-// final callback precedes commit; an error still rolls back the entire repair.
+// final callback precedes commit. With a yield, each page commits before the
+// archive turn is released; an error leaves later pages queued for retry.
 // The callback runs under the writer lock and must not call back into DB.
 // The returned count includes session rows changed by committed linking and cleanup.
 func (db *DB) RepairQueuedSubagentParentsContext(
-	ctx context.Context, onProgress func(done, total int),
+	ctx context.Context, onProgress func(done, total int), yields ...func() error,
 ) (int, error) {
+	var yield func() error
+	if len(yields) > 0 {
+		yield = yields[0]
+	}
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
@@ -3127,23 +3645,14 @@ func (db *DB) RepairQueuedSubagentParentsContext(
 		chunk := ids
 		ph, args := InPlaceholders(chunk)
 		allArgs := append(append([]any{}, args...), args...)
-		res, err := tx.ExecContext(ctx,
-			linkSubagentSessionsForSessionsQuery(ph), allArgs...,
-		)
+		linked, err := linkSubagentsTx(ctx, tx, linkSubagentSessionsForSessionsQuery(ph), allArgs...)
 		if err != nil {
-			return 0, fmt.Errorf(
-				"linking queued subagent parents for %d sessions: %w",
-				len(chunk), err,
-			)
+			return 0, fmt.Errorf("linking queued subagent parents for %d sessions: %w", len(chunk), err)
 		}
-		linked, err := res.RowsAffected()
-		if err != nil {
-			return 0, fmt.Errorf("counting queued subagent links: %w", err)
-		}
-		updated += int(linked)
+		updated += len(linked)
 		cleanupSeeds := `(SELECT session_id
 			FROM subagent_parent_cleanup_queue WHERE session_id IN ` + ph + `)`
-		res, err = tx.ExecContext(ctx,
+		res, err := tx.ExecContext(ctx,
 			clearDanglingSubagentParentQuery(cleanupSeeds), args...,
 		)
 		if err != nil {
@@ -3179,6 +3688,29 @@ func (db *DB) RepairQueuedSubagentParentsContext(
 		done += len(chunk)
 		if onProgress != nil {
 			onProgress(done, total)
+		}
+		if yield != nil {
+			var more bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM subagent_parent_repair_queue)
+				OR EXISTS(SELECT 1 FROM subagent_parent_cleanup_queue)`).Scan(&more); err != nil {
+				return updated, fmt.Errorf("checking remaining subagent parent repairs: %w", err)
+			}
+			if more {
+				if err := tx.Commit(); err != nil {
+					return updated, fmt.Errorf("committing queued subagent parent repair: %w", err)
+				}
+				db.mu.Unlock()
+				err := yield()
+				db.mu.Lock()
+				if err != nil {
+					return updated, err
+				}
+				next, err := db.getWriter().BeginTx(ctx, nil)
+				if err != nil {
+					return updated, fmt.Errorf("beginning queued subagent parent repair: %w", err)
+				}
+				tx = next
+			}
 		}
 	}
 	launched, err := applySessionExternalParents(ctx, tx)
@@ -3268,7 +3800,10 @@ func (db *DB) SubagentChildSessionIDs(ctx context.Context, ids []string) ([]stri
 			FROM tool_calls tc
 			WHERE tc.session_id IN `+ph+`
 			AND tc.subagent_session_id IS NOT NULL
-			AND tc.session_id IS NOT tc.subagent_session_id`, args...)
+			AND tc.session_id IS NOT tc.subagent_session_id
+			AND `+activeSubagentSpawnerSQL+`
+			AND NOT EXISTS (SELECT 1 FROM session_push_receipts spr
+				WHERE spr.session_id = tc.subagent_session_id)`, args...)
 		if err != nil {
 			return fmt.Errorf(
 				"listing subagent children of %d sessions: %w",
@@ -3800,15 +4335,14 @@ type IncrementalInfo struct {
 	PeakContextTokens    int
 	HasTotalOutputTokens bool
 	HasPeakContextTokens bool
-	// PendingUsageOrdinal identifies the last committed assistant message in
-	// the current turn whose token usage has not yet been persisted. Codex
-	// incremental tails use it to apply the token_count that follows a late
-	// tool result without reparsing the committed prefix. System rows are
-	// never targets. Codex reasoning rows (thinking without tool use) are a
-	// target only while newest, a state an appended row can end, so any
-	// reasoning row after a candidate leaves this nil and an unattached tail
-	// falls back to a full parse, which applies the parser's rule.
+	IsTruncated          bool
+	// PendingUsageOrdinal is the newest usage-less non-reasoning assistant in the current turn.
+	// Reasoning can take usage only while it is the newest assistant; see CodexCollectingSink.
 	PendingUsageOrdinal *int
+	// NewestReasoningUsageOrdinal is the newest assistant when it is usage-less reasoning.
+	NewestReasoningUsageOrdinal *int
+	// UsageTargetsExact reports whether stored rows retain the information needed to find targets.
+	UsageTargetsExact bool
 }
 
 // MessageTokenUsageUpdate applies token metadata to an assistant message
@@ -3906,11 +4440,18 @@ func (db *DB) GetSessionForIncremental(ctx context.Context,
 	}
 
 	var info IncrementalInfo
-	var fs, fm, fi, fd, pendingUsageOrdinal sql.NullInt64
+	var fs, fm, fi, fd, pendingUsageOrdinal, reasoningOrdinal sql.NullInt64
 	var firstMsg, lastEntryUUID sql.NullString
 	var linearParse sql.NullBool
+	var storedDataVersion int
 	err = db.getReader().QueryRow(ctx,
-		`SELECT s.id, s.project, COALESCE(snap.project, ''),
+		// Orphan tool results are flushed after the parser assigns usage, so they are not turn boundaries.
+		`WITH turn_boundary AS MATERIALIZED (
+			SELECT MAX(u.ordinal) AS ordinal FROM messages u
+			WHERE u.session_id = (SELECT id FROM sessions WHERE file_path = ? AND agent = ? AND deleted_at IS NULL AND source_missing_at IS NULL)
+			  AND u.role = 'user' AND u.source_subtype <> 'tool_result'
+		)
+		SELECT s.id, s.project, COALESCE(snap.project, ''),
 			COALESCE(snap.recorded_git_remote, ''),
 			s.machine, s.cwd, s.agent_label, s.entrypoint, s.session_kind,
 			file_size, file_mtime,
@@ -3919,30 +4460,26 @@ func (db *DB) GetSessionForIncremental(ctx context.Context,
 			message_count, user_message_count,
 			first_message,
 			total_output_tokens, peak_context_tokens,
-			has_total_output_tokens, has_peak_context_tokens,
+			has_total_output_tokens, has_peak_context_tokens, s.is_truncated, s.data_version,
 			(SELECT m.ordinal
 			 FROM messages m
 			 WHERE m.session_id = s.id
 			   AND m.role = 'assistant'
 			   AND m.is_system = 0
+			   AND m.source_subtype <> '`+parser.SourceSubtypeCodexPatchEvent+`'
 			   AND NOT (m.has_thinking = 1 AND m.has_tool_use = 0)
 			   AND (m.token_usage IS NULL OR length(m.token_usage) = 0)
-			   AND NOT EXISTS (
-			       SELECT 1
-			       FROM messages r
-			       WHERE r.session_id = s.id
-			         AND r.role = 'assistant'
-			         AND r.is_system = 0
-			         AND r.has_thinking = 1 AND r.has_tool_use = 0
-			         AND r.ordinal > m.ordinal
-			   )
-			   AND m.ordinal > COALESCE((
-			       SELECT MAX(u.ordinal)
-			       FROM messages u
-			       WHERE u.session_id = s.id AND u.role = 'user'
-			   ), -1)
+			   AND m.ordinal > COALESCE((SELECT ordinal FROM turn_boundary), -1)
 			 ORDER BY m.ordinal DESC
-			 LIMIT 1)
+			 LIMIT 1),
+			(SELECT ordinal FROM (
+			 SELECT m.ordinal, m.has_thinking, m.has_tool_use, m.token_usage
+			 FROM messages m
+			 WHERE m.session_id = s.id AND m.role = 'assistant' AND m.is_system = 0 AND m.source_subtype <> '`+parser.SourceSubtypeCodexPatchEvent+`'
+			   AND m.ordinal > COALESCE((SELECT ordinal FROM turn_boundary), -1)
+			 ORDER BY m.ordinal DESC LIMIT 1
+			) WHERE has_thinking = 1 AND has_tool_use = 0
+			  AND (token_usage IS NULL OR length(token_usage) = 0))
 		 FROM sessions s
 		 LEFT JOIN session_project_identity_snapshots snap
 		   ON snap.session_id = s.id
@@ -3950,7 +4487,7 @@ func (db *DB) GetSessionForIncremental(ctx context.Context,
 		   AND s.agent = ?
 		   AND s.deleted_at IS NULL
 		   AND s.source_missing_at IS NULL`,
-		path, agent,
+		path, agent, path, agent,
 	).Scan(
 		&info.ID, &info.Project, &info.SourceProject,
 		&info.RecordedGitRemote,
@@ -3961,8 +4498,8 @@ func (db *DB) GetSessionForIncremental(ctx context.Context,
 		&info.MsgCount, &info.UserMsgCount,
 		&firstMsg,
 		&info.TotalOutputTokens, &info.PeakContextTokens,
-		&info.HasTotalOutputTokens, &info.HasPeakContextTokens,
-		&pendingUsageOrdinal,
+		&info.HasTotalOutputTokens, &info.HasPeakContextTokens, &info.IsTruncated, &storedDataVersion,
+		&pendingUsageOrdinal, &reasoningOrdinal,
 	)
 	if err != nil {
 		return nil, false
@@ -3988,9 +4525,14 @@ func (db *DB) GetSessionForIncremental(ctx context.Context,
 	if fd.Valid {
 		info.FileDevice = fd.Int64
 	}
-	if pendingUsageOrdinal.Valid {
+	info.UsageTargetsExact = !db.usageOnlyStorage() || (codexUsageAgent(agent) && storedDataVersion >= codexUsageClassificationDataVersion)
+	if info.UsageTargetsExact && pendingUsageOrdinal.Valid {
 		ordinal := int(pendingUsageOrdinal.Int64)
 		info.PendingUsageOrdinal = &ordinal
+	}
+	if info.UsageTargetsExact && reasoningOrdinal.Valid {
+		ordinal := int(reasoningOrdinal.Int64)
+		info.NewestReasoningUsageOrdinal = &ordinal
 	}
 	info.HasTotalOutputTokens =
 		info.HasTotalOutputTokens || info.TotalOutputTokens != 0
@@ -4038,13 +4580,15 @@ func (db *DB) FileIdentityChanged(ctx context.Context, path string, inode, devic
 // at insert; the incremental path never re-evaluates it).
 //
 // A non-nil termination_status is an authoritative incremental verdict and
-// is stored as-is. Nil clears the status for parsers such as Claude whose
-// incremental path only sees the new tail and needs the full message slice
-// to classify termination reliably. Clearing prevents a stale prior verdict
-// from remaining visible until the next full sync reclassifies the session.
+// is stored as-is. Nil means the append says nothing about how the last turn
+// stopped, such as bookkeeping lines only, so the stored status stays, except
+// truncated, which an append always outdates.
 func updateSessionIncrementalTx(ctx context.Context,
 	tx *sql.Tx, id string, update IncrementalSessionUpdate,
 ) error {
+	if err := checkSessionPushReservationTx(ctx, tx, id); err != nil {
+		return err
+	}
 	var lastEntryUUID any
 	if update.LastEntryUUID != "" {
 		lastEntryUUID = update.LastEntryUUID
@@ -4063,7 +4607,7 @@ func updateSessionIncrementalTx(ctx context.Context,
 			peak_context_tokens = ?,
 			has_total_output_tokens = ?,
 			has_peak_context_tokens = ?,
-			termination_status = ?,
+			termination_status = COALESCE(?, NULLIF(termination_status, 'truncated')),
 			-- Mark the row as last written by the incremental-append path.
 			-- The full-replace writer (upsertSessionArgs) resets this to
 			-- false; parse-diff reads it to classify benign
@@ -6388,6 +6932,7 @@ func (db *DB) ListOwnedSessionIDsForExport(ctx context.Context) ([]string, error
 				WHERE key IN ('artifact_local_machine_name', 'artifact_local_installation_id')
 			)
 		 ) AND deleted_at IS NULL
+		 AND NOT EXISTS (SELECT 1 FROM session_push_receipts r WHERE r.session_id = sessions.id)
 		 ORDER BY id`,
 	)
 	if err != nil {
@@ -6568,10 +7113,7 @@ func deleteSessionsTx(ctx context.Context, tx *sql.Tx, where string, args ...any
 		}
 		n += pages
 	}
-	if _, err := applySessionExternalParentsFor(ctx, tx.ExecContext,
-		func(ctx context.Context, query string, args ...any) rowScanner {
-			return tx.QueryRowContext(ctx, query, args...)
-		}, append(ids, children...)); err != nil {
+	if _, err := applySessionExternalParentsFor(ctx, tx, append(ids, children...)); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -6693,7 +7235,7 @@ func (db *DB) DeleteSessionIfTrashed(ctx context.Context, id string) (int64, err
 	if locked == 0 {
 		return 0, nil
 	}
-	n, err := deleteSessionsTx(ctx, tx, "id = ? AND deleted_at IS NOT NULL", id)
+	n, err := deleteSessionsTx(ctx, tx, trashedSubagentTree, id)
 	if err != nil {
 		return 0, err
 	}
@@ -6711,6 +7253,25 @@ func (db *DB) GetProjects(
 	excludeOneShot, excludeAutomated bool,
 	hidden []SessionSourceRoot,
 ) ([]ProjectInfo, error) {
+	query, args := projectsSQL(excludeOneShot, excludeAutomated, hidden)
+	rows, err := db.getReader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("querying projects: %w", err)
+	}
+	defer rows.Close()
+
+	var projects []ProjectInfo
+	for rows.Next() {
+		var p ProjectInfo
+		if err := rows.Scan(&p.Name, &p.SessionCount); err != nil {
+			return nil, fmt.Errorf("scanning project: %w", err)
+		}
+		projects = append(projects, p)
+	}
+	return projects, rows.Err()
+}
+
+func projectsSQL(excludeOneShot, excludeAutomated bool, hidden []SessionSourceRoot) (string, []any) {
 	q := `SELECT project, COUNT(*) as session_count
 		FROM sessions
 		WHERE message_count > 0
@@ -6730,22 +7291,8 @@ func (db *DB) GetProjects(
 	if pred := b.HiddenSourcesPredicate(hidden, func(col string) string { return col }); pred != "" {
 		q += " AND " + pred
 	}
-	q += " GROUP BY project ORDER BY project"
-	rows, err := db.getReader().QueryContext(ctx, q, b.Args()...)
-	if err != nil {
-		return nil, fmt.Errorf("querying projects: %w", err)
-	}
-	defer rows.Close()
-
-	var projects []ProjectInfo
-	for rows.Next() {
-		var p ProjectInfo
-		if err := rows.Scan(&p.Name, &p.SessionCount); err != nil {
-			return nil, fmt.Errorf("scanning project: %w", err)
-		}
-		projects = append(projects, p)
-	}
-	return projects, rows.Err()
+	// The project index avoids sorting but requires a table read for every row.
+	return q + " GROUP BY +project ORDER BY +project", b.Args()
 }
 
 // GetActiveProjectLabels returns every project attached to a non-deleted
@@ -6784,6 +7331,24 @@ func (db *DB) GetAgents(
 	ctx context.Context,
 	excludeOneShot, excludeAutomated bool,
 ) ([]AgentInfo, error) {
+	rows, err := db.getReader().QueryContext(ctx, agentsSQL(excludeOneShot, excludeAutomated))
+	if err != nil {
+		return nil, fmt.Errorf("querying agents: %w", err)
+	}
+	defer rows.Close()
+
+	agents := []AgentInfo{}
+	for rows.Next() {
+		var a AgentInfo
+		if err := rows.Scan(&a.Name, &a.SessionCount); err != nil {
+			return nil, fmt.Errorf("scanning agent: %w", err)
+		}
+		agents = append(agents, a)
+	}
+	return agents, rows.Err()
+}
+
+func agentsSQL(excludeOneShot, excludeAutomated bool) string {
 	q := `SELECT agent, COUNT(*) as session_count
 		FROM sessions
 		WHERE message_count > 0 AND agent <> ''
@@ -6799,22 +7364,8 @@ func (db *DB) GetAgents(
 	if excludeAutomated {
 		q += " AND is_automated = 0"
 	}
-	q += " GROUP BY agent ORDER BY agent"
-	rows, err := db.getReader().QueryContext(ctx, q)
-	if err != nil {
-		return nil, fmt.Errorf("querying agents: %w", err)
-	}
-	defer rows.Close()
-
-	agents := []AgentInfo{}
-	for rows.Next() {
-		var a AgentInfo
-		if err := rows.Scan(&a.Name, &a.SessionCount); err != nil {
-			return nil, fmt.Errorf("scanning agent: %w", err)
-		}
-		agents = append(agents, a)
-	}
-	return agents, rows.Err()
+	// The agent index avoids sorting but requires a table read for every row.
+	return q + " GROUP BY +agent ORDER BY +agent"
 }
 
 // AgentInfo holds an agent name and its session count.
@@ -6866,9 +7417,8 @@ type BranchInfo struct {
 }
 
 // GetBranches returns distinct (project, git_branch) pairs, including the empty
-// branch used for sessions with no recorded branch. Scoping matches
-// GetProjects/GetAgents (root sessions with messages) so the dropdown reflects
-// real work rather than subagents.
+// branch used for sessions with no recorded branch. This is the stable metadata
+// contract consumed by clients that need opaque project-qualified tokens.
 func (db *DB) GetBranches(
 	ctx context.Context,
 	excludeOneShot, excludeAutomated bool,
@@ -6897,29 +7447,173 @@ func (db *DB) GetBranches(
 
 	branches := []BranchInfo{}
 	for rows.Next() {
-		var bi BranchInfo
-		if err := rows.Scan(&bi.Project, &bi.Branch); err != nil {
+		var branch BranchInfo
+		if err := rows.Scan(&branch.Project, &branch.Branch); err != nil {
 			return nil, fmt.Errorf("scanning branch: %w", err)
 		}
-		bi.Token = EncodeBranchFilterToken(bi.Project, bi.Branch)
-		branches = append(branches, bi)
+		branch.Token = EncodeBranchFilterToken(branch.Project, branch.Branch)
+		branches = append(branches, branch)
 	}
 	return branches, rows.Err()
+}
+
+// BranchScope selects which session relationships contribute (project,
+// branch) pairs to SearchBranchNames.
+type BranchScope int
+
+const (
+	// BranchScopeRoots counts only root sessions, matching
+	// GetProjects/GetAgents, so sidebar dropdowns reflect real work
+	// rather than subagents.
+	BranchScopeRoots BranchScope = iota
+	// BranchScopeAll also counts subagent and fork sessions, matching the
+	// activity report and usage aggregation scope, so every branch that
+	// can appear in those rollups is offered (and un-hidable) in their
+	// filter controls.
+	BranchScopeAll
+)
+
+const MaxBranchLimit = 100
+
+// BranchQuery controls the branch-name picker query. Project filtering is
+// applied before branch names are deduplicated across projects.
+type BranchQuery struct {
+	Projects []string
+	// ExcludeProjects drops these projects before branch names are
+	// deduplicated, so a name used only in an excluded project is not offered.
+	ExcludeProjects  []string
+	Search           string
+	Limit            int
+	Scope            BranchScope
+	ExcludeOneShot   bool
+	ExcludeAutomated bool
+}
+
+// BranchOption is one unqualified branch name offered by the picker.
+type BranchOption struct {
+	Branch string `json:"branch"`
+}
+
+// BranchResult is one bounded page of branch picker metadata.
+type BranchResult struct {
+	Branches []BranchOption `json:"branches"`
+	HasMore  bool           `json:"has_more"`
+}
+
+// NormalizeBranchQuery applies the picker limit contract consistently across
+// storage backends.
+func NormalizeBranchQuery(q BranchQuery) BranchQuery {
+	q.Search = strings.TrimSpace(q.Search)
+	if q.Limit <= 0 || q.Limit > MaxBranchLimit {
+		q.Limit = MaxBranchLimit
+	}
+	return q
+}
+
+// ScanBranchResult scans a limit+1 query and applies the shared has_more
+// truncation contract. Rows must contain only git_branch in result order.
+func ScanBranchResult(rows *sql.Rows, q BranchQuery) (BranchResult, error) {
+	q = NormalizeBranchQuery(q)
+	branches := []BranchOption{}
+	for rows.Next() {
+		var branch BranchOption
+		if err := rows.Scan(&branch.Branch); err != nil {
+			return BranchResult{}, fmt.Errorf("scanning branch: %w", err)
+		}
+		branches = append(branches, branch)
+	}
+	if err := rows.Err(); err != nil {
+		return BranchResult{}, fmt.Errorf("iterating branches: %w", err)
+	}
+	hasMore := len(branches) > q.Limit
+	if hasMore {
+		branches = branches[:q.Limit]
+	}
+	return BranchResult{Branches: branches, HasMore: hasMore}, nil
+}
+
+// SearchBranchNames returns distinct git_branch values, including the empty
+// branch, ordered by the latest matching session activity and then branch name.
+func (db *DB) SearchBranchNames(
+	ctx context.Context, query BranchQuery,
+) (BranchResult, error) {
+	query = NormalizeBranchQuery(query)
+	q := `SELECT git_branch
+		FROM sessions
+		WHERE message_count > 0
+		  AND deleted_at IS NULL`
+	args := []any{}
+	if query.Scope == BranchScopeRoots {
+		q += " AND relationship_type NOT IN ('subagent', 'fork')"
+	}
+	if query.ExcludeOneShot {
+		if !query.ExcludeAutomated {
+			q += " AND (user_message_count > 1 OR is_automated = 1)"
+		} else {
+			q += " AND user_message_count > 1"
+		}
+	}
+	if query.ExcludeAutomated {
+		q += " AND is_automated = 0"
+	}
+	if len(query.Projects) > 0 {
+		placeholders, projectArgs := InPlaceholders(query.Projects)
+		q += " AND project IN " + placeholders
+		args = append(args, projectArgs...)
+	}
+	if len(query.ExcludeProjects) > 0 {
+		placeholders, projectArgs := InPlaceholders(query.ExcludeProjects)
+		q += " AND project NOT IN " + placeholders
+		args = append(args, projectArgs...)
+	}
+	if query.Search != "" {
+		q += ` AND git_branch LIKE ? ESCAPE '\'`
+		args = append(args, "%"+EscapeLikePattern(query.Search)+"%")
+	}
+	q += ` GROUP BY git_branch
+		ORDER BY MAX(` + activityCoalesceSQLite + `) DESC,
+			git_branch
+		LIMIT ?`
+	args = append(args, query.Limit+1)
+	rows, err := db.getReader().QueryContext(ctx, q, args...)
+	if err != nil {
+		return BranchResult{}, fmt.Errorf("querying branches: %w", err)
+	}
+	defer rows.Close()
+	return ScanBranchResult(rows, query)
 }
 
 // scanSessionRows iterates rows and scans each using
 // scanSessionRow.
 func scanSessionRows(rows *sql.Rows) ([]Session, error) {
-	return scanSessionRowsWithSource(rows, false)
+	return ScanSessionRows(rows, false, false, scanSessionRowWithSource)
 }
 
-func scanSessionRowsWithSource(rows *sql.Rows, includeSource bool) ([]Session, error) {
+type activityRow struct {
+	*sql.Rows
+	activity sql.NullString
+}
+
+func (r *activityRow) Scan(dest ...any) error {
+	return r.Rows.Scan(append(dest, &r.activity)...)
+}
+
+// ScanSessionRows reads a store's session projection and optional trailing recent sort key.
+func ScanSessionRows(rows *sql.Rows, includeSource, activity bool, scan func(rowScanner, bool) (Session, error)) ([]Session, error) {
+	var row rowScanner = rows
+	var recent activityRow
+	if activity {
+		recent.Rows = rows
+		row = &recent
+	}
+
 	sessions := []Session{}
 	for rows.Next() {
-		s, err := scanSessionRowWithSource(rows, includeSource)
+		s, err := scan(row, includeSource)
 		if err != nil {
 			return nil, fmt.Errorf("scanning session: %w", err)
 		}
+		s.activityAt = recent.activity.String
 		sessions = append(sessions, s)
 	}
 	return sessions, rows.Err()
@@ -6928,16 +7622,17 @@ func scanSessionRowsWithSource(rows *sql.Rows, includeSource bool) ([]Session, e
 // PruneFilter defines criteria for finding sessions to prune.
 // Filters combine with AND. At least one must be set.
 type PruneFilter struct {
-	Agent        string // exact match
-	Project      string // substring match (LIKE '%x%')
-	MaxMessages  *int   // user messages <= N (nil = no filter)
-	Before       string // ended_at < date (YYYY-MM-DD)
-	FirstMessage string // first_message LIKE 'prefix%'
+	IDs          []string // exact session IDs
+	Agent        string   // exact match
+	Project      string   // substring match (LIKE '%x%')
+	MaxMessages  *int     // user messages <= N (nil = no filter)
+	Before       string   // ended_at < date (YYYY-MM-DD)
+	FirstMessage string   // first_message LIKE 'prefix%'
 }
 
 // HasFilters reports whether at least one filter is set.
 func (f PruneFilter) HasFilters() bool {
-	return f.Agent != "" ||
+	return len(f.IDs) > 0 || f.Agent != "" ||
 		f.Project != "" ||
 		f.MaxMessages != nil ||
 		f.Before != "" ||
@@ -6950,20 +7645,31 @@ func escapeLike(s string) string {
 	return EscapeLikePattern(s)
 }
 
-// FindPruneCandidates returns sessions matching all filter
-// criteria. Returns full Session rows including file metadata.
-func (db *DB) FindPruneCandidates(ctx context.Context,
-	f PruneFilter,
-) ([]Session, error) {
+// FindPruneCandidates returns matching sessions that have no kept descendants.
+func (db *DB) FindPruneCandidates(ctx context.Context, f PruneFilter) ([]Session, error) {
 	if !f.HasFilters() {
 		return nil, errors.New("at least one filter is required")
+	}
+	if f.Before != "" && !timeutil.IsValidDate(f.Before) {
+		return nil, fmt.Errorf("invalid --before %q: use a valid calendar date as YYYY-MM-DD", f.Before)
 	}
 
 	where := "deleted_at IS NULL"
 	args := []any{}
+	if f.Agent != "" || len(f.IDs) > 0 {
+		where = "1 = 1"
+	}
 	if f.Agent != "" {
-		where = "agent = ?"
+		where += " AND agent = ?"
 		args = append(args, f.Agent)
+	}
+	if len(f.IDs) > 0 {
+		ids, err := json.Marshal(f.IDs)
+		if err != nil {
+			return nil, fmt.Errorf("encoding session IDs: %w", err)
+		}
+		where += " AND id IN (SELECT value FROM json_each(?))"
+		args = append(args, string(ids))
 	}
 	if f.Project != "" {
 		where += ` AND project LIKE ? ESCAPE '\'`
@@ -7004,10 +7710,8 @@ func (db *DB) FindPruneCandidates(ctx context.Context,
 			  AND a.deleted_at IS NOT NULL
 			  AND a.trash_includes_codex_pages = 1
 		) `
-	where = "id IN (SELECT id FROM matched) AND id NOT IN (SELECT id FROM protected)"
-
 	query := prefix + "SELECT " + sessionPruneCols +
-		" FROM sessions WHERE " + where + `
+		" FROM sessions WHERE id IN (SELECT id FROM matched) AND id NOT IN (SELECT id FROM protected)" + `
 		ORDER BY COALESCE(
 			NULLIF(ended_at, ''),
 			NULLIF(started_at, ''),
@@ -7050,7 +7754,7 @@ func (db *DB) FindPruneCandidates(ctx context.Context,
 			&s.NoCodeContextCount, &s.RunawayToolLoopCount,
 			&s.DataVersion,
 			&s.Cwd, &s.GitBranch,
-			&s.SourceSessionID, &s.SourceVersion,
+			&s.SourceSessionID, &s.ForkedFromSessionID, &s.SourceVersion,
 			&s.GroupKey, &s.TranscriptFidelity,
 			&s.ParserMalformedLines, &s.IsTruncated,
 			&s.DeletedAt, &s.TerminationStatus, &s.TranscriptRevision,
@@ -7065,17 +7769,74 @@ func (db *DB) FindPruneCandidates(ctx context.Context,
 	return sessions, rows.Err()
 }
 
-// SoftDeleteSession moves an active session to user trash. Source availability
-// is independent and is left unchanged.
+// PruneSharedPaths returns source paths still referenced outside the candidates.
+func (db *DB) PruneSharedPaths(ctx context.Context, candidates []Session) (map[string]bool, error) {
+	counts := make(map[string]int)
+	for _, s := range candidates {
+		if s.FilePath != nil {
+			counts[*s.FilePath]++
+		}
+	}
+	paths := make(map[string]bool)
+	if len(counts) == 0 {
+		return paths, nil
+	}
+	// Indexed per-path lookups beat a full index scan for small selections.
+	if len(counts) <= 1000 {
+		for path, selected := range counts {
+			var count int
+			if err := db.getReader().QueryRow(ctx, `SELECT COUNT(*) FROM sessions WHERE file_path = ?`, path).Scan(&count); err != nil {
+				return nil, fmt.Errorf("finding shared source paths: %w", err)
+			}
+			if count > selected {
+				paths[path] = true
+			}
+		}
+		return paths, nil
+	}
+	query := `SELECT file_path, COUNT(*) FROM sessions WHERE file_path IS NOT NULL GROUP BY file_path HAVING COUNT(*) > 1`
+	rows, err := db.getReader().Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("finding shared source paths: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var path string
+		var count int
+		if err := rows.Scan(&path, &count); err != nil {
+			return nil, err
+		}
+		if counts[path] > 0 && count > counts[path] {
+			paths[path] = true
+		}
+	}
+	return paths, rows.Err()
+}
+
+// subagentTree follows only delegation edges. UNION stops malformed cycles.
+func subagentTree(roots string) string {
+	return filteredSubagentTree(roots, "")
+}
+
+func filteredSubagentTree(roots, childFilter string) string {
+	return `id IN (
+		WITH RECURSIVE tree(id) AS (
+			SELECT id FROM sessions WHERE ` + roots + `
+			UNION
+			SELECT s.id FROM sessions s JOIN tree ON s.parent_session_id = tree.id
+			WHERE s.relationship_type = 'subagent' ` + childFilter + `
+		)
+		SELECT id FROM tree
+	)`
+}
+
+// Only restore or purge descendants trashed at the same time as the root.
+var trashedSubagentTree = subagentTree("id = ?1") + `
+	AND deleted_at = (SELECT deleted_at FROM sessions WHERE id = ?1)`
+
+// SoftDeleteSession moves an active session and its subagents to user trash.
 func (db *DB) SoftDeleteSession(ctx context.Context, id string) error {
-	db.mu.Lock()
-	defer db.mu.Unlock()
-	_, err := db.getWriter().Exec(ctx,
-		`UPDATE sessions
-		 SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-		     local_modified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-		 WHERE id = ? AND deleted_at IS NULL`, id,
-	)
+	_, err := db.SoftDeleteSessions(ctx, []string{id})
 	return err
 }
 
@@ -7095,24 +7856,25 @@ func (db *DB) SoftDeleteSessions(ctx context.Context, ids []string) (int, error)
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	deletedAt := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
 	total := 0
 	const batchSize = 500
 	for i := 0; i < len(ids); i += batchSize {
 		end := min(i+batchSize, len(ids))
 		batch := ids[i:end]
 
-		args := make([]any, len(batch))
+		args := make([]any, len(batch)+1)
+		args[0] = deletedAt
 		for j, id := range batch {
-			args[j] = id
+			args[j+1] = id
 		}
 		placeholders := strings.Repeat(",?", len(batch))[1:]
 
 		res, err := tx.ExecContext(ctx,
 			`UPDATE sessions
-			 SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+			 SET deleted_at = ?,
 			     local_modified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-			 WHERE id IN (`+placeholders+`)
-			   AND deleted_at IS NULL`,
+			 WHERE deleted_at IS NULL AND `+subagentTree("id IN ("+placeholders+") AND deleted_at IS NULL"),
 			args...,
 		)
 		if err != nil {
@@ -7133,31 +7895,36 @@ func (db *DB) SoftDeleteSessions(ctx context.Context, ids []string) (int, error)
 // Returns the number of rows affected (0 if session doesn't exist or is not in
 // trash).
 func (db *DB) RestoreSession(ctx context.Context, id string) (int64, error) {
+	ids, err := db.RestoreSessionIDs(ctx, id)
+	return int64(len(ids)), err
+}
+
+// RestoreSessionIDs returns the restored sessions for watcher refresh.
+func (db *DB) RestoreSessionIDs(ctx context.Context, id string) ([]string, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	tx, err := db.getWriter().BeginTx(ctx, nil)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.ExecContext(ctx,
-		`UPDATE sessions
-		 SET deleted_at = NULL,
-		     data_version = ?,
-		     local_modified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-		 WHERE id = ? AND deleted_at IS NOT NULL`,
-		max(CurrentDataVersion()-1, 0), id,
-	)
+	ids, err := sessionIDsTx(ctx, tx, trashedSubagentTree, id)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if n > 0 {
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE sessions
+			 SET deleted_at = NULL,
+				 data_version = ?,
+				 local_modified_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+			 WHERE id = ?`,
+			max(CurrentDataVersion()-1, 0), id,
+		); err != nil {
+			return nil, err
+		}
 		if err := invalidateRestoredArchiveSourceTx(ctx, tx, id); err != nil {
-			return 0, err
+			return nil, err
 		}
 		// Restoring a selected file ends the earlier whole-thread trash action.
 		// Other materialized pages keep their own deleted_at values.
@@ -7168,12 +7935,12 @@ func (db *DB) RestoreSession(ctx context.Context, id string) (int64, error) {
 				id = ?1 OR (substr(?1, -37, 1) = '_'
 					AND id = substr(?1, 1, length(?1) - 37))
 			)`, id); err != nil {
-			return 0, err
+			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx,
 			"DELETE FROM local_session_source_baselines WHERE session_id = ?", id,
 		); err != nil {
-			return 0, err
+			return nil, err
 		}
 		// The source may have changed while this member was in trash. Force the
 		// next sync to reparse it instead of trusting a digest persisted while
@@ -7194,13 +7961,13 @@ func (db *DB) RestoreSession(ctx context.Context, id string) (int64, error) {
 			 )`,
 			id, id,
 		); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return nil, err
 	}
-	return n, nil
+	return ids, nil
 }
 
 // RenameSession sets or clears the display_name for a session.
@@ -7234,13 +8001,19 @@ func (db *DB) RenameSession(ctx context.Context, id string, displayName *string)
 	return tx.Commit()
 }
 
+// TrashedWithParentSQL marks subagents trashed along with their parent. Trash
+// lists them last, so its row limit never hides the session that restores them.
+const TrashedWithParentSQL = `EXISTS (SELECT 1 FROM sessions parent
+	WHERE parent.id = sessions.parent_session_id AND parent.deleted_at = sessions.deleted_at
+	  AND sessions.relationship_type = 'subagent')`
+
 // ListTrashedSessions returns sessions that have been soft-deleted.
 func (db *DB) ListTrashedSessions(
 	ctx context.Context,
 ) ([]Session, error) {
 	query := "SELECT " + sessionBaseCols +
 		" FROM sessions WHERE deleted_at IS NOT NULL" +
-		" ORDER BY deleted_at DESC LIMIT 500"
+		" ORDER BY deleted_at DESC, " + TrashedWithParentSQL + " LIMIT 500"
 	rows, err := db.getReader().QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("querying trashed sessions: %w", err)
@@ -7347,7 +8120,7 @@ func (db *DB) ListSessionsModifiedBetween(
 	ctx context.Context, since, until string,
 	projects, excludeProjects []string,
 ) ([]Session, error) {
-	query := "SELECT " + sessionFullCols + " FROM sessions"
+	query := "SELECT " + sessionMirrorCols + " FROM sessions"
 	var (
 		args  []any
 		where []string
@@ -7447,10 +8220,10 @@ func (db *DB) ListSessionsModifiedBetween(
 			&s.NoCodeContextCount, &s.RunawayToolLoopCount,
 			&s.DataVersion,
 			&s.Cwd, &s.GitBranch,
-			&s.SourceSessionID, &s.SourceVersion,
+			&s.SourceSessionID, &s.ForkedFromSessionID, &s.SourceVersion,
 			&s.GroupKey, &s.TranscriptFidelity,
 			&s.ParserMalformedLines, &s.IsTruncated,
-			&s.LastWriteIncremental,
+			&s.LastWriteIncremental, &s.grokLegacyTurns,
 			&s.DeletedAt, &s.DeletionCause, &s.SourceMissingAt, &s.TrashIncludesCodexPages,
 			&s.TerminationStatus, &s.FilePath, &s.FileSize,
 			&s.FileMtime, &s.NextOrdinal, &s.LastEntryUUID,
@@ -7483,11 +8256,108 @@ func (db *DB) ListSessionsModifiedBetween(
 // local_modified_at) unmirrored. Without the bound such a session is
 // merely a perpetual candidate whose unchanged fingerprint is cheaply
 // skipped on each push.
+func projectScopeWhere(col string, projects, excludeProjects []string) (string, []any) {
+	var (
+		where []string
+		args  []any
+	)
+	if len(projects) > 0 {
+		placeholders := make([]string, len(projects))
+		for i, p := range projects {
+			placeholders[i] = "?"
+			args = append(args, p)
+		}
+		where = append(where, col+" IN ("+strings.Join(placeholders, ", ")+")")
+	}
+	if len(excludeProjects) > 0 {
+		placeholders := make([]string, len(excludeProjects))
+		for i, p := range excludeProjects {
+			placeholders[i] = "?"
+			args = append(args, p)
+		}
+		where = append(where, col+" NOT IN ("+strings.Join(placeholders, ", ")+")")
+	}
+	return strings.Join(where, " AND "), args
+}
+
+// ScopedRelationshipProvenance holds the ownership, exclusion, and normalized
+// relationship provenance fields a targeted mirror backfill needs without
+// loading messages or transcripts.
+type ScopedRelationshipProvenance struct {
+	ID                     string
+	Machine                string
+	Agent                  string
+	FilePath               *string
+	ParserRelationshipType string
+	RelationshipInferred   bool
+	SpawnLinked            bool
+	RelationshipType       string
+}
+
+// ListScopedRelationshipProvenance returns ownership, exclusion, and
+// relationship provenance fields for all sessions matching the project filter
+// scope.
+func (db *DB) ListScopedRelationshipProvenance(
+	ctx context.Context, projects, excludeProjects []string,
+) ([]ScopedRelationshipProvenance, error) {
+	query := `SELECT id, machine, agent, file_path, parent_session_id,
+		parser_parent_session_id, relationship_type, parser_relationship_type,
+		relationship_inferred, spawn_linked, entrypoint, session_kind,
+		source_session_id, is_automated
+		FROM sessions`
+	where, args := projectScopeWhere("project", projects, excludeProjects)
+	if where != "" {
+		query += " WHERE " + where
+	}
+	rows, err := db.getReader().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing scoped relationship provenance: %w", err)
+	}
+	defer rows.Close()
+	var out []ScopedRelationshipProvenance
+	for rows.Next() {
+		var (
+			s          Session
+			filePath   sql.NullString
+			entrypoint sql.NullString
+			kind       sql.NullString
+			sourceID   sql.NullString
+		)
+		if err := rows.Scan(
+			&s.ID, &s.Machine, &s.Agent, &filePath,
+			&s.ParentSessionID, &s.ParserParentSessionID,
+			&s.RelationshipType, &s.storedParserRelationshipType,
+			&s.relationshipInferred, &s.spawnLinked,
+			&entrypoint, &kind, &sourceID, &s.IsAutomated,
+		); err != nil {
+			return nil, fmt.Errorf("scanning scoped relationship provenance: %w", err)
+		}
+		if filePath.Valid {
+			fp := filePath.String
+			s.FilePath = &fp
+		}
+		s.Entrypoint = entrypoint.String
+		s.SessionKind = kind.String
+		s.SourceSessionID = sourceID.String
+		out = append(out, ScopedRelationshipProvenance{
+			ID:                     s.ID,
+			Machine:                s.Machine,
+			Agent:                  s.Agent,
+			FilePath:               s.FilePath,
+			ParserRelationshipType: PersistedParserRelationship(s),
+			RelationshipInferred:   SessionRelationshipInferred(s),
+			SpawnLinked:            s.SpawnLinked(),
+			RelationshipType:       SessionRelationship(s),
+		})
+	}
+	return out, rows.Err()
+}
+
 func (db *DB) ListSessionsForMirrorWindow(
 	ctx context.Context, since string,
 	projects, excludeProjects []string,
 ) ([]Session, error) {
-	query := "SELECT " + sessionFullCols + " FROM sessions"
+	query := "SELECT " + sessionMirrorCols + " FROM sessions"
 	var (
 		args  []any
 		where []string
@@ -7559,10 +8429,10 @@ func (db *DB) ListSessionsForMirrorWindow(
 			&s.NoCodeContextCount, &s.RunawayToolLoopCount,
 			&s.DataVersion,
 			&s.Cwd, &s.GitBranch,
-			&s.SourceSessionID, &s.SourceVersion,
+			&s.SourceSessionID, &s.ForkedFromSessionID, &s.SourceVersion,
 			&s.GroupKey, &s.TranscriptFidelity,
 			&s.ParserMalformedLines, &s.IsTruncated,
-			&s.LastWriteIncremental,
+			&s.LastWriteIncremental, &s.grokLegacyTurns,
 			&s.DeletedAt, &s.DeletionCause, &s.SourceMissingAt, &s.TrashIncludesCodexPages,
 			&s.TerminationStatus, &s.FilePath, &s.FileSize,
 			&s.FileMtime, &s.NextOrdinal, &s.LastEntryUUID,
@@ -7653,6 +8523,41 @@ func (db *DB) lockWriterCtx(ctx context.Context) error {
 		return fmt.Errorf("stopped while waiting for an archive write to finish: %w", err)
 	}
 	return nil
+}
+
+var (
+	cacheWriteWait    = time.Second
+	errCacheWriteBusy = errors.New("cache write skipped: archive writer busy")
+)
+
+// beginCacheWrite bounds writer acquisition but leaves the transaction on the request context.
+func (db *DB) beginCacheWrite(ctx context.Context) (*sql.Tx, func(), error) {
+	waitCtx, cancel := context.WithTimeout(ctx, cacheWriteWait)
+	defer cancel()
+	busy := func(err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if waitCtx.Err() != nil {
+			return errCacheWriteBusy
+		}
+		return err
+	}
+	if err := db.lockWriterCtx(waitCtx); err != nil {
+		return nil, nil, busy(err)
+	}
+	conn, err := db.getWriter().Conn(waitCtx)
+	if err != nil {
+		db.mu.Unlock()
+		return nil, nil, busy(err)
+	}
+	release := func() { _ = conn.Close(); db.mu.Unlock() }
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return tx, release, nil
 }
 
 // WaitForWriter blocks while the writer is closed for a worker handoff. It
@@ -7810,7 +8715,7 @@ func (db *DB) loadSessionMirrorSnapshot(ctx context.Context, id string, afterSes
 	}
 	defer func() { _ = tx.Rollback() }()
 	session, err := scanSessionFullRow(tx.QueryRowContext(ctx,
-		"SELECT "+sessionFullCols+" FROM sessions WHERE id = ?", id), id)
+		"SELECT "+sessionMirrorCols+" FROM sessions WHERE id = ?", id), id)
 	if err != nil || session == nil {
 		return nil, err
 	}

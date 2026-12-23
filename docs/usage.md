@@ -8,9 +8,16 @@ agent sessions. This guide walks you through each part of the interface.
 
 ## Dashboard
 
-When your archive is empty, AgentsView displays **No sessions yet** and lists
-the folders it scans for sessions. Click **Choose folders** to open **Settings >
-Session providers**, where you can configure those sources.
+When your archive is empty, the page lists the enabled agents whose session
+folders exist on the computer running AgentsView, or says that none were found.
+Sessions in those folders appear automatically. **Choose folders** opens
+**Settings > Session Providers**, **Sync now** scans the folders again, and
+**Folders AgentsView checks** lists every folder it looks in. To bring in chat
+history, use **Import a ChatGPT export**, **Import a Claude.ai export**, or
+**Sync ChatGPT or Claude.ai from your browser**. When you open AgentsView on the
+computer that runs it, **Copy prompt** under **Set up with your coding agent**
+copies a prompt that asks a coding agent to check that AgentsView finds your
+agents' session folders and to run `agentsview agent setup`.
 
 The analytics dashboard gives you an overview of your agent activity across all
 projects, even when sidebar filters hide every session. Once your archive has
@@ -76,8 +83,11 @@ or worktrees count once, and each commit counts once across their branches.
 
 To include opened and merged pull request totals:
 
-1. Configure GitHub in **Settings**.
-2. Choose **Include pull requests**.
+- With no GitHub token yet, choose **Add GitHub token** in the **Outcomes**
+  panel and save a token. The panel starts loading pull request totals right
+  away.
+- With a token already added, in the panel or in **Settings**, choose **Include
+  pull requests**.
 
 AgentsView then requests GitHub data for each repository, which can take
 minutes. A **Not counted** list names any repository operations that failed, so
@@ -86,7 +96,7 @@ you can see when totals are partial.
 ![Git and pull-request totals on the dashboard](/docs/assets/generated/screenshots/dashboard-outcomes.png)
 
 If the backend or your current filters prevent AgentsView from calculating
-outcome totals, the panel tells you. To use it, clear machine, model,
+outcome totals, the panel tells you. To use it, clear branch, machine, model,
 termination, minimum-message, recent-activity, and time-of-day filters. You can
 also get the same metrics from the CLI with
 [`agentsview report stats`](/docs/stats/).
@@ -119,7 +129,7 @@ range across pages automatically can make some pages run much more expensive
 queries.
 
 To share your date selection across Sessions, Usage, Activity, Trends, and
-Quality, turn on **Settings > Date ranges > Link date ranges across pages**. An
+Quality, turn on **Settings > General > Link date ranges across pages**. An
 explicit dated URL always controls the page you open. With linking enabled, that
 selection can then carry over to date-aware pages you open later at their bare
 URLs.
@@ -207,6 +217,11 @@ volume. Session counts stay a separate metric.
 This ranked list shows your largest sessions by message count, duration, or
 output tokens. Click any session to open it in the message viewer.
 
+When sorted by duration, each row shows active time, then the whole session's
+length in parentheses. With a model filter on, active time counts only the
+selected models' turns, while the total in parentheses still covers the whole
+session.
+
 ![Top sessions](/docs/assets/generated/screenshots/top-sessions.png)
 
 ### Project breakdown
@@ -266,17 +281,17 @@ For a model's assessment of one session, see
 
 ### Top skills
 
-The **Top Skills** panel ranks skill-backed tool calls by call count, session
+The **Top Skills** panel ranks skills by invocation count, session
 count, recency, agent mix, and project mix. Next to it, the **Skill Usage Over
 Time** chart plots the leading skills, groups the long tail into **Other**, and
 lets you switch between day, week, and month buckets or hide individual series.
 Both views follow your active Analytics date and session filters.
 
-AgentsView populates skill analytics from normalized `skill_name` metadata on
-tool calls and from inferred skill names when Codex or Cursor reads a `SKILL.md`
-file through a read-like tool call. The panel appears when your local
-transcripts contain either explicit skill metadata or enough `SKILL.md` reads
-for AgentsView to infer the skill name.
+AgentsView counts explicit skill tool calls, inferred loads such as a Codex
+read of `SKILL.md`, and direct uses such as Copilot slash commands and Pi skill
+expansions. A tool call and its matching invocation event count once. Direct
+uses have no associated model, so selecting a model excludes them. They do
+not add to tool execution counts.
 
 ![Top Skills](/docs/assets/generated/screenshots/top-skills.png)
 
@@ -456,8 +471,12 @@ Each session item shows:
 - **User prompt count.** Number of user messages in the session.
 
 Antigravity sessions show the conversation title Antigravity saves in
-`conversation_summaries.db`. Renames appear shortly after that file changes, or
-on the next `agentsview source sync`. Names set in AgentsView still win.
+`conversation_summaries.db`. If that title is empty, AgentsView uses the title
+in `annotations/<id>.pbtxt`. Renames appear shortly after either file changes,
+or on the next `agentsview source sync`. Names set in AgentsView still win.
+For a standalone Antigravity CLI profile, AgentsView watches `annotations/` only
+if the folder exists at startup. If the CLI creates it later, renames saved only
+there appear at the next sync until you restart AgentsView.
 
 Qoder's database title lookup applies to `~/.qoder/projects` and
 `~/.qoder-cn/projects`. The Qoder app stores titles in `main.sqlite` under its
@@ -814,6 +833,8 @@ costs.
   [PostgreSQL sync](/docs/pg-sync/) deployments. The section appears whenever
   the machine list is not empty, and a search box appears inside it when more
   than five machines are listed.
+- **Branch.** Searchable Git branch filter that narrows the session list,
+  dashboard, and Usage page to matching branches.
 - **Status.** Three-pill multi-select of the [status](#session-status-indicator)
   recency tiers (**Active**, **Stale**, **Unclean**), tinted to match the
   indicator colors. The underlying `?termination=` URL parameter and API also
@@ -841,12 +862,12 @@ A green dot appears on the filter button while any filter is active. To reset
 every filter at once, click **Clear filters** at the bottom of the dropdown.
 
 As of 0.27.0, the sidebar shares its filter store with the analytics dashboard
-and the Usage page. Agent, machine, project, minimum user-message threshold,
-hide-single-turn, and include-automated selections carry across to the dashboard
-panels and the Usage page header, which mounts the same filter widget. The
-**Status** filter applies only to the sidebar and dashboard; the Usage page does
-not currently filter by termination status. AgentsView persists filter state in
-localStorage and serializes it into the URL.
+and the Usage page. Agent, machine, branch, project, minimum user-message
+threshold, hide-single-turn, and include-automated selections carry across to
+the dashboard panels and the Usage page header, which mounts the same filter
+widget. The **Status** filter applies only to the sidebar and dashboard; the
+Usage page does not currently filter by termination status. AgentsView persists
+filter state in localStorage and serializes it into the URL.
 
 ### Direct session links
 
@@ -879,6 +900,12 @@ To open a session directly without changing your sidebar filters:
 If the UUID matches more than one session, use its full ID with the provider
 prefix, such as `codex:550e8400-e29b-41d4-a716-446655440000`.
 
+On the machine that runs T3 Code, you can also paste a T3 Code thread link or
+thread ID. AgentsView reads T3 Code's `statev2.sqlite` and opens the session
+that ran in that thread, or the latest one when a delegated thread was resumed.
+A `/sessions/` URL accepts a bare thread ID, or a link percent-encoded as one
+path segment.
+
 To find a session from part of its ID, type the fragment in the command palette
 instead. See [Find a session by ID](#find-a-session-by-id).
 
@@ -897,6 +924,7 @@ Available URL filters:
 | Parameter                      | Value                                                                                                                     |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
 | `project`                      | comma-separated project names                                                                                             |
+| `git_branch`                   | Git branch name or opaque project/branch token                                                                            |
 | `agent`                        | comma-separated agent ids                                                                                                 |
 | `machine`                      | exact IDs or aliases, comma-separated ID/alias lists, or one unique whole display label                                   |
 | `termination`                  | comma-separated [status](#session-status-indicator) tiers — any of `active`, `stale`, `unclean`, `clean`, `awaiting_user` |
@@ -937,11 +965,15 @@ grade badge, and a copyable **Session ID**. Click the ID to copy it to your
 clipboard for sharing or lookup, or click the grade badge to toggle the signal
 panel.
 
-The model badge shows the model used most often in assistant messages. For
-Claude Code and Codex, it also shows the recorded reasoning effort, such as
-`high`, when that value is the most common effort for the displayed model.
-Effort is a model setting rather than a measured token count. Upgrading resyncs
-existing sessions to populate it when the source files remain available.
+The model badge shows the model used most often in assistant messages. When
+[`[model_aliases]`](/docs/token-usage/#model-aliases) is configured, the header
+badge, off-model message chips, inline subagent badges, and session usage
+breakdown show the group name, while the **Resume** menu keeps the reported
+model name. For Claude Code and Codex, the badge also shows the recorded
+reasoning effort, such as `high`, when that value is the most common effort for
+the displayed model. Effort is a model setting rather than a measured token
+count. Upgrading resyncs existing sessions to populate it when the source files
+remain available.
 
 If a parser skipped malformed source lines, records larger than 64 MiB, or
 database rows it could not decode while still recovering the session, the header
@@ -1003,9 +1035,16 @@ Each message header displays the role label, a timestamp, and a **copy button**
 that appears on hover. Click the copy button to copy the full message content to
 your clipboard; a checkmark confirms the copy for 1.5 seconds.
 
+File links in message text, skill blocks, and pinned messages render as
+non-clickable inline code (with differing link targets shown beside them in
+gray), while web links and AgentsView session and message links remain
+clickable.
+
 Inline `<teammate-message>` content and messages from teammate session ancestry
 carry a **Teammate** label, keeping peer-agent replies separate from user
-prompts and ordinary subagent output.
+prompts and ordinary subagent output. In Antigravity CLI subagent sessions,
+delegation messages appear as expandable **Message from another session** cards
+that you can search within the session and toggle with the System filter.
 
 Claude Code sessions also include a fork action in each message header when the
 local server can launch or return a command. Click it to start a new Claude run
@@ -1112,15 +1151,15 @@ so matches can be highlighted.
 Click the filter icon in the session header to open a dropdown that toggles
 seven content categories:
 
-| Category          | What It Controls          |
-| ----------------- | ------------------------- |
-| User messages     | User messages             |
-| Assistant text    | Assistant responses       |
-| Thinking blocks   | Thinking/reasoning blocks |
-| Tool calls        | Tool call blocks          |
-| Code blocks       | Code blocks               |
-| System boundaries | System boundary cards     |
-| Hooks             | Hook output cards         |
+| Category          | What It Controls                                      |
+| ----------------- | ----------------------------------------------------- |
+| User messages     | User messages                                         |
+| Assistant text    | Assistant responses                                   |
+| Thinking blocks   | Thinking/reasoning blocks                             |
+| Tool calls        | Tool call blocks                                      |
+| Code blocks       | Code blocks                                           |
+| System boundaries | System boundary cards and folded T3 Code instructions |
+| Hooks             | Hook output cards                                     |
 
 Turning off **Code blocks** collapses each fenced block into an inline
 placeholder with its language and an **Expand** button. You can expand or
@@ -1132,6 +1171,16 @@ System boundary cards are the compact rows that mark a session continuation or
 resume, an interrupted request, a task notification, or stop hook feedback.
 Hiding **System boundaries** removes all of them without affecting the rest of
 the transcript.
+
+T3 Code writes its own agent instructions into user messages for Antigravity
+CLI, Copilot, Grok, and Muse sessions, wrapped in `<t3_code_instructions>`,
+`<runtime_info>`, and `<pull_request_linking>` elements. These blocks show
+folded, as `<t3_code_instructions ... />`. Click one to read its raw text
+between its opening and closing tags, and click the opening tag to fold it
+again. In-session search skips them. Turning off **System boundaries** hides
+them, and turning off **User messages** hides them with the rest of the turn.
+Only the exact layout T3 Code writes folds, so the same tags typed or pasted
+into a message stay ordinary text.
 
 All categories are visible by default. When any are hidden, a badge on the
 filter button shows the count of hidden types. Click **Show all** to restore
@@ -1446,6 +1495,12 @@ Each result uses a compact row:
 - **All modes.** Show an agent-colored dot, project and result time, and a
   copyable session ID.
 
+Full text loads the first 30 results. When more sessions match, the list ends in
+a **Show more results** row. Press `Down` to reach it and `Enter`, or click it,
+to load the next 30 under the same query, project, date range, and sort.
+Changing any of them starts again from the first page. Semantic and Hybrid load
+one page.
+
 Select a result to open that session and scroll straight to the matching
 message. Reopening `Cmd+K` before reloading the page restores your previous
 query and filters and highlights your pick if results had finished loading;
@@ -1519,12 +1574,17 @@ To move a session to the trash:
 - Or right-click the session and select **Delete** to move it to the trash
   directly.
 
+In the local app and plain `pg serve`, moving a session to Trash also moves its subagents that have already synced. Restoring or permanently deleting it includes only subagents still linked to it that went to Trash at the same time.
+
 An undo toast appears briefly so you can recover the session right away. Trashed
 sessions are hidden from all listings and analytics.
 
 Click **Trash** in the header navigation to view trashed sessions. From the
 trash page, you can restore individual sessions or delete them permanently.
 Click **Empty Trash** to permanently delete every trashed session at once.
+After restoring a Claude session in a watched local root, ordinary sync picks
+up changes made while it was in Trash. For polled roots, the next fallback poll
+picks up those changes. If the source is gone, the saved copy remains.
 
 The command palette can still find trashed sessions while its **Include trash**
 toggle is on. Opening one shows its transcript read-only under a Trash notice.
@@ -1565,10 +1625,15 @@ message in its session.
 
 Select a session and open **Resume** in the detail header. For supported local
 agents, you can launch the configured terminal, use the default terminal, or
-copy the exact resume command. Cursor resume resolves the original workspace
-path and passes it as `--workspace` to `cursor agent --resume`. From the same
-menu, you can copy the session directory and open it in detected editors or file
-browsers.
+copy the exact resume command. On Windows, **Default terminal** opens a
+PowerShell window in the session's folder for both **Resume** and Claude **Fork
+from here**. Cursor resume resolves the original workspace path and passes it as
+`--workspace` to `cursor agent --resume`. From the same menu, you can copy the
+session directory and open it under **Open in**: on Windows, **Explorer** and
+**Windows Terminal** (when `wt.exe` is on `PATH`); on macOS, detected editors on
+`PATH` as well as VS Code, Cursor (including `Grok Build.app`), Zed, and Sublime
+Text installed in `/Applications` (launched with `open -a`); and on Linux,
+detected editors and file browsers.
 
 Pi sessions use `pi --session` with the transcript path when available, or the
 native session ID. For Pi, **Copy command** includes the working directory so
@@ -1576,10 +1641,23 @@ you can paste the complete command into a shell. Augure Code sessions use
 `augure resume`, and Open Interpreter sessions use `interpreter resume`. Copying
 a session's directory path works even if that directory has been deleted.
 
+Antigravity CLI conversations use `agy --conversation` from the recorded
+workspace, which is required to resume. Local workspaces must exist; remote
+paths are used without checking them locally. Implicit-source sessions cannot be
+resumed. AgentsView cannot build the command when the server is unavailable.
+
+For a session recorded in a Windows folder, **Copy command** gives a PowerShell
+command, such as
+`Set-Location -LiteralPath 'C:\work\app' -ErrorAction Stop; claude --resume <id>`.
+
 Local Codex sessions add **Open in Codex Desktop**, which deep-links to the
-stored thread. Local Claude sessions add **Open in Claude Code**, which opens a
+stored thread. On macOS, it appears when Codex Desktop is installed as `ChatGPT.app` or `Codex.app` in `/Applications` or `~/Applications`. On other platforms it appears without checking.
+Local Claude sessions add **Open in Claude Code**, which opens a
 new Code session for the stored working directory; when the native Claude
 Desktop opener is detected, it stays available as a separate resume target.
+
+On macOS, detected terminals include [Rex](#resuming-in-rex), which focuses an
+already-open session pane when it finds one or starts the session in a new tab.
 
 ![Session resume menu](/docs/assets/generated/screenshots/session-resume-menu.png)
 
@@ -1596,6 +1674,70 @@ in-flight work.
 
 These actions let you resume where you left off without manually navigating to
 the project directory.
+
+#### Resuming in Rex
+
+On macOS, when [Rex](https://www.superlogical.com/rex) is installed, **Rex**
+appears in the **Resume** menu for supported local sessions. AgentsView drives
+Rex through the [`rex` CLI](https://www.superlogical.com/rex/docs/automate/cli),
+checking `rex` on `PATH` first and then the CLI bundled inside
+`/Applications/Rex.app`.
+
+What **Resume > Rex** does depends on the session state:
+
+- **Already open in Rex.** AgentsView checks open Rex panes for a recorded
+  resume command matching the session ID, focuses that pane, and brings Rex to
+  the front. Clicking **Rex** again returns to the running pane without
+  starting a duplicate session.
+- **Not open in Rex.** AgentsView runs the resume command in a new Rex tab in
+  the session's working directory and brings Rex to the front. It passes
+  `--interactive` so Rex loads your shell startup files and finds the agent on
+  `PATH`.
+- **Forked session.** Passing `fork_session: true` with `opener_id: "rex"` to
+  [`POST /api/v1/sessions/{id}/resume`](/docs/session-api/#post-apiv1sessionsidresume)
+  always opens a new tab, even when the parent session is open.
+
+If a `rex` command fails, AgentsView reports the launch error and copies the
+resume command to your clipboard.
+
+Configure two things in Rex for the full workflow:
+
+- **Automatic tab switching.** By default, the `rex` CLI updates focus on the
+  Rex server while the macOS app stays on its current tab. To let AgentsView
+  switch Rex to the session's tab, turn on **Remote Control** in Rex under
+  **Settings > General > Client Info**, documented in
+  [Rex macOS settings](https://www.superlogical.com/rex/docs/reference/mac-settings#setting-client-info-remote-control).
+  This setting belongs to Rex and is separate from Claude Code's Remote
+  Control. When it is off, Rex still focuses or starts the session and comes to
+  the front, and you select that tab by hand.
+- **Detecting already-open sessions.** Focusing an existing pane works only
+  when the running agent reports its resume command through Rex's
+  [Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume).
+  For Claude Code, Rex installs this hook during onboarding; you can also
+  install or update it from Rex's command palette with **Install Rex for
+  Agents** via `Cmd+Shift+P`, or by running `rex skill setup`. See
+  [Rex Agent Setup](https://www.superlogical.com/rex/docs/automate/agent-skill#agent-setup)
+  for setup options, and check
+  [Programs That Resume](https://www.superlogical.com/rex/docs/features/session-restore#programs-that-resume)
+  for which agents currently report resume commands. If an agent does not
+  report its session ID, or if the hook is missing, AgentsView opens a new tab.
+
+Keep these limits in mind:
+
+- **macOS and local sessions only.** Rex appears in the Resume menu only on
+  macOS and only for local sessions. Remote sessions use **Copy command**, as
+  described in [Session resume menu](#session-resume-menu).
+- **Multiple Rex sessions.** Rex groups tabs into sessions, covered in the
+  [Rex CLI taxonomy](https://www.superlogical.com/rex/docs/automate/cli#taxonomy).
+  When more than one Rex session exists, AgentsView opens new tabs in the first
+  Rex session listed by the CLI.
+- **Tab closes on exit.** AgentsView runs the agent directly as the tab's
+  program with `rex run --interactive`, so the tab closes when the agent exits.
+- **Default terminal setting.** Choosing **Default terminal** uses the terminal
+  configured in [Settings > General](#settings) under `[terminal]` in
+  `config.toml`. To focus an existing Rex pane or open a tab through the `rex`
+  CLI, pick **Rex** in the **Resume** menu or pass `opener_id: "rex"` to
+  [`POST /api/v1/sessions/{id}/resume`](/docs/session-api/#post-apiv1sessionsidresume).
 
 ### The agentsview:// URL scheme
 
@@ -1732,8 +1874,9 @@ curl -F "file=@session.jsonl" \
   "http://127.0.0.1:8080/api/v1/sessions/upload?project=myapp"
 ```
 
-AgentsView stores uploaded files in `~/.agentsview/uploads/` and syncs them into
-the database.
+AgentsView stores each uploaded JSONL file as sent in `~/.agentsview/uploads/`,
+including any content your archive settings exclude. Resync doesn't read these
+files. Database rows follow the selected archive content policy.
 
 Replacing an existing session with fewer messages returns `409 Conflict` without
 changing the stored transcript. To allow an intentional shorter rewrite, add
@@ -1743,7 +1886,7 @@ ______________________________________________________________________
 
 ## Keyboard shortcuts
 
-Press `?` to open a modal listing all keyboard shortcuts.
+Press `?` to open a searchable modal listing all keyboard shortcuts.
 
 | Key       | Action                            |
 | --------- | --------------------------------- |
@@ -1777,26 +1920,32 @@ ______________________________________________________________________
 ## Settings
 
 Click the gear icon in the header to open the Settings page, which is organized
-into these sections:
+into three groups:
 
 ![Settings page](/docs/assets/generated/screenshots/settings.png)
 
-| Section            | What You Can Configure                                                                                   |
-| ------------------ | -------------------------------------------------------------------------------------------------------- |
-| Language           | Interface language (Azerbaijani, English, French, Japanese, Korean, Spanish, Simplified Chinese, or Traditional Chinese)       |
-| Appearance         | Theme (Match device, light, or dark), high-contrast mode, chart colors, message colors, message layout, reading width, zoom, always show year, block visibility |
-| Date ranges        | Browser-local checkbox for linking date selections across Sessions, Usage, Activity, Trends, and Quality |
-| Session Providers  | Enable session providers, inspect their session directories, and add alternate agent homes               |
-| Archive content    | Choose whether future imports keep, drop, or offload tool-result images                                  |
-| Tool-result images | Preview and remove images from stored tool results                                                       |
-| Move stars and folders | Export stars, ended marks, and folders to a file, or import one from another machine ([details](/docs/commands/#agentsview-curation)) |
-| Terminal           | Default terminal emulator for session resume                                                             |
-| Embeddings         | Current semantic-index build phase, progress, throughput, ETA, last result, and local generations        |
-| GitHub             | Personal access token for Gist publishing                                                                |
-| Remote Access      | Remote connections toggle, auth token, connect to remote server                                          |
+| Group       | Section            | What You Can Configure                                                                                                                                    |
+| ----------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Preferences | Appearance         | Theme (Match device, light, or dark), high-contrast mode, chart colors, message colors, message layout, reading width, zoom, always show year, block visibility |
+| Preferences | General            | Interface language (Azerbaijani, English, French, Japanese, Korean, Spanish, Simplified Chinese, or Traditional Chinese), browser-local **Link date ranges across pages** toggle, and default terminal emulator for [session resume](#session-resume-menu) |
+| Data        | Session Providers  | Enable session providers, edit primary scan folders (or reset with **Use defaults**), inspect read-only environment or `session_sources` folders, and add alternate agent homes |
+| Data        | Sync               | Choose sync intervals **While open** and **When nobody is watching** without editing `config.toml` or restarting                                          |
+| Data        | Privacy & storage | Choose stored content, project folders, and blocked tool results; manage archived images, compact the archive, and turn automatic update checks on or off |
+| Data        | Search by meaning  | Turn on local semantic search, inspect current build phase, progress, throughput, ETA, last result, and local generations                                 |
+| Data        | Recall             | Turn on automatic Recall extraction, configure a model server, test available models, and choose a model (applies after restart)                          |
+| Data        | Move stars and folders | Export stars, ended marks, and folders to a file, or import one from another machine ([details](/docs/commands/#agentsview-curation)) |
+| Connections | GitHub             | Personal access token for Gist publishing and Outcomes pull-request totals                                                                                |
+| Connections | Remote access      | Remote connections toggle (`require_auth`), auth token, and connecting the frontend to another AgentsView server                                          |
 
-Choose **Español** for Spanish. A browser set to Spanish selects it on first
-load, and a saved language preference takes precedence.
+Older Settings URLs (`/settings?panel=language`, `/settings?panel=date-ranges`,
+and `/settings?panel=terminal`) open **General**, and
+`/settings?panel=archive-content` opens **Privacy & storage**. Searching
+Settings for previous names such as "Embeddings", "language", or "terminal"
+still finds the matching section.
+
+Choose **Español** in **Settings > General** for Spanish. A browser set to
+Spanish selects it on first load, and a saved language preference takes
+precedence.
 
 ![Settings with Spanish selected](/docs/assets/generated/screenshots/settings-spanish.png)
 
@@ -1808,16 +1957,34 @@ load, and a saved language preference takes precedence.
 
 Language, theme, high contrast, message colors, message layout, reading width,
 zoom, always show year, block visibility, and Date ranges preferences are stored
-in local storage for the current browser or desktop webview profile. Each
-profile keeps its own choices. The optional `zoom_level` setting supplies a
-default when no local zoom or text-size preference exists.
+in local storage for the current browser profile. In AgentsView Desktop, theme,
+high contrast, sidebar width and grouping, message layout, reading width, and up
+to 500 read markers also persist in the app configuration directory so they
+survive backend port changes; other preferences remain per site. The optional
+`zoom_level` setting supplies a default when no local zoom or text-size
+preference exists.
 
 Chart colors use the server-wide `chart_palette` setting in
-`~/.agentsview/config.toml`. Agent directory overrides, terminal settings, the
-saved GitHub token, and the local server's remote-access authentication settings
-live in that file too. Worktree mapping rules moved to the
-[Data page](/docs/data/#rules) and live in the local archive database. See
+`~/.agentsview/config.toml`. Agent scan folder overrides, alternate homes, sync
+intervals (`sync_interval` and `background_sync_interval`), terminal settings,
+the saved GitHub token, and the local server's remote-access authentication
+settings live in that file too. Scan folder and sync interval changes take
+effect after the current sync finishes, and remote-access auth changes apply on
+save. Worktree mapping rules live on the [Data page](/docs/data/#rules) and can
+also be declared in `config.toml` under `[[worktree_mappings]]`. See
 [Remote Access](/docs/remote-access/) for details on remote access settings.
+
+## Status bar and updates
+
+The status bar at the bottom of the window shows sync state and the running
+AgentsView version. When a configured `[[remote_hosts]]` collector fails to sync
+a remote host, the status bar highlights that host in red (and shows **Sync
+failed** on narrow screens). Click, tap, or press Enter on the indicator to open
+its failure cause and last successful sync time; the warning clears once you
+dismiss it or the host syncs again.
+
+When a newer AgentsView release is available, the update notice directs you back
+to the source you used to install AgentsView.
 
 ______________________________________________________________________
 

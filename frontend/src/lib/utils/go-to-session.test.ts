@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  isRawLookupInput,
   isSessionIdQuery,
+  resolveRawLookup,
   resolveSessionId,
   sessionIdsParam,
   sessionLookupPartial,
@@ -104,5 +106,28 @@ describe("sessionIdsParam", () => {
     [["ok", "bad\r\nid"], "ok"],
   ])("encodes %j as %j", (ids, expected) => {
     expect(sessionIdsParam(ids)).toBe(expected);
+  });
+});
+
+describe("resolveRawLookup", () => {
+  it("resolves the one session the server returned, even when its ID doesn't end in the input", () => {
+    expect(resolveRawLookup(["antigravity-cli:5e7a1c90"])).toEqual({
+      kind: "resolved",
+      id: "antigravity-cli:5e7a1c90",
+    });
+  });
+
+  it("reports several sessions as ambiguous and none as unknown", () => {
+    expect(resolveRawLookup(["a", "b"])).toEqual({ kind: "ambiguous" });
+    expect(resolveRawLookup([])).toEqual({ kind: "unknown" });
+  });
+});
+
+describe("isRawLookupInput", () => {
+  it("accepts UUIDs, links, and thread: IDs and rejects plain text", () => {
+    expect(isRawLookupInput(UUID)).toBe(true);
+    expect(isRawLookupInput(`https://app.t3.codes/threads/inst/${UUID}`)).toBe(true);
+    expect(isRawLookupInput("thread:delegated-task:abc")).toBe(true);
+    expect(isRawLookupInput("foo")).toBe(false);
   });
 });

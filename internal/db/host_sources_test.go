@@ -11,6 +11,7 @@ import (
 )
 
 func TestClearHostSourcesPreservesCachedUsage(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "sessions.db")
 	d, err := Open(ctx, path)
@@ -75,6 +76,7 @@ func TestClearHostSourcesPreservesCachedUsage(t *testing.T) {
 }
 
 func TestClearHostSources(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	path := t.TempDir()
@@ -83,7 +85,7 @@ func TestClearHostSources(t *testing.T) {
 	require.NoError(t, d.SetSyncState(ctx, "machine_origin:machine-a", "origin"))
 	require.NoError(t, d.SetSyncState(ctx, "replica-position", "123"))
 	require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, project, cwd, file_path, machine) VALUES('a', ?, ?, ?, 'host-a.example')`, path, path, path); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO sessions(id, project, cwd, start_cwd, file_path, machine) VALUES('a', ?, ?, ?, ?, 'host-a.example')`, path, path, path, path); err != nil {
 			return err
 		}
 		for _, query := range []string{
@@ -177,11 +179,12 @@ func TestClearHostSources(t *testing.T) {
 		assert.Empty(t, repository, table)
 	}
 
-	var cwd, machine string
+	var cwd, startCwd, machine string
 	var filePath sql.NullString
-	require.NoError(t, d.Reader().QueryRow(ctx, `SELECT cwd, file_path, machine FROM sessions WHERE id='a'`).Scan(&cwd, &filePath, &machine))
+	require.NoError(t, d.Reader().QueryRow(ctx, `SELECT cwd, start_cwd, file_path, machine FROM sessions WHERE id='a'`).Scan(&cwd, &startCwd, &filePath, &machine))
 	assert.Equal(t, "host-a.example", machine)
 	assert.Empty(t, cwd)
+	assert.Empty(t, startCwd)
 	assert.False(t, filePath.Valid)
 	labels, err := d.GetMachineLabels(ctx)
 	require.NoError(t, err)
@@ -198,6 +201,7 @@ func TestClearHostSources(t *testing.T) {
 }
 
 func TestCopiedProjectLabelsAreRecognizableAndDistinct(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	for i, project := range []string{"/first/api", "/second/api", `C:\work\api`, "/work/solo", "api", CopiedProjectLabel("/first/api")} {
@@ -226,6 +230,7 @@ func TestCopiedProjectLabelsAreRecognizableAndDistinct(t *testing.T) {
 }
 
 func TestClearHostSourcesPreservesSessionProjectAssignments(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	insertSession(t, d, "first", "/work/original")

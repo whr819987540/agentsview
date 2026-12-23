@@ -10,6 +10,7 @@ import (
 )
 
 func TestTrigramPackerExactnessAgainstFTS5(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	w := d.getWriter()
@@ -123,6 +124,7 @@ func TestTrigramPackerExactnessAgainstFTS5(t *testing.T) {
 }
 
 func TestToolSubstringBuildLargePackedSearchAndConfigReset(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	seedSearchSession(t, d, "s1", "proj", [][2]string{{"assistant", "running"}})
@@ -188,7 +190,7 @@ func TestToolSubstringBuildLargePackedSearchAndConfigReset(t *testing.T) {
 		{"unique-diverse-needle", []string{"tool_result"}, 1},
 	} {
 		f := ContentSearchFilter{Pattern: tc.pattern, Sources: tc.sources, Limit: 10}
-		candidates, err := d.substringCandidates(ctx, f, []string{tc.pattern})
+		candidates, err := testSubstringCandidates(t, d, ctx, f, []string{tc.pattern})
 		require.NoError(t, err)
 		if tc.sources[0] == "tool_input" {
 			require.NotEmpty(t, candidates.toolInput.sql, tc.pattern)

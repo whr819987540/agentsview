@@ -18,6 +18,7 @@ import (
 )
 
 func TestFxFixture(t *testing.T) {
+	t.Parallel()
 	session, messages, err := parseFxSession(t.Context(), filepath.Join("testdata", "fx", "parent-session", "events.jsonl"), "local")
 	require.NoError(t, err)
 	require.NotNil(t, session)
@@ -60,7 +61,12 @@ func TestFxFixture(t *testing.T) {
 			status = "errored"
 		}
 		assert.Equal(t, status, results[i].Status)
-		assert.Equal(t, "tool_result", results[i].Source)
+		switch call.ToolName {
+		case "read_file", "edit_file":
+			assert.Equal(t, FXCompleteFileResultSourcePrefix+call.ToolName, results[i].Source)
+		default:
+			assert.Equal(t, "tool_result", results[i].Source)
+		}
 		assert.NotEmpty(t, results[i].ContentRaw)
 	}
 	assert.Equal(t, `{"path":"widget.go"}`, calls[0].InputJSON)
@@ -93,6 +99,7 @@ func TestFxFixture(t *testing.T) {
 }
 
 func TestFxEventVariants(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "variants")
 	filePath := filepath.Join(dir, "events.jsonl")
 	writeSourceFile(t, filepath.Join(dir, "session.json"), `{"schema_version":4,"created_at_ms":1000,"updated_at_ms":9000}`)
@@ -230,6 +237,7 @@ func TestFxPersistedToolResult(t *testing.T) {
 }
 
 func TestFxToolCallsKeepAssistantModel(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "model-change")
 	writeSourceFile(t, filepath.Join(dir, "session.json"), `{"schema_version":4,"model":"current-model","provider":"current-provider"}`)
 	filePath := filepath.Join(dir, "events.jsonl")
@@ -422,6 +430,7 @@ func TestFxUsageStructureAndSessionIdentity(t *testing.T) {
 }
 
 func TestFxUnknownAssistantModelAndStart(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeSourceFile(t, filepath.Join(dir, "session.json"), `{"schema_version":4,"model":"preference","provider":"codex"}`)
 	file := filepath.Join(dir, "events.jsonl")

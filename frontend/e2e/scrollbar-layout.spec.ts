@@ -65,9 +65,10 @@ const syntheticPins = Array.from({ length: 30 }, (_, index) => ({
 }));
 
 const syntheticEditedFiles = Array.from({ length: 30 }, (_, index) => ({
-  edit_count: 1,
-  edits: [],
-  edits_truncated: false,
+  call_count: 1,
+  session_count: 1,
+  calls: [],
+  calls_truncated: false,
   file_path: `/synthetic/file-${index + 1}.ts`,
   last_session_id: "synthetic-session",
   project: "synthetic-project",
@@ -137,12 +138,13 @@ test.describe("Scrollbar layout", () => {
   test.fixme("keeps the Trash column in place when restoring removes the scrollbar", async ({
     page,
   }) => {
-    await page.route("**/api/v1/trash", (route) =>
-      route.fulfill({ json: { sessions: syntheticTrashedSessions } }),
-    );
-    await page.route("**/api/v1/sessions/*/restore", (route) =>
-      route.fulfill({ json: { status: "restored" } }),
-    );
+    let trashed = syntheticTrashedSessions;
+    await page.route("**/api/v1/trash", (route) => route.fulfill({ json: { sessions: trashed } }));
+    await page.route("**/api/v1/sessions/*/restore", (route) => {
+      const id = new URL(route.request().url()).pathname.split("/").at(-2);
+      trashed = trashed.filter((session) => session.id !== id);
+      return route.fulfill({ json: { status: "restored" } });
+    });
     await page.goto("/trash");
 
     const scroller = page.locator(".page-scroll");
@@ -170,8 +172,8 @@ test.describe("Scrollbar layout", () => {
     const nav = page.getByRole("navigation", { name: "Settings" });
     const scroller = page.locator(".kit-settings__scroll");
     const panel = page.locator(".kit-settings__panel");
-    await nav.locator("button", { hasText: "Terminal" }).click();
-    await expect(page.getByRole("heading", { name: "Terminal" })).toBeVisible();
+    await nav.locator("button", { hasText: "General" }).click();
+    await expect(page.getByRole("radiogroup", { name: "Launch mode" })).toBeVisible();
     expect(await overflows(scroller)).toBe(false);
     const before = await leftEdge(panel);
 

@@ -30,7 +30,12 @@ env:
   # "|" falls back to direct on any proxy error (e.g. HTTP/2 INTERNAL_ERROR), not just 404/410.
   GOPROXY: "https://proxy.golang.org|direct"
   # Compile with module-relative source paths, as ci.yml and the Makefile do.
-  GOFLAGS: -trimpath
+  # Tests run in random order, seeded by the run ID so a rerun keeps the order.
+  # To reproduce a failure, pass the -shuffle value from the step log to go test.
+  GOFLAGS: -trimpath -shuffle=${{ github.run_id }}
+  # testpool spreads a package's tests over several processes; most tests of
+  # the large packages cannot run in parallel. See docs/agents/testing.md.
+  TESTPOOL: go run ./internal/testutil/cmd/testpool -shuffle=${{ github.run_id }} -tags=fts5
 
 on:
   pull_request:
@@ -67,19 +72,16 @@ permissions:
   contents: read
 
 jobs:
-  # make lint-ci plus the Huma API contract and workflow retry checks, split
-  # across two runners as ci.yml does.
+  # make lint-ci plus the Huma API contract and workflow retry checks, in one
+  # job as in ci.yml.
   lint:
-    name: Lint (${{ matrix.linter }})
+    name: Lint
     if: github.repository != 'kenn-io/agentsview'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Every pull request starts with an empty analysis cache.
+    timeout-minutes: 45
     env:
       DOWNLOAD_RETRY: kit-retry 3 5
-    strategy:
-      fail-fast: false
-      matrix:
-        linter: [golangci, nilaway]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -90,18 +92,17 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@839192443564f9b106f9e2b6ccb3072aa861d0f2  # v0.58.1
+      - uses: kenn-io/kit/.github/actions/kit-retry@500523f70281e9728953af921b9f71517464a689  # v0.71.0
 
-      - name: Resolve linter version and GOPATH
+      - name: Resolve linter version
         id: linter_meta
         run: |
-          version="$(sed -nE "/^[[:space:]]*GOLANGCI_LINT_VERSION[[:space:]]*[?:]?[[:space:]]*=/ { s/^[^=]*=//; s/#.*//; s/^[[:space:]\"']+//; s/[[:space:]\"']+$//; p; q; }" Makefile)"
+          version="$(sed -nE "/^[[:space:]]*FASTGCL_VERSION[[:space:]]*[?:]?[[:space:]]*=/ { s/^[^=]*=//; s/#.*//; s/^[[:space:]\"']+//; s/[[:space:]\"']+$//; p; q; }" Makefile)"
           if [ -z "$version" ]; then
-            echo "Makefile GOLANGCI_LINT_VERSION must be nonempty" >&2
+            echo "Makefile FASTGCL_VERSION must be nonempty" >&2
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "gopath=$(go env GOPATH)" >> "$GITHUB_OUTPUT"
 
       - name: Prepare SQLite header
         run: |
@@ -109,51 +110,45 @@ jobs:
           echo "CGO_CFLAGS=-O2 -g -I$GITHUB_WORKSPACE/.sqlite-include" >> "$GITHUB_ENV"
 
       - name: Restore custom golangci-lint binary
-        id: linter_bin_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
-          path: |
-            custom-gcl
-            ${{ steps.linter_meta.outputs.gopath }}/bin/golangci-lint
+          path: custom-gcl
           key: custom-gcl-${{ runner.os }}-${{ runner.arch }}-${{ steps.linter_meta.outputs.version }}-${{ hashFiles('.custom-gcl.yml') }}-${{ steps.setup_go.outputs.go-version }}
 
       - name: Restore golangci-lint analysis cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: .golangci-cache
-          key: golangci-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.linter }}-${{ steps.linter_meta.outputs.version }}-${{ hashFiles('.golangci.yml', '.golangci.nilaway.yml', '.custom-gcl.yml', 'go.sum') }}-${{ github.sha }}
+          key: golangci-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.linter_meta.outputs.version }}-${{ hashFiles('.golangci.yml', '.golangci.nilaway.yml', '.custom-gcl.yml', 'go.sum') }}-${{ github.sha }}
           restore-keys: |
-            golangci-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.linter }}-${{ steps.linter_meta.outputs.version }}-${{ hashFiles('.golangci.yml', '.golangci.nilaway.yml', '.custom-gcl.yml', 'go.sum') }}-
-            golangci-cache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.linter }}-${{ steps.linter_meta.outputs.version }}-
+            golangci-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.linter_meta.outputs.version }}-${{ hashFiles('.golangci.yml', '.golangci.nilaway.yml', '.custom-gcl.yml', 'go.sum') }}-
+            golangci-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.linter_meta.outputs.version }}-
 
       # Builds ./custom-gcl, golangci-lint with the kit and NilAway plugins
       # pinned in .custom-gcl.yml, unless restored from the cache above.
       - name: Install lint tools
+        id: lint_tools
         run: |
-          gopath="${{ steps.linter_meta.outputs.gopath }}"
-          echo "$gopath/bin" >> "$GITHUB_PATH"
-          if [ -x ./custom-gcl ] && [ -x "$gopath/bin/golangci-lint" ]; then
-            # Refresh mtime so Makefile's `-nt .custom-gcl.yml` check reuses the cached binary.
-            touch ./custom-gcl
-            exit 0
-          fi
-          kit-retry 3 5 make lint-tools nilaway-golangci-build
+          # The cache key validates the binary. Refresh its mtime so the
+          # Makefile's -nt checks reuse it after a fresh checkout.
+          if [ -x ./custom-gcl ]; then touch ./custom-gcl; fi
+          kit-retry 3 5 make nilaway-golangci-build
 
       - name: Fetch Go checkers
-        if: matrix.linter == 'golangci'
         run: GOFLAGS="${GOFLAGS:+$GOFLAGS }-n" kit-retry 3 5 make lint-workflow-retries lint-config-check lint-sql lint-huma
 
       - name: Run Go linters
-        if: matrix.linter == 'golangci'
         run: make lint-workflow-retries lint-config-check lint-sql lint-golangci-ci
 
-      - name: Check Huma API contract
-        if: matrix.linter == 'golangci'
-        run: make lint-huma
-
+      # A second run, because NilAway makes the cache less effective for all
+      # linters that share a run with it. Report its findings beside theirs.
       - name: Run NilAway
-        if: matrix.linter == 'nilaway'
+        if: ${{ !cancelled() && steps.lint_tools.outcome == 'success' }}
         run: make nilaway
+
+      - name: Check Huma API contract
+        if: ${{ !cancelled() && steps.lint_tools.outcome == 'success' }}
+        run: make lint-huma
 
   scripts:
     name: Shell scripts
@@ -165,7 +160,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # The first five run in ci.yml's "Docs and scripts" job; the rest test
+      # The first six run in ci.yml's "Docs and scripts" job; the rest test
       # fork-only scripts and the desktop sidecar preparation, which upstream
       # runs only inside the desktop builds.
       - name: Run shell script tests
@@ -174,6 +169,7 @@ jobs:
           bash scripts/e2e-server_test.sh
           bash scripts/macos-watcher-tests_test.sh
           bash scripts/test-lease_test.sh
+          bash scripts/windows-lint-needed_test.sh
           bash desktop/scripts/test-repair-appimage-diricon.sh
           bash scripts/install_rolling_test.sh
           bash scripts/rolling_sidecar_test.sh
@@ -194,45 +190,23 @@ jobs:
         shell: pwsh
         run: ./scripts/install_rolling_test.ps1
 
-  # The Linux suites from ci.yml's test job, plus the simulator, which
-  # ci.yml runs in test-extended.
+  # The Linux suites from ci.yml's test job, split over two runners because
+  # this workflow has no warm build cache from main.
   go-linux:
     name: Go Test (Linux, ${{ matrix.name }})
     if: github.repository != 'kenn-io/agentsview'
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ matrix.timeout }}
+    timeout-minutes: 45
     env:
       DOWNLOAD_RETRY: kit-retry 3 5
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: Sync
-            package: ./internal/sync
-            timeout: 35
-          - name: DB
-            package: ./internal/db
-            timeout: 30
-          - name: CLI (shard 1/2)
-            package: ./cmd/agentsview
-            shard: 1
-            shards: 2
-            timeout: 30
-          - name: CLI (shard 2/2)
-            package: ./cmd/agentsview
-            shard: 2
-            shards: 2
-            timeout: 30
+          - name: CLI, database, sync, and server
+            testSet: pool
           - name: Other packages
             testSet: other
-            timeout: 40
-          # The simulator compares wall times and needs the runner to itself.
-          - name: Simulator
-            package: ./cmd/perfsim
-            timeout: 20
-          - name: Eval ingest
-            testSet: evalingest
-            timeout: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -243,7 +217,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@839192443564f9b106f9e2b6ccb3072aa861d0f2  # v0.58.1
+      - uses: kenn-io/kit/.github/actions/kit-retry@500523f70281e9728953af921b9f71517464a689  # v0.71.0
 
       - name: Prepare SQLite header
         run: |
@@ -260,44 +234,36 @@ jobs:
       # turns its fsync calls into no-ops. The suites create thousands of
       # SQLite files, and the flag only gives up durability after an OS crash,
       # which no test checks. See docs/agents/build.md.
-      - name: Run Go tests (single package)
-        if: matrix.package != '' && !matrix.shards
-        run: CGO_CFLAGS="$CGO_CFLAGS -DSQLITE_NO_SYNC" go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages "${{ matrix.package }}" -- -tags "fts5" -count=1 -timeout=20m
-        env:
-          CGO_ENABLED: "1"
-
-      # Round-robin sharding over the sorted top-level test list mirrors
-      # scripts/test-postgres-shards.sh so every test runs in exactly one shard
-      # and slow test families spread evenly across runners.
-      - name: Run Go tests (sharded package)
-        if: matrix.package != '' && matrix.shards
+      - name: Run pooled Go tests
+        if: matrix.testSet == 'pool'
         run: |
           export CGO_CFLAGS="$CGO_CFLAGS -DSQLITE_NO_SYNC"
-          shard="${{ matrix.shard }}"
-          shards="${{ matrix.shards }}"
-          mapfile -t tests < <(go test -tags fts5 "${{ matrix.package }}" -list '^(Test|Example|Fuzz)' | awk '/^(Test|Example|Fuzz)/' | LC_ALL=C sort)
-          ((${#tests[@]} >= shards)) || { echo 'empty test list or shard' >&2; exit 1; }
-          names=()
-          for ((j=shard-1; j<${#tests[@]}; j+=shards)); do names+=("${tests[j]}"); done
-          ((${#names[@]} > 0)) || { echo 'empty shard' >&2; exit 1; }
-          printf 'running %s of %s tests in shard %s/%s\n' "${#names[@]}" "${#tests[@]}" "$shard" "$shards"
-          pattern="$(IFS='|'; echo "${names[*]}")"
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages "${{ matrix.package }}" -- -tags "fts5" -run "^($pattern)$" -count=1 -timeout=20m
+          # shellcheck disable=SC2086 # TESTPOOL holds several arguments.
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --raw-command -- $TESTPOOL ./cmd/agentsview ./internal/db ./internal/sync ./internal/server
         env:
           CGO_ENABLED: "1"
 
+      # Later test steps run even when an earlier one fails, so one run reports
+      # every failure.
       - name: Run other Go tests
         if: matrix.testSet == 'other'
         run: |
-          packages="$(go list -tags fts5 ./... | grep -vE '/(cmd/agentsview|cmd/perfsim|internal/db|internal/sync)$')"
+          packages="$(go list -tags fts5 ./... | grep -vE '/(cmd/(agentsview|perfsim)|internal/(db|server|sync))$')"
           export CGO_CFLAGS="$CGO_CFLAGS -DSQLITE_NO_SYNC"
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages "$packages" -- -tags "fts5" -count=1 -timeout=20m
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --packages "$packages" -- -tags "fts5" -count=1 -timeout=20m
         env:
           CGO_ENABLED: "1"
 
       - name: Run eval-ingest build-tag tests
-        if: matrix.testSet == 'evalingest'
-        run: make test-evalingest
+        if: ${{ !cancelled() && matrix.testSet == 'other' }}
+        run: CGO_CFLAGS="$CGO_CFLAGS -DSQLITE_NO_SYNC" make test-evalingest
+
+      # The simulator compares wall times, so it runs after the other tests.
+      - name: Run simulator tests
+        if: ${{ !cancelled() && matrix.testSet == 'other' }}
+        run: CGO_CFLAGS="$CGO_CFLAGS -DSQLITE_NO_SYNC" go tool gotestsum --format pkgname-and-test-fails --format-icons text --packages ./cmd/perfsim -- -tags "fts5" -count=1 -timeout=20m
+        env:
+          CGO_ENABLED: "1"
 
   go-windows:
     name: Go Test (Windows, ${{ matrix.name }})
@@ -310,8 +276,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Server
-            package: ./internal/server
+          - name: Server and raw archive
+            testSet: pool
+            pool: ./internal/server ./internal/remotesync ./internal/rawarchive ./internal/rawwatch ./internal/archivesource ./internal/artifact
           - name: Other packages
             testSet: other
     steps:
@@ -348,44 +315,34 @@ jobs:
           install: mingw-w64-x86_64-gcc
           path-type: inherit
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@839192443564f9b106f9e2b6ccb3072aa861d0f2  # v0.58.1
+      - uses: kenn-io/kit/.github/actions/kit-retry@500523f70281e9728953af921b9f71517464a689  # v0.71.0
 
       - name: Restore pricing snapshot
         shell: bash
         run: kit-retry 3 5 go run ./internal/pricing/cmd/litellm-snapshot -restore
 
-      # ci.yml tests the packages excluded here in separate Windows jobs. The
-      # fork leaves them to the Linux jobs to keep these jobs short, and splits
-      # internal/server into its own Windows shard alongside SQLITE_NO_SYNC so
-      # Windows no longer dominates pull-request wall time.
-      - name: Run Go tests (single package)
-        if: matrix.package != ''
+      # The fork leaves the CLI, simulator, capture, database, parser, and sync
+      # packages, which ci.yml also tests on Windows, to the Linux jobs to keep
+      # these jobs short.
+      - name: Run pooled Go tests
+        if: matrix.testSet == 'pool'
         shell: pwsh
         run: |
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages "${{ matrix.package }}" -- -tags "fts5" -count=1 -timeout=20m
+          $testpool = $env:TESTPOOL -split ' '
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --raw-command -- @testpool ${{ matrix.pool }}
         env:
           CGO_ENABLED: "1"
           CGO_CFLAGS: "-O2 -g -DSQLITE_NO_SYNC"
 
-      - name: Run Go tests
+      - name: Run other Go tests
         if: matrix.testSet == 'other'
         shell: pwsh
         run: |
-          $packages = @(go list ./...)
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-          $isolatedPackages = @(
-            'go.kenn.io/agentsview/cmd/agentsview'
-            'go.kenn.io/agentsview/cmd/perfsim'
-            'go.kenn.io/agentsview/internal/capture'
-            'go.kenn.io/agentsview/internal/db'
-            'go.kenn.io/agentsview/internal/parser'
-            'go.kenn.io/agentsview/internal/server'
-            'go.kenn.io/agentsview/internal/sync'
-          )
-          $packages = $packages | Where-Object { $_ -notin $isolatedPackages }
-          go tool gotestsum --format pkgname-and-test-fails --format-icons text --rerun-fails=2 --packages ($packages -join ' ') -- -tags "fts5" -count=1 -timeout=20m
+          $packages = @(go list -tags fts5 ./...)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The pooled job and the Linux jobs run these packages.
+          $packages = $packages -notmatch '/(cmd/(agentsview|perfsim)|internal/(archivesource|artifact|capture|db|parser|rawarchive|rawwatch|remotesync|server|sync))$'
+          go tool gotestsum --format pkgname-and-test-fails --format-icons text --packages ($packages -join ' ') -- -tags "fts5" -count=1 -timeout=20m
         env:
           CGO_ENABLED: "1"
           CGO_CFLAGS: "-O2 -g -DSQLITE_NO_SYNC"
@@ -402,34 +359,51 @@ jobs:
         with:
           persist-credentials: false
 
+      # Bun installs the dependencies and builds; the test runners use Node.js.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: "26.12.1"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7.0.0
         with:
           go-version-file: go.mod
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@839192443564f9b106f9e2b6ccb3072aa861d0f2  # v0.58.1
+      - uses: kenn-io/kit/.github/actions/kit-retry@500523f70281e9728953af921b9f71517464a689  # v0.71.0
 
       - name: Prepare SQLite header
         run: |
           make sqlite-vec-header
           echo "CGO_CFLAGS=-O2 -g -I$GITHUB_WORKSPACE/.sqlite-include" >> "$GITHUB_ENV"
 
-      - name: Generate pricing snapshot
-        run: kit-retry 3 5 go run ./internal/pricing/cmd/litellm-snapshot
+      - name: Restore pricing snapshot
+        run: kit-retry 3 5 go run ./internal/pricing/cmd/litellm-snapshot -restore
+
+      # Bun lacks npm's allow-git=root setting, so check the lockfile instead.
+      - name: Reject transitive Git dependencies
+        working-directory: frontend
+        run: |
+          bun -e '
+            const { packages, workspaces } = Bun.JSONC.parse(await Bun.file("bun.lock").text());
+            const root = workspaces[""];
+            for (const [name, [source]] of Object.entries(packages)) {
+              if (!/@(git[+:]|github:)/.test(source)) continue;
+              const spec = root.dependencies?.[name] ?? root.devDependencies?.[name];
+              if (!spec?.startsWith("git+")) throw new Error("Unexpected Git dependency " + source);
+            }
+          '
 
       - name: Install frontend dependencies
-        run: kit-retry 3 5 npm ci
+        run: kit-retry 3 5 bun install --frozen-lockfile
         working-directory: frontend
 
       # Runs before the slower checks so formatting mistakes show up first.
       # Lint warnings do not fail this step; errors and unformatted files do.
-      - name: Format, lint, and type-check (fix formatting with npm run fmt)
-        run: npm run check:vp
+      - name: Format, lint, and type-check (fix formatting with bun run fmt)
+        run: bun run check:vp
         working-directory: frontend
 
       - name: Download Go dependencies for API generation
@@ -438,19 +412,19 @@ jobs:
       # Also checks that the generated API client matches the server's
       # OpenAPI document.
       - name: Type-check (svelte-check)
-        run: npm run check
+        run: bun run check
         working-directory: frontend
 
       - name: Design-system conformance (kit-ui-check)
-        run: npm run check:kit-ui
+        run: bun run check:kit-ui
         working-directory: frontend
 
       - name: Run frontend tests
-        run: npm test -- --retry=2 --reporter=default --reporter=github-actions
+        run: node --run test -- --retry=2 --reporter=default --reporter=github-actions
         working-directory: frontend
 
       - name: Production build
-        run: npm run build
+        run: bun run build
         working-directory: frontend
 
   e2e:
@@ -478,25 +452,28 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - uses: kenn-io/kit/.github/actions/kit-retry@839192443564f9b106f9e2b6ccb3072aa861d0f2  # v0.58.1
+      - uses: kenn-io/kit/.github/actions/kit-retry@500523f70281e9728953af921b9f71517464a689  # v0.71.0
 
       - name: Prepare SQLite header
         run: |
           make sqlite-vec-header
           echo "CGO_CFLAGS=-O2 -g -I$GITHUB_WORKSPACE/.sqlite-include" >> "$GITHUB_ENV"
 
+      # Bun installs the dependencies and builds; the test runners use Node.js.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: "26.12.1"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
-        run: kit-retry 3 5 npm ci
+        run: kit-retry 3 5 bun install --frozen-lockfile
         working-directory: frontend
 
       - name: Build frontend
-        run: npm run build
+        run: bun run build
         working-directory: frontend
         env:
           VITE_PROJECT_MAPPING_WORKSPACE: "true"
@@ -539,7 +516,7 @@ jobs:
         working-directory: frontend
 
       - name: Run E2E tests
-        run: npx playwright test --reporter=list --project=chromium --shard=${{ matrix.shard }}/2
+        run: node --run e2e -- --reporter=list --project=chromium --shard=${{ matrix.shard }}/2
         working-directory: frontend
         env:
           E2E_PREBUILT_FIXTURE: /tmp/testfixture

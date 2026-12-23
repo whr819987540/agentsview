@@ -33,6 +33,30 @@ async function gotoShowcase(page: Page) {
 }
 
 test.describe("Session Vital Signs", () => {
+  test("keeps both pane dividers flush with their panes", async ({ page }) => {
+    await gotoShowcase(page);
+
+    const sidebar = page.locator(".layout > aside.sidebar");
+    const vitals = page.locator(".layout > aside.vitals");
+    // The fork draws each divider as a 4px bar around kit-ui's 1px handle.
+    const bars = page.locator(".layout > .pane-divider");
+    await expect(bars).toHaveCount(2);
+    await expect(bars.getByRole("separator")).toHaveCount(2);
+
+    const barEdges = (index: number) =>
+      bars.nth(index).evaluate((node) => {
+        const { left, right } = node.getBoundingClientRect();
+        return { left, right };
+      });
+    const sidebarBox = await sidebar.boundingBox();
+    const vitalsBox = await vitals.boundingBox();
+    if (!sidebarBox || !vitalsBox) throw new Error("Session panes are not visible");
+    const first = await barEdges(0);
+    expect(first.left).toBeCloseTo(sidebarBox.x + sidebarBox.width, 1);
+    expect(first.right - first.left).toBeCloseTo(4, 1);
+    expect((await barEdges(1)).right).toBeCloseTo(vitalsBox.x, 1);
+  });
+
   test("renders all five sections", async ({ page }) => {
     await gotoShowcase(page);
 

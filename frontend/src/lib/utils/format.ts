@@ -1,11 +1,10 @@
-import { formatTokenCount } from "@kenn-io/kit-ui/utils/format";
 import { formatDateTime, getLocale, m } from "../i18n/index.js";
 export { formatMoney as formatCost } from "../money.js";
 
 // Note kit-ui keeps `truncate` in its time module, not format. `formatNumber`
 // is for numbers that are not counts, such as turn ordinals; counts use
 // `formatCount` and token totals `formatTokenCount`.
-export { formatNumber, formatTokenCount } from "@kenn-io/kit-ui/utils/format";
+export { formatNumber } from "@kenn-io/kit-ui/utils/format";
 export { truncate } from "@kenn-io/kit-ui/utils/time";
 
 /**
@@ -16,6 +15,17 @@ export { truncate } from "@kenn-io/kit-ui/utils/time";
  */
 export function formatCount(value: number): string {
   return value.toLocaleString(getLocale());
+}
+
+/**
+ * Formats a token total as a compact string ("850", "1.2k", "3.5M"), rounded
+ * down so it never reads as more than was used. kit-ui's own version moved to
+ * "1.2K" with rounding; the fork's screens keep this format.
+ */
+export function formatTokenCount(value: number): string {
+  if (value < 1000) return String(value);
+  if (value < 1_000_000) return `${Math.floor(value / 100) / 10}k`;
+  return `${Math.floor(value / 100_000) / 10}M`;
 }
 
 const MINUTE = 60;

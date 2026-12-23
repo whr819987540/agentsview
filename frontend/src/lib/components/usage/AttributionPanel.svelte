@@ -3,6 +3,10 @@
   import type { AttributionView, GroupBy } from "../../stores/usagePreferences.js";
   import { overlayScrollbars } from "@kenn-io/kit-ui";
   import { seriesSwatchBackground, type SeriesStyle } from "@kenn-io/kit-ui/utils/palette";
+  import {
+    branchFilterToken,
+    branchLabel,
+  } from "../../branchFilters.js";
   import Treemap from "./Treemap.svelte";
   import { m } from "../../i18n/index.js";
   import { formatMoney, moneyFromMicrodollars } from "../../money.js";
@@ -10,15 +14,18 @@
   import { sumSelectedTokens } from "../../stores/usageTokenTypes.js";
 
   // The fork keeps click-to-hide: clicking a tile or row hides that item
-  // through the page's exclusion filters. Upstream's selection, its Clear
-  // selection and Open buttons, the project drill-down, and the tile scale
-  // toggle (upstream #2151, #3349) are not part of this screen.
+  // through the page's exclusion filters. Upstream's selection (also of a
+  // branch, #1017), its Clear selection and Open buttons, the project
+  // drill-down, and the tile scale toggle (upstream #2151, #3349) are not
+  // part of this screen.
 
   interface Props {
     styleMap: ReadonlyMap<string, SeriesStyle>;
+    /** Most rows Branch grouping shows, counting the Other row. */
+    branchRowLimit?: number;
   }
 
-  let { styleMap }: Props = $props();
+  let { styleMap, branchRowLimit = 200 }: Props = $props();
 
   const MUTED_STYLE: SeriesStyle = {
     color: "var(--text-muted)",
@@ -35,6 +42,9 @@
   const groupBy = $derived(usage.toggles.attribution.groupBy);
   const view = $derived(usage.toggles.attribution.view);
   const isTokenMode = $derived(usage.mode === "token");
+  const noBranchLabel = $derived(m.shared_no_branch());
+  const UNATTRIBUTED_ID = "__unattributed__";
+  const OTHER_ID = "__attribution_other__";
 
   interface Row {
     id: string;
@@ -51,12 +61,7 @@
     const s = usage.summary;
     if (!s) return [];
 
-    let items: Array<{
-      id: string;
-      label: string;
-      value: number;
-      planOnly?: boolean;
-    }> = [];
+    let items: RowItem[] = [];
 
     if (groupBy === "project") {
       items = s.projectTotals.map((p) => ({
@@ -82,6 +87,31 @@
           m.inputTokens + m.outputTokens + m.cacheCreationTokens + m.cacheReadTokens === 0 &&
           (isTokenMode || m.cost.microdollars === 0),
       }));
+    } else if (groupBy === "branch") {
+      items = s.branchTotals.map((b) => ({
+        id: branchFilterToken(b.project_key, b.branch),
+        // Sessions with no resolved project still need a visible project.
+        label: branchLabel(
+          b.project || m.insights_page_unassigned_project(),
+          b.branch,
+          noBranchLabel,
+        ),
+        value: isTokenMode
+          ? sumSelectedTokens(b, usage.selectedTokenTypes)
+          : b.cost.microdollars,
+      }));
+      const attributed = items.reduce((sum, item) => sum + item.value, 0);
+      const total = isTokenMode
+        ? sumSelectedTokens(s.totals, usage.selectedTokenTypes)
+        : s.totals.totalCost.microdollars;
+      const unattributed = Math.max(0, total - attributed);
+      if (unattributed > 0) {
+        items.push({
+          id: UNATTRIBUTED_ID,
+          label: m.usage_unattributed(),
+          value: unattributed,
+        });
+      }
     } else {
       items = s.agentTotals.map((a) => ({
         id: a.agent,
@@ -93,8 +123,66 @@
     }
 
     items.sort((a, b) => b.value - a.value);
-    return items;
+    return groupBy === "branch" ? foldBranchItems(items) : items;
   });
+
+  // An archive can hold thousands of (project, branch) pairs, and branch
+  // cost has a long tail: on one 90-day archive of 1,900 pairs the largest
+  // 39 held half the cost and the largest 200 three quarters. By default the
+  // rail and list name the largest 199 and sum the rest into one row, so the
+  // totals still add up without rendering every pair. The branch filter
+  // reaches any branch the panel does not name.
+  // One SVG group is drawn per tile, and tiles past the largest few dozen
+  // are too small to read, so the treemap folds sooner than the rows do.
+  const TREEMAP_MAX_TILES = 40;
+
+  // Rows past the tile cap join the Other tile, or start one, so the treemap
+  // still covers the whole total. Unattributed keeps its own tile.
+  function foldTreemapRows(all: Row[]): Row[] {
+    const aggregates = all.filter((row) => row.id === OTHER_ID || row.id === UNATTRIBUTED_ID);
+    const named = all.filter((row) => row.id !== OTHER_ID && row.id !== UNATTRIBUTED_ID);
+    const cap = TREEMAP_MAX_TILES - 1 - aggregates.filter((row) => row.id === UNATTRIBUTED_ID).length;
+    if (named.length + aggregates.length <= TREEMAP_MAX_TILES) return all;
+    const omitted = named.slice(cap);
+    const other = aggregates.find((row) => row.id === OTHER_ID);
+    const value = omitted.reduce((sum, row) => sum + row.value, other?.value ?? 0);
+    const total = all.reduce((sum, row) => sum + row.value, 0);
+    return [
+      ...named.slice(0, cap),
+      {
+        id: OTHER_ID,
+        label: m.shared_other(),
+        value,
+        ...styleFields(undefined),
+        pct: total > 0 ? value / total : 0,
+        planOnly: false,
+      },
+      ...aggregates.filter((row) => row.id === UNATTRIBUTED_ID),
+    ];
+  }
+
+  interface RowItem {
+    id: string;
+    label: string;
+    value: number;
+    planOnly?: boolean;
+  }
+
+  function foldBranchItems(sorted: RowItem[]): RowItem[] {
+    const named = sorted.filter((item) => item.id !== UNATTRIBUTED_ID);
+    const unattributed = sorted.filter((item) => item.id === UNATTRIBUTED_ID);
+    if (named.length <= branchRowLimit) return [...named, ...unattributed];
+    const omitted = named.slice(branchRowLimit - 1);
+    return [
+      ...named.slice(0, branchRowLimit - 1),
+      {
+        id: OTHER_ID,
+        label: m.shared_other(),
+        value: omitted.reduce((sum, item) => sum + item.value, 0),
+      },
+      ...unattributed,
+    ];
+  }
 
   function styleFields(style: SeriesStyle | undefined): Pick<Row, "style" | "swatch"> {
     const resolved = style ?? MUTED_STYLE;
@@ -115,20 +203,25 @@
     }));
   });
 
-  const treemapItems = $derived(
-    rows.map((r) => ({
+  // Clicking hides an item through the page's exclusion filters. Branches have
+  // no such filter, so their rows and tiles only show their share; the page's
+  // branch picker narrows to a branch.
+  const canHide = $derived(groupBy !== "branch");
+
+  const treemapItems = $derived.by(() => {
+    const total = rows.reduce((sum, item) => sum + item.value, 0);
+    const tiles = groupBy === "branch" ? foldTreemapRows(rows) : rows;
+    return tiles.map((r) => ({
       id: r.id,
       label: r.label,
       value: r.value,
       style: r.style,
       // The fork's tooltip and name for a tile that a click hides.
-      title: m.usage_click_to_hide({ label: r.label }),
-      hint: m.usage_hide_from_chart({ label: r.label }),
-      meta: fmtPct(r.value, rows.reduce(
-        (sum, item) => sum + item.value, 0,
-      )),
-    })),
-  );
+      title: canHide ? m.usage_click_to_hide({ label: r.label }) : undefined,
+      hint: canHide ? m.usage_hide_from_chart({ label: r.label }) : undefined,
+      meta: fmtPct(r.value, total),
+    }));
+  });
 
   function handleSelect(id: string) {
     if (groupBy === "project") {
@@ -166,6 +259,40 @@
       : formatMoney(moneyFromMicrodollars(row.value))}
 {/snippet}
 
+{#snippet railRowBody(row: Row, i: number)}
+  <span class="rail-rank">{i + 1}</span>
+  <span
+    class="rail-dot"
+    class:patterned={row.style.fill !== "solid"}
+    style="background: {row.swatch}"
+  ></span>
+  <span class="rail-label">{row.label}</span>
+  <span class="rail-cost">{@render rowValue(row)}</span>
+{/snippet}
+
+{#snippet listRowBody(row: Row, i: number)}
+  <span class="list-rank">{i + 1}</span>
+  <span
+    class="list-dot"
+    class:patterned={row.style.fill !== "solid"}
+    style="background: {row.swatch}"
+  ></span>
+  <div class="list-info">
+    <span class="list-label">{row.label}</span>
+    <div class="list-bar-track">
+      <div
+        class="list-bar-fill"
+        style="width: {row.planOnly ? 0 : Math.max(row.pct * 100, 1)}%;
+               background: {row.swatch};"
+      ></div>
+    </div>
+  </div>
+  <span class="list-pct">
+    {row.planOnly ? "" : `${(row.pct * 100).toFixed(1)}%`}
+  </span>
+  <span class="list-cost">{@render rowValue(row)}</span>
+{/snippet}
+
 <section class="attribution-panel" aria-label={isTokenMode ? m.usage_tokens_attribution_title() : m.usage_cost_attribution_title()}>
   <div class="panel-header">
     <h3 class="chart-title">
@@ -196,6 +323,13 @@
         >
           {m.analytics_col_agent()}
         </button>
+        <button
+          class="toggle-btn"
+          class:active={groupBy === "branch"}
+          onclick={() => handleGroupByChange("branch")}
+        >
+          {m.usage_branch()}
+        </button>
       </div>
       <div class="segment-toggle">
         <button
@@ -218,75 +352,63 @@
 
   {#if rows.length === 0}
     <!-- Without a current summary, the summary error or refresh status says why. -->
-    {#if usage.summary !== null && !usage.errors.summary}
+    {#if usage.summary !== null && !usage.errors.summary && !usage.catchingUp}
       <div class="empty">{m.shared_no_data_for_period()}</div>
     {/if}
   {:else}
-    <div class="hint">{m.usage_click_to_hide_hint()}</div>
+    {#if canHide}
+      <div class="hint">{m.usage_click_to_hide_hint()}</div>
+    {/if}
     {#if view === "treemap"}
       <div class="treemap-layout">
         <div class="treemap-main">
           <Treemap
             items={treemapItems}
             height={260}
-            onSelect={handleSelect}
+            onSelect={canHide ? handleSelect : undefined}
             formatValue={isTokenMode ? formatTokenCount : undefined}
           />
         </div>
         <div class="side-rail" {@attach overlayScrollbars({ axis: "y" })}>
           {#each rows as row, i (row.id)}
-            <div
-              class="rail-row"
-              role="button"
-              tabindex="0"
-              title={m.usage_click_to_hide({ label: row.label })}
-              onclick={() => handleSelect(row.id)}
-              onkeydown={(event) => handleKey(event, row.id)}
-            >
-              <span class="rail-rank">{i + 1}</span>
-              <span
-                class="rail-dot"
-                class:patterned={row.style.fill !== "solid"}
-                style="background: {row.swatch}"
-              ></span>
-              <span class="rail-label">{row.label}</span>
-              <span class="rail-cost">{@render rowValue(row)}</span>
-            </div>
+            {#if canHide}
+              <div
+                class="rail-row"
+                role="button"
+                tabindex="0"
+                title={m.usage_click_to_hide({ label: row.label })}
+                onclick={() => handleSelect(row.id)}
+                onkeydown={(event) => handleKey(event, row.id)}
+              >
+                {@render railRowBody(row, i)}
+              </div>
+            {:else}
+              <div class="rail-row static" title={row.label}>
+                {@render railRowBody(row, i)}
+              </div>
+            {/if}
           {/each}
         </div>
       </div>
     {:else}
       <div class="list-view">
         {#each rows as row, i (row.id)}
-          <div
-            class="list-row"
-            role="button"
-            tabindex="0"
-            title={m.usage_click_to_hide({ label: row.label })}
-            onclick={() => handleSelect(row.id)}
-            onkeydown={(event) => handleKey(event, row.id)}
-          >
-            <span class="list-rank">{i + 1}</span>
-            <span
-              class="list-dot"
-              class:patterned={row.style.fill !== "solid"}
-              style="background: {row.swatch}"
-            ></span>
-            <div class="list-info">
-              <span class="list-label">{row.label}</span>
-              <div class="list-bar-track">
-                <div
-                  class="list-bar-fill"
-                  style="width: {row.planOnly ? 0 : Math.max(row.pct * 100, 1)}%;
-                         background: {row.swatch};"
-                ></div>
-              </div>
+          {#if canHide}
+            <div
+              class="list-row"
+              role="button"
+              tabindex="0"
+              title={m.usage_click_to_hide({ label: row.label })}
+              onclick={() => handleSelect(row.id)}
+              onkeydown={(event) => handleKey(event, row.id)}
+            >
+              {@render listRowBody(row, i)}
             </div>
-            <span class="list-pct">
-              {row.planOnly ? "" : `${(row.pct * 100).toFixed(1)}%`}
-            </span>
-            <span class="list-cost">{@render rowValue(row)}</span>
-          </div>
+          {:else}
+            <div class="list-row static" title={row.label}>
+              {@render listRowBody(row, i)}
+            </div>
+          {/if}
         {/each}
       </div>
     {/if}
@@ -375,9 +497,15 @@
     border-radius: var(--radius-sm);
     cursor: pointer;
     transition: background 0.1s;
+    box-sizing: border-box;
   }
 
-  .rail-row:hover {
+  .rail-row.static,
+  .list-row.static {
+    cursor: default;
+  }
+
+  .rail-row:not(.static):hover {
     background: var(--bg-surface-hover);
   }
 
@@ -445,9 +573,10 @@
     border-radius: var(--radius-sm);
     cursor: pointer;
     transition: background 0.1s;
+    box-sizing: border-box;
   }
 
-  .list-row:hover {
+  .list-row:not(.static):hover {
     background: var(--bg-surface-hover);
   }
 

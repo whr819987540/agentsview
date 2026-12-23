@@ -4,7 +4,6 @@
     SearchInput,
     SettingsLayout,
     SettingsSection,
-    TextInput,
     type SettingsCategory,
   } from "@kenn-io/kit-ui";
   import { onMount } from "svelte";
@@ -12,25 +11,40 @@
   import { sync } from "../../stores/sync.svelte.js";
   import { ui } from "../../stores/ui.svelte.js";
   import { router } from "../../stores/router.svelte.js";
-  import { setAuthToken, getAuthToken, setServerUrl, isRemoteConnection } from "../../api/runtime.js";
+  import AuthPrompt from "./AuthPrompt.svelte";
+  import { isRemoteConnection } from "../../api/runtime.js";
+  import { remoteChange } from "../../stores/remoteChange.svelte.js";
   import { m } from "../../i18n/index.js";
   import AppearanceSettings from "./AppearanceSettings.svelte";
   import AgentDirSettings from "./AgentDirSettings.svelte";
+  import SyncSettings from "./SyncSettings.svelte";
   import DateRangeSettings from "./DateRangeSettings.svelte";
   import TerminalSettings from "./TerminalSettings.svelte";
-  import ArchiveContentSettings from "./ArchiveContentSettings.svelte";
   import CurationTransferSettings from "./CurationTransferSettings.svelte";
   import EmbeddingsSettings from "./EmbeddingsSettings.svelte";
-  import ToolImageCleanup from "./ToolImageCleanup.svelte";
+  import RecallSettings from "./RecallSettings.svelte";
+  import PrivacyStorageSettings from "./PrivacyStorageSettings.svelte";
   import GithubSettings from "./GithubSettings.svelte";
   import LanguageSettings from "./LanguageSettings.svelte";
   import RemoteSettings from "./RemoteSettings.svelte";
   import LoadError from "../shared/LoadError.svelte";
   import LoadingState from "../shared/LoadingState.svelte";
-  import { settingsPanels } from "./settingsPanels.js";
+  import {
+    movedSettingsPanels,
+    settingsPanels,
+    type SettingsPanelId,
+  } from "./settingsPanels.js";
 
-  let authTokenInput: string = $state("");
-  let active = $derived(router.params.panel ?? "appearance");
+  // Panels that came from upstream lay their rows out on one label column;
+  // the fork's own panels keep a label on the left and its control on the right.
+  const GRID_PANELS: ReadonlySet<SettingsPanelId> = new Set([
+    "sync",
+    "tool-result-images",
+    "recall",
+  ]);
+
+  let terminal: TerminalSettings | undefined = $state();
+  let active = $derived(movedSettingsPanels.get(router.params.panel ?? "") ?? router.params.panel ?? "appearance");
   let searchQuery = $state("");
   let pageElement: HTMLElement;
   const panels = $derived(settingsPanels());
@@ -96,17 +110,7 @@
     if (scroller) scroller.scrollTop = 0;
   });
 
-  onMount(() => {
-    authTokenInput = getAuthToken();
-    settings.load();
-  });
-
-  function handleAuthSubmit() {
-    const token = authTokenInput.trim();
-    if (!token) return;
-    setAuthToken(token);
-    window.location.reload();
-  }
+  onMount(() => void settings.load());
 </script>
 
 <div
@@ -126,11 +130,8 @@
           {#if isRemoteConnection()}
             <button
               class="auth-disconnect"
-              onclick={() => {
-                setAuthToken("");
-                setServerUrl("");
-                window.location.reload();
-              }}
+              disabled={remoteChange.pending}
+              onclick={remoteChange.reset}
             >
               {m.app_auth_disconnect_reset()}
             </button>
@@ -140,38 +141,7 @@
         <LoadingState label={m.settings_loading()} />
       {:else if settings.needsAuth}
         <div class="auth-prompt">
-          <h3 class="auth-title">{m.app_auth_title()}</h3>
-          <p class="auth-description">
-            {m.app_auth_description()}
-          </p>
-          <div class="auth-field">
-            <TextInput
-              class="auth-input"
-              size="md"
-              type="password"
-              placeholder={m.app_auth_placeholder()}
-              bind:value={authTokenInput}
-              onkeydown={(e) => { if (e.key === "Enter") handleAuthSubmit(); }}
-            />
-            <button
-              class="auth-btn"
-              disabled={!authTokenInput.trim()}
-              onclick={handleAuthSubmit}
-            >
-              {m.app_auth_authenticate()}
-            </button>
-          </div>
-          <button
-            class="auth-disconnect"
-            onclick={() => {
-              setAuthToken("");
-              setServerUrl("");
-              settings.needsAuth = false;
-              settings.load();
-            }}
-          >
-            {m.app_auth_disconnect_reset()}
-          </button>
+          <AuthPrompt />
         </div>
       {/if}
     </div>
@@ -198,20 +168,26 @@
       {/snippet}
       {#snippet panel(activeId)}
         {#each panels as meta (meta.id)}
-          <div class="settings-panel" hidden={meta.id !== activeId}>
+          <div
+            class="settings-panel"
+            class:settings-grid={GRID_PANELS.has(meta.id)}
+            hidden={meta.id !== activeId}
+          >
             <SettingsSection title={meta.title} description={meta.description}>
               {#if meta.id === "appearance"}
                 <AppearanceSettings />
-              {:else if meta.id === "language"}
-                <LanguageSettings />
-              {:else if meta.id === "date-ranges"}
-                <DateRangeSettings />
-              {:else if meta.id === "terminal"}
-                <TerminalSettings />
+              {:else if meta.id === "general"}
+                <div class="panel-stack">
+                  <LanguageSettings beforeChange={() => terminal?.handOffDraft()} />
+                  <DateRangeSettings />
+                  <TerminalSettings bind:this={terminal} />
+                </div>
               {:else if meta.id === "agent-directories"}
                 <AgentDirSettings />
+              {:else if meta.id === "sync"}
+                <SyncSettings />
               {:else if meta.id === "tool-result-images"}
-                <ToolImageCleanup />
+                <PrivacyStorageSettings />
               {:else if meta.id === "worktree-mappings"}
                 <Button
                   label={m.settings_worktree_moved_link()}
@@ -219,8 +195,8 @@
                 />
               {:else if meta.id === "embeddings"}
                 <EmbeddingsSettings />
-              {:else if meta.id === "archive-content"}
-                <ArchiveContentSettings />
+              {:else if meta.id === "recall"}
+                <RecallSettings />
               {:else if meta.id === "curation-transfer"}
                 <CurationTransferSettings />
               {:else if meta.id === "github"}
@@ -289,6 +265,58 @@
     display: none;
   }
 
+  .panel-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+  }
+
+  /* The row grid of upstream's panels: a label column, then the control.
+     The panels keep their own markup, and rows with a single child
+     (checkboxes, notes) span both columns. */
+  .settings-grid {
+    --setting-label-width: 222px;
+  }
+
+  .settings-grid :global(.setting-row:not(.column)) {
+    display: grid;
+    grid-template-columns: var(--setting-label-width) minmax(0, 1fr);
+    align-items: center;
+    justify-items: start;
+    gap: 12px;
+  }
+
+  .settings-grid :global(.setting-row:not(.column) > :only-child) {
+    grid-column: 1 / -1;
+  }
+
+  /* Long translated labels wrap inside the label column instead of running
+     under the control. */
+  .settings-grid :global(.setting-row:not(.column) > .setting-label) {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* Phones: one column, label above control, and option rows let their
+     segmented controls take the full width. */
+  @media (max-width: 640px) {
+    .settings-grid :global(.setting-row:not(.column)) {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-2);
+    }
+
+    .settings-grid :global(.setting-row.option-row) {
+      justify-items: stretch;
+    }
+
+    .settings-grid :global(.setting-row.option-row > .setting-label) {
+      justify-self: start;
+    }
+  }
+
   /* Reserve the scrollbar's width up front so the centered panel does not
      shift when switching to a panel tall enough to scroll. */
   .settings-page :global(.kit-settings__scroll) {
@@ -297,9 +325,10 @@
 
   /* kit-ui e5a51a6 marks the current category with primary ink on a
      neutral fill. The fork's settings page keeps the blue current item it
-     had with kit-ui ceff715. */
-  .settings-page :global(.kit-settings__nav-item--active),
-  .settings-page :global(.kit-settings__nav-item--active:hover) {
+     had with kit-ui ceff715. The extra classes outrank kit-ui's dark-theme
+     rule for the same item. */
+  .settings-page :global(.kit-settings .kit-settings__nav-item.kit-settings__nav-item--active),
+  .settings-page :global(.kit-settings .kit-settings__nav-item.kit-settings__nav-item--active:hover) {
     background: var(--bg-inset);
     color: var(--accent-blue);
   }
@@ -354,56 +383,8 @@
     padding: 40px 20px;
   }
 
-  .auth-title {
+  .auth-prompt :global(h2) {
     font-size: 16px;
-    font-weight: 600;
-    color: var(--text-primary);
-    margin: 0 0 8px;
-  }
-
-  .auth-description {
-    font-size: 13px;
-    color: var(--text-muted);
-    margin: 0 0 20px;
-    max-width: 400px;
-    margin-left: auto;
-    margin-right: auto;
-  }
-
-  .auth-field {
-    display: flex;
-    gap: 8px;
-    justify-content: center;
-    max-width: 400px;
-    margin: 0 auto;
-  }
-
-  :global(.auth-input.kit-text-input) {
-    flex: 1;
-    height: 34px;
-    font-family: var(--font-mono, monospace);
-  }
-
-  .auth-btn {
-    height: 34px;
-    padding: 0 16px;
-    border-radius: var(--radius-sm);
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--accent-blue-foreground);
-    background: var(--accent-blue);
-    border: none;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .auth-btn:disabled {
-    opacity: var(--opacity-disabled);
-    cursor: default;
-  }
-
-  .auth-btn:hover:not(:disabled) {
-    opacity: 0.9;
   }
 
   .auth-disconnect {
@@ -416,7 +397,12 @@
     text-decoration: underline;
   }
 
-  .auth-disconnect:hover {
+  .auth-disconnect:disabled {
+    opacity: var(--opacity-disabled);
+    cursor: default;
+  }
+
+  .auth-disconnect:hover:not(:disabled) {
     color: var(--text-secondary);
   }
 </style>

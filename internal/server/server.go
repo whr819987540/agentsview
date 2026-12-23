@@ -38,6 +38,7 @@ import (
 	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/pricingrefresh"
 	"go.kenn.io/agentsview/internal/rawsync"
+	"go.kenn.io/agentsview/internal/rawwatch"
 	"go.kenn.io/agentsview/internal/recall/extract"
 	"go.kenn.io/agentsview/internal/remotesync"
 	"go.kenn.io/agentsview/internal/service"
@@ -59,6 +60,7 @@ type VersionInfo struct {
 	InsightGenerationAvailable bool   `json:"insight_generation_available"`
 	SessionStatsAvailable      bool   `json:"session_stats_available"`
 	FrictionAvailable          bool   `json:"friction_available"`
+	FrictionCanEnable          bool   `json:"friction_can_enable,omitempty"`
 	// FrictionReadable reports that this store serves the Friction Log
 	// read routes; mirrors without friction tables omit it.
 	FrictionReadable bool `json:"friction_readable,omitempty"`
@@ -75,12 +77,13 @@ type VersionInfo struct {
 
 // APIVersion is shared by HTTP version reporting and local daemon discovery.
 // Bump it when a client-visible contract cannot be decoded safely by an older
-// CLI or daemon. Versions 36-38 are this fork's: 36 adds its end mark,
-// folder, curation, input outline and tree, branch point, and fork context
-// routes on top of upstream 35, 37 adds hidden session directories, and 38
-// adds user-specified session logical continuations.
+// CLI or daemon. Version 89 is this fork's: it adds the fork's end mark,
+// folder, curation, input outline and tree, branch point, fork context, hidden
+// session directory and logical continuation routes, and its hourly usage
+// breakdowns, on top of upstream 88. Fork builds before it numbered those
+// routes 36-42, which upstream reused for other changes.
 const (
-	APIVersion = 42
+	APIVersion = 89
 	// SyncPendingAPIVersion reports catch-up in sync status.
 	SyncPendingAPIVersion = 15
 	// UsageWaitAPIVersion supports bounded usage waits and safe refresh retries.
@@ -90,6 +93,9 @@ const (
 	ArchiveWatchPushAPIVersion = 27
 	// KataAPIVersion is the first daemon API that serves /api/v1/kata/status.
 	KataAPIVersion = 14
+	// FrictionRunDateAPIVersion is the first daemon API whose settings update
+	// accepts friction_run_date.
+	FrictionRunDateAPIVersion = 64
 	// FrictionAPIVersion is the first daemon API that serves
 	// /api/v1/friction digests, findings, patterns and runs.
 	FrictionAPIVersion = 13
@@ -113,20 +119,26 @@ const (
 		service.SemanticSearchIntentHeader + ", " + rawSyncDeviceIDHeader +
 		", " + rawSyncUploadOffsetHeader
 	corsExposedResponseHeaders = rawSyncUploadOffsetHeader + ", " +
-		rawSyncUploadLengthHeader + ", " + rawSyncUploadCompleteHeader + ", Location, " + apiclient.ArchiveStaleHeader
+		rawSyncUploadLengthHeader + ", " + rawSyncUploadCompleteHeader + ", Location, Retry-After, " + apiclient.ArchiveStaleHeader + ", " + apiclient.NotCollectingHeader
 )
 
 // Server is the HTTP server that serves the SPA and REST API.
 type Server struct {
-	instanceID           uuid.UUID
-	modelGroups          service.ModelGroups
-	mu                   gosync.RWMutex
-	cfg                  config.Config
-	activeDisabledAgents []parser.AgentType
+	instanceID              uuid.UUID
+	modelGroups             service.ModelGroups
+	mu                      gosync.RWMutex
+	cfg                     config.Config
+	activeDisabledAgents    []parser.AgentType
+	activeArchiveContent    config.ArchiveContent
+	activeNoTrailerScan     bool
+	activeRecallExtract     config.RecallExtractConfig
+	activeCwdPrefixes       []string
+	activeBlockedCategories []string
 	// ingestionReloader applies saved provider settings to the running
 	// daemon; settingsApplyMu keeps saves and their reloads in order.
 	ingestionReloader IngestionReloader
 	settingsApplyMu   gosync.Mutex
+	scanFolderCheck   func(context.Context, string) error
 	// onDemandReconfigureMu serializes source updates to onDemandEngine.
 	onDemandReconfigureMu gosync.Mutex
 	// pushTurn lets one archive push run at a time.
@@ -137,6 +149,8 @@ type Server struct {
 	activityReportFlights *kept.Flights[activity.CandidateArtifacts]
 	engine                *sync.Engine
 	onDemandEngine        *sync.Engine
+	onDemandSyncDone      func()
+	onDemandClosed        bool
 	sessions              service.SessionService
 	broadcaster           *Broadcaster
 	syncInterval          *sync.IntervalOverride
@@ -245,6 +259,7 @@ type Server struct {
 	telemetryCapture http.Handler
 
 	artifactExchangeRunner ArtifactExchangeRunner
+	sessionPushMu          gosync.Mutex
 	rawSyncTenant          string
 	frictionRunner         *review.Runner
 	// The friction job runs its automatic filing passes sequentially.
@@ -257,6 +272,8 @@ type Server struct {
 	rawSyncDeviceAuth RawSyncDeviceAuth
 	rawSyncCustody    RawSyncCustody
 	rawSyncStatus     RawSyncStatusReader
+	rawSyncDerivation bool
+	rawCaptureStatus  *rawwatch.StatusBoard
 	codexCloudStatus  *codexcloud.StatusBoard
 	rawSyncSchemaOnly bool
 	rawSyncUploads    RawSyncUploads
@@ -305,11 +322,14 @@ func New(
 	modelGroups := service.NewModelGroups(cfg.ModelAliases)
 	backendOptions := []service.DirectBackendOption{
 		service.WithModelGroups(modelGroups), service.WithConfiguredDocbank(cfg),
+		service.WithLocalMachine(cfg.LocalSessionMachine()),
 	}
 	var sessions service.SessionService
 	if local, ok := database.(*db.DB); ok {
 		local.SetArchiveContent(cfg.ArchiveContent)
-		sessions = service.NewDirectBackend(local, engine, backendOptions...)
+		sessions = service.NewDirectBackend(
+			local, engine, append(backendOptions, service.WithT3Code(cfg.T3StateDB))...,
+		)
 	} else {
 		sessions = service.NewReadOnlyBackend(database, backendOptions...)
 	}
@@ -319,6 +339,11 @@ func New(
 		cfg:                       cfg,
 		modelGroups:               modelGroups,
 		activeDisabledAgents:      append([]parser.AgentType(nil), cfg.DisabledAgents...),
+		activeArchiveContent:      cfg.ArchiveContent,
+		activeNoTrailerScan:       cfg.NoTrailerScan,
+		activeRecallExtract:       cloneRecallExtract(cfg.Recall.Extract),
+		activeCwdPrefixes:         append([]string{}, cfg.SyncIncludeCwdPrefixes...),
+		activeBlockedCategories:   append([]string{}, cfg.ResultContentBlockedCategories...),
 		db:                        database,
 		activityReports:           newActivityReportCache(),
 		activityReportFlights:     &kept.Flights[activity.CandidateArtifacts]{},
@@ -403,11 +428,21 @@ func (s *Server) insightDefaultAgent() string {
 // selection as the running daemon applies it. Without an IngestionReloader,
 // settings updates are persisted and reflected by GET immediately, but the
 // running local engine, watchers, and polling keep the startup provider set.
+// Privacy settings remain at their startup values until restart.
 // Remote import and export ignore DisabledAgents.
 func (s *Server) ingestionConfig() config.Config {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	return s.ingestionConfigLocked()
+}
+
+// ingestionConfigLocked returns the running settings while s.mu is held.
+func (s *Server) ingestionConfigLocked() config.Config {
 	cfg := s.cfg
+	cfg.ArchiveContent = s.activeArchiveContent
+	cfg.NoTrailerScan = s.activeNoTrailerScan
+	cfg.SyncIncludeCwdPrefixes = append([]string(nil), s.activeCwdPrefixes...)
+	cfg.ResultContentBlockedCategories = append([]string(nil), s.activeBlockedCategories...)
 	cfg.DisabledAgents = append(
 		[]parser.AgentType(nil), s.activeDisabledAgents...,
 	)
@@ -417,10 +452,8 @@ func (s *Server) ingestionConfig() config.Config {
 // Option configures a Server.
 type Option func(*Server)
 
-// IngestionReloader reloads the saved session provider settings and applies
-// them to the running daemon's sync engine, watchers, and polling. It returns
-// the reloaded configuration once accepted; applying it to the engine may
-// finish in the background.
+// IngestionReloader loads saved session settings and applies them to the
+// daemon's sync engine, watchers, and polling in the background.
 type IngestionReloader func(ctx context.Context) (config.Config, error)
 
 // WithIngestionReloader applies provider settings changes without a daemon
@@ -517,6 +550,11 @@ func WithRawSyncStatus(status RawSyncStatusReader) Option {
 	return func(s *Server) {
 		s.rawSyncStatus = status
 	}
+}
+
+// WithRawSyncDerivation reports the hosted raw derivation configuration.
+func WithRawSyncDerivation(enabled bool) Option {
+	return func(s *Server) { s.rawSyncDerivation = enabled }
 }
 
 // WithRawSyncJobHealth enables the scoped raw parse-job health read.
@@ -678,6 +716,8 @@ func WithInsightLogDrainTimeouts(drain, stopWait time.Duration) Option {
 // IngestionFreshness tracks the local archive catch-up obligation.
 type IngestionFreshness interface {
 	EnsureFresh(context.Context) bool
+	RefreshSessionDuringStartupCatchup(context.Context, string)
+	QueueRestoredSession(context.Context, string)
 	Pending() bool
 	// FlushChanges syncs what the file watchers collected. It reports false
 	// when only a full discovery pass can bring the archive up to date.
@@ -696,6 +736,18 @@ func WithProjectIdentityBackfillFailure(f func() string) Option {
 
 func WithIdleTracker(t *IdleTracker) Option {
 	return func(s *Server) { s.idle = t }
+}
+
+// WithOnDemandSyncDone signals manual sync completion.
+// fn must be thread-safe and non-blocking.
+func WithOnDemandSyncDone(fn func()) Option {
+	return func(s *Server) { s.onDemandSyncDone = fn }
+}
+
+// OnDemandSyncEngine returns the engine for background reviews, creating it
+// on first use, or nil where this server never syncs sources.
+func (s *Server) OnDemandSyncEngine() *sync.Engine {
+	return s.frictionSyncEngine()
 }
 
 // WithSessionMutationNotifier registers fn to run after a route changes a
@@ -825,7 +877,7 @@ func (s *Server) humaConfig() huma.Config {
 		"application/json": jsonFormat,
 		"json":             jsonFormat,
 	}
-	cfg.Info.Description = "HTTP API for browsing, searching, syncing, and managing local agent sessions. Responses carry X-Agentsview-Archive-Stale: true while a required archive rebuild is incomplete, or when a catch-up of changes held back by the background sync interval or an idle pause did not finish within the read's wait. A read within two minutes of another read starts no catch-up, because the watcher keeps syncing at sync_interval; it shares the remaining wait of a catch-up already running and is otherwise not marked. GET /api/v1/sync/status reports its state."
+	cfg.Info.Description = "HTTP API for browsing, searching, syncing, and managing local agent sessions. Responses carry X-Agentsview-Archive-Stale: true while a required archive rebuild is incomplete, or when a catch-up of changes held back by the background sync interval or an idle pause did not finish within the read's wait. A read within two minutes of another read starts no catch-up, because the watcher keeps syncing at sync_interval; it shares the remaining wait of a catch-up already running and is otherwise not marked. Responses carry X-Agentsview-Not-Collecting: true when local collection is off. GET /api/v1/sync/status reports its state."
 	cfg.OpenAPIPath = "/api/openapi"
 	cfg.DocsPath = ""
 	cfg.SchemasPath = ""
@@ -1047,7 +1099,7 @@ func (s *Server) Handler() http.Handler {
 // Archive probes report readiness rather than archive results.
 func archiveFreshnessProbe(path string) bool {
 	switch path {
-	case "/api/ping", "/api/v1/version", "/api/v1/sync/status":
+	case "/api/ping", "/api/v1/version", "/api/v1/sync/status", "/api/v1/daemon/raw-sync":
 		return true
 	}
 	return false
@@ -1066,10 +1118,35 @@ func archiveFreshnessExempt(r *http.Request) bool {
 			(path == "/api/v1/sync" && archiveWriteRequest(r)))
 }
 
+func archiveSessionRead(r *http.Request) bool {
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/commits/sessions" {
+		return true
+	}
+	return r.Method == http.MethodGet && (r.URL.Path == "/api/v1/recent-edits" || r.URL.Path == "/api/v1/session-ids/resolve" || r.URL.Path == "/api/v1/session-stats" || r.URL.Path == "/api/v1/sessions" || strings.HasPrefix(r.URL.Path, "/api/v1/sessions/") || r.URL.Path == "/api/v1/search" || strings.HasPrefix(r.URL.Path, "/api/v1/search/"))
+}
+
+// CollectionOff reports whether a writable local archive has no collector.
+func CollectionOff(noSync, readOnly bool) bool {
+	return noSync && !readOnly
+}
+
+func (s *Server) collectionOff() bool {
+	return s.db != nil && CollectionOff(s.cfg.NoSync, s.db.ReadOnly())
+}
+
 func (s *Server) archiveStaleMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A session push reads no local sources and returns no archive rows;
+		// its handler reports pending rebuilds in its own error contract.
+		if r.URL.Path == sessionPushPath {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			probe := archiveFreshnessProbe(r.URL.Path)
+			if archiveSessionRead(r) && s.collectionOff() {
+				w.Header().Set(apiclient.NotCollectingHeader, "true")
+			}
 			pending := false
 			scopedPending := false
 			if !probe {
@@ -1624,6 +1701,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	engine := s.onDemandEngine
 	s.onDemandEngine = nil
+	s.onDemandClosed = true
 	attachments := s.onDemandArchiveSources
 	s.onDemandArchiveSources = nil
 	s.mu.Unlock()
@@ -1956,6 +2034,12 @@ func WithRawSyncTenant(tenant string) Option { return func(s *Server) { s.rawSyn
 // WithDaemonPersistence installs the writable local daemon's lifetime publisher.
 func WithDaemonPersistence(publish func() error) Option {
 	return func(s *Server) { s.persistDaemon = publish }
+}
+
+// WithChromeSetup installs the Chrome setup that the Import window runs. It
+// writes Chrome's files and returns the extension folder.
+func WithChromeSetup(setup func() (folder string, err error)) Option {
+	return func(s *Server) { s.chrome.setup = setup }
 }
 
 // WithDaemonRestart installs the background daemon's restart launcher.

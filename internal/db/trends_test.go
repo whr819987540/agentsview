@@ -13,6 +13,7 @@ import (
 )
 
 func TestParseTrendTerms(t *testing.T) {
+	t.Parallel()
 	got, err := ParseTrendTerms([]string{
 		" load bearing | load-bearing ",
 		"seam",
@@ -88,6 +89,7 @@ func TestCountTrendOccurrences(t *testing.T) {
 }
 
 func TestCountTrendOccurrencesSilentEStem(t *testing.T) {
+	t.Parallel()
 	terms, err := ParseTrendTerms([]string{"slic"})
 	require.NoError(t, err, "ParseTrendTerms")
 	got := CountTrendOccurrences(
@@ -98,6 +100,7 @@ func TestCountTrendOccurrencesSilentEStem(t *testing.T) {
 }
 
 func TestCountTrendOccurrencesPhrases(t *testing.T) {
+	t.Parallel()
 	term := TrendTermInput{
 		Term:     "load bearing",
 		Variants: []string{"load bearing", "load-bearing"},
@@ -108,6 +111,7 @@ func TestCountTrendOccurrencesPhrases(t *testing.T) {
 }
 
 func TestTrendBucketDate(t *testing.T) {
+	t.Parallel()
 	// America/Asuncion skipped local midnight on 2023-10-01 for DST.
 	asuncion, err := time.LoadLocation("America/Asuncion")
 	require.NoError(t, err)
@@ -132,6 +136,7 @@ func TestTrendBucketDate(t *testing.T) {
 }
 
 func TestGetTrendsTermsSQLiteCountsMonthWithDSTMidnightGap(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ts := "2023-10-15T12:00:00Z"
 	insertSession(t, d, "s1", "proj-a", func(s *Session) {
@@ -156,6 +161,7 @@ func TestGetTrendsTermsSQLiteCountsMonthWithDSTMidnightGap(t *testing.T) {
 }
 
 func TestGetTrendsTermsSQLite(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	start := "2024-06-01T09:00:00Z"
@@ -191,6 +197,7 @@ func TestGetTrendsTermsSQLite(t *testing.T) {
 }
 
 func TestTrendWorkersCancellationReturnsError(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	terms, err := ParseTrendTerms([]string{"seam"})
 	require.NoError(t, err)
@@ -202,12 +209,15 @@ func TestTrendWorkersCancellationReturnsError(t *testing.T) {
 }
 
 func TestTrendWorkersStopCountingAfterCancellation(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	terms, err := ParseTrendTerms([]string{"seam"})
 	require.NoError(t, err)
 	workers := NewTrendWorkers(ctx, "2024-06-01", "2024-06-01", "day", terms)
-	for range 6400 {
+	// Twelve full 64-message batches: each flush races the canceled context,
+	// so some batches almost surely reach the workers, which must skip them.
+	for range 12 * 64 {
 		workers.Add("seam", time.Date(2024, 6, 1, 9, 0, 0, 0, time.UTC))
 	}
 	_, err = workers.Finish()
@@ -220,6 +230,7 @@ func TestTrendWorkersStopCountingAfterCancellation(t *testing.T) {
 }
 
 func TestGetTrendsTermsSQLiteAcrossWorkerBatches(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	start := "2024-06-01T09:00:00Z"
 	insertSession(t, d, "s1", "proj-a", func(s *Session) {
@@ -242,6 +253,7 @@ func TestGetTrendsTermsSQLiteAcrossWorkerBatches(t *testing.T) {
 }
 
 func TestGetTrendsTermsSQLiteProjectFilter(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	start := "2024-06-01T09:00:00Z"
@@ -272,6 +284,7 @@ func TestGetTrendsTermsSQLiteProjectFilter(t *testing.T) {
 }
 
 func TestGetTrendsTermsSQLiteModelFilter(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	start := "2024-06-01T09:00:00Z"
@@ -352,6 +365,7 @@ func TestGetTrendsTermsSQLiteModelFilterStaysOnMatchingMessages(
 }
 
 func TestGetTrendsTermsSQLiteUsesMessageTimestampRange(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	start := "2024-05-01T09:00:00Z"
@@ -376,6 +390,7 @@ func TestGetTrendsTermsSQLiteUsesMessageTimestampRange(t *testing.T) {
 }
 
 func TestGetTrendsTermsSQLiteDoesNotFilterBySessionTimestamp(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	start := "not-a-time"
@@ -398,6 +413,7 @@ func TestGetTrendsTermsSQLiteDoesNotFilterBySessionTimestamp(t *testing.T) {
 }
 
 func TestGetTrendsTermsSQLiteAppliesDayAndHourToMessageTimestamp(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	start := "2024-06-04T08:00:00Z"
@@ -427,6 +443,7 @@ func TestGetTrendsTermsSQLiteAppliesDayAndHourToMessageTimestamp(t *testing.T) {
 }
 
 func TestGetTrendsTermsSQLiteTimestampFallback(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	start := "2024-06-05T09:00:00Z"
@@ -440,6 +457,15 @@ func TestGetTrendsTermsSQLiteTimestampFallback(t *testing.T) {
 	insertMessages(t, d,
 		Message{SessionID: "s1", Ordinal: 0, Role: "user", Content: "seam", Timestamp: "not-a-time", ContentLength: 4},
 	)
+	invalid := "not-a-time"
+	insertSession(t, d, "s2", "proj-a", func(s *Session) {
+		s.StartedAt = &invalid
+		s.MessageCount = 1
+		s.UserMessageCount = 1
+	})
+	insertMessages(t, d, Message{SessionID: "s2", Role: "user", Content: "seam", Timestamp: invalid})
+	_, err := d.rawWriter().ExecContext(ctx, `UPDATE sessions SET created_at = ? WHERE id = ?`, created, "s2")
+	require.NoError(t, err)
 	terms, err := ParseTrendTerms([]string{"seam"})
 	require.NoError(t, err)
 	got, err := d.GetTrendsTerms(ctx, AnalyticsFilter{
@@ -448,9 +474,13 @@ func TestGetTrendsTermsSQLiteTimestampFallback(t *testing.T) {
 	require.NoError(t, err, "GetTrendsTerms")
 	assert.Equal(t, 1, trendSeriesByTerm(got.Series)["seam"].Total,
 		"fallback timestamp total")
+	got, err = d.trendsTerms(ctx, AnalyticsFilter{From: "2024-06-04", To: "2024-06-04", Timezone: "UTC"}, terms, "day")
+	require.NoError(t, err)
+	assert.Equal(t, 1, trendSeriesByTerm(got.Series)["seam"].Total)
 }
 
 func TestGetTrendsTermsSQLiteExcludesLegacySystemPrefixes(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	start := "2024-06-01T09:00:00Z"
@@ -543,6 +573,7 @@ func TestGetTrendsTermsSQLiteSessionWindowMatchesMessageDates(t *testing.T) {
 }
 
 func TestTrendAccumulatorUnicodeCounts(t *testing.T) {
+	t.Parallel()
 	terms := []TrendTermInput{
 		{Term: "accent", Matchers: []string{"É", "ÉÉ", "éclair"}},
 		{Term: "mixed", Matchers: []string{"İ", "Σ", "K", "aa"}},
@@ -565,6 +596,7 @@ func TestTrendAccumulatorUnicodeCounts(t *testing.T) {
 }
 
 func TestAppendTrendLower(t *testing.T) {
+	t.Parallel()
 	var buffer []byte
 	for _, text := range []string{"ÉÉ İ Σ K Ⱥ", "ASCII TEXT", "lowercase", "\xffÉ", "", "ȺK"} {
 		buffer = appendTrendLower(buffer, text)
@@ -683,4 +715,26 @@ func TestTrendsSQLiteOffsetWindows(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, old.Series[0].Total)
 	assert.Equal(t, [][]string{{"offset-old"}}, reads)
+}
+
+func TestTrendsUseUserDialogue(t *testing.T) {
+	t.Parallel()
+	d := testDB(t)
+	insertSession(t, d, "dialogue", "proj")
+	insertMessages(t, d,
+		Message{SessionID: "dialogue", Ordinal: 0, Role: "user", Content: "imagepayload typed", Timestamp: "2024-06-01T09:00:00Z"},
+		Message{SessionID: "dialogue", Ordinal: 1, Role: "assistant", Content: "imagepayload", Timestamp: "2024-06-01T09:00:00Z"},
+	)
+	_, err := d.rawWriter().ExecContext(t.Context(), `UPDATE messages SET dialogue_text = 'typed' WHERE session_id = 'dialogue' AND ordinal = 0`)
+	require.NoError(t, err)
+	terms, err := ParseTrendTerms([]string{"imagepayload"})
+	require.NoError(t, err)
+	f := AnalyticsFilter{From: "2024-06-01", To: "2024-06-01", Timezone: "UTC"}
+	got, err := d.trendsTerms(t.Context(), f, terms, "day")
+	require.NoError(t, err)
+	assert.Equal(t, 1, got.Series[0].Total)
+	var contents []string
+	err = d.VisitTrendMessages(t.Context(), f, []string{"dialogue"}, func(_, content string, _ time.Time) { contents = append(contents, content) })
+	require.NoError(t, err)
+	assert.Equal(t, []string{"typed", "imagepayload"}, contents)
 }

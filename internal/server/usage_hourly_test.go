@@ -1,12 +1,15 @@
 package server_test
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/money"
 	"go.kenn.io/agentsview/internal/server"
@@ -125,4 +128,113 @@ func TestUsageHourlyEndpointValidation(t *testing.T) {
 		assertStatus(t, w, http.StatusBadRequest)
 		assert.Contains(t, w.Body.String(), "unknown_project_key")
 	})
+}
+
+func TestHandleUsageHourlyJSONShapeAndParity(t *testing.T) {
+	t.Parallel()
+	te := setup(t)
+	seedUsageEnv(t, te)
+
+	summaryW := te.get(t, buildPathURL("/api/v1/usage/summary", map[string]string{
+		"from":     "2024-06-01",
+		"to":       "2024-06-03",
+		"timezone": "UTC",
+	}))
+	assertStatus(t, summaryW, http.StatusOK)
+	summary := decode[service.UsageSummaryResult](t, summaryW)
+
+	hourlyW := te.get(t, buildPathURL("/api/v1/usage/hourly", map[string]string{
+		"from":     "2024-06-01",
+		"to":       "2024-06-03",
+		"timezone": "UTC",
+	}))
+	assertStatus(t, hourlyW, http.StatusOK)
+
+	var raw map[string]jsontext.Value
+	require.NoError(t, json.Unmarshal(hourlyW.Body.Bytes(), &raw))
+	for _, key := range []string{"from", "to", "timezone", "totals", "hourly", "agentTotals"} {
+		assert.Contains(t, raw, key, "missing key in hourly response")
+	}
+
+	hourly := decode[service.UsageHourlyResult](t, hourlyW)
+	assert.Equal(t, "2024-06-01", hourly.From)
+	assert.Equal(t, "2024-06-03", hourly.To)
+	assert.Equal(t, "UTC", hourly.Timezone)
+	assert.NotEmpty(t, hourly.Hourly)
+	assert.Equal(t, summary.Totals, hourly.Totals)
+	assert.Equal(t, summary.AgentTotals, hourly.AgentTotals)
+}
+
+func TestHandleUsageHourlyEmptyDayReturnsEmptyArrays(t *testing.T) {
+	t.Parallel()
+	te := setup(t)
+	seedUsageEnv(t, te)
+
+	w := te.get(t, buildPathURL("/api/v1/usage/hourly", map[string]string{
+		"from":     "2024-07-01",
+		"to":       "2024-07-01",
+		"timezone": "UTC",
+	}))
+	assertStatus(t, w, http.StatusOK)
+	assert.Contains(t, w.Body.String(), `"hourly":[]`)
+	assert.Contains(t, w.Body.String(), `"agentTotals":[]`)
+}
+
+func TestHandleUsageHourlyValidation(t *testing.T) {
+	te := setup(t)
+
+	cases := []struct {
+		name  string
+		query map[string]string
+	}{
+		{
+			name:  "range exceeds 31 days",
+			query: map[string]string{"from": "2024-06-01", "to": "2024-07-02"},
+		},
+		{
+			name:  "from after to",
+			query: map[string]string{"from": "2024-06-05", "to": "2024-06-01"},
+		},
+		{
+			name:  "invalid timezone",
+			query: map[string]string{"from": "2024-06-01", "to": "2024-06-01", "timezone": "Not/A_Zone"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := te.get(t, buildPathURL("/api/v1/usage/hourly", tc.query))
+			assertStatus(t, w, http.StatusBadRequest)
+		})
+	}
+}
+
+func TestUsageHourlyModelGroups(t *testing.T) {
+	te := setup(t, func(c *config.Config) {
+		c.ModelAliases = map[string]string{"claude-sonnet-4-20250514": "group", "gpt-4o": "group"}
+	})
+	seedUsagePairwiseEnv(t, te)
+	for _, grouped := range []string{"", "true"} {
+		t.Run("group_models="+grouped, func(t *testing.T) {
+			w := te.get(t, buildPathURL("/api/v1/usage/hourly", map[string]string{
+				"from": "2024-06-01", "to": "2024-06-01", "timezone": "UTC", "group_models": grouped,
+			}))
+			assertStatus(t, w, http.StatusOK)
+			hourly := decode[server.HourlyUsageResponse](t, w)
+			models := map[string]bool{}
+			for _, hour := range hourly.Hourly {
+				for _, model := range hour.ModelsUsed {
+					models[model] = true
+				}
+			}
+			if grouped == "true" {
+				assert.Equal(t, map[string]bool{"group": true}, models)
+				assert.Equal(t, map[string]string{"claude-sonnet-4-20250514": "group", "gpt-4o": "group"}, hourly.ModelAliases)
+				assert.Nil(t, hourly.Pricing)
+			} else {
+				assert.Equal(t, map[string]bool{"claude-sonnet-4-20250514": true, "gpt-4o": true}, models)
+				assert.Empty(t, hourly.ModelAliases)
+				assert.NotNil(t, hourly.Pricing)
+			}
+		})
+	}
 }

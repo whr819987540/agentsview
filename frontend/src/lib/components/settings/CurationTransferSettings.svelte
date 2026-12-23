@@ -297,7 +297,7 @@
       </div>
 
       <Table
-        ariaLabel={m.settings_curation_table_label()}
+        aria-label={m.settings_curation_table_label()}
         unsorted
         stickyHeader={false}
         zebra={false}

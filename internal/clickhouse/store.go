@@ -109,6 +109,7 @@ type Store struct {
 	analyticsListings singleflight.Group
 	// activitySessions keeps activity pairing inputs per session version.
 	activitySessions activitySessionMemo
+	tuning           config.ClickHouseTuning
 	// activityInputQueries counts pairing input reads that reached ClickHouse.
 	activityInputQueries atomic.Int64
 	// activityUsageSums keeps the result of the latest usage query per
@@ -127,17 +128,37 @@ type Store struct {
 	activityChecks         kept.Memo[string]
 	activityUsageQueries   atomic.Int64
 	activitySessionQueries atomic.Int64
+
+	bgMu                           sync.Mutex
+	bgStarted                      bool
+	bgClosed                       bool
+	bgCancel                       context.CancelFunc
+	bgWG                           sync.WaitGroup
+	serveMaintenanceNeeded         bool
+	serveMaintenanceBase           serveBaseResult
+	usageBackfillPending           atomic.Bool
+	terminalBackfillPending        atomic.Bool
+	backgroundMaintenanceRetryBase time.Duration
+	// backgroundWarmFn overrides preparedUsageState in tests so startup
+	// non-blocking behavior can be verified without a live ClickHouse server.
+	backgroundWarmFn func(context.Context) error
+	// backgroundMaintenanceFn overrides RunServeMaintenanceOn in tests.
+	backgroundMaintenanceFn func(context.Context, *sql.DB, serveBaseResult) error
 }
 
 // NewStore connects to the mirror named by t and refuses schemas or data
 // versions this binary cannot serve, or accounts that cannot read Activity
 // report metadata.
 func NewStore(ctx context.Context, t Target) (*Store, error) {
+	return newStoreWithOptions(ctx, t, false)
+}
+
+func newStoreWithOptions(ctx context.Context, t Target, allowDeferredBackfills bool) (*Store, error) {
 	conn, err := Open(ctx, t)
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckSchemaCompat(ctx, conn); err != nil {
+	if err := checkSchemaCompatOptions(ctx, conn, allowDeferredBackfills); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -166,7 +187,15 @@ func NewStore(ctx context.Context, t Target) (*Store, error) {
 	}
 	s := NewStoreFromDB(conn, bulk)
 	s.pages = pages
+	s.applyTargetTuning(t)
 	return s, nil
+}
+
+func (s *Store) applyTargetTuning(t Target) {
+	s.tuning = t.ClickHouseTuning
+	if t.ActivitySessionMemoMiB != nil && *t.ActivitySessionMemoMiB > 0 {
+		s.activitySessions.maxBytes = int64(*t.ActivitySessionMemoMiB) << 20
+	}
 }
 
 // NewStoreFromDB wraps already open connections: conn serves page reads too,

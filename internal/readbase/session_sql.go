@@ -11,14 +11,22 @@ const MessageColumns = `id, session_id, ordinal, role, content, thinking_text,
 	is_system, model, reasoning_effort, token_usage, context_tokens, output_tokens,
 	provider_id,
 	has_context_tokens, has_output_tokens, claude_message_id,
-	claude_request_id, source_type, source_subtype, prompt_source, source_uuid,
+	claude_request_id, source_type, source_subtype, prompt_source, direct_skills, source_uuid,
 	source_parent_uuid, is_sidechain, is_compact_boundary`
 
 // SessionQueries builds SQL shared by mirror backends.
 type SessionQueries struct{}
 
 func (SessionQueries) StarredSessionIDsSQL() (string, []any) {
-	return `SELECT session_id FROM starred_sessions ORDER BY created_at DESC, session_id DESC`, nil
+	// Restrict the session lookup to starred IDs rather than build a join
+	// against the whole archive. Read deletion state from the visible version.
+	return `SELECT session_id FROM starred_sessions
+		WHERE session_id IN (
+			SELECT id FROM sessions
+			WHERE id IN (SELECT session_id FROM starred_sessions)
+				AND deleted_at IS NULL
+		)
+		ORDER BY created_at DESC, session_id DESC`, nil
 }
 
 // SessionEndMarksSQL lists the end marks a mirror holds. The push writes
@@ -58,10 +66,15 @@ func (SessionQueries) TrashedSessionsSQL(columns string) string {
 	return "SELECT " + columns + " FROM sessions WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC LIMIT 500"
 }
 
-func (SessionQueries) ChildSessionsSQL(columns string) string {
+func (SessionQueries) ChildSessionsSQL(columns, parentID string) (string, []any) {
 	return "SELECT " + columns + ` FROM sessions
 		WHERE parent_session_id = ? AND deleted_at IS NULL
-		ORDER BY COALESCE(started_at, created_at) ASC`
+		ORDER BY COALESCE(started_at, created_at) ASC`, []any{parentID}
+}
+
+func (SessionQueries) SessionTreeMarkerSQL(versionCols, id string) (string, []any) {
+	return "SELECT id, " + versionCols + ` FROM sessions
+		WHERE id = ? OR (parent_session_id = ? AND deleted_at IS NULL)`, []any{id, id}
 }
 
 func (SessionQueries) AllMessagesSQL() string {

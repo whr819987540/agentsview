@@ -14,9 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/worktree"
 )
 
 func TestRemoteMachineWorktreeMappingsAPI(t *testing.T) {
+	t.Parallel()
 	te := setup(t)
 	require.NoError(t, te.db.SetSyncState(t.Context(), db.MachineAliasKeyPrefix+"old-owner", "host-a.example"))
 	prefix := filepath.Join(t.TempDir(), "app.worktrees")
@@ -101,54 +103,80 @@ func TestRemoteMachineWorktreeMappingsAPI(t *testing.T) {
 }
 
 func TestWorktreeMappingsAPIHandlesLayouts(t *testing.T) {
-	te := setup(t)
-	root := t.TempDir()
-	layoutPrefix := filepath.Join(root, "service")
-	layoutRoot := filepath.Join(layoutPrefix, "service.worktrees")
+	for _, tc := range []struct{ layout, pattern string }{
+		{db.WorktreeMappingLayoutRepoDotWorktrees, ""},
+		{db.WorktreeMappingLayoutPattern, "{repo}/*"},
+	} {
+		layout := tc.layout
+		t.Run(layout, func(t *testing.T) {
+			te := setup(t)
+			root := filepath.ToSlash(t.TempDir())
+			layoutPrefix := root + "/stored"
+			te.db.SetConfiguredWorktreeMappings("test", []worktree.Rule{
+				{PathPrefix: root, Layout: worktree.LayoutPattern, Pattern: "{repo}.*"},
+			})
 
-	created := postWorktreeMapping(t, te, map[string]any{
-		"path_prefix": layoutPrefix,
-		"layout":      db.WorktreeMappingLayoutRepoDotWorktrees,
-	})
-	require.Equal(t, db.WorktreeMappingLayoutRepoDotWorktrees, created.Layout)
-	require.Empty(t, created.Project)
-	require.True(t, created.Enabled, "created mapping should default enabled")
+			created := postWorktreeMapping(t, te, map[string]any{
+				"path_prefix": layoutPrefix,
+				"layout":      layout,
+				"pattern":     tc.pattern,
+			})
+			assert.Equal(t, layout, created.Layout)
+			assert.Equal(t, tc.pattern, created.Pattern)
+			assert.Empty(t, created.Project)
+			assert.True(t, created.Enabled, "created mapping should default enabled")
 
-	var list struct {
-		Machine  string                      `json:"machine"`
-		Mappings []db.WorktreeProjectMapping `json:"mappings"`
+			var list struct {
+				Machine  string                      `json:"machine"`
+				Mappings []db.WorktreeProjectMapping `json:"mappings"`
+			}
+			w := te.get(t, "/api/v1/settings/worktree-mappings")
+			assertStatus(t, w, http.StatusOK)
+			decodeInto(t, w, &list)
+			assert.Equal(t, "test", list.Machine)
+			require.Len(t, list.Mappings, 1, "config rules are not CRUD resources")
+			assert.Equal(t, created, list.Mappings[0])
+
+			updated := putWorktreeMapping(t, te, created.ID, map[string]any{
+				"path_prefix": layoutPrefix,
+				"layout":      layout,
+				"pattern":     tc.pattern,
+				"enabled":     false,
+			})
+			assert.False(t, updated.Enabled)
+			assert.Equal(t, layout, updated.Layout)
+			assert.Equal(t, tc.pattern, updated.Pattern)
+			assert.Empty(t, updated.Project)
+
+			for _, invalidLayout := range []string{"bogus", db.WorktreeMappingLayoutExplicit} {
+				w = postRawWorktreeMapping(t, te, map[string]any{
+					"path_prefix": root + "/invalid",
+					"layout":      invalidLayout,
+				})
+				assertStatus(t, w, http.StatusBadRequest)
+			}
+			w = postRawWorktreeMapping(t, te, map[string]any{
+				"path_prefix": root + "/invalid",
+				"layout":      db.WorktreeMappingLayoutPattern,
+				"pattern":     "*/*",
+			})
+			assertStatus(t, w, http.StatusBadRequest)
+
+			require.NoError(t, te.db.UpsertSession(t.Context(), db.Session{
+				ID: "configured", Machine: "test", Agent: "claude",
+				Project: "branch", Cwd: root + "/sample-app.dev/subdir",
+			}))
+			assertStatus(t, te.post(t, "/api/v1/settings/worktree-mappings/apply", `{"machine":"test"}`), http.StatusOK)
+			session, err := te.db.GetSession(t.Context(), "configured")
+			require.NoError(t, err)
+			require.NotNil(t, session)
+			assert.Equal(t, "sample_app", session.Project)
+		})
 	}
-	w := te.get(t, "/api/v1/settings/worktree-mappings")
-	assertStatus(t, w, http.StatusOK)
-	decodeInto(t, w, &list)
-	require.Equal(t, "test", list.Machine)
-	require.Len(t, list.Mappings, 1)
-	assert.Equal(t, db.WorktreeMappingLayoutRepoDotWorktrees, list.Mappings[0].Layout)
-	assert.Empty(t, list.Mappings[0].Project)
-
-	updated := putWorktreeMapping(t, te, created.ID, map[string]any{
-		"path_prefix": layoutPrefix,
-		"layout":      db.WorktreeMappingLayoutRepoDotWorktrees,
-		"enabled":     false,
-	})
-	assert.False(t, updated.Enabled, "updated mapping should be disabled")
-	assert.Equal(t, db.WorktreeMappingLayoutRepoDotWorktrees, updated.Layout)
-	assert.Empty(t, updated.Project)
-
-	w = postRawWorktreeMapping(t, te, map[string]any{
-		"path_prefix": layoutRoot,
-		"layout":      "bogus",
-	})
-	assertStatus(t, w, http.StatusBadRequest)
-
-	w = postRawWorktreeMapping(t, te, map[string]any{
-		"path_prefix": layoutRoot,
-		"layout":      db.WorktreeMappingLayoutExplicit,
-	})
-	assertStatus(t, w, http.StatusBadRequest)
 }
 
 func TestWorktreeMappingsAPIApply(t *testing.T) {
+	t.Parallel()
 	te := setup(t)
 	prefix := filepath.Join(t.TempDir(), "app.worktrees")
 	_ = postWorktreeMapping(t, te, map[string]any{
@@ -195,7 +223,54 @@ func TestWorktreeMappingsAPIApply(t *testing.T) {
 	}
 }
 
+func TestWorktreeMappingsAPIApplyWithoutStoredRules(t *testing.T) {
+	for _, tc := range []struct {
+		name, project string
+		rules         []worktree.Rule
+		count         int
+	}{
+		{"no_rules", "branch", nil, 0},
+		{"config_only", "app", []worktree.Rule{
+			{PathPrefix: "/workspace", Layout: worktree.LayoutPattern, Pattern: "{repo}.*"},
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			te := setup(t)
+			te.db.SetConfiguredWorktreeMappings("test", tc.rules)
+			require.NoError(t, te.db.UpsertSession(t.Context(), db.Session{
+				ID: "session", Machine: "test", Agent: "claude",
+				Project: "branch", Cwd: "/workspace/app.dev",
+			}))
+
+			w := te.get(t, "/api/v1/data/project-rules?machine=test")
+			assertStatus(t, w, http.StatusOK)
+			listed := decode[db.ProjectRules](t, w).Rules
+			require.Len(t, listed, len(tc.rules), "config rules are listed read-only")
+			for _, rule := range listed {
+				assert.True(t, rule.FromConfig)
+				assert.Zero(t, rule.ID)
+				assert.Equal(t, 1, rule.GovernedSessions)
+			}
+
+			w = te.post(t, "/api/v1/settings/worktree-mappings/apply", `{"machine":"test"}`)
+			assertStatus(t, w, http.StatusOK)
+			assert.Equal(t, db.ApplyWorktreeProjectMappingsResult{
+				MatchedSessions: tc.count, UpdatedSessions: tc.count,
+			}, decode[db.ApplyWorktreeProjectMappingsResult](t, w))
+			session, err := te.db.GetSession(t.Context(), "session")
+			require.NoError(t, err)
+			require.NotNil(t, session)
+			assert.Equal(t, tc.project, session.Project)
+
+			stored, err := te.db.ListAllWorktreeProjectMappings(t.Context())
+			require.NoError(t, err)
+			assert.Empty(t, stored)
+		})
+	}
+}
+
 func TestWorktreeMappingsAPIRejectsRemoteMode(t *testing.T) {
+	t.Parallel()
 	te := setupPGMode(t)
 	w := te.get(t, "/api/v1/settings/worktree-mappings")
 	assertStatus(t, w, http.StatusNotImplemented)
@@ -211,6 +286,7 @@ func TestWorktreeMappingsAPIRejectsRemoteMode(t *testing.T) {
 }
 
 func TestWorktreeMappingsAPIMalformedIDIsNotFound(t *testing.T) {
+	t.Parallel()
 	te := setup(t)
 	req := httptest.NewRequestWithContext(t.Context(),
 		http.MethodPut,
@@ -225,6 +301,7 @@ func TestWorktreeMappingsAPIMalformedIDIsNotFound(t *testing.T) {
 }
 
 func TestWorktreePreviewAPIUsesFullArchiveAndBoundsSamples(t *testing.T) {
+	t.Parallel()
 	te := setup(t)
 	for i := range 12 {
 		id := "preview-" + strconv.Itoa(i)
@@ -259,6 +336,7 @@ func TestWorktreePreviewAPIUsesFullArchiveAndBoundsSamples(t *testing.T) {
 }
 
 func TestWorktreeReclassificationAPILocalNoSyncMode(t *testing.T) {
+	t.Parallel()
 	te := setupNoSyncMode(t)
 	require.NoError(t, te.db.UpsertSession(t.Context(), db.Session{
 		ID: "no-sync-session", Machine: "test", Agent: "codex",
@@ -289,6 +367,7 @@ func TestWorktreeReclassificationAPILocalNoSyncMode(t *testing.T) {
 }
 
 func TestSessionProjectAssignmentAPILocalNoSyncMode(t *testing.T) {
+	t.Parallel()
 	te := setupNoSyncMode(t)
 	require.NoError(t, te.db.UpsertSession(t.Context(), db.Session{
 		ID: "temporary-session", Machine: "test", Agent: "codex",
@@ -310,6 +389,7 @@ func TestSessionProjectAssignmentAPILocalNoSyncMode(t *testing.T) {
 }
 
 func TestClearSessionProjectAssignmentAPILocalNoSyncMode(t *testing.T) {
+	t.Parallel()
 	te := setupNoSyncMode(t)
 	require.NoError(t, te.db.UpsertSession(t.Context(), db.Session{
 		ID: "temporary-session", Machine: "test", Agent: "codex",
@@ -349,6 +429,7 @@ func TestClearSessionProjectAssignmentAPILocalNoSyncMode(t *testing.T) {
 }
 
 func TestActivityProjectReclassificationAPIRejectsStaleToken(t *testing.T) {
+	t.Parallel()
 	te := setup(t)
 	require.NoError(t, te.db.UpsertSession(t.Context(), db.Session{
 		ID: "stale-session", Machine: "host-a.example", Agent: "codex",
@@ -414,6 +495,7 @@ func TestActivityProjectReclassificationAPIRejectsStaleToken(t *testing.T) {
 }
 
 func TestWorktreePreviewAndReclassificationAPIsRejectRemoteMode(t *testing.T) {
+	t.Parallel()
 	te := setupPGMode(t)
 	w := te.post(t, "/api/v1/settings/worktree-mappings/preview", `{
 		"machine": "host-a.example", "path_prefix": "/srv/example",

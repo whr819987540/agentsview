@@ -27,7 +27,7 @@ type vectorIndexSearcher struct {
 func (s vectorIndexSearcher) PrepareSemanticSearch(
 	ctx context.Context, query string,
 ) (db.VectorSearchPage, int, error) {
-	search, err := s.ix.PrepareSearch(ctx, s.enc, query)
+	search, err := s.ix.PrepareSearch(ctx, s.enc, query, false)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -67,6 +67,7 @@ func (s vectorIndexSearcher) ResolveMessageUnits(
 // fell back to centering on the query pattern (absent here), i.e. the start
 // of the message — losing the matched region entirely.
 func TestSearchContentSemanticCrossMemberChunkCentersOnAnchorMessage(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := dbtest.OpenTestDB(t)
 

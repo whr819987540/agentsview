@@ -136,6 +136,37 @@ func AssertDialogueSearchParity(t *testing.T, archive, mirror db.Store, modes ..
 			require.NoError(t, err)
 			assert.Empty(t, got.Matches)
 
+			// Every store marks a match on an archived system row with the
+			// row's persisted is_system flag, and leaves ordinary rows unmarked.
+			for _, store := range []struct {
+				name string
+				db.Store
+			}{{"archive", archive}, {"mirror", mirror}} {
+				for _, tc := range []struct {
+					pattern string
+					ordinal int
+					system  bool
+				}{
+					{"systemneedle", 4, true},
+					{"answerneedle", 1, false},
+				} {
+					for _, excludeSystem := range []bool{false, true} {
+						got, err := store.SearchContent(t.Context(), db.ContentSearchFilter{
+							Pattern: tc.pattern, Mode: mode, Project: "dialogue-search",
+							Sources: []string{"messages"}, ExcludeSystem: excludeSystem,
+						})
+						require.NoError(t, err)
+						if tc.system && excludeSystem {
+							assert.Empty(t, got.Matches, "%s: %s excluded", store.name, tc.pattern)
+							continue
+						}
+						require.Len(t, got.Matches, 1, "%s: %s", store.name, tc.pattern)
+						assert.Equal(t, tc.ordinal, got.Matches[0].Ordinal, "%s: %s", store.name, tc.pattern)
+						assert.Equal(t, tc.system, got.Matches[0].System, "%s: %s is_system", store.name, tc.pattern)
+					}
+				}
+			}
+
 			if !lexical {
 				return
 			}
@@ -210,4 +241,24 @@ func AssertDialogueSearchParity(t *testing.T, archive, mirror db.Store, modes ..
 			}
 		})
 	}
+}
+
+// AssertPromptImageSearch checks both search entry points against stored typed text.
+func AssertPromptImageSearch(t *testing.T, store db.Store, sessionID string) {
+	t.Helper()
+	for _, query := range []string{"uniqueimagehash", "asset"} {
+		page, err := store.Search(t.Context(), db.SearchFilter{Query: query})
+		require.NoError(t, err)
+		assert.Empty(t, page.Results)
+		ordinals, err := store.SearchSession(t.Context(), sessionID, query)
+		require.NoError(t, err)
+		assert.Empty(t, ordinals)
+	}
+	page, err := store.Search(t.Context(), db.SearchFilter{Query: "typedpromptword"})
+	require.NoError(t, err)
+	require.Len(t, page.Results, 1)
+	assert.NotContains(t, page.Results[0].Snippet, "asset://")
+	ordinals, err := store.SearchSession(t.Context(), sessionID, "typedpromptword")
+	require.NoError(t, err)
+	assert.Equal(t, []int{0}, ordinals)
 }

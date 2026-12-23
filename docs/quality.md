@@ -15,7 +15,8 @@ Open **Quality** from the header or go to `/quality`.
 
 For day-by-day corrections, tool errors, workarounds, deferrals, frustration,
 and interruptions, read the [Friction Log](#friction-log) from the command line
-or through MCP.
+or through MCP. For per-session health grades, outcome classification, and
+observed tool sequences, see [Session Intelligence](/docs/session-intelligence/).
 
 ## Scope
 
@@ -57,15 +58,20 @@ described below.
 
 To turn on the Friction Log:
 
-1. Add the following to `config.toml`:
-
-   ```toml
-   [friction]
-   enabled = true
-   ```
-
-1. Restart the daemon.
+1. Run `agentsview friction run` in a terminal and answer yes. AgentsView saves
+   the setting, restarts a running server, and builds the missing digests.
 1. Run `agentsview friction digest` to print the latest digest as Markdown.
+
+`friction run` offers to turn the log on only when the server can restart itself
+and build digests. A read-only or usage-only archive cannot build digests, and
+editing `config.toml` does not change that. If your archive can build digests
+but AgentsView cannot restart itself, add the following to `config.toml` and
+restart the daemon instead:
+
+```toml
+[friction]
+enabled = true
+```
 
 AgentsView builds one digest for each completed day and never builds today's. To
 build missing days without waiting for the hourly job, run

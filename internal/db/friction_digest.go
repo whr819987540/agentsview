@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.kenn.io/agentsview/internal/friction"
+	"go.kenn.io/agentsview/internal/timeutil"
 )
 
 // ErrFrictionDigestConflict reports that another builder wrote the digest
@@ -27,7 +28,7 @@ var ErrFrictionMembershipConflict = errors.New("friction subject belongs to anot
 // ErrFrictionSubjectsChanged requires reloading inputs after a concurrent push.
 var ErrFrictionSubjectsChanged = errors.New("friction subjects changed during the build")
 
-// FrictionSubject is one reviewable subject for a digest date.
+// FrictionSubject is one candidate subject for a digest date.
 type FrictionSubject struct {
 	SubjectID, SubjectKind, Machine, FilePath, Agent string
 	IsSubAgent                                       bool
@@ -65,28 +66,11 @@ type FrictionPatternUpdate struct {
 // FrictionDayBounds returns the first instant of date and the following date.
 // A skipped date has an empty interval; a repeated midnight uses its first occurrence.
 func FrictionDayBounds(date string, loc *time.Location) (time.Time, time.Time, error) {
-	day, err := time.Parse("2006-01-02", date)
+	start, end, err := timeutil.DateBounds(date, loc)
 	if err != nil {
 		return time.Time{}, time.Time{}, fmt.Errorf("parsing friction date %q: %w", date, err)
 	}
-	return frictionDateStart(day, loc), frictionDateStart(day.AddDate(0, 0, 1), loc), nil
-}
-
-func frictionDateStart(day time.Time, loc *time.Location) time.Time {
-	// Search offset intervals in time order so gaps and repeated midnights
-	// resolve to the earliest valid instant. Two days cover all IANA UTC offsets.
-	for cursor := day.Add(-48 * time.Hour).In(loc); ; {
-		_, offset := cursor.Zone()
-		_, end := cursor.ZoneBounds()
-		candidate := day.Add(-time.Duration(offset) * time.Second).In(loc)
-		if candidate.Before(cursor) {
-			candidate = cursor
-		}
-		if end.IsZero() || candidate.Before(end) {
-			return candidate
-		}
-		cursor = end
-	}
+	return start, end, nil
 }
 
 const frictionPendingDatesSQL = `
@@ -150,23 +134,24 @@ const frictionSubjectsSQL = `
   SELECT s.id, '' AS digest_date
   FROM sessions s
   WHERE s.deleted_at IS NULL
-   AND COALESCE(NULLIF(s.ended_at, ''), NULLIF(s.started_at, '')) >= ?2
-   AND COALESCE(NULLIF(s.ended_at, ''), NULLIF(s.started_at, '')) < ?3
+   AND COALESCE(NULLIF(s.ended_at, ''), NULLIF(s.started_at, '')) >= ?1
+   AND COALESCE(NULLIF(s.ended_at, ''), NULLIF(s.started_at, '')) < ?2
    AND NOT EXISTS (SELECT 1 FROM friction_digest_sessions ds WHERE ds.subject_id = s.id)
   UNION ALL
-  SELECT subject_id, date FROM friction_digest_sessions WHERE ?4 = 1 AND date = ?5
+  SELECT subject_id, date FROM friction_digest_sessions WHERE ?3 = 1 AND date = ?4
  )
  SELECT s.id, s.machine, COALESCE(s.file_path, ''), s.agent,
   CASE WHEN s.parent_session_id IS NOT NULL AND s.relationship_type = 'subagent' THEN 1 ELSE 0 END,
   COALESCE(NULLIF(s.ended_at, ''), NULLIF(s.started_at, ''), ''), s.friction_rules_version,
   c.digest_date
  FROM candidates c JOIN sessions s ON s.id = c.id
- WHERE s.deleted_at IS NULL AND s.friction_rules_version <> ?1`
+ WHERE s.deleted_at IS NULL`
 
 // FrictionSubjectsForDate returns sessions whose last activity falls on the
 // local date and that are not yet in any digest; with includeDigested it
 // also returns the subjects already recorded for date (rebuild keeps
-// membership, spec §8.5). Trashed sessions are never subjects.
+// membership, spec §8.5). Trashed sessions are never subjects. Sessions over
+// budget are included so the runner can report them without recording membership.
 func (db *DB) FrictionSubjectsForDate(
 	ctx context.Context, date string, loc *time.Location, includeDigested bool,
 ) ([]FrictionSubject, error) {
@@ -183,7 +168,7 @@ func (db *DB) FrictionSubjectsForDate(
 	lo := from.Add(-24 * time.Hour).UTC().Format(time.RFC3339)
 	hi := to.Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	rows, err := db.getReader().QueryContext(ctx, frictionSubjectsSQL,
-		friction.SkippedRulesVersion, lo, hi, boolInt(includeDigested), date,
+		lo, hi, boolInt(includeDigested), date,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing friction subjects: %w", err)

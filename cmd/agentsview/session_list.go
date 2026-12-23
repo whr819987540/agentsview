@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/service"
+	"go.kenn.io/agentsview/internal/timeutil"
 )
 
 type sessionListDocument struct {
@@ -25,9 +27,44 @@ type sessionListDocument struct {
 
 const machineFilterHelp = "Exact machine IDs or aliases (comma-separated), or one unique whole display name. IDs and aliases take precedence over matching names; unknown or ambiguous values return an error"
 
+const outcomeFilterHelp = "Filter by outcome (comma-separated: completed,abandoned,errored,unknown)"
+
+func validateSessionFilters(date, from, to, activeSince, outcome, grade string) error {
+	for _, f := range []struct{ flag, value string }{
+		{"date", date}, {"date-from", from}, {"date-to", to},
+	} {
+		if f.value != "" && !timeutil.IsValidDate(f.value) {
+			return cliValidationError(fmt.Errorf("invalid --%s %q", f.flag, f.value), "use a valid calendar date as YYYY-MM-DD")
+		}
+	}
+	if activeSince != "" && !timeutil.IsValidTimestamp(activeSince) {
+		return cliValidationError(fmt.Errorf("invalid --active-since %q", activeSince), "use an RFC3339 timestamp such as 2026-12-01T09:00:00Z")
+	}
+	for _, f := range []struct {
+		flag, value string
+		allowed     []string
+	}{
+		{"outcome", outcome, []string{"completed", "abandoned", "errored", "unknown"}},
+		{"health-grade", grade, []string{"A", "B", "C", "D", "F"}},
+	} {
+		values := db.CSVFilterValues(f.value)
+		if f.value != "" && len(values) == 0 {
+			return cliValidationError(fmt.Errorf("invalid --%s %q", f.flag, f.value), "use one or more of "+strings.Join(f.allowed, ", "))
+		}
+		for _, value := range values {
+			if !slices.Contains(f.allowed, value) {
+				return cliValidationError(fmt.Errorf("invalid --%s %q", f.flag, value), "use one or more of "+strings.Join(f.allowed, ", "))
+			}
+		}
+	}
+	return nil
+}
+
 func newSessionListCommand() *cobra.Command {
 	var (
 		project, excludeProject, machine, agent string
+		branch                                  string
+		projectKey                              string
 		date, dateFrom, dateTo, activeSince     string
 		since                                   string
 		minMessages, maxMessages                int
@@ -39,7 +76,7 @@ func newSessionListCommand() *cobra.Command {
 		minToolFailures                         int
 		hasSecret                               bool
 		labels                                  []string
-		pr                                      string
+		pr, model                               string
 		cursor                                  string
 		limit                                   int
 		sort                                    string
@@ -65,11 +102,21 @@ func newSessionListCommand() *cobra.Command {
 				return err
 			}
 			activeSince = resolvedActiveSince
+			if err := validateSessionFilters(date, dateFrom, dateTo, activeSince, outcome, healthGrade); err != nil {
+				return err
+			}
+
+			gitBranch, err := projectBranchFilter(project, projectKey, branch)
+			if err != nil {
+				return err
+			}
 
 			f := service.ListFilter{
 				Project:            project,
+				ProjectKey:         projectKey,
 				ExcludeProject:     excludeProject,
 				Machine:            machine,
+				GitBranch:          gitBranch,
 				Agent:              agent,
 				Date:               date,
 				DateFrom:           dateFrom,
@@ -84,10 +131,11 @@ func newSessionListCommand() *cobra.Command {
 				IncludeAutomated:   includeAutomated,
 				IncludeChildren:    includeChildren,
 				IncludeSource:      includeSource,
-				Outcome:            outcome,
-				HealthGrade:        healthGrade,
+				Outcome:            strings.Join(db.CSVFilterValues(outcome), ","),
+				HealthGrade:        strings.Join(db.CSVFilterValues(healthGrade), ","),
 				HasSecret:          hasSecret,
 				Labels:             labels,
+				Model:              model,
 				PR:                 pr,
 				Cursor:             cursor,
 				Limit:              limit,
@@ -131,7 +179,7 @@ func newSessionListCommand() *cobra.Command {
 			}
 			f.OrderBy = db.FormatSortSpec(keys)
 
-			svc, cleanup, err := resolveService(cmd)
+			svc, cleanup, err := resolveSavedReadService(cmd)
 			if err != nil {
 				return err
 			}
@@ -179,10 +227,14 @@ func newSessionListCommand() *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringVar(&project, "project", "",
 		"Filter by project name")
+	flags.StringVar(&projectKey, "project-key", "",
+		"Filter by project key from 'agentsview project resolve' (cannot be combined with --project)")
 	flags.StringVar(&excludeProject, "exclude-project", "",
 		"Exclude sessions from the given project")
 	flags.StringVar(&machine, "machine", "",
 		machineFilterHelp)
+	flags.StringVar(&branch, "branch", "",
+		"Filter by git branch name (requires --project or --project-key)")
 	flags.StringVar(&agent, "agent", "",
 		"Filter by agent (claude, codex, cursor, ...)")
 	flags.StringVar(&date, "date", "",
@@ -210,13 +262,15 @@ func newSessionListCommand() *cobra.Command {
 	flags.BoolVar(&includeSource, "include-source", false,
 		"Include source file paths in JSON output")
 	flags.StringVar(&outcome, "outcome", "",
-		"Filter by outcome (comma-separated: success,failure,...)")
+		outcomeFilterHelp)
 	flags.StringVar(&healthGrade, "health-grade", "",
 		"Filter by health grade (comma-separated: A,B,C,D,F)")
 	flags.IntVar(&minToolFailures, "min-tool-failures", 0,
 		"Minimum tool-failure signal count (0 is a valid filter)")
 	flags.BoolVar(&hasSecret, "has-secret", false,
 		"Only sessions with detected secret leaks")
+	flags.StringVar(&model, "model", "",
+		"Only sessions with a message or usage event recorded under this exact model name (any time in the session; date filters select by session activity)")
 	flags.StringArrayVar(&labels, "label", nil,
 		"Only sessions carrying this exact label (repeat to require several)")
 	flags.StringVar(&pr, "pr", "",
@@ -330,14 +384,14 @@ func printSessionListHuman(
 		return nil
 	}
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "\tID\tAGE\tAGENT\tPROJECT\tBRANCH\tMSGS\tNAME\tCWD")
+	fmt.Fprintln(tw, "\tID\tAGE\tAGENT\tPROJECT\tBRANCH\tMSGS\tMODELS\tNAME\tCWD")
 	for _, s := range list.Sessions {
 		marker := ""
 		if isSessionRecentlyActive(s, now) {
 			marker = activeMarker
 		}
 		name := truncName(sessionDisplayName(s), sessionNameWidth)
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
 			marker,
 			sanitizeTerminal(s.ID),
 			humanizeSessionAge(s, now),
@@ -345,6 +399,7 @@ func printSessionListHuman(
 			sanitizeTerminal(orEmDash(s.Project)),
 			sanitizeTerminal(orEmDash(s.GitBranch)),
 			s.MessageCount,
+			sanitizeTerminal(sessionModelsCell(s.Models, !list.ModelsAvailable)),
 			sanitizeTerminal(name),
 			sanitizeTerminal(collapseHome(s.Cwd, home)),
 		)

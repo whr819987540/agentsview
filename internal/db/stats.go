@@ -170,6 +170,7 @@ func (db *DB) FileBackedSessionCountForRebuildOwner(
 	err := db.getReader().QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM sessions
 		 WHERE agent NOT IN (`+nonSourceBackedAgentPlaceholders()+`)
+		 AND NOT EXISTS (SELECT 1 FROM session_push_receipts spr WHERE spr.session_id = sessions.id)
 		 AND `+rootSessionFilter+`
 		 AND `+strings.Join(conditions, "\n AND "),
 		args...,
@@ -199,6 +200,7 @@ func (db *DB) fileBackedSessionCount(
 	err := db.getReader().QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM sessions
 		 WHERE agent NOT IN (`+nonSourceBackedAgentPlaceholders()+`)
+		 AND NOT EXISTS (SELECT 1 FROM session_push_receipts spr WHERE spr.session_id = sessions.id)
 		 AND `+rootSessionFilter+machinePredicate,
 		args...,
 	).Scan(&count)
@@ -211,31 +213,16 @@ func (db *DB) fileBackedSessionCount(
 }
 
 // GetStats counts sessions with the sidebar's canonical root rule.
-// Other totals exclude subagents and forks, and include continuations.
+// Other totals include the same roots and continuation segments.
 func (db *DB) GetStats(
 	ctx context.Context,
 	excludeOneShot, excludeAutomated bool,
 ) (Stats, error) {
-	filter := rootSessionFilter
-	if excludeOneShot {
-		if !excludeAutomated {
-			filter += " AND (user_message_count > 1 OR is_automated = 1)"
-		} else {
-			filter += " AND user_message_count > 1"
-		}
-	}
-	if excludeAutomated {
-		filter += " AND is_automated = 0"
-	}
 	billingStart := "NULL"
 	if db.hasCursorUsageTable(ctx) {
 		billingStart = "(SELECT MIN(occurred_at) FROM cursor_usage_events)"
 	}
-	count, args := StatsRootCountSQL(SQLiteQueryDialect(), excludeOneShot, excludeAutomated)
-	query := `SELECT ` + count + `, COALESCE(SUM(message_count), 0),
-		COUNT(DISTINCT project), COUNT(DISTINCT machine),
-		MIN(COALESCE(NULLIF(started_at, ''), created_at)), ` + billingStart + `
-		FROM sessions WHERE ` + filter
+	query, args := statsSQL(excludeOneShot, excludeAutomated, billingStart)
 
 	var s Stats
 	err := db.getReader().QueryRowContext(ctx, query, args...).Scan(
@@ -250,4 +237,23 @@ func (db *DB) GetStats(
 		return Stats{}, fmt.Errorf("fetching stats: %w", err)
 	}
 	return s, nil
+}
+
+func statsSQL(excludeOneShot, excludeAutomated bool, billingStart string) (string, []any) {
+	filter := "message_count > 0 AND deleted_at IS NULL AND " + StatsTotalsRootWhere(SQLiteQueryDialect())
+	if excludeOneShot {
+		if !excludeAutomated {
+			filter += " AND (user_message_count > 1 OR is_automated = 1)"
+		} else {
+			filter += " AND user_message_count > 1"
+		}
+	}
+	if excludeAutomated {
+		filter += " AND is_automated = 0"
+	}
+	count, args := StatsRootCountSQL(SQLiteQueryDialect(), excludeOneShot, excludeAutomated)
+	return `SELECT ` + count + `, COALESCE(SUM(message_count), 0),
+		COUNT(DISTINCT project), COUNT(DISTINCT machine),
+		MIN(COALESCE(NULLIF(started_at, ''), created_at)), ` + billingStart + `
+		FROM sessions WHERE ` + filter, args
 }

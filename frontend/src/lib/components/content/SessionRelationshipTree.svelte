@@ -2,10 +2,10 @@
   import {
     IconButton,
     SegmentedControl,
-    SplitResizeHandle,
     type SegmentedControlOption,
     type SplitResizeEvent,
   } from "@kenn-io/kit-ui";
+  import PaneDivider from "../shared/PaneDivider.svelte";
   import { tick } from "svelte";
   import { fetchSessionTree } from "../../api/sessionTree.js";
   import type { Session } from "../../api/types/core.js";
@@ -325,7 +325,7 @@
       </div>
     {/if}
   </section>
-  <SplitResizeHandle
+  <PaneDivider
     orientation="vertical"
     ariaLabel={m.session_tree_resize()}
     ariaValueMin={SESSION_TREE_HEIGHT_MIN}

@@ -10,8 +10,11 @@ import {
 // kit-ui-check-ignore: app renderer sanitizes the custom marked output above; migrating to kit-ui createMarkdownRenderer needs a dedicated behavior-preserving pass.
 import DOMPurify from "dompurify";
 import { detachedString, LRUCache } from "./cache.js";
+import { replaceFileLinks } from "./file-links.js";
 import { escapeHtml as escapeHTML } from "@kenn-io/kit-ui";
 import { AssetsService } from "../api/generated/index.js";
+import { isNotFoundError } from "../api/runtime.js";
+import { IMAGE_UNAVAILABLE } from "./messages.js";
 
 const KNOWN_HTML_TAGS = new Set([
   "a",
@@ -245,7 +248,7 @@ function getUnknownXmlScanContext(
       source: src,
       results: new Map(),
       candidateResults: new Map(),
-      links: Object.assign(Object.create(null), links, documentLinks),
+      links: Object.assign(Object.create(null) as Links, links, documentLinks),
     };
     Object.defineProperty(tokenArray, UNKNOWN_XML_SCAN_CONTEXT, {
       configurable: true,
@@ -265,7 +268,7 @@ function collectReferenceLinks(src: string): Links {
   return tokens.links ?? (Object.create(null) as Links);
 }
 
-function createMarkdownScanner(links: Links = Object.create(null)): MarkdownScanner {
+function createMarkdownScanner(links: Links = Object.create(null) as Links): MarkdownScanner {
   const lexer = new Lexer({ gfm: true, breaks: true }) as unknown as {
     tokenizer: Tokenizer;
   };
@@ -725,7 +728,8 @@ function unknownXmlBlockExtension(): TokenizerAndRendererExtension {
       return { type: "unknownXmlBlock", raw, text: raw };
     },
     renderer(token) {
-      const text = escapeHTML(token.text.replace(/\n$/, "") + "\n");
+      // The tokenizer sets text to raw; raw is the typed field.
+      const text = escapeHTML(token.raw.replace(/\n$/, "") + "\n");
       return `<pre class="unknown-xml-block"><code>${text}</code></pre>\n`;
     },
   };
@@ -782,7 +786,7 @@ function createParser(renderUnknownXmlBlocksAsPreformatted: boolean): Marked {
 const parser = createParser(false);
 const preformattedParser = createParser(true);
 
-type RenderCacheEntry = [string | undefined, string | undefined];
+type RenderCacheEntry = (string | undefined)[];
 
 // Rendered HTML for recently shown text, keyed by the source text. A
 // long-lived tab renders text from every session it opens, so besides the
@@ -791,8 +795,8 @@ type RenderCacheEntry = [string | undefined, string | undefined];
 const RENDER_CACHE_MAX_UNITS = 4_000_000;
 const cache = new LRUCache<string, RenderCacheEntry>(6000, {
   maxSize: RENDER_CACHE_MAX_UNITS,
-  sizeOf: (text, [html, preformatted]) =>
-    text.length + (html?.length ?? 0) + (preformatted?.length ?? 0),
+  sizeOf: (text, entry) =>
+    entry.reduce<number>((size, html) => size + (html?.length ?? 0), text.length),
 });
 
 const ASSET_PLACEHOLDER_PREFIX = "/__agentsview_asset__/";
@@ -847,7 +851,14 @@ export function loadAssetImages(node: HTMLElement, _content = "") {
           }
           image.src = blobURL;
           blobURLs.add(blobURL);
-        } catch {
+        } catch (error) {
+          if (isNotFoundError(error)) {
+            // The stored file is gone for good, so keep the marker and don't retry.
+            image.removeAttribute("src");
+            image.alt = IMAGE_UNAVAILABLE;
+            image.dispatchEvent(new CustomEvent("assetmissing"));
+            return;
+          }
           delete image.dataset.agentsviewAsset;
         }
       }),
@@ -980,6 +991,17 @@ function escapeCustomXmlTags(text: string, markdownParser: Marked): MarkdownToke
 
 export interface MarkdownRenderOptions {
   renderUnknownXmlBlocksAsPreformatted?: boolean;
+  /** Show links that name files as plain code instead of links. */
+  fileLinksAsText?: boolean;
+}
+
+function showFileLinksAsText(html: string): string {
+  // A template parses without loading anything. File links are replaced before
+  // sanitizing, which would drop `file:`, drive-path, and `name:line` targets.
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  replaceFileLinks(template.content);
+  return template.innerHTML;
 }
 
 export function renderMarkdown(text: string, options: MarkdownRenderOptions = {}): string {
@@ -987,7 +1009,8 @@ export function renderMarkdown(text: string, options: MarkdownRenderOptions = {}
 
   const renderUnknownXmlBlocksAsPreformatted =
     options.renderUnknownXmlBlocksAsPreformatted === true;
-  const modeIndex = renderUnknownXmlBlocksAsPreformatted ? 1 : 0;
+  const fileLinksAsText = options.fileLinksAsText === true;
+  const modeIndex = (renderUnknownXmlBlocksAsPreformatted ? 1 : 0) + (fileLinksAsText ? 2 : 0);
   const cached = cache.get(text)?.[modeIndex];
   if (cached !== undefined) return cached;
 
@@ -995,9 +1018,9 @@ export function renderMarkdown(text: string, options: MarkdownRenderOptions = {}
   const markdownParser = renderUnknownXmlBlocksAsPreformatted ? preformattedParser : parser;
   const resolved = escapeCustomXmlTags(resolvedText, markdownParser);
   const html = markdownParser.parser(resolved) as string;
-  const safe = DOMPurify.sanitize(html);
+  const safe = DOMPurify.sanitize(fileLinksAsText ? showFileLinksAsText(html) : html);
 
-  const entry: RenderCacheEntry = cache.get(text) ?? [undefined, undefined];
+  const entry: RenderCacheEntry = cache.get(text) ?? [];
   entry[modeIndex] = safe;
   cache.set(detachedString(text), entry);
   return safe;

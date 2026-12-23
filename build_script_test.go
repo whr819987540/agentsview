@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -20,6 +21,7 @@ func TestDevBackendBuildRestoresPricingSnapshotBeforeBuild(t *testing.T) {
 
 	root := t.TempDir()
 	installRepoFile(t, root, "scripts/dev-backend-build.sh", 0o755)
+	installRepoFile(t, root, "scripts/lib/go-toolchain.sh", 0o644)
 	stubs := installUnixBuildStubs(t, root)
 
 	out, err := runInWorkspace(t, root, stubs.env(), "bash", "scripts/dev-backend-build.sh")
@@ -38,6 +40,7 @@ func TestDevBackendBuildStopsWhenPricingSnapshotRestoreFails(t *testing.T) {
 
 	root := t.TempDir()
 	installRepoFile(t, root, "scripts/dev-backend-build.sh", 0o755)
+	installRepoFile(t, root, "scripts/lib/go-toolchain.sh", 0o644)
 	stubs := installUnixBuildStubs(t, root)
 
 	out, err := runInWorkspace(
@@ -60,6 +63,7 @@ func TestE2EServerRestoresPricingSnapshotBeforeServerBuild(t *testing.T) {
 
 	root := t.TempDir()
 	installRepoFile(t, root, "scripts/e2e-server.sh", 0o755)
+	installRepoFile(t, root, "scripts/lib/go-toolchain.sh", 0o644)
 	writeE2EWorkspace(t, root)
 	fixture := writeFixtureBinary(t, root)
 	stubs := installUnixBuildStubs(t, root)
@@ -76,7 +80,7 @@ func TestE2EServerRestoresPricingSnapshotBeforeServerBuild(t *testing.T) {
 	assertEventOrder(t, stubs.events(t),
 		"fixture -out",
 		"go run ./internal/pricing/cmd/litellm-snapshot -restore",
-		"npm run build",
+		"bun run build",
 		"go build -tags fts5",
 		"built-binary serve --port 8090 --no-browser",
 	)
@@ -87,6 +91,7 @@ func TestE2EServerRestoresPricingSnapshotBeforeFixtureBuild(t *testing.T) {
 
 	root := t.TempDir()
 	installRepoFile(t, root, "scripts/e2e-server.sh", 0o755)
+	installRepoFile(t, root, "scripts/lib/go-toolchain.sh", 0o644)
 	writeE2EWorkspace(t, root)
 	server := writeServerBinary(t, root)
 	stubs := installUnixBuildStubs(t, root)
@@ -113,6 +118,7 @@ func TestE2EServerStopsWhenPricingSnapshotRestoreFails(t *testing.T) {
 
 	root := t.TempDir()
 	installRepoFile(t, root, "scripts/e2e-server.sh", 0o755)
+	installRepoFile(t, root, "scripts/lib/go-toolchain.sh", 0o644)
 	writeE2EWorkspace(t, root)
 	fixture := writeFixtureBinary(t, root)
 	stubs := installUnixBuildStubs(t, root)
@@ -194,6 +200,7 @@ func TestDevBackendBuildVersionIgnoresRollingReleaseTags(t *testing.T) {
 	root := t.TempDir()
 	want := initRollingTaggedRepo(t, root)
 	installRepoFile(t, root, "scripts/dev-backend-build.sh", 0o755)
+	installRepoFile(t, root, "scripts/lib/go-toolchain.sh", 0o644)
 	stubs := installUnixBuildStubs(t, root)
 	removeGitStubs(t, stubs)
 
@@ -216,6 +223,7 @@ func TestPrepareSidecarVersionIgnoresRollingReleaseTags(t *testing.T) {
 	root := t.TempDir()
 	want := initRollingTaggedRepo(t, root)
 	installRepoFile(t, root, "desktop/scripts/prepare-sidecar.sh", 0o755)
+	installRepoFile(t, root, "scripts/lib/go-toolchain.sh", 0o644)
 	writeDesktopDevWorkspace(t, root)
 	stubs := installUnixBuildStubs(t, root)
 	removeGitStubs(t, stubs)
@@ -244,14 +252,14 @@ func TestPrepareSidecarVersionIgnoresRollingReleaseTags(t *testing.T) {
 	assert.JSONEq(t, `{"version": "1.0.0-dev.1"}`, string(conf))
 }
 
-// docs/screenshots/run.sh only wraps job.py now; capture-commit.sh names the
-// version it hands to prepare.py.
-func TestScreenshotsVersionIgnoresRollingReleaseTags(t *testing.T) {
+// Captures leave the version and commit at the binary's defaults, so that the
+// build identity does not show up as a difference between two captures. The
+// tags of this fork's rolling releases must not reach them either.
+func TestScreenshotsCaptureIgnoresRollingReleaseTags(t *testing.T) {
 	requireUnixShell(t)
 
 	root := t.TempDir()
-	// capture-commit.sh runs git describe without --dirty.
-	want := strings.TrimSuffix(initRollingTaggedRepo(t, root), "-dirty")
+	initRollingTaggedRepo(t, root)
 	installRepoFile(t, root, "docs/screenshots/capture-commit.sh", 0o755)
 
 	// The script fetches the static assets branch from origin; a local
@@ -286,6 +294,11 @@ case "$1" in
   */job.py)
     mkdir -p "$CAPTURE_OUTPUT/run-1/capture/assets" "$CAPTURE_OUTPUT/run-1/preview/site"
     ;;
+  -c)
+    # The script times its steps with python3 -c and does arithmetic on it.
+    printf '1000000\n'
+    exit 0
+    ;;
 esac
 printf 'stub\n'
 exit 0
@@ -306,8 +319,10 @@ exit 0
 	)
 	require.NoError(t, err, "%s", out)
 
-	assert.Equal(t, want, tokenAfter(
-		strings.Join(stubs.events(t), "\n"), "--version "))
+	events := strings.Join(stubs.events(t), "\n")
+	assert.Contains(t, events, "prepare.py prepare")
+	assert.NotContains(t, events, "--version")
+	assert.NotContains(t, events, rollingBuildTag)
 }
 
 func TestDesktopDevPowerShellVersionIgnoresRollingReleaseTags(t *testing.T) {
@@ -473,9 +488,9 @@ EOS
 fi
 exit 0
 `)
-	writeExecutable(t, filepath.Join(stubs.binDir, "npm"), `#!/bin/sh
+	writeExecutable(t, filepath.Join(stubs.binDir, "bun"), `#!/bin/sh
 set -eu
-printf 'npm %s\n' "$*" >> "$CALL_LOG"
+printf 'bun %s\n' "$*" >> "$CALL_LOG"
 if [ "${1:-}" = "run" ] && [ "${2:-}" = "build" ]; then
   mkdir -p dist
   printf 'ok\n' > dist/index.html
@@ -567,15 +582,15 @@ if "%1"=="build" (
 )
 exit /b 0
 `)
-	writeExecutable(t, filepath.Join(stubs.binDir, "npm.ps1"), `Add-Content -Path $env:CALL_LOG -Value ("npm " + ($args -join " "))
+	writeExecutable(t, filepath.Join(stubs.binDir, "bun.ps1"), `Add-Content -Path $env:CALL_LOG -Value ("bun " + ($args -join " "))
 if ($args.Length -ge 2 -and $args[0] -eq "run" -and $args[1] -eq "build") {
   New-Item -ItemType Directory -Path dist -Force | Out-Null
   Set-Content -Path "dist/index.html" -Value "ok" -NoNewline
 }
 exit 0
 `)
-	writeExecutable(t, filepath.Join(stubs.binDir, "npm.cmd"), `@echo off
-echo npm %*>> "%CALL_LOG%"
+	writeExecutable(t, filepath.Join(stubs.binDir, "bun.cmd"), `@echo off
+echo bun %*>> "%CALL_LOG%"
 if "%1"=="run" if "%2"=="build" (
   if not exist dist mkdir dist
   echo ok>dist\index.html
@@ -746,10 +761,20 @@ func runInWorkspace(
 ) ([]byte, error) {
 	t.Helper()
 
+	// Give the script its own temp dir so a leftover shows up here.
+	temp := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), name, args...)
 	cmd.Dir = root
-	cmd.Env = env
-	return cmd.CombinedOutput()
+	cmd.Env = append(slices.Clip(env), "TMPDIR="+temp, "TMP="+temp, "TEMP="+temp, "SystemTemp="+temp)
+	out, err := cmd.CombinedOutput()
+	entries, readErr := os.ReadDir(temp)
+	require.NoError(t, readErr)
+	var leftovers []string
+	for _, entry := range entries {
+		leftovers = append(leftovers, entry.Name())
+	}
+	assert.Empty(t, leftovers, "%s left files in its temp dir", strings.Join(args, " "))
+	return out, err
 }
 
 func requireUnixShell(t *testing.T) {

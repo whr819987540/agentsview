@@ -1,9 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import {
-    SplitResizeHandle,
-    type SplitResizeEvent,
-  } from "@kenn-io/kit-ui";
+  import type { SplitResizeEvent } from "@kenn-io/kit-ui";
+  import PaneDivider from "../shared/PaneDivider.svelte";
   import { m } from "../../i18n/index.js";
   import {
     SIDEBAR_DESKTOP_BREAKPOINT,
@@ -308,7 +306,7 @@
   </aside>
 
   {#if isDesktop && ui.sidebarOpen}
-    <SplitResizeHandle
+    <PaneDivider
       ariaLabel={m.nav_resize_sidebar()}
       ariaValueMin={SIDEBAR_WIDTH_MIN}
       ariaValueMax={sidebarMaxWidth}
@@ -324,7 +322,7 @@
   </main>
 
   {#if vitalsVisible}
-    <SplitResizeHandle
+    <PaneDivider
       ariaLabel={m.session_vitals_resize()}
       ariaValueMin={VITALS_WIDTH_MIN}
       ariaValueMax={vitalsMaxWidth}
@@ -355,7 +353,7 @@
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    background: var(--bg-surface);
+    background: var(--bg-sidebar, var(--bg-surface));
   }
 
   .sidebar:not(.open) {

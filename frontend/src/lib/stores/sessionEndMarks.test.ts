@@ -251,7 +251,7 @@ describe("SessionEndMarksStore", () => {
 
     await store.toggle(row);
 
-    expect(service.deleteApiV1SessionsByIdEnded.mock.calls.map(([arg]) => arg)).toEqual([
+    expect(service.deleteApiV1SessionsByIdEnded.mock.calls.map(([arg]: unknown[]) => arg)).toEqual([
       { id: "root" },
       { id: "cont" },
     ]);

@@ -7,7 +7,7 @@ import (
 )
 
 func expandDataDir(cfg *Config) error {
-	expanded, err := pathutil.ExpandHome(cfg.DataDir)
+	expanded, err := pathutil.ExpandHomeIn(cfg.env, cfg.DataDir)
 	if err != nil {
 		return fmt.Errorf("expanding data directory: %w", err)
 	}
@@ -17,7 +17,7 @@ func expandDataDir(cfg *Config) error {
 
 func expandLocalPaths(cfg *Config) error {
 	expand := func(name string, value *string) error {
-		expanded, err := pathutil.ExpandHome(*value)
+		expanded, err := pathutil.ExpandHomeIn(cfg.env, *value)
 		if err != nil {
 			return fmt.Errorf("expanding %s: %w", name, err)
 		}
@@ -46,6 +46,7 @@ func expandLocalPaths(cfg *Config) error {
 		{"proxy TLS key", &cfg.Proxy.TLSKey},
 		{"vector database path", &cfg.Vector.DBPath},
 		{"recall prompt directory", &cfg.Recall.Extract.Prompts.Dir},
+		{"raw sync credential file", &cfg.RawSync.CredentialFile},
 	}
 	for _, field := range fields {
 		if err := expand(field.name, field.value); err != nil {

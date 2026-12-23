@@ -41,7 +41,19 @@ on AI coding yesterday?", across multiple coding agents from a single archive.
     Code**, and **Factory Droid**, and reads **DeepSeek Harness** formats
     through version 3.
 
-    Command Code forks count only usage produced after the fork.
+    A reply that a Command Code or Pi fork copied from its original counts
+    toward the original session and its project; the fork counts only its own
+    replies. Moving the original to Trash removes the copied replies' spend from
+    Usage, even if you keep its forks; restoring it brings the spend back.
+
+    If a Pi fork's original is readable but outside the configured Pi folders,
+    the copied replies aren't counted until you add that folder. If AgentsView
+    can't read the original when it first reads the fork, the copied replies
+    keep their usage in the fork, and ordinary syncs don't change that after the
+    original arrives. If the original's file is gone when a full resync rereads
+    the fork, they count in the fork too, even while AgentsView still holds the
+    original. Command Code forks never count copied usage, but a reply without a
+    timestamp counts as the fork's own.
 
     What you see depends on what each agent records. AgentsView uses recorded
     costs when available; otherwise it estimates cost from usable token counts
@@ -221,6 +233,9 @@ the **Usage** button in the header or directly at `/usage`. It gives you a
 focused view of cost and token totals driven by the same data the CLI commands
 read.
 
+When recent sessions are still being processed, the page can show saved totals
+with a catching-up status. The totals update when processing finishes.
+
 ![Token usage dashboard](/docs/assets/generated/screenshots/usage-page.png)
 
 The page is organized into four panels: summary cards, a cost trend over time,
@@ -231,8 +246,8 @@ Since 0.23.0, the page also includes several workflow updates:
 
 - The page refreshes automatically when new sync data arrives in normal
   `agentsview serve` mode.
-- The `Project | Model | Agent` selector is shared between the cost chart and
-  the attribution panel.
+- The `Project | Model | Agent | Branch` selector is shared between the cost
+  chart and the attribution panel.
 - Active filters stay intact when you switch between the **Sessions** and
   **Usage** tabs.
 - The top-cost sessions table shows session names instead of only IDs or
@@ -242,13 +257,14 @@ Since 0.23.0, the page also includes several workflow updates:
 
 The toolbar at the top of the page scopes the entire dashboard. Pick a start
 and end date with the date inputs, or narrow the view with the **Project**,
-**Agent**, and **Model** dropdowns. Usage opens to a rolling 30-day range.
-Linking its date selection to other date-aware pages is optional; to turn it
-on, go to **Settings > Date ranges > Link date ranges across pages**. The URL
-preserves dates and shareable filters, while project exclusions by key stay on
-the current page because project keys belong to the current archive set. A
-**Clear filters** link appears next to the refresh button whenever any filter
-is active.
+**Branch**, **Agent**, and **Model** dropdowns. Usage opens to a rolling 30-day
+range. Linking its date selection to other date-aware pages is optional; to turn
+it on, go to **Settings > General > Link date ranges across pages**. The URL
+preserves dates and shareable filters (using `branch` for the toolbar branch
+picker and `git_branch` for the shared sidebar branch filter), while project
+exclusions by key stay on the current page because project keys belong to the
+current archive set. A **Clear filters** link appears next to the refresh button
+whenever any filter is active.
 
 For Hermes and Augure Desktop, usage counts model calls recorded in
 `session_model_usage`, including background review and title generation.
@@ -296,10 +312,14 @@ are unchanged.
 ### Summary cards
 
 Ten baseline cards at the top summarize the selected window, and the **Total
-Cost** card shows its value in larger text. **Total Input** adds uncached
-input, cache writes, and cache reads to show the full prompt volume the models
-read. **Uncached Input** counts input not reported as a cache read or cache
-write, with cache reads noted beneath it. The remaining cards show output
+Cost** card shows its value in larger text. When the session list's automated or
+one-shot filters hide spend, a muted line such as `+$66.00 hidden` appears
+beneath **Total Cost**. Click it to include those hidden sessions in Usage and
+the session list, then click **Hide** to restore the previous filter settings.
+No line appears when hidden sessions have zero spend. **Total Input** adds
+uncached input, cache writes, and cache reads to show the full prompt volume the
+models read. **Uncached Input** counts input not reported as a cache read or
+cache write, with cache reads noted beneath it. The remaining cards show output
 tokens, daily burn, peak day, cache hit rate, project and model counts, and
 active days. When Copilot-family sessions have priced usage, an extra
 **Copilot AI Credits** card shows the same spend converted at 100 credits per
@@ -310,15 +330,20 @@ dollar.
 ### Cost over time
 
 A stacked chart plots cost per day across the range, grouped by project, model,
-or agent. Switch the grouping with the segment buttons in the panel header.
-Each series uses the same color as the attribution panel below so you can
-cross-reference them. Hiding items in the attribution panel and changing
+agent, or branch. Switch the grouping with the segment buttons in the panel
+header. Each series uses the same color as the attribution panel below so you
+can cross-reference them. Hiding items in the attribution panel and changing
 sidebar session filters preserve the range selected with the chart's brush.
 
 Pick **Smooth**, **Lines**, or **Bars** in the chart header, and the page
 saves that style in your browser. Days with no spend stay visible as zero, and
-you can drag across the chart to select a narrower date range. The same
-controls work in **Tokens** mode.
+you can drag across the chart to select a narrower date range. Hovering a day
+shows the day's total cost or tokens above the per-series breakdown, counting
+only the series drawn on the chart. The same controls work in **Tokens** mode.
+
+Choose **Hourly** instead of **Daily** in the chart header to plot each hour. The
+hourly view covers ranges of up to 31 days and is not available when you group
+by branch.
 
 ![Cost over time chart](/docs/assets/generated/screenshots/usage-cost-trend.png)
 
@@ -327,13 +352,19 @@ controls work in **Tokens** mode.
 ### Cost attribution
 
 The attribution panel breaks down total spend for the window into a treemap and
-a ranked side rail. Switch the grouping between **Project**, **Model**, and
-**Agent**, or switch from **Treemap** to **List** for a table view. Click any
-cell (or row), or press Enter or Space on it, to hide it from the chart above,
-which is the primary drill-down mechanic — hide the obvious outliers and the
-remaining breakdown tells you where the smaller spend is going. A hidden item
-shows as unchecked in the **Project**, **Agent**, or **Model** picker; check it
-again to bring it back.
+a ranked side rail. Switch the grouping between **Project**, **Model**,
+**Agent**, and **Branch**, or switch from **Treemap** to **List** for a table
+view. Click any cell (or row), or press Enter or Space on it, to hide it from
+the chart above, which is the primary drill-down mechanic — hide the obvious
+outliers and the remaining breakdown tells you where the smaller spend is going.
+A hidden item shows as unchecked in the **Project**, **Agent**, or **Model**
+picker; check it again to bring it back.
+
+In **Branch** grouping, the treemap names the top 39 `(project, branch)` pairs
+plus **Other**, while the list and side rail name the top 199 plus **Other**.
+Branch cells and rows only show their share and cannot be hidden; use the
+**Branch** picker to narrow the page to any branch, including one outside those
+limits.
 
 ![Cost attribution treemap](/docs/assets/generated/screenshots/usage-attribution.png)
 
@@ -393,6 +424,32 @@ heavily on cache creation without earning the reads back.
 Because the dashboard reads from the same `model_pricing` table that backs the
 CLI commands below, its numbers match exactly what
 `agentsview report usage daily` prints.
+
+### Hourly usage API
+
+The **Hourly** view of the cost chart reads a usage-cache-backed endpoint that
+works across SQLite, PostgreSQL, and ClickHouse. It requires API version 89:
+
+```http
+GET /api/v1/usage/hourly
+```
+
+Pass the shared usage filters (`from`, `to`, `timezone`, `agent`, `project`,
+`project_key`, `machine`, `git_branch`, `selected_git_branch`, `model`,
+`exclude_*`, `min_user_messages`, `active_since`, `termination`,
+`include_one_shot`, and `include_automated`). When `from` and `to` are omitted,
+both default to today in `timezone` (UTC if omitted); when only one is given,
+the other matches it. Pass `no_default_range=true` to reject such a request
+instead. A single request spans at most 31 inclusive calendar days.
+
+The response returns `from`, `to`, `timezone`, the UTC window bounds `start`
+and `end`, `projects`, `totals`, `hourly`, and `agentTotals` (plus
+`schema_version`, `pricing`, and `model_aliases` when present). Each `hourly`
+entry names its bucket in `hour`, `start`, `end`, and `date`, and breaks its
+tokens and cost down by model, project, agent, and machine. Pass
+`breakdowns=false` to leave out the project, agent, and machine breakdowns, and
+`group_models=true` to group [model aliases](#model-aliases). The hourly response
+has no branch breakdown.
 
 ### PostgreSQL-backed usage
 
@@ -632,8 +689,9 @@ configuration on every machine that shares a mirror.
 
 ### Model aliases
 
-You can group variants of a model under one name in Usage and Analytics. Add
-quoted model keys to `~/.agentsview/config.toml`, then restart AgentsView:
+You can group variants of a model under one name in Usage, Analytics, Activity,
+and session pages. Add quoted model keys to `~/.agentsview/config.toml`, then
+restart AgentsView:
 
 ```toml
 [model_aliases]
@@ -643,13 +701,26 @@ quoted model keys to `~/.agentsview/config.toml`, then restart AgentsView:
 
 Usage combines both variants as `qwen3.6` and adds their tokens and costs
 together. Analytics gets the grouped **Model** filter, though it has no
-per-model rows. Each variant keeps its own pricing before totals are combined.
+per-model rows. Activity shows the group in its session table and model
+breakdown. Each variant keeps its own pricing before totals are combined.
 Keys and names must be non-empty, cannot have surrounding whitespace or commas,
 and cannot form alias chains or use the reserved names `__all__` and
 `__other__`.
 
 Plan-only usage counts each session once per model group, even if the session
 uses several variants in that group.
+
+Activity names models once its backend has aggregated the period, so its session
+table and model breakdown show a group name rather than the gateway key behind
+it. Breakdown rows that land in one group merge, and their agent minutes and
+costs add up under it. The **Models** total counts those groups.
+
+A session page names models the same way: its header badge, the chip that marks
+a message from another model, and each row of its usage breakdown show the
+group. Only the displayed name changes. The archive, the session messages and
+usage API, session exports, `report usage daily`, MCP, and the Resume command
+keep the reported model name. The session usage API also returns the
+`model_aliases` map, which the page uses to show group names.
 
 A saved filter naming one model variant keeps its one-variant meaning after you
 configure an alias, and the picker reflects that selection on the group row.
@@ -666,16 +737,17 @@ summary responses include the `model_aliases` map used to display these
 selections.
 
 Model filters expand group names on `/api/v1/usage/summary`,
-`/api/v1/usage/summary/stream`, `/api/v1/usage/comparison`,
-`/api/v1/usage/pairwise-comparison`, `/api/v1/usage/top-sessions`, and the
-`/api/v1/analytics/*` endpoints. A raw member name selects only that variant
-unless it is also a group name, in which case it selects the whole group. API
-callers can request grouped report rows with `group_models=true` on usage
-endpoints. On the analytics summary, that flag adds `model_aliases` for the
-picker while keeping the model list raw. When aliases are configured, grouped
-usage summaries omit `schema_version` and `pricing`. Without the flag,
-responses, `usage daily`, exports, and MCP keep raw model names and raw
-`pricing.models` entries.
+`/api/v1/usage/summary/stream`, `/api/v1/usage/hourly`,
+`/api/v1/usage/comparison`, `/api/v1/usage/pairwise-comparison`,
+`/api/v1/usage/top-sessions`, and the `/api/v1/analytics/*` endpoints. A raw
+member name selects only that variant unless it is also a group name, in which
+case it selects the whole group. API callers can request grouped report rows
+with `group_models=true` on `/api/v1/usage/summary`,
+`/api/v1/usage/summary/stream`, and `/api/v1/usage/pairwise-comparison`. On the
+analytics summary, that flag adds `model_aliases` for the picker while keeping
+the model list raw. When aliases are configured, grouped usage summaries omit
+`schema_version` and `pricing`. Without the flag, responses, `usage daily`,
+exports, and MCP keep raw model names and raw `pricing.models` entries.
 
 ### Posit Assistant billing
 
@@ -904,8 +976,8 @@ reporting workflow also:
   second index to keep fresh.
 - **Reads committed archive data.** Daily reports can run while the daemon
   imports new source changes. Run `agentsview source sync` first if those
-  changes must be included. Statusline finishes pending startup ingestion
-  before querying, while session usage attempts a targeted refresh by default
+  changes must be included. Statusline reads saved totals without waiting for
+  startup ingestion, while session usage attempts a targeted refresh by default
   and can return saved totals while startup is pending.
 
 <a id="agentsview-usage-daily"></a>
@@ -937,18 +1009,21 @@ warning to stderr until a successful authoritative pass clears the marker.
 agentsview report usage daily [flags]
 ```
 
-| Flag          | Default       | Description                                                              |
-| ------------- | ------------- | ------------------------------------------------------------------------ |
-| `--format`    | `human`       | Output format: `human` or `json`                                         |
-| `--json`      | `false`       | Alias for `--format json`                                                |
-| `--since`     | `30 days ago` | Start of window, a duration like `28d` or a `YYYY-MM-DD` date, inclusive |
-| `--until`     |               | End of window, a duration like `28d` or a `YYYY-MM-DD` date, inclusive   |
-| `--all`       | `false`       | Include all history; overrides the default 30-day window                 |
-| `--agent`     |               | Filter by agent name (e.g. `claude`, `codex`)                            |
-| `--breakdown` | `false`       | Show indented per-model sub-rows under each day                          |
-| `--offline`   | `false`       | Read the archive directly without sync or pricing fetches                |
-| `--no-sync`   | `false`       | Skip source refresh; a new daemon starts without automatic sync          |
-| `--timezone`  | system        | IANA timezone name used for date bucketing                               |
+| Flag                  | Default       | Description                                                              |
+| --------------------- | ------------- | ------------------------------------------------------------------------ |
+| `--format`            | `human`       | Output format: `human` or `json`                                         |
+| `--json`              | `false`       | Alias for `--format json`                                                |
+| `--since`             | `30 days ago` | Start of window, a duration like `28d` or a `YYYY-MM-DD` date, inclusive |
+| `--until`             |               | End of window, a duration like `28d` or a `YYYY-MM-DD` date, inclusive   |
+| `--all`               | `false`       | Include all history; overrides the default 30-day window                 |
+| `--agent`             |               | Filter by agent name (e.g. `claude`, `codex`)                            |
+| `--breakdown`         | `false`       | Show indented per-model sub-rows under each day                          |
+| `--offline`           | `false`       | Read the archive directly without sync or pricing fetches                |
+| `--no-sync`           | `false`       | Skip source refresh; daemon may collect in the background                |
+| `--timezone`          | system        | IANA timezone name used for date bucketing                               |
+| `--local`             | `false`       | Read the local archive instead of the saved remote                       |
+| `--server`            |               | Remote daemon URL                                                        |
+| `--server-token-file` |               | File containing bearer token for explicit `--server` requests            |
 
 The default 30-day window applies only when you omit `--since`, `--until`, and
 `--all`. Passing only `--until` leaves the start open so you can query
@@ -1244,8 +1319,8 @@ the display label or catalog key, represents project continuity.
 ## `agentsview report usage statusline`
 
 Print today's spend on a single line for shell prompts, tmux status lines, and
-window titles. The command has a 30-second deadline covering startup and the
-report request, and returns an error if that deadline expires.
+window titles. The command has a 30-second deadline covering daemon startup and
+the report request, and returns an error if that deadline expires.
 
 ```bash
 agentsview report usage statusline [flags]
@@ -1327,7 +1402,8 @@ style = "bold green"
 The offline flags read the existing archive without starting a daemon or
 syncing source files, leaving a separate `agentsview serve` process or periodic
 `agentsview source sync` to keep the archive fresh. Cache preparation can still
-take time.
+take time. `usage statusline` always reads the local archive even when a
+[default remote](/docs/configuration/#default-remote-reads) is configured.
 
 ## Source freshness
 
@@ -1338,16 +1414,17 @@ continue serving the retained archive with a stale warning. Scoped upgrades
 serve saved rows while affected agents reparse. Schema repairs finish before
 the daemon serves requests.
 
-`usage statusline` waits for pending startup ingestion to finish before
-querying, even when an earlier daily report started the daemon. After startup
-ingestion finishes, subsequent queries do not repeat a full sync. The daemon's
-file watcher handles later source changes. During a full parser rebuild,
-statusline skips startup ingestion and reads the retained archive with a stale
-warning.
+`usage statusline` reads saved archive totals without waiting for startup
+ingestion, both during routine startup and during a full parser rebuild.
+Sessions imported later can appear on a later refresh. During a full parser
+rebuild, statusline reads the retained archive with a stale warning. The
+daemon's file watcher handles later source changes.
 
 By default, `session usage` (and its `token-use` alias) tries to refresh known
 sessions without waiting. To wait for startup or a rebuild before refreshing,
 pass `session usage --wait` (known sessions can still refresh during catch-up).
+The wait has a 30-second deadline that extends while a scoped upgrade reports
+progress. It ends after 30 seconds without progress.
 Missing sessions are retried until the wait expires: a confirmed missing ID
 exits with code 2 when status is clear, while an incomplete lookup, pending
 work, or unavailable status returns a retry error. Passing `--own-only --wait`
@@ -1357,8 +1434,8 @@ and combined totals include archived descendants. See the
 refresh behavior, missing-session exit codes, and the `refresh_incomplete` JSON
 field.
 
-`--no-sync` skips source refresh and starts any new daemon without automatic
-sync, though it does not disable sync on a daemon that is already running.
+`--no-sync` skips source refresh. A daemon started by the query may collect
+sessions in the background.
 `--offline` reads the archive directly without starting a daemon, syncing
 sources, or fetching pricing. When daemon autostart is disabled, a direct
 online query still runs its incremental refresh before reading. Read-only

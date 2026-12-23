@@ -6,12 +6,14 @@ import type {
   SyncSyncStats as SyncStats,
   DbInsight as Insight,
   GenerateInsightRequest,
+  GetApiV1SessionsByIdMdHideItem,
 } from "./generated/index.js";
 import {
   SyncService,
   SessionsService,
   InsightsService,
   ImportService,
+  MetadataService,
   FrictionService,
   type DbSessionTiming as SessionTiming,
   type ImporterImportStats as ImportStats,
@@ -24,6 +26,8 @@ import {
   getGeneratedBase,
   getServerUrl,
   isRemoteConnection,
+  parseContractJson,
+  stringField,
 } from "./runtime.js";
 import { reportTelemetry } from "../utils/telemetry.js";
 import type { BrowserHost } from "./browserHost.js";
@@ -31,6 +35,43 @@ import type { BrowserHost } from "./browserHost.js";
 export interface SyncHandle {
   abort: () => void;
   done: Promise<SyncStats>;
+}
+
+export interface BranchSearchParams {
+  projects?: string[];
+  /** Usage page scope: one opaque project key to stay within. */
+  projectKey?: string;
+  excludeProjects?: string[];
+  /** Comma-separated opaque project keys to leave out. */
+  excludeProjectKey?: string;
+  search?: string;
+  limit?: number;
+  includeOneShot?: boolean;
+  includeAutomated?: boolean;
+  scope?: "roots" | "all";
+}
+
+export interface BranchSearchResponse {
+  branches: Array<{ branch: string }>;
+  has_more: boolean;
+}
+
+export async function searchBranches(params: BranchSearchParams): Promise<BranchSearchResponse> {
+  const response = await MetadataService.getApiV1BranchNames({
+    projects: params.projects,
+    project_key: params.projectKey || undefined,
+    exclude_projects: params.excludeProjects?.length ? params.excludeProjects : undefined,
+    exclude_project_key: params.excludeProjectKey || undefined,
+    search: params.search || undefined,
+    limit: params.limit ?? 100,
+    include_one_shot: params.includeOneShot,
+    include_automated: params.includeAutomated,
+    scope: params.scope,
+  });
+  return {
+    branches: (response.branches ?? []) as Array<{ branch: string }>,
+    has_more: response.has_more,
+  };
 }
 
 export async function consumeEvents<T>(
@@ -74,12 +115,14 @@ function streamSyncSSE(
     consumeEvents<SyncStats>(
       response,
       ({ event, data }) => {
-        if (event === "progress") onProgress?.(JSON.parse(data));
-        if (event === "done") return JSON.parse(data);
+        if (event === "progress") onProgress?.(parseContractJson<SyncProgress>(data));
+        if (event === "done") return parseContractJson<SyncStats>(data);
         if (event === "error") {
           // The stream already returned 200, so the failure carries only its code.
-          const failure = JSON.parse(data);
-          throw Object.assign(new Error(failure.error ?? "Sync failed"), { code: failure.code });
+          const failure: unknown = JSON.parse(data);
+          throw Object.assign(new Error(stringField(failure, "error") ?? "Sync failed"), {
+            code: stringField(failure, "code"),
+          });
         }
       },
       "Sync stream ended without done event",
@@ -186,6 +229,11 @@ function connectLive(session?: string): LiveSource {
   return target;
 }
 
+/** The text a live-stream event carries, or "" when it carries none. */
+function messageData(event: Event): string {
+  return event instanceof MessageEvent && typeof event.data === "string" ? event.data : "";
+}
+
 export function watchSession(
   sessionId: string,
   onUpdate: (event: Event) => void,
@@ -196,7 +244,7 @@ export function watchSession(
   if (onTiming)
     source.addEventListener("session.timing", (event) => {
       try {
-        onTiming(JSON.parse((event as MessageEvent).data) as SessionTiming);
+        onTiming(parseContractJson<SessionTiming>(messageData(event)));
       } catch (err) {
         console.warn("session.timing parse failed", err);
       }
@@ -213,9 +261,9 @@ export function watchEvents(
 ): LiveSource {
   const source = connectLive();
   source.addEventListener("data_changed", (event) => {
-    let scope: unknown;
+    let scope: string | undefined;
     try {
-      scope = (JSON.parse((event as MessageEvent).data) as { scope?: unknown }).scope;
+      scope = stringField(JSON.parse(messageData(event)), "scope");
     } catch {
       /* refresh all */
     }
@@ -225,26 +273,43 @@ export function watchEvents(
   return source;
 }
 
-/** Get the export URL for a session.
- *
- * For authenticated remote connections, triggers a fetch-based
- * download with the Authorization header instead of leaking the
- * token in the URL query string.
- */
-export function getExportUrl(sessionId: string): string {
-  return `${getGeneratedBase()}${SessionsService.getGetApiV1SessionsByIdExportUrl({ id: sessionId })}`;
-}
-
-/** Get markdown export URL for a session, with optional child depth. */
-export function getMarkdownExportUrl(sessionId: string, depth?: 1 | "all"): string {
+/** Get markdown export URL for a session, with optional child depth and hidden block types (pass them in View menu order). */
+export function getMarkdownExportUrl(
+  sessionId: string,
+  depth?: 1 | "all",
+  hide?: readonly GetApiV1SessionsByIdMdHideItem[],
+  visible?: boolean,
+): string {
   const url = new URL(
-    `${getGeneratedBase()}${SessionsService.getGetApiV1SessionsByIdMdUrl({ id: sessionId }, { depth: depth === 1 ? "1" : depth })}`,
+    `${getGeneratedBase()}${SessionsService.getGetApiV1SessionsByIdMdUrl(
+      { id: sessionId },
+      {
+        depth: depth === 1 ? "1" : depth,
+        hide: hide?.length ? [...hide] : undefined,
+        visible: visible || undefined,
+      },
+    )}`,
     window.location.origin,
   );
   if (isRemoteConnection()) {
     return url.toString();
   }
   return `${url.pathname}${url.search}`;
+}
+
+/** Fetch a session's Markdown export without the hidden block types. */
+export async function fetchMarkdownExport(
+  sessionId: string,
+  hide: readonly GetApiV1SessionsByIdMdHideItem[],
+): Promise<string> {
+  const res = await SessionsService.getApiV1SessionsByIdMd(
+    { id: sessionId },
+    { hide: hide.length ? [...hide] : undefined, visible: true },
+  );
+  if (!res.ok) {
+    throw new ApiError(res.status, `Markdown export failed: ${res.status}`);
+  }
+  return res.text();
 }
 
 /** Download a session export using fetch with auth headers,
@@ -332,10 +397,10 @@ export function generateInsight(
       consumeEvents<Insight>(
         response,
         ({ event, data }) => {
-          if (event === "status") onStatus?.(JSON.parse(data).phase);
-          if (event === "log") onLog?.(JSON.parse(data));
+          if (event === "status") onStatus?.(parseContractJson<{ phase: string }>(data).phase);
+          if (event === "log") onLog?.(parseContractJson<InsightLogEvent>(data));
           if (event === "done") {
-            const insight: Insight = JSON.parse(data);
+            const insight = parseContractJson<Insight>(data);
             // A cache hit returns a stored insight without running the generator.
             if (insight.cache_status !== "hit") {
               reportTelemetry("insight_generated", {
@@ -344,7 +409,7 @@ export function generateInsight(
             }
             return insight;
           }
-          if (event === "error") throw new Error(JSON.parse(data).message);
+          if (event === "error") throw new Error(stringField(JSON.parse(data), "message"));
         },
         "Generate stream ended without done event",
       ),
@@ -364,20 +429,25 @@ async function readImportResponse(
   cb?: ImportCallbacks,
   onFetch?: (id: string, path: string) => void,
 ): Promise<ImportStats> {
-  if (!response.headers.get("content-type")?.includes("text/event-stream")) return response.json();
+  if (!response.headers.get("content-type")?.includes("text/event-stream"))
+    return parseContractJson<ImportStats>(await response.text());
   return consumeEvents<ImportStats>(
     response,
     ({ event, data }) => {
       if (event === "fetch") {
-        const request = JSON.parse(data);
+        const request = parseContractJson<{ id: string; path: string }>(data);
         onFetch?.(request.id, request.path);
       }
-      if (event === "progress") cb?.onProgress?.(JSON.parse(data));
+      if (event === "progress") cb?.onProgress?.(parseContractJson<ImportStats>(data));
       if (event === "indexing") cb?.onIndexing?.();
-      if (event === "done") return JSON.parse(data);
+      if (event === "done") return parseContractJson<ImportStats>(data);
       if (event === "error") {
-        const failure = JSON.parse(data);
-        throw new ApiError(response.status, failure.error ?? "Import failed", failure.code);
+        const failure: unknown = JSON.parse(data);
+        throw new ApiError(
+          response.status,
+          stringField(failure, "error") ?? "Import failed",
+          stringField(failure, "code"),
+        );
       }
     },
     "Import stream ended without result",

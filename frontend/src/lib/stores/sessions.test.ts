@@ -3,8 +3,8 @@ import { toStore } from "svelte/store";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vite-plus/test";
 import { VISIBLE_CATCH_UP_DELAY_MS } from "../utils/page-visibility.js";
 import { createSessionsStore } from "./sessions.svelte.js";
-import { buildSessionGroups } from "./sessionGroups.js";
-import { getSessionStatus } from "./sessionStatus.svelte.js";
+import { buildSessionGroups, orderSessionGroups } from "./sessionGroups.js";
+import { getSessionStatus, recencyKey } from "./sessionStatus.svelte.js";
 
 function setTabVisibility(state: DocumentVisibilityState) {
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -41,9 +41,12 @@ const api = vi.hoisted(() => ({
   getProjects: vi.fn(),
   getAgents: vi.fn(),
   getMachines: vi.fn(),
+  getBranches: vi.fn(),
   deleteSession: vi.fn(),
   batchDeleteSessions: vi.fn(),
   restoreSession: vi.fn(),
+  getVisibleStars: vi.fn().mockResolvedValue({ session_ids: [] }),
+  unstarSession: vi.fn().mockResolvedValue(undefined),
   renameSession: vi.fn(),
   getStats: vi.fn().mockResolvedValue({
     session_count: 0,
@@ -109,6 +112,10 @@ vi.mock("../api/generated/index", () => ({
     putApiV1SessionsByIdContinuation: vi.fn(),
     deleteApiV1SessionsByIdContinuation: vi.fn(),
   },
+  StarredService: {
+    getApiV1Starred: api.getVisibleStars,
+    deleteApiV1SessionsByIdStar: api.unstarSession,
+  },
   SettingsService: {
     putApiV1SettingsSessionProjectAssignmentsBySessionId: vi.fn(),
     deleteApiV1SettingsSessionProjectAssignmentsBySessionId: vi.fn(),
@@ -117,6 +124,7 @@ vi.mock("../api/generated/index", () => ({
     getApiV1Projects: vi.fn((params) => api.getProjects(params)),
     getApiV1Agents: vi.fn((params) => api.getAgents(params)),
     getApiV1Machines: vi.fn((params) => api.getMachines(params)),
+    getApiV1Branches: vi.fn((params) => api.getBranches(params)),
     getApiV1Stats: vi.fn((params) => api.getStats(params)),
   },
 }));
@@ -234,6 +242,7 @@ function generatedParams(params: Partial<Record<string, unknown>>): Record<strin
 
 beforeEach(() => {
   events.setAvailable(false);
+  vi.mocked(SessionsService.getApiV1SessionIdsResolve).mockReset().mockResolvedValue({ ids: [] });
 });
 
 describe("SessionsStore", () => {
@@ -252,6 +261,7 @@ describe("SessionsStore", () => {
       expect(getFlashMessage()).toContain("archive is read-only; retry after maintenance");
       expect(store.selectedIds.has("saved")).toBe(true);
       expect(store.recentlyDeleted).toHaveLength(0);
+      expect(api.getVisibleStars).not.toHaveBeenCalled();
     } finally {
       dismissFlash();
     }
@@ -1035,6 +1045,21 @@ describe("SessionsStore", () => {
       expect(sessions.activeSession?.first_message).toBe("Title");
     });
 
+    it("keeps the reads of quickly opened rows within the limit", async () => {
+      const ids = Array.from({ length: 5 }, (_, i) => `s${i}`);
+      mockSidebarIndex(ids.map((id) => makeSkinnyRow({ id })));
+      await sessions.load();
+      const response = Promise.withResolvers<Session>();
+      vi.mocked(api.getSession).mockReturnValue(response.promise);
+
+      for (const id of ids) sessions.selectSession(id);
+
+      expect(api.getSession).toHaveBeenCalledTimes(3);
+      sessions.cancelRouteReads();
+      response.resolve(makeSession({ id: "s0" }));
+      await sessions.hydrateVisibleSessions(ids);
+    });
+
     it("does not load sessions when no sidebar consumer is mounted", async () => {
       sessions.refreshSidebarIfAttached();
 
@@ -1612,7 +1637,7 @@ describe("SessionsStore", () => {
     });
 
     it("bounds visible hydration concurrency", async () => {
-      const rows = Array.from({ length: 10 }, (_, i) => makeSkinnyRow({ id: `s${i}` }));
+      const rows = Array.from({ length: 4 }, (_, i) => makeSkinnyRow({ id: `s${i}` }));
       mockSidebarIndex(rows);
       await sessions.load();
 
@@ -1635,14 +1660,15 @@ describe("SessionsStore", () => {
       await vi.waitFor(() => {
         expect(resolvers.length).toBeGreaterThan(0);
       });
-      expect(maxInFlight).toBeLessThanOrEqual(6);
+      expect(maxInFlight).toBe(3);
 
-      while (resolvers.length > 0) {
+      for (let sent = 0; sent < rows.length; sent++) {
+        await vi.waitFor(() => expect(resolvers.length).toBeGreaterThan(0));
         resolvers.shift()!();
-        await Promise.resolve();
       }
       await hydrate;
-      expect(api.getSession).toHaveBeenCalledTimes(10);
+      expect(maxInFlight).toBe(3);
+      expect(api.getSession).toHaveBeenCalledTimes(4);
     });
 
     it("refreshing the active session preserves teammate metadata", async () => {
@@ -1701,6 +1727,39 @@ describe("SessionsStore", () => {
       await vi.waitFor(() => {
         expect(sessions.activeSession?.first_message).toBe("ready for detail consumers");
       });
+    });
+
+    it.each(["single", "batch"])("refreshes the star count after a %s delete", async (kind) => {
+      const ids = kind === "single" ? ["remove-a"] : ["remove-a", "remove-b"];
+      starred.ids = new Set([...ids, "kept"]);
+      mockSidebarIndex([makeSkinnyRow({ id: "kept" })]);
+      api.getVisibleStars.mockResolvedValueOnce({ session_ids: ["kept"] });
+
+      try {
+        if (kind === "single") await sessions.deleteSession("remove-a");
+        else await sessions.batchDeleteSessions(ids);
+
+        expect(starred.count).toBe(1);
+        expect(starred.isStarred("kept")).toBe(true);
+      } finally {
+        sessions.clearRecentlyDeleted();
+      }
+    });
+
+    it("defers the delete refresh until a pending unstar commits", async () => {
+      const unstar = Promise.withResolvers<void>();
+      api.unstarSession.mockReturnValueOnce(unstar.promise);
+      starred.ids = new Set(["removed", "unstarred"]);
+      starred.unstar("unstarred");
+      try {
+        await sessions.deleteSession("removed");
+        expect(api.getVisibleStars).not.toHaveBeenCalled();
+        expect(starred.isStarred("unstarred")).toBe(false);
+      } finally {
+        unstar.resolve();
+        sessions.clearRecentlyDeleted();
+      }
+      await vi.waitFor(() => expect(starred.count).toBe(0));
     });
 
     it("reloads the canonical group total after deleting a child", async () => {
@@ -1875,17 +1934,72 @@ describe("SessionsStore", () => {
       expect(sessions.total).toBe(1);
     });
 
-    it("restore reloads the sidebar index", async () => {
-      mockSidebarIndex([makeSkinnyRow({ id: "before" })]);
-      vi.mocked((api as any).restoreSession).mockResolvedValue(undefined);
+    it("completes a restore before pending reads, then reloads the starred sidebar", async () => {
+      starred.filterOnly = true;
+      const kept = makeSkinnyRow({ id: "kept" });
+      const restored = makeSkinnyRow({ id: "restored" });
+      mockSidebarIndex([kept]);
       await sessions.load();
-      mockSidebarIndex([makeSkinnyRow({ id: "after" })]);
+      api.restoreSession.mockResolvedValueOnce(undefined);
+      let finishStars!: (value: { session_ids: string[] }) => void;
+      api.getVisibleStars.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishStars = resolve;
+        }),
+      );
+      let finishSidebar!: (value: { sessions: SkinnySessionRow[]; total: number }) => void;
+      api.getSidebarSessionIndex.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishSidebar = resolve;
+        }),
+      );
 
-      await sessions.restoreSession("before");
+      await sessions.restoreSession("restored");
 
-      expect((api as any).restoreSession).toHaveBeenCalledWith("before");
+      expect(api.restoreSession).toHaveBeenCalledWith("restored");
+      expect(api.getVisibleStars).toHaveBeenCalledTimes(1);
       expect(api.getSidebarSessionIndex).toHaveBeenCalledTimes(2);
-      expect(sessions.sessions.map((s) => s.id)).toEqual(["after"]);
+      expect(api.getSidebarSessionIndex).toHaveBeenLastCalledWith(
+        expect.objectContaining({ starred: true }),
+      );
+      expect(sessions.sessions.map((s) => s.id)).toEqual(["kept"]);
+      expect(starred.isStarred("restored")).toBe(false);
+
+      finishStars({ session_ids: ["kept", "restored"] });
+      finishSidebar({ sessions: [kept, restored], total: 2 });
+      await vi.waitFor(() => {
+        expect(sessions.sessions.map((s) => s.id)).toEqual(["kept", "restored"]);
+        expect(starred.isStarred("restored")).toBe(true);
+      });
+    });
+
+    it.each(["single", "batch"])(
+      "closes an open subagent the server trashed in a %s delete",
+      async (kind) => {
+        sessions.selectSession("subagent");
+        api.getSession.mockRejectedValueOnce(new ApiError(404, "session not found"));
+        mockSidebarIndex([]);
+
+        if (kind === "single") await sessions.deleteSession("parent");
+        else await sessions.batchDeleteSessions(["parent"]);
+
+        await vi.waitFor(() => expect(sessions.activeSessionId).toBeNull());
+        expect(api.getSession).toHaveBeenCalledWith("subagent");
+        sessions.clearRecentlyDeleted();
+      },
+    );
+
+    it("drops undo ids that are no longer in Trash", async () => {
+      const timer = setTimeout(() => {}, 10_000);
+      sessions.recentlyDeleted = [{ key: 1, ids: ["subagent"], timer }];
+      vi.mocked((api as any).restoreSession).mockRejectedValueOnce(
+        new ApiError(404, "session not found or not in trash"),
+      );
+      mockSidebarIndex([]);
+
+      await sessions.restoreRecentlyDeleted(sessions.recentlyDeleted[0]!);
+
+      expect(sessions.recentlyDeleted).toEqual([]);
     });
 
     it("removes only one id from a recently deleted batch", () => {
@@ -1905,11 +2019,15 @@ describe("SessionsStore", () => {
       sessions.recentlyDeleted = [{ key: 1, ids: ["restore-a", "restore-b"], timer }];
       vi.mocked((api as any).restoreSession).mockResolvedValue(undefined);
       mockSidebarIndex([makeSkinnyRow({ id: "restore-a" }), makeSkinnyRow({ id: "restore-b" })]);
+      api.getVisibleStars.mockResolvedValueOnce({ session_ids: ["restore-a"] });
 
       await sessions.restoreRecentlyDeleted(sessions.recentlyDeleted[0]!);
 
       expect((api as any).restoreSession).toHaveBeenNthCalledWith(1, "restore-a");
       expect((api as any).restoreSession).toHaveBeenNthCalledWith(2, "restore-b");
+      expect(api.getVisibleStars).toHaveBeenCalledTimes(1);
+      expect(starred.isStarred("restore-a")).toBe(true);
+      expect(starred.isStarred("restore-b")).toBe(false);
       expect(sessions.recentlyDeleted).toEqual([]);
       expect(api.getSidebarSessionIndex).toHaveBeenCalledTimes(1);
     });
@@ -1960,7 +2078,7 @@ describe("SessionsStore", () => {
       expect(sessions.total).toBe(1);
     });
 
-    it("keeps only failed ids when batch undo partially fails", async () => {
+    it("makes failed Undo IDs retryable while the restored stars are still loading", async () => {
       const timer = setTimeout(() => {}, 10_000);
       sessions.recentlyDeleted = [
         {
@@ -1973,7 +2091,9 @@ describe("SessionsStore", () => {
         .mockResolvedValueOnce(undefined)
         .mockRejectedValueOnce(new Error("restore failed"))
         .mockResolvedValueOnce(undefined);
-      mockSidebarIndex([makeSkinnyRow({ id: "restore-b" })]);
+      mockSidebarIndex([makeSkinnyRow({ id: "restore-a" }), makeSkinnyRow({ id: "restore-c" })]);
+      const stars = Promise.withResolvers<{ session_ids: string[] }>();
+      api.getVisibleStars.mockReturnValueOnce(stars.promise);
 
       await expect(sessions.restoreRecentlyDeleted(sessions.recentlyDeleted[0]!)).rejects.toThrow(
         "Failed to restore 1 session",
@@ -1982,10 +2102,14 @@ describe("SessionsStore", () => {
       expect((api as any).restoreSession).toHaveBeenNthCalledWith(1, "restore-a");
       expect((api as any).restoreSession).toHaveBeenNthCalledWith(2, "restore-b");
       expect((api as any).restoreSession).toHaveBeenNthCalledWith(3, "restore-c");
+      expect(api.getVisibleStars).toHaveBeenCalledTimes(1);
       expect(sessions.recentlyDeleted).toHaveLength(1);
       expect(sessions.recentlyDeleted[0]!.ids).toEqual(["restore-b"]);
       expect(api.getSidebarSessionIndex).toHaveBeenCalledTimes(1);
 
+      stars.resolve({ session_ids: ["restore-c"] });
+      await vi.waitFor(() => expect(starred.isStarred("restore-c")).toBe(true));
+      expect(starred.isStarred("restore-b")).toBe(false);
       sessions.clearRecentlyDeleted();
     });
 
@@ -2005,6 +2129,7 @@ describe("SessionsStore", () => {
         await expect(sessions.restoreRecentlyDeleted(sessions.recentlyDeleted[0]!)).rejects.toThrow(
           "Failed to restore 1 session",
         );
+        expect(api.getVisibleStars).not.toHaveBeenCalled();
 
         expect(sessions.recentlyDeleted).toHaveLength(1);
         expect(sessions.recentlyDeleted[0]!.ids).toEqual(["restore-a"]);
@@ -2090,6 +2215,7 @@ describe("SessionsStore", () => {
       const f: Filters = {
         project: "myproj",
         machine: "host-a",
+        branch: "myproj\u001ffeature",
         agent: "claude",
         termination: "unclean",
         date: "2024-06-15",
@@ -2109,6 +2235,7 @@ describe("SessionsStore", () => {
       expect(filtersToParams(f)).toEqual({
         project: "myproj",
         machine: "host-a",
+        git_branch: "myproj\u001ffeature",
         agent: "claude",
         termination: "unclean",
         date: "2024-06-15",
@@ -2130,6 +2257,7 @@ describe("SessionsStore", () => {
       const original: Filters = {
         project: "myproj",
         machine: "host-a",
+        branch: "myproj\u001ffeature",
         agent: "claude",
         termination: "unclean",
         date: "2024-06-15",
@@ -3238,6 +3366,112 @@ describe("SessionsStore", () => {
 
       expect(sessions.sessions[0]!.display_name).toBe("agent-name");
     });
+
+    it("keeps a completed rename when an in-flight sidebar index load resolves with the old name", async () => {
+      const pendingIndex = Promise.withResolvers<{ sessions: SkinnySessionRow[]; total: number }>();
+      api.getSidebarSessionIndex.mockReturnValueOnce(pendingIndex.promise);
+      api.getSession.mockResolvedValueOnce(makeSession({ id: "s1", project: "project-duration" }));
+      api.renameSession.mockResolvedValueOnce(
+        makeSession({ id: "s1", project: "project-duration", display_name: "Renamed" }),
+      );
+
+      await sessions.navigateToSession("s1");
+      const loadPromise = sessions.load();
+      await vi.waitFor(() => expect(api.getSidebarSessionIndex).toHaveBeenCalledTimes(1));
+
+      await sessions.renameSession("s1", "Renamed");
+      expect(sessions.activeSession?.display_name).toBe("Renamed");
+
+      pendingIndex.resolve({
+        sessions: [makeSkinnyRow({ id: "s1", project: "project-duration" })],
+        total: 1,
+      });
+      await loadPromise;
+
+      expect(sessions.byId.get("s1")?.display_name).toBe("Renamed");
+      expect(sessions.activeSession?.display_name).toBe("Renamed");
+    });
+
+    it("keeps a cleared rename when an in-flight sidebar index load resolves with the old name", async () => {
+      mockSidebarIndex([makeSkinnyRow({ id: "s1", display_name: "Old name" })]);
+      api.getSession.mockResolvedValueOnce(makeSession({ id: "s1", display_name: "Old name" }));
+      await sessions.load();
+      await sessions.navigateToSession("s1");
+
+      const pendingIndex = Promise.withResolvers<{ sessions: SkinnySessionRow[]; total: number }>();
+      api.getSidebarSessionIndex.mockReturnValueOnce(pendingIndex.promise);
+      api.renameSession.mockResolvedValueOnce(makeSession({ id: "s1" }));
+
+      const reloadPromise = sessions.load({ force: true });
+      await vi.waitFor(() => expect(api.getSidebarSessionIndex).toHaveBeenCalledTimes(2));
+
+      await sessions.renameSession("s1", null);
+      expect(sessions.activeSession?.display_name).toBeUndefined();
+
+      pendingIndex.resolve({
+        sessions: [makeSkinnyRow({ id: "s1", display_name: "Old name" })],
+        total: 1,
+      });
+      await reloadPromise;
+
+      expect(sessions.byId.get("s1")?.display_name).toBeUndefined();
+      expect(sessions.activeSession?.display_name).toBeUndefined();
+    });
+
+    it("keeps a completed rename when an in-flight loadMore page resolves with the old name", async () => {
+      api.getSidebarSessionIndex.mockResolvedValueOnce({
+        sessions: [makeSkinnyRow({ id: "page1" })],
+        next_cursor: "cursor-2",
+        total: 2,
+      });
+      api.getSession.mockResolvedValueOnce(
+        makeSession({ id: "page2", project: "project-duration" }),
+      );
+      await sessions.load();
+      await sessions.navigateToSession("page2");
+
+      const pendingPage2 = Promise.withResolvers<{ sessions: SkinnySessionRow[]; total: number }>();
+      api.getSidebarSessionIndex.mockReturnValueOnce(pendingPage2.promise);
+      api.renameSession.mockResolvedValueOnce(
+        makeSession({ id: "page2", project: "project-duration", display_name: "Renamed" }),
+      );
+
+      const loadMorePromise = sessions.loadMore();
+      await vi.waitFor(() => expect(api.getSidebarSessionIndex).toHaveBeenCalledTimes(2));
+
+      await sessions.renameSession("page2", "Renamed");
+      expect(sessions.activeSession?.display_name).toBe("Renamed");
+
+      pendingPage2.resolve({
+        sessions: [makeSkinnyRow({ id: "page2", project: "project-duration" })],
+        total: 2,
+      });
+      await loadMorePromise;
+
+      expect(sessions.byId.get("page2")?.display_name).toBe("Renamed");
+      expect(sessions.activeSession?.display_name).toBe("Renamed");
+    });
+
+    it("allows a later sidebar load started after renameSession to update display_name", async () => {
+      const pendingIndex = Promise.withResolvers<{ sessions: SkinnySessionRow[]; total: number }>();
+      api.getSidebarSessionIndex.mockReturnValueOnce(pendingIndex.promise);
+      api.getSession.mockResolvedValueOnce(makeSession({ id: "s1" }));
+      api.renameSession.mockResolvedValueOnce(makeSession({ id: "s1", display_name: "Local" }));
+
+      await sessions.navigateToSession("s1");
+      const firstLoad = sessions.load();
+      await vi.waitFor(() => expect(api.getSidebarSessionIndex).toHaveBeenCalledTimes(1));
+
+      await sessions.renameSession("s1", "Local");
+      pendingIndex.resolve({ sessions: [makeSkinnyRow({ id: "s1" })], total: 1 });
+      await firstLoad;
+
+      mockSidebarIndex([makeSkinnyRow({ id: "s1", display_name: "From server" })]);
+      await sessions.load({ force: true });
+
+      expect(sessions.byId.get("s1")?.display_name).toBe("From server");
+      expect(sessions.activeSession?.display_name).toBe("From server");
+    });
   });
 
   it("uses machine keys as labels when an older daemon omits machine_labels", async () => {
@@ -3740,10 +3974,14 @@ describe("SessionsStore", () => {
         expect(router.sessionId).toBe(currentSessionId);
       };
     }
-    it("resolves a missing bare UUID and hands the canonical ID to the router", async () => {
-      await sessions.navigateToSession(uuid);
+    it.each([
+      { name: "bare UUID", input: uuid },
+      { name: "delegated T3 thread", input: "thread:delegated-task:command%3Amcp%3Aabc" },
+    ])("resolves a missing $name and hands the canonical ID to the router", async ({ input }) => {
+      router.navigateToSession(input);
+      await sessions.navigateToSession(input);
       expect(SessionsService.getApiV1SessionIdsResolve).toHaveBeenCalledExactlyOnceWith(
-        { partial: uuid, raw_suffix: true, limit: 2 },
+        { partial: input, raw_suffix: true, limit: 2 },
         { signal: expect.any(AbortSignal) },
       );
       expect(sessions.activeSessionId).toBe(canonical);
@@ -3763,6 +4001,14 @@ describe("SessionsStore", () => {
       expect(sessions.activeSessionId).toBe(uuid);
       expect(sessions.activeSessionNotFound).toBe(true);
       expect(router.sessionId).toBe(uuid);
+    });
+    it("keeps a missing plain ID missing without a raw lookup", async () => {
+      router.navigateToSession("missing");
+      await sessions.navigateToSession("missing");
+      expect(SessionsService.getApiV1SessionIdsResolve).not.toHaveBeenCalled();
+      expect(sessions.activeSessionId).toBe("missing");
+      expect(sessions.activeSessionNotFound).toBe(true);
+      expect(router.sessionId).toBe("missing");
     });
     it("does not resolve an exact Claude UUID hit", async () => {
       vi.mocked(api.getSession)
@@ -4164,6 +4410,12 @@ function makeSession(overrides: Partial<Session> & { id: string }): Session {
   };
 }
 
+it("ties equal activity instants regardless of trailing zeros", () => {
+  expect(recencyKey({ ended_at: "2026-06-01T12:00:00.310Z" })).toBe(
+    recencyKey({ ended_at: "2026-06-01T12:00:00.31Z" }),
+  );
+});
+
 describe("buildSessionGroups", () => {
   it("sorts a continuation chain by the state of its newest continuation", () => {
     const isoAgo = (ms: number) => new Date(Date.now() - ms).toISOString();
@@ -4197,6 +4449,33 @@ describe("buildSessionGroups", () => {
       ["chain-root", "chain-root", "chain-cont"],
       ["waiting", "waiting", "waiting"],
     ]);
+  });
+
+  it("orders groups within a millisecond", () => {
+    const early = makeSession({ id: "early", ended_at: "2026-06-01T12:00:00.1231Z" });
+    const late = makeSession({ id: "late", ended_at: "2026-06-01T12:00:00.1234Z" });
+    const groups = buildSessionGroups([early, late]);
+    expect(orderSessionGroups(groups, "44")[0]!.primarySessionId).toBe("late");
+  });
+
+  it("orders variable-width fractions by instant within and across groups", () => {
+    const early = makeSession({
+      id: "early",
+      started_at: "2026-06-01T11:59:00.31Z",
+      ended_at: "2026-06-01T12:00:00.31Z",
+    });
+    const late = makeSession({
+      id: "late",
+      started_at: "2026-06-01T11:59:00.319Z",
+      ended_at: "2026-06-01T12:00:00.319Z",
+    });
+    const groups = buildSessionGroups([early, late]);
+    expect(orderSessionGroups(groups, "44")[0]!.primarySessionId).toBe("late");
+    const [chain] = buildSessionGroups([early, { ...late, parent_session_id: early.id }]);
+    // The fork keeps the original session on the row; the newest transcript on
+    // its main line is the live one, which gives the row its status.
+    expect(chain!.primarySessionId).toBe("early");
+    expect(chain!.liveSessionId).toBe("late");
   });
 
   it("sidebar index rows preserve status-tier order", () => {
@@ -5046,6 +5325,108 @@ describe("SessionsStore live refresh", () => {
     }
   });
 
+  it.each(["sessions", "sync"])(
+    "shows a session restored in another tab after a coalesced %s notification",
+    async (scope) => {
+      vi.useFakeTimers();
+      const previousIds = starred.ids;
+      const previousFilter = starred.filterOnly;
+      let receive!: (event: { scope: string }) => void;
+      const subscription = vi.spyOn(events, "subscribe").mockImplementation((fn) => {
+        receive = fn as (event: { scope: string }) => void;
+        return () => {};
+      });
+      events.settleStartup();
+      const store = createSessionsStore();
+      const detach = store.attachSidebar();
+      try {
+        // This tab starts after the session was trashed, so both reads omit it.
+        starred.filterOnly = true;
+        api.getVisibleStars.mockResolvedValueOnce({ session_ids: [] });
+        await starred.refresh();
+        await store.load();
+        expect(store.sessions).toEqual([]);
+        expect(starred.isStarred("restored")).toBe(false);
+
+        mockSidebarIndex([makeSkinnyRow({ id: "restored" })]);
+        api.getVisibleStars.mockResolvedValueOnce({ session_ids: ["restored"] });
+        receive({ scope });
+        receive({ scope });
+        receive({ scope: "messages" });
+        await vi.advanceTimersByTimeAsync(299);
+        expect(api.getVisibleStars).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+
+        expect(api.getSidebarSessionIndex).toHaveBeenCalledTimes(2);
+        expect(api.getSidebarSessionIndex).toHaveBeenLastCalledWith(
+          expect.objectContaining({ starred: true }),
+        );
+        expect(api.restoreSession).not.toHaveBeenCalled();
+        expect(
+          store.sessions.filter((row) => starred.isStarred(row.id)).map((row) => row.id),
+        ).toEqual(["restored"]);
+        expect(api.getVisibleStars).toHaveBeenCalledTimes(2);
+
+        receive({ scope: "messages" });
+        await vi.advanceTimersByTimeAsync(300);
+        expect(api.getVisibleStars).toHaveBeenCalledTimes(2);
+        receive({ scope });
+        detach();
+        await vi.advanceTimersByTimeAsync(300);
+        expect(api.getVisibleStars).toHaveBeenCalledTimes(2);
+      } finally {
+        detach();
+        subscription.mockRestore();
+        api.getVisibleStars.mockReset().mockResolvedValue({ session_ids: [] });
+        starred.ids = previousIds;
+        starred.filterOnly = previousFilter;
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("does not let a sessions notification read through a pending optimistic unstar", async () => {
+    vi.useFakeTimers();
+    const previousIds = starred.ids;
+    let receive!: (event: { scope: string }) => void;
+    const subscription = vi.spyOn(events, "subscribe").mockImplementation((fn) => {
+      receive = fn as (event: { scope: string }) => void;
+      return () => {};
+    });
+    const store = createSessionsStore();
+    const detach = store.attachSidebar();
+    let finishUnstar!: () => void;
+    try {
+      starred.ids = new Set(["locally-unstarred"]);
+      api.unstarSession.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finishUnstar = resolve;
+        }),
+      );
+      api.getVisibleStars.mockResolvedValueOnce({ session_ids: ["restored"] });
+      starred.unstar("locally-unstarred");
+      receive({ scope: "sessions" });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(api.getVisibleStars).not.toHaveBeenCalled();
+      expect(starred.isStarred("locally-unstarred")).toBe(false);
+
+      finishUnstar();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(api.getVisibleStars).toHaveBeenCalledTimes(1);
+      expect(starred.isStarred("restored")).toBe(true);
+      expect(starred.isStarred("locally-unstarred")).toBe(false);
+    } finally {
+      finishUnstar?.();
+      await vi.advanceTimersByTimeAsync(0);
+      detach();
+      subscription.mockRestore();
+      api.getVisibleStars.mockReset().mockResolvedValue({ session_ids: [] });
+      api.unstarSession.mockReset().mockResolvedValue(undefined);
+      starred.ids = previousIds;
+      vi.useRealTimers();
+    }
+  });
+
   it("sessions events refresh active labels and ancestry", async () => {
     const { events } = await import("./events.svelte.js");
     let registered: ((e: { scope: string }) => void) | null = null;
@@ -5559,8 +5940,28 @@ describe("trashed active sessions", () => {
     expect(SessionsService.postApiV1SessionsByIdRestore).toHaveBeenCalledWith({
       id: "trashed-2",
     });
-    expect(store.activeSession?.id).toBe("trashed-2");
-    expect(store.activeSession?.deleted_at).toBeUndefined();
+    // The restore resolves at commit; the list reload and the reread follow.
+    await vi.waitFor(() => {
+      expect(store.activeSession?.id).toBe("trashed-2");
+      expect(store.activeSession?.deleted_at).toBeUndefined();
+    });
     expect(store.sessions.map((s) => s.id)).toEqual(["trashed-2"]);
+  });
+
+  it("rereads an open trashed subagent when its parent is restored", async () => {
+    vi.mocked((api as any).restoreSession).mockResolvedValue(undefined);
+    const store = createSessionsStore();
+    vi.mocked(api.getSession)
+      .mockResolvedValueOnce(makeSession({ id: "subagent", deleted_at: "2026-06-01T10:00:00Z" }))
+      .mockResolvedValueOnce(makeSession({ id: "subagent", deleted_at: undefined }));
+    mockSidebarIndex([makeSkinnyRow({ id: "parent" })]);
+
+    await store.navigateToSession("subagent");
+    expect(store.activeSessionTrashed).toBe(true);
+
+    await store.restoreSession("parent");
+
+    await vi.waitFor(() => expect(store.activeSessionTrashed).toBe(false));
+    expect(store.activeSession?.id).toBe("subagent");
   });
 });

@@ -195,12 +195,15 @@ func fixtureMessage(
 	}
 }
 
-// newTestSync runs EnsureSchema so tests can push immediately.
+// newTestSync runs EnsureSchema so tests can push immediately. Its pushes
+// refresh prepared usage whenever too many rows are behind, however recent
+// the last refresh; tests of the spacing set preparedUsageSpacing.
 func newTestSync(t *testing.T, local *db.DB, target Target, opts storage.PusherOptions) *Sync {
 	t.Helper()
 	ctx := t.Context()
 	s, err := New(ctx, target, local, fixtureMachine, opts)
 	require.NoError(t, err)
+	s.preparedUsageSpacing = 0
 	require.NoError(t, s.EnsureSchema(ctx))
 	t.Cleanup(func() { s.Close() })
 	return s
@@ -212,7 +215,9 @@ func newTestStore(tb testing.TB, conn *sql.DB, target Target) *Store {
 	bulk, err := openBulk(tb.Context(), target)
 	require.NoError(tb, err)
 	tb.Cleanup(func() { require.NoError(tb, bulk.Close()) })
-	return NewStoreFromDB(conn, bulk)
+	s := NewStoreFromDB(conn, bulk)
+	s.applyTargetTuning(target)
+	return s
 }
 
 // appendMessage adds one assistant message to a session locally and bumps

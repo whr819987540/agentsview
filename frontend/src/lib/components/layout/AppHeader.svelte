@@ -3,16 +3,20 @@
   import {
     FitStages,
     KbdBadge,
+    MEDIA,
     Spinner,
     TopBar,
     type TopBarTab,
   } from "@kenn-io/kit-ui";
+  import { tick } from "svelte";
+  import { MediaQuery } from "svelte/reactivity";
   import {
     AlignJustifyIcon,
     ArrowDownIcon,
     ArrowDownWideNarrowIcon,
     ArrowUpNarrowWideIcon,
     CheckIcon,
+    CircleQuestionMarkIcon,
     CloudUploadIcon,
     CopyIcon,
     DatabaseBackupIcon,
@@ -40,10 +44,8 @@
   import { sessions } from "../../stores/sessions.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
   import { router, type Route } from "../../stores/router.svelte.js";
-  import {
-    downloadExport,
-    getMarkdownExportUrl,
-  } from "../../api/client.js";
+  import { getMarkdownExportUrl } from "../../api/client.js";
+  import { exportActiveSession } from "../../utils/session-export.js";
   import { copyToClipboard } from "../../utils/clipboard.js";
   import { reportTelemetry } from "../../utils/telemetry.js";
   import ProjectTypeahead from "./ProjectTypeahead.svelte";
@@ -53,7 +55,6 @@
   const isMac = navigator.platform.toUpperCase().includes("MAC");
   const modKey = isMac ? "⌘" : "Ctrl";
 
-  let showImportModal = $state(false);
   const syncingLabel = $derived(
     m.header_actions_import_syncing({ service: browserSyncPlatforms[browserSync.provider].service }),
   );
@@ -61,7 +62,7 @@
   let showExportMenu = $state(false);
   let showPublishMenu = $state(false);
   let showOverflow = $state(false);
-  let copiedMarkdownLink = $state(false);
+  let copiedMarkdownLink = $state<"all" | "visible" | null>(null);
   let copiedMarkdownLinkTimer:
     | ReturnType<typeof setTimeout>
     | undefined;
@@ -85,6 +86,44 @@
   /** True while TopBar has collapsed the nav tabs into its dropdown —
    * side-region snippets read it to drop their labels. */
   let navCollapsed = $state(false);
+
+  /** On a phone, and on a touch screen that uses the mobile layout, the bar
+   * keeps one row: menu button, nav dropdown, Search, Sync, and More
+   * actions. Everything else moves into More actions. The style block's
+   * phone query matches this one. */
+  const phone = new MediaQuery(`${MEDIA.compact}, ${MEDIA.medium} and (pointer: coarse)`);
+
+  /** The wide search field's FitStages stage. */
+  let searchStage = $state(0);
+
+  // Crossing the phone width, or the wide field changing stage, replaces or
+  // hides header controls. Hand keyboard focus to the control that stands in
+  // for the one that had it.
+  $effect.pre(() => {
+    const narrow = phone.current;
+    void searchStage;
+    const focused = document.activeElement;
+    if (!(focused instanceof HTMLElement)) return;
+    let standIn: string;
+    if (focused.matches(".search-hint")) standIn = "header .search-hint";
+    else if (focused.matches(".header-home, .header-btn, .import-btn, .pill, .overflow-item")) {
+      standIn = ".overflow-btn";
+    } else return;
+    void tick().then(() => {
+      // CSS hides Home at phone width; the rest leave the DOM.
+      if (focused.isConnected && !(narrow && focused.matches(".header-home"))) return;
+      const next =
+        document.querySelector<HTMLElement>(standIn) ??
+        document.querySelector<HTMLElement>(".header-home");
+      next?.focus();
+    });
+  });
+
+  const moreActionsLabel = $derived(
+    phone.current && browserSync.running
+      ? m.header_actions_more_actions_status({ status: syncingLabel })
+      : m.header_actions_more_actions(),
+  );
 
   const NAV_ROUTES = [
     "sessions",
@@ -138,29 +177,24 @@
     hook: "var(--text-muted)",
   };
 
-  async function handleExport() {
-    if (sessions.activeSessionId) {
-      try {
-        await downloadExport(sessions.activeSessionId);
-      } catch (e) {
-        console.error("Export failed:", e);
-      }
-    }
-  }
-
-  async function handleCopyMarkdownExportLink() {
+  async function copyMarkdownLink(visible = false) {
     if (!sessions.activeSessionId) return;
+    // A host app sets this only for a daemon running on this computer.
+    const hostOrigin = (window as Window & { __EMBED_HOST_LOCAL_ORIGIN__?: unknown })
+      .__EMBED_HOST_LOCAL_ORIGIN__;
     const url = new URL(
-      getMarkdownExportUrl(sessions.activeSessionId),
-      window.location.origin,
+      visible
+        ? getMarkdownExportUrl(sessions.activeSessionId, undefined, ui.hiddenBlocks, true)
+        : getMarkdownExportUrl(sessions.activeSessionId),
+      typeof hostOrigin === "string" && hostOrigin ? hostOrigin : window.location.origin,
     ).toString();
     const ok = await copyToClipboard(url);
     if (!ok) return;
     reportTelemetry("export_run", { format: "markdown_link" });
-    copiedMarkdownLink = true;
+    copiedMarkdownLink = visible ? "visible" : "all";
     clearTimeout(copiedMarkdownLinkTimer);
     copiedMarkdownLinkTimer = setTimeout(() => {
-      copiedMarkdownLink = false;
+      copiedMarkdownLink = null;
     }, 1500);
     showExportMenu = false;
     showOverflow = false;
@@ -198,6 +232,9 @@
   const activeSessionFilePath = $derived(
     sessions.activeSession?.file_path ?? "",
   );
+
+  // main.ts marks <html> when a host app embeds the page.
+  const hosted = document.documentElement.hasAttribute("data-kit-host");
 
   // Close block filter dropdown on outside click
   $effect(() => {
@@ -284,6 +321,16 @@
   });
 </script>
 
+{#snippet logo(size: number)}
+  <svg class="header-logo" width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
+    <rect width="32" height="32" rx="6" fill="var(--accent-blue, #3b82f6)"/>
+    <rect x="13" y="10" width="6" height="16" rx="2" fill="var(--bg-surface, #fff)"/>
+    <rect x="11" y="5" width="10" height="7" rx="2" fill="var(--bg-surface, #fff)"/>
+    <circle cx="18" cy="8.5" r="2" fill="var(--accent-blue, #3b82f6)"/>
+    <circle cx="18" cy="8.5" r="1" fill="#1d4ed8"/>
+  </svg>
+{/snippet}
+
 {#snippet messageLayoutIcon(size: string)}
   {#if ui.messageLayout === "default"}
     <LayoutListIcon {size} strokeWidth="2" aria-hidden="true" />
@@ -319,11 +366,282 @@
   </button>
 {/snippet}
 
+{#snippet searchRegion()}
+  <FitStages
+    class="search-fit"
+    stages={[searchField, searchIconOnly]}
+    bind:stage={searchStage}
+  />
+{/snippet}
+
+{#snippet blockFilterMenu()}
+  <div class="block-filter-dropdown kit-popover-card" bind:this={filterDropRef}>
+    <div class="block-filter-title">{m.header_transcript_visibility()}</div>
+    {#each ALL_BLOCK_TYPES as bt}
+      {@const visible = ui.isBlockVisible(bt)}
+      <button
+        class="block-filter-item"
+        class:active={visible}
+        onclick={() => ui.toggleBlock(bt)}
+      >
+        <span
+          class="block-filter-dot"
+          style:background={visible ? BLOCK_COLORS[bt] : "var(--border-muted)"}
+        ></span>
+        <span class="block-filter-label">{BLOCK_LABELS[bt]()}</span>
+        <span class="block-filter-check" class:on={visible}>
+          {#if visible}
+            <CheckIcon size="10" strokeWidth="2.4" aria-hidden="true" />
+          {/if}
+        </span>
+      </button>
+    {/each}
+    {#if ui.hasBlockFilters}
+      <button
+        class="block-filter-reset"
+        onclick={() => ui.showAllBlocks()}
+      >
+        {m.header_transcript_show_all()}
+      </button>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet markdownLinkItems()}
+  {#each [
+    { visible: false, copied: copiedMarkdownLink === "all", label: m.header_actions_copy_markdown_link() },
+    { visible: true, copied: copiedMarkdownLink === "visible", label: m.header_actions_copy_markdown_link_visible() },
+  ] as link (link.visible)}
+    <button
+      class="overflow-item"
+      onclick={() => copyMarkdownLink(link.visible)}
+    >
+      {#if link.copied}
+        <CheckIcon size="13" strokeWidth="2.4" aria-hidden="true" />
+      {:else}
+        <LinkIcon size="13" strokeWidth="2" aria-hidden="true" />
+      {/if}
+      <span>{link.copied ? m.header_actions_copied_markdown_link() : link.label}</span>
+    </button>
+  {/each}
+{/snippet}
+
+<!-- The transcript strip, Follow latest, and the sort order, as menu rows. -->
+{#snippet transcriptItems()}
+  {#each [
+    { mode: "normal" as const, label: m.header_transcript_normal_label() },
+    { mode: "focused" as const, label: m.header_transcript_focused_label() },
+  ] as item (item.mode)}
+    <button
+      class="overflow-item"
+      aria-pressed={ui.transcriptMode === item.mode}
+      onclick={() => { ui.setTranscriptMode(item.mode); showOverflow = false; }}
+    >
+      <span class="overflow-check">
+        {#if ui.transcriptMode === item.mode}
+          <CheckIcon size="13" strokeWidth="2.4" aria-hidden="true" />
+        {/if}
+      </span>
+      <span>{item.label}</span>
+    </button>
+  {/each}
+  <button
+    class="overflow-item"
+    onclick={() => { showOverflow = false; showBlockFilter = true; }}
+  >
+    <FunnelIcon size="13" strokeWidth="2" aria-hidden="true" />
+    <span>{m.header_transcript_filter_label()}</span>
+    {#if ui.hasBlockFilters}
+      <span class="overflow-count">{ui.hiddenBlockCount}</span>
+    {/if}
+  </button>
+  <button
+    class="overflow-item"
+    aria-pressed={ui.followLatest}
+    onclick={() => { ui.toggleFollowLatest(); showOverflow = false; }}
+  >
+    {#if ui.followLatest}
+      <CheckIcon size="13" strokeWidth="2.4" aria-hidden="true" />
+    {:else}
+      <ArrowDownIcon size="13" strokeWidth="2" aria-hidden="true" />
+    {/if}
+    <span>{m.header_actions_follow_latest()}</span>
+  </button>
+  <button
+    class="overflow-item"
+    onclick={() => { ui.toggleSort(); showOverflow = false; }}
+  >
+    {#if ui.sortNewestFirst}
+      <ArrowDownWideNarrowIcon size="13" strokeWidth="2" aria-hidden="true" />
+    {:else}
+      <ArrowUpNarrowWideIcon size="13" strokeWidth="2" aria-hidden="true" />
+    {/if}
+    <span>{m.header_actions_toggle_sort()}</span>
+  </button>
+{/snippet}
+
+<!-- The bar's Import, Home, Theme, Settings, and shortcuts, as menu rows. -->
+{#snippet appItems()}
+  {#if hasActiveSession}
+    <div class="overflow-separator" role="separator"></div>
+  {/if}
+  <button
+    class="overflow-item"
+    disabled={sync.readOnly || sync.archiveOnly}
+    onclick={() => { showOverflow = false; ui.openImport(); }}
+  >
+    <DownloadIcon size="13" strokeWidth="2" aria-hidden="true" />
+    <span>{sync.archiveOnly
+      ? m.header_actions_import_archive_only()
+      : sync.readOnly
+      ? m.header_actions_import_unavailable()
+      : m.header_actions_import_conversations()}</span>
+  </button>
+  <button
+    class="overflow-item"
+    onclick={() => { showOverflow = false; router.navigate("sessions"); }}
+  >
+    {@render logo(13)}
+    <span>{m.nav_home()}</span>
+  </button>
+  <button
+    class="overflow-item"
+    onclick={() => { showOverflow = false; ui.toggleTheme(); }}
+  >
+    {#if ui.theme === "light"}
+      <MoonIcon size="13" strokeWidth="2" aria-hidden="true" />
+    {:else}
+      <SunIcon size="13" strokeWidth="2" aria-hidden="true" />
+    {/if}
+    <span>{m.header_actions_toggle_theme()}</span>
+  </button>
+  <button
+    class="overflow-item"
+    onclick={() => { showOverflow = false; router.navigate("settings"); }}
+  >
+    <SettingsIcon size="13" strokeWidth="2" aria-hidden="true" />
+    <span>{m.header_actions_settings()}</span>
+  </button>
+  <button
+    class="overflow-item"
+    onclick={() => { showOverflow = false; ui.activeModal = "shortcuts"; }}
+  >
+    <CircleQuestionMarkIcon size="13" strokeWidth="2" aria-hidden="true" />
+    <span>{m.header_actions_keyboard_shortcuts()}</span>
+  </button>
+{/snippet}
+
+<!-- More actions. The desktop bar shows it only beside an open session's
+     controls at narrow widths; on a phone it is always there and also holds
+     what the one-row bar has no room for. -->
+{#snippet moreActions()}
+  <div class="overflow-wrap">
+    <button
+      class="header-btn overflow-btn"
+      bind:this={overflowBtnRef}
+      onclick={() => {
+        showOverflow = !showOverflow;
+        showBlockFilter = false;
+      }}
+      title={moreActionsLabel}
+      aria-label={moreActionsLabel}
+      aria-expanded={showOverflow}
+    >
+      {#if phone.current && browserSync.running}
+        <span class="overflow-progress" aria-hidden="true">
+          <span class="sync-spinner"><Spinner size={24} /></span>
+          <MoreHorizontalIcon size="14" strokeWidth="2.4" />
+        </span>
+      {:else}
+        <MoreHorizontalIcon size="14" strokeWidth="2.4" aria-hidden="true" />
+      {/if}
+    </button>
+
+    {#if showOverflow}
+      <div class="overflow-dropdown kit-popover-card" bind:this={overflowDropRef}>
+        {#if hasActiveSession}
+          {#if phone.current}
+            {@render transcriptItems()}
+          {/if}
+          <button
+            class="overflow-item"
+            onclick={() => { ui.cycleLayout(); showOverflow = false; }}
+          >
+            {@render messageLayoutIcon("13")}
+            <span>{m.header_actions_layout({ layout: ui.messageLayout })}</span>
+          </button>
+          {#if !activeSessionTrashed}
+            <button
+              class="overflow-item"
+              onclick={() => { void exportActiveSession(); showOverflow = false; }}
+            >
+              <CloudUploadIcon size="13" strokeWidth="2" aria-hidden="true" />
+              <span>{m.header_actions_download_html()}</span>
+            </button>
+            {@render markdownLinkItems()}
+          {/if}
+          {#if activeSessionFilePath}
+            <button
+              class="overflow-item"
+              title={activeSessionFilePath}
+              onclick={handleCopySourceFilePath}
+            >
+              <CopyIcon size="13" strokeWidth="2" aria-hidden="true" />
+              <span>{m.header_actions_copy_source_path()}</span>
+            </button>
+          {/if}
+          {#if !activeSessionTrashed}
+            <button
+              class="overflow-item"
+              onclick={() => openPublish(false)}
+            >
+              <UploadIcon size="13" strokeWidth="2" aria-hidden="true" />
+              <span>{m.header_actions_publish_public()}</span>
+            </button>
+            <button
+              class="overflow-item"
+              onclick={() => openPublish(true)}
+            >
+              <LockIcon size="13" strokeWidth="2" aria-hidden="true" />
+              <span>{m.header_actions_publish_secret()}</span>
+            </button>
+          {/if}
+        {/if}
+        {#if phone.current}
+          {@render appItems()}
+        {/if}
+      </div>
+    {/if}
+    {#if phone.current && showBlockFilter}{@render blockFilterMenu()}{/if}
+  </div>
+{/snippet}
+
+{#snippet syncButton()}
+  {#if !sync.archiveOnly}
+  <button
+    class="header-btn sync-btn"
+    class:syncing={sync.syncing}
+    onclick={() => sync.triggerSync()}
+    disabled={sync.syncing}
+    title={sync.readOnly ? m.header_actions_refresh_data_shortcut() : m.header_actions_sync_sessions_shortcut()}
+    aria-label={sync.readOnly ? m.header_actions_refresh_data() : m.header_actions_sync_sessions()}
+  >
+    {#if sync.syncing}
+      <span class="sync-spinner" aria-hidden="true"><Spinner size={13} /></span>
+    {:else}
+      <DatabaseBackupIcon size="14" strokeWidth="2" aria-hidden="true" />
+    {/if}
+    <span class="sync-label" class:collapsed={navCollapsed}>{sync.readOnly ? m.header_actions_refresh() : m.header_actions_sync()}</span>
+  </button>
+  {/if}
+{/snippet}
+
 <TopBar
   {tabs}
   active={activeTab}
   onchange={(id) => router.navigate(id as Route)}
   bind:collapsed={navCollapsed}
+  search={phone.current ? undefined : searchRegion}
   searchMinWidth={navCollapsed ? 48 : 220}
   ariaLabel={m.nav_primary()}
 >
@@ -348,20 +666,17 @@
         <MenuIcon size="16" strokeWidth="2" aria-hidden="true" />
       </button>
     {/if}
-    <button
-      class="header-home"
-      onclick={() => router.navigate("sessions")}
-      title={m.nav_home()}
-    >
-      <svg class="header-logo" width="18" height="18" viewBox="0 0 32 32" aria-hidden="true">
-        <rect width="32" height="32" rx="6" fill="var(--accent-blue, #3b82f6)"/>
-        <rect x="13" y="10" width="6" height="16" rx="2" fill="var(--bg-surface, #fff)"/>
-        <rect x="11" y="5" width="10" height="7" rx="2" fill="var(--bg-surface, #fff)"/>
-        <circle cx="18" cy="8.5" r="2" fill="var(--accent-blue, #3b82f6)"/>
-        <circle cx="18" cy="8.5" r="1" fill="#1d4ed8"/>
-      </svg>
-      <span class="header-title">AgentsView</span>
-    </button>
+    <!-- A host's tab already names the app. -->
+    {#if !hosted}
+      <button
+        class="header-home"
+        onclick={() => router.navigate("sessions")}
+        title={m.nav_home()}
+      >
+        {@render logo(18)}
+        <span class="header-title">AgentsView</span>
+      </button>
+    {/if}
 
     <span class="project-picker">
       <ProjectTypeahead
@@ -372,281 +687,159 @@
     </span>
   {/snippet}
 
-  {#snippet search()}
-    <FitStages class="search-fit" stages={[searchField, searchIconOnly]} />
-  {/snippet}
-
   {#snippet right()}
-    {#if hasActiveSession}
-      <!-- Transcript controls: mode pills + filter, grouped visually -->
-      <div class="transcript-strip">
-        <button
-          class="pill"
-          class:active={ui.transcriptMode === "normal"}
-          onclick={() => ui.setTranscriptMode("normal")}
-          title={m.header_transcript_normal_title()}
-          aria-label={m.header_transcript_normal_label()}
-        >
-          <span class="pill-label">{m.header_transcript_normal()}</span>
-        </button>
-        <button
-          class="pill"
-          class:active={ui.transcriptMode === "focused"}
-          onclick={() => ui.setTranscriptMode("focused")}
-          title={m.header_transcript_focused_title()}
-          aria-label={m.header_transcript_focused_label()}
-        >
-          <span class="pill-label">{m.header_transcript_focused()}</span>
-        </button>
-
-        <span class="strip-divider"></span>
-
-        <div class="filter-wrap">
+    {#if phone.current}
+      {@render searchIconOnly()}
+      {@render syncButton()}
+      {@render moreActions()}
+    {:else}
+      {#if hasActiveSession}
+        <!-- Transcript controls: mode pills + filter, grouped visually -->
+        <div class="transcript-strip">
           <button
-            class="pill pill-icon"
-            class:filter-active={ui.hasBlockFilters}
-            bind:this={filterBtnRef}
-            onclick={() => (showBlockFilter = !showBlockFilter)}
-            title={m.header_transcript_filter_title()}
-            aria-label={m.header_transcript_filter_label()}
+            class="pill"
+            class:active={ui.transcriptMode === "normal"}
+            onclick={() => ui.setTranscriptMode("normal")}
+            title={m.header_transcript_normal_title()}
+            aria-label={m.header_transcript_normal_label()}
           >
-            <FunnelIcon size="12" strokeWidth="2" aria-hidden="true" />
-            {#if ui.hasBlockFilters}
-              <span class="filter-badge">{ui.hiddenBlockCount}</span>
-            {/if}
+            <span class="pill-label">{m.header_transcript_normal()}</span>
+          </button>
+          <button
+            class="pill"
+            class:active={ui.transcriptMode === "focused"}
+            onclick={() => ui.setTranscriptMode("focused")}
+            title={m.header_transcript_focused_title()}
+            aria-label={m.header_transcript_focused_label()}
+          >
+            <span class="pill-label">{m.header_transcript_focused()}</span>
           </button>
 
-          {#if showBlockFilter}
-            <div class="block-filter-dropdown kit-popover-card" bind:this={filterDropRef}>
-              <div class="block-filter-title">{m.header_transcript_visibility()}</div>
-              {#each ALL_BLOCK_TYPES as bt}
-                {@const visible = ui.isBlockVisible(bt)}
-                <button
-                  class="block-filter-item"
-                  class:active={visible}
-                  onclick={() => ui.toggleBlock(bt)}
-                >
-                  <span
-                    class="block-filter-dot"
-                    style:background={visible ? BLOCK_COLORS[bt] : "var(--border-muted)"}
-                  ></span>
-                  <span class="block-filter-label">{BLOCK_LABELS[bt]()}</span>
-                  <span class="block-filter-check" class:on={visible}>
-                    {#if visible}
-                      <CheckIcon size="10" strokeWidth="2.4" aria-hidden="true" />
-                    {/if}
-                  </span>
-                </button>
-              {/each}
+          <span class="strip-divider"></span>
+
+          <div class="filter-wrap">
+            <button
+              class="pill pill-icon"
+              class:filter-active={ui.hasBlockFilters}
+              bind:this={filterBtnRef}
+              onclick={() => (showBlockFilter = !showBlockFilter)}
+              title={m.header_transcript_filter_title()}
+              aria-label={m.header_transcript_filter_label()}
+            >
+              <FunnelIcon size="12" strokeWidth="2" aria-hidden="true" />
               {#if ui.hasBlockFilters}
+                <span class="filter-badge">{ui.hiddenBlockCount}</span>
+              {/if}
+            </button>
+
+            {#if showBlockFilter}{@render blockFilterMenu()}{/if}
+          </div>
+        </div>
+
+        <button
+          class="header-btn"
+          class:active={ui.followLatest}
+          onclick={() => ui.toggleFollowLatest()}
+          title={m.header_actions_follow_latest()}
+          aria-label={m.header_actions_follow_latest()}
+          aria-pressed={ui.followLatest}
+        >
+          <ArrowDownIcon size="14" strokeWidth="2" aria-hidden="true" />
+        </button>
+
+        <button
+          class="header-btn"
+          onclick={() => ui.toggleSort()}
+          title={m.header_actions_toggle_sort()}
+          aria-label={m.header_actions_toggle_sort()}
+        >
+          {#if ui.sortNewestFirst}
+            <ArrowDownWideNarrowIcon size="14" strokeWidth="2" aria-hidden="true" />
+          {:else}
+            <ArrowUpNarrowWideIcon size="14" strokeWidth="2" aria-hidden="true" />
+          {/if}
+        </button>
+
+        <!-- Layout, export, publish: collapse into overflow at narrow widths -->
+        <button
+          class="header-btn collapsible"
+          onclick={() => ui.cycleLayout()}
+          title={m.header_actions_cycle_layout({ layout: ui.messageLayout })}
+          aria-label={m.header_actions_cycle_layout_label()}
+        >
+          {@render messageLayoutIcon("14")}
+        </button>
+
+        <div class="export-wrap collapsible">
+          <button
+            class="header-btn"
+            bind:this={exportBtnRef}
+            onclick={() => {
+              showExportMenu = !showExportMenu;
+              showOverflow = false;
+            }}
+            disabled={!sessions.activeSessionId ||
+              (activeSessionTrashed && !activeSessionFilePath)}
+            title={m.header_actions_export_options()}
+            aria-label={m.header_actions_export_session()}
+            aria-expanded={showExportMenu}
+          >
+            <CloudUploadIcon size="14" strokeWidth="2" aria-hidden="true" />
+          </button>
+
+          {#if showExportMenu}
+            <div class="export-dropdown kit-popover-card" bind:this={exportDropRef}>
+              {#if !activeSessionTrashed}
                 <button
-                  class="block-filter-reset"
-                  onclick={() => ui.showAllBlocks()}
+                  class="overflow-item"
+                  onclick={() => {
+                    void exportActiveSession();
+                    showExportMenu = false;
+                  }}
                 >
-                  {m.header_transcript_show_all()}
+                  <CloudUploadIcon size="13" strokeWidth="2" aria-hidden="true" />
+                  <span>{m.header_actions_download_html()}</span>
+                </button>
+                {@render markdownLinkItems()}
+              {/if}
+              {#if activeSessionFilePath}
+                <button
+                  class="overflow-item"
+                  title={activeSessionFilePath}
+                  onclick={handleCopySourceFilePath}
+                >
+                  <CopyIcon size="13" strokeWidth="2" aria-hidden="true" />
+                  <span>{m.header_actions_copy_source_path()}</span>
                 </button>
               {/if}
             </div>
           {/if}
         </div>
-      </div>
 
-      <button
-        class="header-btn"
-        class:active={ui.followLatest}
-        onclick={() => ui.toggleFollowLatest()}
-        title={m.header_actions_follow_latest()}
-        aria-label={m.header_actions_follow_latest()}
-        aria-pressed={ui.followLatest}
-      >
-        <ArrowDownIcon size="14" strokeWidth="2" aria-hidden="true" />
-      </button>
+        <div class="export-wrap collapsible">
+          <button
+            class="header-btn"
+            bind:this={publishBtnRef}
+            onclick={() => {
+              showPublishMenu = !showPublishMenu;
+              showExportMenu = false;
+              showOverflow = false;
+            }}
+            disabled={!sessions.activeSessionId || activeSessionTrashed}
+            title={m.header_actions_publish_title()}
+            aria-label={m.header_actions_publish_label()}
+            aria-expanded={showPublishMenu}
+          >
+            <UploadIcon size="14" strokeWidth="2" aria-hidden="true" />
+          </button>
 
-      <button
-        class="header-btn"
-        onclick={() => ui.toggleSort()}
-        title={m.header_actions_toggle_sort()}
-        aria-label={m.header_actions_toggle_sort()}
-      >
-        {#if ui.sortNewestFirst}
-          <ArrowDownWideNarrowIcon size="14" strokeWidth="2" aria-hidden="true" />
-        {:else}
-          <ArrowUpNarrowWideIcon size="14" strokeWidth="2" aria-hidden="true" />
-        {/if}
-      </button>
-
-      <!-- Layout, export, publish: collapse into overflow at narrow widths -->
-      <button
-        class="header-btn collapsible"
-        onclick={() => ui.cycleLayout()}
-        title={m.header_actions_cycle_layout({ layout: ui.messageLayout })}
-        aria-label={m.header_actions_cycle_layout_label()}
-      >
-        {@render messageLayoutIcon("14")}
-      </button>
-
-      <div class="export-wrap collapsible">
-        <button
-          class="header-btn"
-          bind:this={exportBtnRef}
-          onclick={() => {
-            showExportMenu = !showExportMenu;
-            showOverflow = false;
-          }}
-          disabled={!sessions.activeSessionId ||
-            (activeSessionTrashed && !activeSessionFilePath)}
-          title={m.header_actions_export_options()}
-          aria-label={m.header_actions_export_session()}
-          aria-expanded={showExportMenu}
-        >
-          <CloudUploadIcon size="14" strokeWidth="2" aria-hidden="true" />
-        </button>
-
-        {#if showExportMenu}
-          <div class="export-dropdown kit-popover-card" bind:this={exportDropRef}>
-            {#if !activeSessionTrashed}
-              <button
-                class="overflow-item"
-                onclick={() => {
-                  handleExport();
-                  showExportMenu = false;
-                }}
-              >
-                <CloudUploadIcon size="13" strokeWidth="2" aria-hidden="true" />
-                <span>{m.header_actions_download_html()}</span>
-              </button>
-              <button
-                class="overflow-item"
-                onclick={handleCopyMarkdownExportLink}
-              >
-                {#if copiedMarkdownLink}
-                  <CheckIcon size="13" strokeWidth="2.4" aria-hidden="true" />
-                {:else}
-                  <LinkIcon size="13" strokeWidth="2" aria-hidden="true" />
-                {/if}
-                <span>
-                  {#if copiedMarkdownLink}
-                    {m.header_actions_copied_markdown_link()}
-                  {:else}
-                    {m.header_actions_copy_markdown_link()}
-                  {/if}
-                </span>
-              </button>
-            {/if}
-            {#if activeSessionFilePath}
-              <button
-                class="overflow-item"
-                title={activeSessionFilePath}
-                onclick={handleCopySourceFilePath}
-              >
-                <CopyIcon size="13" strokeWidth="2" aria-hidden="true" />
-                <span>{m.header_actions_copy_source_path()}</span>
-              </button>
-            {/if}
-          </div>
-        {/if}
-      </div>
-
-      <div class="export-wrap collapsible">
-        <button
-          class="header-btn"
-          bind:this={publishBtnRef}
-          onclick={() => {
-            showPublishMenu = !showPublishMenu;
-            showExportMenu = false;
-            showOverflow = false;
-          }}
-          disabled={!sessions.activeSessionId || activeSessionTrashed}
-          title={m.header_actions_publish_title()}
-          aria-label={m.header_actions_publish_label()}
-          aria-expanded={showPublishMenu}
-        >
-          <UploadIcon size="14" strokeWidth="2" aria-hidden="true" />
-        </button>
-
-        {#if showPublishMenu}
-          <div class="export-dropdown kit-popover-card" bind:this={publishDropRef}>
-            <button
-              class="overflow-item"
-              onclick={() => openPublish(false)}
-            >
-              <GlobeIcon size="13" strokeWidth="2" aria-hidden="true" />
-              <span>{m.header_actions_publish_public()}</span>
-            </button>
-            <button
-              class="overflow-item"
-              onclick={() => openPublish(true)}
-            >
-              <LockIcon size="13" strokeWidth="2" aria-hidden="true" />
-              <span>{m.header_actions_publish_secret()}</span>
-            </button>
-          </div>
-        {/if}
-      </div>
-
-      <!-- Overflow menu (visible only at narrow widths) -->
-      <div class="overflow-wrap">
-        <button
-          class="header-btn overflow-btn"
-          bind:this={overflowBtnRef}
-          onclick={() => (showOverflow = !showOverflow)}
-          title={m.header_actions_more_actions()}
-          aria-label={m.header_actions_more_actions()}
-        >
-          <MoreHorizontalIcon size="14" strokeWidth="2.4" aria-hidden="true" />
-        </button>
-
-        {#if showOverflow}
-          <div class="overflow-dropdown kit-popover-card" bind:this={overflowDropRef}>
-            <button
-              class="overflow-item"
-              onclick={() => { ui.cycleLayout(); showOverflow = false; }}
-            >
-              {@render messageLayoutIcon("13")}
-              <span>{m.header_actions_layout({ layout: ui.messageLayout })}</span>
-            </button>
-            {#if !activeSessionTrashed}
-              <button
-                class="overflow-item"
-                onclick={() => { handleExport(); showOverflow = false; }}
-              >
-                <CloudUploadIcon size="13" strokeWidth="2" aria-hidden="true" />
-                <span>{m.header_actions_download_html()}</span>
-              </button>
-              <button
-                class="overflow-item"
-                onclick={handleCopyMarkdownExportLink}
-              >
-                {#if copiedMarkdownLink}
-                  <CheckIcon size="13" strokeWidth="2.4" aria-hidden="true" />
-                {:else}
-                  <LinkIcon size="13" strokeWidth="2" aria-hidden="true" />
-                {/if}
-                <span>
-                  {#if copiedMarkdownLink}
-                    {m.header_actions_copied_markdown_link()}
-                  {:else}
-                    {m.header_actions_copy_markdown_link()}
-                  {/if}
-                </span>
-              </button>
-            {/if}
-            {#if activeSessionFilePath}
-              <button
-                class="overflow-item"
-                title={activeSessionFilePath}
-                onclick={handleCopySourceFilePath}
-              >
-                <CopyIcon size="13" strokeWidth="2" aria-hidden="true" />
-                <span>{m.header_actions_copy_source_path()}</span>
-              </button>
-            {/if}
-            {#if !activeSessionTrashed}
+          {#if showPublishMenu}
+            <div class="export-dropdown kit-popover-card" bind:this={publishDropRef}>
               <button
                 class="overflow-item"
                 onclick={() => openPublish(false)}
               >
-                <UploadIcon size="13" strokeWidth="2" aria-hidden="true" />
+                <GlobeIcon size="13" strokeWidth="2" aria-hidden="true" />
                 <span>{m.header_actions_publish_public()}</span>
               </button>
               <button
@@ -656,92 +849,80 @@
                 <LockIcon size="13" strokeWidth="2" aria-hidden="true" />
                 <span>{m.header_actions_publish_secret()}</span>
               </button>
-            {/if}
-          </div>
+            </div>
+          {/if}
+        </div>
+
+        <!-- Overflow menu (visible only at narrow widths) -->
+        {@render moreActions()}
+      {/if}
+
+      {@render syncButton()}
+
+      <button
+        class="import-btn"
+        onclick={() => {
+          if (!sync.readOnly && !sync.archiveOnly) ui.openImport();
+        }}
+        disabled={sync.readOnly || sync.archiveOnly}
+        title={sync.archiveOnly
+          ? m.header_actions_import_archive_only()
+          : sync.readOnly
+          ? m.header_actions_import_unavailable()
+          : browserSync.running
+          ? syncingLabel
+          : m.header_actions_import_conversations()}
+        aria-label={browserSync.running ? syncingLabel : m.header_actions_import_conversations()}
+      >
+        {#if browserSync.running}
+          <span class="sync-spinner" aria-hidden="true"><Spinner size={12} /></span>
+        {:else}
+          <DownloadIcon size="12" strokeWidth="2" aria-hidden="true" />
         {/if}
-      </div>
+        <span class="import-label" class:collapsed={navCollapsed}>{m.header_actions_import()}</span>
+      </button>
+
+      <span class="header-divider"></span>
+
+      <button
+        class="header-btn"
+        onclick={() => ui.toggleTheme()}
+        title={m.header_actions_toggle_theme()}
+        aria-label={m.header_actions_toggle_theme()}
+      >
+        {#if ui.theme === "light"}
+          <MoonIcon size="14" strokeWidth="2" aria-hidden="true" />
+        {:else}
+          <SunIcon size="14" strokeWidth="2" aria-hidden="true" />
+        {/if}
+      </button>
+
+      <button
+        class="header-btn"
+        class:active={router.route === "settings"}
+        onclick={() => router.navigate("settings")}
+        title={m.header_actions_settings()}
+        aria-label={m.header_actions_settings()}
+      >
+        <SettingsIcon size="14" strokeWidth="2" aria-hidden="true" />
+      </button>
+
+      <button
+        class="header-btn"
+        onclick={() => (ui.activeModal = "shortcuts")}
+        title={m.header_actions_keyboard_shortcuts_shortcut()}
+        aria-label={m.header_actions_keyboard_shortcuts()}
+      >
+        ?
+      </button>
     {/if}
-
-    {#if !sync.archiveOnly}
-    <button
-      class="header-btn sync-btn"
-      class:syncing={sync.syncing}
-      onclick={() => sync.triggerSync()}
-      disabled={sync.syncing}
-      title={sync.readOnly ? m.header_actions_refresh_data_shortcut() : m.header_actions_sync_sessions_shortcut()}
-      aria-label={sync.readOnly ? m.header_actions_refresh_data() : m.header_actions_sync_sessions()}
-    >
-      {#if sync.syncing}
-        <span class="sync-spinner" aria-hidden="true"><Spinner size={13} /></span>
-      {:else}
-        <DatabaseBackupIcon size="14" strokeWidth="2" aria-hidden="true" />
-      {/if}
-      <span class="sync-label" class:collapsed={navCollapsed}>{sync.readOnly ? m.header_actions_refresh() : m.header_actions_sync()}</span>
-    </button>
-    {/if}
-
-    <button
-      class="import-btn"
-      onclick={() => {
-        if (!sync.readOnly && !sync.archiveOnly) showImportModal = true;
-      }}
-      disabled={sync.readOnly || sync.archiveOnly}
-      title={sync.archiveOnly
-        ? m.header_actions_import_archive_only()
-        : sync.readOnly
-        ? m.header_actions_import_unavailable()
-        : browserSync.running
-        ? syncingLabel
-        : m.header_actions_import_conversations()}
-      aria-label={browserSync.running ? syncingLabel : m.header_actions_import_conversations()}
-    >
-      {#if browserSync.running}
-        <span class="sync-spinner" aria-hidden="true"><Spinner size={12} /></span>
-      {:else}
-        <DownloadIcon size="12" strokeWidth="2" aria-hidden="true" />
-      {/if}
-      <span class="import-label" class:collapsed={navCollapsed}>{m.header_actions_import()}</span>
-    </button>
-
-    <span class="header-divider"></span>
-
-    <button
-      class="header-btn"
-      onclick={() => ui.toggleTheme()}
-      title={m.header_actions_toggle_theme()}
-      aria-label={m.header_actions_toggle_theme()}
-    >
-      {#if ui.theme === "light"}
-        <MoonIcon size="14" strokeWidth="2" aria-hidden="true" />
-      {:else}
-        <SunIcon size="14" strokeWidth="2" aria-hidden="true" />
-      {/if}
-    </button>
-
-    <button
-      class="header-btn"
-      class:active={router.route === "settings"}
-      onclick={() => router.navigate("settings")}
-      title={m.header_actions_settings()}
-      aria-label={m.header_actions_settings()}
-    >
-      <SettingsIcon size="14" strokeWidth="2" aria-hidden="true" />
-    </button>
-
-    <button
-      class="header-btn"
-      onclick={() => (ui.activeModal = "shortcuts")}
-      title={m.header_actions_keyboard_shortcuts_shortcut()}
-      aria-label={m.header_actions_keyboard_shortcuts()}
-    >
-      ?
-    </button>
   {/snippet}
 </TopBar>
 
 <ImportModal
-  bind:open={showImportModal}
-  onclose={() => showImportModal = false}
+  bind:open={ui.importOpen}
+  bind:initialProvider={ui.importProvider}
+  onclose={() => ui.importOpen = false}
   onimported={() => {
     sessions.invalidateFilterCaches();
     sessions.load();
@@ -1115,7 +1296,9 @@
     top: 100%;
     right: 0;
     margin-top: 4px;
-    width: 220px;
+    /* The block-filter link's label is wider than the menu used to be. */
+    width: max-content;
+    min-width: 220px;
     /* card chrome comes from the shared kit-popover-card class */
     padding: 4px 0;
     z-index: var(--z-popover);
@@ -1150,7 +1333,8 @@
     top: 100%;
     right: 0;
     margin-top: 4px;
-    width: 180px;
+    width: max-content;
+    min-width: 180px;
     /* card chrome comes from the shared kit-popover-card class */
     padding: 4px 0;
     z-index: var(--z-popover);
@@ -1176,9 +1360,43 @@
     color: var(--text-primary);
   }
 
+  .overflow-item:disabled {
+    opacity: var(--opacity-disabled);
+    cursor: default;
+  }
+
   .overflow-item :global(svg) {
     flex-shrink: 0;
     color: var(--text-muted);
+  }
+
+  /* Holds the mode rows' check, so their labels line up either way. */
+  .overflow-check {
+    display: flex;
+    flex-shrink: 0;
+    width: 13px;
+  }
+
+  .overflow-count {
+    margin-left: auto;
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+
+  .overflow-separator {
+    height: 1px;
+    margin: 4px 0;
+    background: var(--border-muted);
+  }
+
+  /* The spinner rings the dots, so the button still reads as a menu. */
+  .overflow-progress {
+    display: grid;
+    place-items: center;
+  }
+
+  .overflow-progress > :global(*) {
+    grid-area: 1 / 1;
   }
 
   /* ── Responsive ──
@@ -1221,17 +1439,6 @@
     }
   }
 
-  /* 640px: minimal mode — collapse further */
-  @media (max-width: 640px) {
-    .header-title {
-      display: none;
-    }
-
-    .search-hint {
-      padding: 0 8px;
-    }
-  }
-
   /* Touch targets for coarse pointers */
   @media (pointer: coarse) {
     .header-btn,
@@ -1247,6 +1454,58 @@
 
     .pill {
       min-height: 44px;
+    }
+  }
+
+  /* One phone row. The menu button and the page menu sit on the left, then
+   * 40px action squares on the right. The query matches the script's
+   * `phone`, and follows the touch rules so its sizes win. */
+  @media (max-width: 640px), (max-width: 760px) and (pointer: coarse) {
+    /* :root outranks kit-ui's scoped padding and gaps. */
+    :global(:root header.kit-top-bar) {
+      gap: 0;
+      padding: 0 4px;
+    }
+
+    :global(:root .kit-top-bar__right) {
+      gap: 0;
+    }
+
+    .header-home {
+      display: none;
+    }
+
+    .hamburger {
+      width: min(44px, calc(44px * var(--agentsview-zoom-compensation, 1)));
+      min-width: 0;
+      height: 44px;
+    }
+
+    .search-hint--icon,
+    .header-btn {
+      width: min(40px, calc(40px * var(--agentsview-zoom-compensation, 1)));
+      min-width: 0;
+      height: 40px;
+      min-height: 0;
+      padding: 0;
+    }
+
+    /* A ghost button like the icons beside it. */
+    .search-hint--icon {
+      border-color: transparent;
+      background: transparent;
+    }
+
+    /* Viewport units ignore the interface zoom, so take it back out. */
+    .overflow-dropdown {
+      width: min(260px, calc(100vw * var(--agentsview-zoom-compensation, 1) - 16px));
+      max-height: calc(100vh * var(--agentsview-zoom-compensation, 1) - var(--header-height) - 16px);
+      overflow-y: auto;
+    }
+
+    .overflow-item {
+      min-height: 36px;
+      white-space: normal;
     }
   }
 </style>

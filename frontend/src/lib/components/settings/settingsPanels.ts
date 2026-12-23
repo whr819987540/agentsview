@@ -2,17 +2,24 @@ import { m } from "../../i18n/index.js";
 
 export type SettingsPanelId =
   | "appearance"
-  | "language"
-  | "date-ranges"
-  | "terminal"
+  | "general"
   | "agent-directories"
+  | "sync"
   | "tool-result-images"
   | "worktree-mappings"
   | "embeddings"
-  | "archive-content"
+  | "recall"
   | "curation-transfer"
   | "github"
   | "remote-access";
+
+/** Panels that now live inside another one, so old links still open them. */
+export const movedSettingsPanels = new Map([
+  ["language", "general"],
+  ["date-ranges", "general"],
+  ["terminal", "general"],
+  ["archive-content", "tool-result-images"],
+]);
 
 export interface SettingsPanelMeta {
   id: SettingsPanelId;
@@ -46,28 +53,22 @@ export function settingsPanels(): SettingsPanelMeta[] {
       ].join(" "),
     },
     {
-      id: "language",
-      label: m.settings_language_title(),
-      title: m.settings_language_title(),
-      description: m.settings_language_description(),
+      id: "general",
+      label: m.settings_general_title(),
+      title: m.settings_general_title(),
+      description: m.settings_general_description(),
       group: preferences,
-      keywords: m.settings_search_keywords_language(),
-    },
-    {
-      id: "date-ranges",
-      label: m.settings_date_ranges_title(),
-      title: m.settings_date_ranges_title(),
-      description: m.settings_date_ranges_description(),
-      group: preferences,
-      keywords: m.settings_search_keywords_date_ranges(),
-    },
-    {
-      id: "terminal",
-      label: m.settings_terminal_title(),
-      title: m.settings_terminal_title(),
-      description: m.settings_terminal_description(),
-      group: preferences,
-      keywords: m.settings_search_keywords_terminal(),
+      keywords: [
+        m.settings_search_keywords_language(),
+        m.settings_search_keywords_date_ranges(),
+        m.settings_search_keywords_terminal(),
+        m.settings_language_description(),
+        m.settings_date_ranges_description(),
+        m.settings_terminal_description(),
+        m.settings_language_title(),
+        m.settings_date_ranges_title(),
+        m.settings_terminal_title(),
+      ].join(" "),
     },
     {
       id: "agent-directories",
@@ -78,12 +79,31 @@ export function settingsPanels(): SettingsPanelMeta[] {
       keywords: m.settings_search_keywords_agent_directories(),
     },
     {
-      id: "tool-result-images",
-      label: m.settings_tool_images_title(),
-      title: m.settings_tool_images_title(),
-      description: m.settings_tool_images_description(),
+      id: "sync",
+      label: m.settings_sync_title(),
+      title: m.settings_sync_title(),
+      description: m.settings_sync_description(),
       group: data,
-      keywords: m.settings_search_keywords_tool_images(),
+      keywords: [
+        m.settings_search_keywords_sync(),
+        m.settings_sync_open(),
+        m.settings_sync_background(),
+      ].join(" "),
+    },
+    {
+      id: "tool-result-images",
+      label: m.settings_privacy_storage_title(),
+      title: m.settings_privacy_storage_title(),
+      description: m.settings_privacy_storage_description(),
+      group: data,
+      keywords: [
+        m.settings_search_keywords_privacy_storage(),
+        m.settings_privacy_content_label(),
+        m.settings_privacy_blocked_label(),
+        m.settings_privacy_collect_label(),
+        m.settings_tool_images_title(),
+        m.settings_updates_automatic(),
+      ].join(" "),
     },
     {
       id: "worktree-mappings",
@@ -95,19 +115,27 @@ export function settingsPanels(): SettingsPanelMeta[] {
     },
     {
       id: "embeddings",
-      label: m.settings_embeddings_title(),
-      title: m.settings_embeddings_title(),
+      label: m.meaning_name(),
+      title: m.meaning_name(),
       description: m.settings_embeddings_description(),
       group: data,
-      keywords: m.settings_search_keywords_embeddings(),
+      keywords: [
+        m.settings_search_keywords_embeddings(),
+        m.settings_embeddings_title(),
+        m.settings_search_previous_embeddings_description(),
+      ].join(" "),
     },
     {
-      id: "archive-content",
-      label: m.settings_archive_content_title(),
-      title: m.settings_archive_content_title(),
-      description: m.settings_archive_content_description(),
+      id: "recall",
+      label: m.nav_recall(),
+      title: m.nav_recall(),
+      description: m.settings_recall_description(),
       group: data,
-      keywords: m.settings_search_keywords_archive_content(),
+      keywords: [
+        m.settings_search_keywords_recall(),
+        m.settings_recall_server_label(),
+        m.settings_recall_model_label(),
+      ].join(" "),
     },
     {
       id: "curation-transfer",

@@ -16,7 +16,6 @@ import (
 )
 
 func TestRebuildKeepsHealthyHistoryWhenCodexParentIsMissing(t *testing.T) {
-	t.Parallel()
 	const parent = "11111111-1111-4111-8111-111111111111"
 	const child = "22222222-2222-4222-8222-222222222222"
 	const healthy = "33333333-3333-4333-8333-333333333333"
@@ -47,14 +46,14 @@ func TestRebuildKeepsHealthyHistoryWhenCodexParentIsMissing(t *testing.T) {
 	)), 0o600))
 	database := openTestDB(t)
 	var retry WatchBatch
-	engine := NewEngine(t.Context(), database, EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentCodex: {root}}, Machine: "local", DisableFilesystemProjectDiscovery: true, OnRebuildDeferred: func(batch WatchBatch) { retry = batch }})
+	engine := NewEngine(t.Context(), database, EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentCodex: {root}}, Machine: "local", DisableFilesystemProjectDiscovery: true, OnRebuildDeferred: func(batch WatchBatch) bool { retry = batch; return true }})
 	t.Cleanup(engine.Close)
 	initial := engine.SyncAll(t.Context(), nil)
 	require.Zero(t, initial.Deferred)
 	require.NoError(t, database.SetSessionDataVersion(t.Context(), "codex:"+child, 17))
 	require.NoError(t, os.Remove(parentPath))
 	engine.Close()
-	engine = NewEngine(t.Context(), database, EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentCodex: {root}}, Machine: "local", DisableFilesystemProjectDiscovery: true, OnRebuildDeferred: func(batch WatchBatch) { retry = batch }})
+	engine = NewEngine(t.Context(), database, EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentCodex: {root}}, Machine: "local", DisableFilesystemProjectDiscovery: true, OnRebuildDeferred: func(batch WatchBatch) bool { retry = batch; return true }})
 	t.Cleanup(engine.Close)
 	partialCtx, cancel := context.WithCancel(t.Context())
 	partial := engine.ResyncAll(partialCtx, func(p Progress) {
@@ -66,9 +65,11 @@ func TestRebuildKeepsHealthyHistoryWhenCodexParentIsMissing(t *testing.T) {
 	require.True(t, partial.Aborted)
 	assert.Equal(t, []string{"child answer"}, messageContents(t, database, "codex:"+child))
 	assert.Empty(t, retry.Paths)
+	logs := captureCompressedRolloutLog(t)
 	rebuilt := engine.ResyncAll(t.Context(), nil)
 	require.False(t, rebuilt.Aborted)
 	require.True(t, rebuilt.ArchiveRebuilt)
+	assert.Contains(t, logs.String(), "full parse codex "+healthyPath+": archive rebuild")
 	assert.Equal(t, 1, rebuilt.Deferred)
 	assert.Equal(t, []string{"healthy answer"}, messageContents(t, database, "codex:"+healthy))
 	assert.Equal(t, []string{"parent answer"}, messageContents(t, database, "codex:"+parent))
@@ -329,7 +330,7 @@ func TestStartupWithMissingParentReportsRetryingCompletion(t *testing.T) {
 				},
 			}
 			if queued {
-				cfg.OnRebuildDeferred = func(batch WatchBatch) { retry = batch }
+				cfg.OnRebuildDeferred = func(batch WatchBatch) bool { retry = batch; return true }
 			}
 			engine := NewEngine(t.Context(), openTestDB(t), cfg)
 			t.Cleanup(engine.Close)

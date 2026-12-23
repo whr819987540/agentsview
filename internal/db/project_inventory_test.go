@@ -14,6 +14,7 @@ import (
 )
 
 func TestGetProjectInventoryAggregates(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -96,6 +97,7 @@ func TestGetProjectInventoryAggregates(t *testing.T) {
 }
 
 func TestProjectDateFilterScopesInventoryAndFolders(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	for _, fixture := range []struct{ id, project, cwd, start, end string }{
@@ -131,6 +133,7 @@ func TestProjectDateFilterScopesInventoryAndFolders(t *testing.T) {
 }
 
 func TestGetProjectInventoryKeepsSanitizedLabelCollisionsDistinct(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -158,6 +161,7 @@ func TestGetProjectInventoryKeepsSanitizedLabelCollisionsDistinct(t *testing.T) 
 }
 
 func TestGetProjectInventoryIgnoresEmptyTimestampStrings(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -187,6 +191,7 @@ func TestGetProjectInventoryIgnoresEmptyTimestampStrings(t *testing.T) {
 }
 
 func TestGetProjectInventoryCwdNormalization(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -209,6 +214,7 @@ func TestGetProjectInventoryCwdNormalization(t *testing.T) {
 }
 
 func TestGetProjectInventoryAnnotations(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -294,14 +300,16 @@ func TestGetProjectInventoryAnnotations(t *testing.T) {
 // sessions per output row), and the governed-evaluation candidate query
 // must use the sessions machine index rather than a full table scan.
 func TestGetProjectInventoryManyDistinctProjects(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
-	// Exceed SQLite's bind-variable budget (32766) with distinct visible
+	// Exceed the forced bind-variable limit (999) with distinct visible
 	// project labels: the inventory feeds every raw label to
 	// BuildProjectIdentityMap at once, so the identity-observation lookup
 	// must chunk its IN list instead of binding one variable per label.
-	const projectCount = 33000
+	const projectCount = 1200
 	seedDistinctProjectSessions(t, d, projectCount)
+	forceReaderVarLimit(t, d, 999)
 
 	inv, err := d.GetProjectInventory(ctx, ProjectDateFilter{})
 	require.NoError(t, err,

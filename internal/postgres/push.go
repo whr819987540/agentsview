@@ -35,6 +35,7 @@ const (
 	projectIdentityPublicationStateKey     = "project_identity_publication_revision_v3"
 	commitLinksBackfillStateKey            = "pg_commit_links_backfill_v3"
 	messageDialogueBackfillStateKey        = "pg_message_dialogue_backfill_v1"
+	dialogueCopyBackfillStateKey           = "pg_dialogue_copy_backfill_v1"
 	transcriptRevisionBackfillStateKey     = "pg_transcript_revision_backfill_v1"
 	sessionProvenanceBackfillStateKey      = "pg_session_provenance_backfill_v2"
 	timestampNormalizationBackfillStateKey = "pg_timestamp_normalization_backfill_v1"
@@ -83,6 +84,64 @@ func timedPushSetupStep(name string, fn func() error) error {
 	return nil
 }
 
+// restoreContentSearchIndexes repairs indexes deferred by an empty first push.
+func (s *Sync) restoreContentSearchIndexes(ctx context.Context) error {
+	version, err := sessionVersionColumnPG(ctx, s.pg)
+	if err != nil {
+		return err
+	}
+	if version == "crdb_internal_mvcc_timestamp" {
+		return nil
+	}
+	missing := false
+	for _, index := range contentSearchIndexesPG {
+		exists, valid, err := pgServeIndexState(ctx, s.pg, s.schema, index.name)
+		if err != nil {
+			return err
+		}
+		missing = missing || !exists || !valid
+	}
+	if !missing {
+		ensureKeywordIndexes(ctx, s.pg, s.schema)
+		return nil
+	}
+	log.Printf("pg push: building content search indexes")
+	for {
+		err = withServeIndexAdvisoryLockPG(ctx, s.pg, s.schema, func(conn *sql.Conn, quotedSchema string) error {
+			return createContentSearchIndexesConcurrentPG(ctx, conn, s.schema, quotedSchema)
+		})
+		if !errors.Is(err, errServeIndexLockBusy) {
+			break
+		}
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	if errors.Is(err, errPGTrgmUnavailable) {
+		log.Printf("pg push: content search will scan; restart pg serve to build indexes: %v", err)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("building content search indexes (run pg serve as the schema owner): %w", err)
+	}
+	return nil
+}
+
+func (s *Sync) restoreDeferredContentIndexes(ctx context.Context) error {
+	if !s.deferredContentIndexes {
+		return nil
+	}
+	err := s.restoreContentSearchIndexes(ctx)
+	if err == nil {
+		s.deferredContentIndexes = false
+	}
+	return err
+}
+
 // Push syncs local sessions and messages to PostgreSQL.
 // The onProgress callback, if non-nil, is called after each
 // batch with current totals.
@@ -118,6 +177,8 @@ func (s *Sync) PushWithOptions(
 	result, err := s.pushWithOptions(ctx, opts, onProgress)
 	run := s.fullRun
 	s.fullRun = nil
+	incRun := s.incRun
+	s.incRun = nil
 	completedErr, completed := errors.AsType[*completedDiagnosticPushError](err)
 	if completed {
 		err = completedErr.err
@@ -143,6 +204,14 @@ func (s *Sync) PushWithOptions(
 		}
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		err = errors.Join(err, run.save(saveCtx))
+		cancel()
+	case incRun != nil && incRun.dirty:
+		timeout := defaultFullRunSaveTimeout
+		if s.fullRunSaveTimeout > 0 {
+			timeout = s.fullRunSaveTimeout
+		}
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		err = errors.Join(err, incRun.save(saveCtx))
 		cancel()
 	case opts.Full:
 		// The push failed before it recorded the requested full push, so
@@ -330,21 +399,13 @@ func (s *Sync) pushWithOptions(
 		)
 		noteFull("backfilling session provenance")
 	}
-	var externalParentBackfillNeeded bool
-	full, externalParentBackfillNeeded, err = applyBackfillRequirement(ctx, state, externalParentBackfillStateKey, full)
+	externalParentBackfillNeeded, err := backfillNeeded(ctx, state, externalParentBackfillStateKey)
 	if err != nil {
 		return result, err
 	}
-	if externalParentBackfillNeeded {
-		noteFull("backfilling external parents")
-	}
-	var relationshipProvenanceBackfillNeeded bool
-	full, relationshipProvenanceBackfillNeeded, err = applyBackfillRequirement(ctx, state, relationshipProvenanceBackfillStateKey, full)
+	relationshipProvenanceBackfillNeeded, err := backfillNeeded(ctx, state, relationshipProvenanceBackfillStateKey)
 	if err != nil {
 		return result, err
-	}
-	if relationshipProvenanceBackfillNeeded {
-		noteFull("backfilling session relationship provenance")
 	}
 	var transcriptRevisionBackfillNeeded bool
 	full, transcriptRevisionBackfillNeeded, err = applyBackfillRequirement(ctx, state, transcriptRevisionBackfillStateKey, full)
@@ -357,13 +418,13 @@ func (s *Sync) pushWithOptions(
 		)
 		noteFull("backfilling transcript revisions")
 	}
-	var commitLinksBackfillNeeded bool
-	full, commitLinksBackfillNeeded, err = applyBackfillRequirement(ctx, state, commitLinksBackfillStateKey, full)
+	commitLinksBackfillNeeded, err := backfillNeeded(ctx, state, commitLinksBackfillStateKey)
 	if err != nil {
 		return result, err
 	}
-	if commitLinksBackfillNeeded {
-		noteFull("backfilling commit links")
+	dialogueCopyBackfillNeeded, err := backfillNeeded(ctx, state, dialogueCopyBackfillStateKey)
+	if err != nil {
+		return result, err
 	}
 	var messageDialogueBackfillNeeded bool
 	full, messageDialogueBackfillNeeded, err = applyBackfillRequirement(ctx, state, messageDialogueBackfillStateKey, full)
@@ -384,27 +445,35 @@ func (s *Sync) pushWithOptions(
 		)
 		noteFull("normalizing timestamps")
 	}
-	var backfills []string
-	for key, needed := range map[string]bool{
-		externalParentBackfillStateKey:         externalParentBackfillNeeded,
-		relationshipProvenanceBackfillStateKey: relationshipProvenanceBackfillNeeded,
+	legacyNeeded := map[string]bool{
 		sessionAliasBackfillStateKey:           aliasBackfillNeeded,
 		sessionProvenanceBackfillStateKey:      provenanceBackfillNeeded,
 		transcriptRevisionBackfillStateKey:     transcriptRevisionBackfillNeeded,
 		timestampNormalizationBackfillStateKey: timestampNormalizationBackfillNeeded,
 		messageDialogueBackfillStateKey:        messageDialogueBackfillNeeded,
-		commitLinksBackfillStateKey:            commitLinksBackfillNeeded,
-	} {
-		if needed {
+	}
+	var backfills []string
+	for _, key := range fullPushBackfillKeys {
+		if legacyNeeded[key] {
 			backfills = append(backfills, key)
 		}
 	}
 	slices.Sort(backfills)
+	currentRun := s.newFullPushRun("", markerID, backfills)
 	pendingRun, runPending, resumed, err := s.pendingFullPushRun(
-		ctx, state, s.newFullPushRun("", markerID, backfills),
+		ctx, state, currentRun,
 	)
 	if err != nil {
 		return result, err
+	}
+	var retirePendingRun bool
+	if runPending && canRetireTargetedBackfillRun(pendingRun, currentRun, full, opts.Full, s.isFiltered(), lastPush, boundaryState) {
+		log.Printf(
+			"pgsync: retiring interrupted full push (%s); running incremental push and targeted backfills instead",
+			pendingRun.Reason,
+		)
+		retirePendingRun = true
+		runPending, resumed = false, false
 	}
 	if runPending && pendingRun.Errored && !full {
 		// Before runs were recorded, the push after one that ended with
@@ -506,6 +575,7 @@ func (s *Sync) pushWithOptions(
 		result.FullReason = fullReason
 	}
 	var run *fullPushRunTracker
+	var incRun *incrementalPushTracker
 	if full {
 		log.Printf("pgsync: full push (%s)", fullReason)
 		current := s.newFullPushRun(fullReason, markerID, backfills)
@@ -519,8 +589,15 @@ func (s *Sync) pushWithOptions(
 		if run, err = s.startFullPushRun(ctx, state, current); err != nil {
 			return result, err
 		}
+	} else {
+		incState, _, err := s.loadIncrementalPushRun(ctx, state, s.newIncrementalPushRun(markerID, lastPush))
+		if err != nil {
+			return result, err
+		}
+		incRun = s.startIncrementalPushTracker(state, incState)
 	}
 	s.fullRun = run
+	s.incRun = incRun
 	// Take the cutoff before any listing. A sync that commits after an
 	// earlier listing but stamps before the cutoff would otherwise be missed
 	// by this push and skipped by every later one.
@@ -695,7 +772,7 @@ func (s *Sync) pushWithOptions(
 	// state this push records, since PG holds them at these fingerprints.
 	var runCommitted []db.Session
 	for id, sess := range sessionByID {
-		if run.sessionDone(id, sessionFingerprints[id]) {
+		if run.sessionDone(id, sessionFingerprints[id]) || incRun.sessionDone(id, sessionFingerprints[id]) {
 			delete(sessionByID, id)
 			runCommitted = append(runCommitted, sess)
 		}
@@ -705,13 +782,20 @@ func (s *Sync) pushWithOptions(
 	sessions := slices.Collect(maps.Values(sessionByID))
 	db.SortSessionsNewestFirst(sessions)
 
-	// Non-nil only for change-scoped pushes: sessionByID now holds
-	// exactly this push's changed relational sessions, and the vector
-	// phase reads state only for them. full is the effective value —
-	// a promoted full push keeps generation-wide reconciliation.
+	// Non-nil only for change-scoped pushes: include both remaining
+	// relational sessions and sessions already committed by an
+	// interrupted run (runCommitted), whose vector phase did not run
+	// before the interruption. full is the effective value — a promoted
+	// full push keeps generation-wide reconciliation.
 	var vectorScope []string
 	if opts.ScopeVectorsToChangedSessions && !full && !opts.FullVectors {
-		vectorScope = mapKeys(sessionByID)
+		vectorScope = make([]string, 0, len(sessionByID)+len(runCommitted))
+		for id := range sessionByID {
+			vectorScope = append(vectorScope, id)
+		}
+		for _, sess := range runCommitted {
+			vectorScope = append(vectorScope, sess.ID)
+		}
 	}
 
 	if len(sessions) == 0 {
@@ -720,6 +804,7 @@ func (s *Sync) pushWithOptions(
 		); err != nil {
 			return result, err
 		}
+		s.incRun = nil
 		if full && result.Errors == 0 {
 			if err := s.reconcilePGMissingSessions(ctx, markerID, legacyMarkerMachines); err != nil {
 				return result, err
@@ -745,14 +830,19 @@ func (s *Sync) pushWithOptions(
 		); err != nil {
 			return result, err
 		}
-		if err := completeBackfill(ctx, state, externalParentBackfillStateKey, externalParentBackfillNeeded, result); err != nil {
-			return result, err
-		}
-		if err := completeBackfill(ctx, state, relationshipProvenanceBackfillStateKey, relationshipProvenanceBackfillNeeded, result); err != nil {
-			return result, err
-		}
-		if err := completeBackfill(ctx, state, commitLinksBackfillStateKey, commitLinksBackfillNeeded, result); err != nil {
-			return result, err
+		if full {
+			if err := completeBackfill(ctx, state, externalParentBackfillStateKey, externalParentBackfillNeeded, result); err != nil {
+				return result, err
+			}
+			if err := completeBackfill(ctx, state, relationshipProvenanceBackfillStateKey, relationshipProvenanceBackfillNeeded, result); err != nil {
+				return result, err
+			}
+			if err := completeBackfill(ctx, state, commitLinksBackfillStateKey, commitLinksBackfillNeeded, result); err != nil {
+				return result, err
+			}
+			if err := completeBackfill(ctx, state, dialogueCopyBackfillStateKey, dialogueCopyBackfillNeeded, result); err != nil {
+				return result, err
+			}
 		}
 		if err := completeBackfill(ctx, state, messageDialogueBackfillStateKey, messageDialogueBackfillNeeded, result); err != nil {
 			return result, err
@@ -775,6 +865,20 @@ func (s *Sync) pushWithOptions(
 		); err != nil {
 			return result, err
 		}
+		if !full && result.Errors == 0 {
+			if err := s.runTargetedBackfills(
+				ctx, state, markerID, legacyMarkerMachines,
+				externalParentBackfillNeeded, relationshipProvenanceBackfillNeeded, commitLinksBackfillNeeded, dialogueCopyBackfillNeeded,
+				onProgress,
+			); err != nil {
+				return result, err
+			}
+			if retirePendingRun {
+				if err := state.SetSyncState(ctx, fullPushRunStateKey, ""); err != nil {
+					return result, fmt.Errorf("clearing %s: %w", fullPushRunStateKey, err)
+				}
+			}
+		}
 		result.Vectors, err = s.runVectorPushPhase(
 			ctx, full || opts.FullVectors, vectorScope,
 			opts.LastReconciledVectorGeneration, nil, onProgress,
@@ -782,11 +886,12 @@ func (s *Sync) pushWithOptions(
 		if err != nil {
 			return result, err
 		}
+		indexErr := s.restoreDeferredContentIndexes(ctx)
 		if err := run.complete(ctx, result.Errors); err != nil {
-			return result, err
+			return result, errors.Join(indexErr, err)
 		}
 		result.Duration = time.Since(start)
-		return result, markCompletedDiagnosticPush(diagnosticErr)
+		return result, markCompletedDiagnosticPush(errors.Join(diagnosticErr, indexErr))
 	}
 
 	pushed := make([]db.Session, 0, len(sessions))
@@ -824,6 +929,14 @@ func (s *Sync) pushWithOptions(
 					usageFingerprints, externalParents, &pushed,
 				)
 				if retryErr != nil {
+					if err := run.recordSessions(
+						ctx, pushed[committedBefore:], sessionFingerprints,
+					); err != nil {
+						log.Printf("pgsync: recording committed sessions before error: %v", err)
+					}
+					incRun.recordSessions(
+						ctx, pushed[committedBefore:], sessionFingerprints, false,
+					)
 					return result, retryErr
 				}
 				if sr.ok {
@@ -844,6 +957,9 @@ func (s *Sync) pushWithOptions(
 		); err != nil {
 			return result, err
 		}
+		incRun.recordSessions(
+			ctx, pushed[committedBefore:], sessionFingerprints, end < len(sessions),
+		)
 		if onProgress != nil {
 			onProgress(storage.PushProgress{
 				SessionsDone:     end,
@@ -864,6 +980,7 @@ func (s *Sync) pushWithOptions(
 	); err != nil {
 		return result, err
 	}
+	s.incRun = nil
 	if full && result.Errors == 0 {
 		if err := s.reconcilePGMissingSessions(ctx, markerID, legacyMarkerMachines); err != nil {
 			return result, err
@@ -893,14 +1010,19 @@ func (s *Sync) pushWithOptions(
 	); err != nil {
 		return result, err
 	}
-	if err := completeBackfill(ctx, state, externalParentBackfillStateKey, externalParentBackfillNeeded, result); err != nil {
-		return result, err
-	}
-	if err := completeBackfill(ctx, state, relationshipProvenanceBackfillStateKey, relationshipProvenanceBackfillNeeded, result); err != nil {
-		return result, err
-	}
-	if err := completeBackfill(ctx, state, commitLinksBackfillStateKey, commitLinksBackfillNeeded, result); err != nil {
-		return result, err
+	if full {
+		if err := completeBackfill(ctx, state, externalParentBackfillStateKey, externalParentBackfillNeeded, result); err != nil {
+			return result, err
+		}
+		if err := completeBackfill(ctx, state, relationshipProvenanceBackfillStateKey, relationshipProvenanceBackfillNeeded, result); err != nil {
+			return result, err
+		}
+		if err := completeBackfill(ctx, state, commitLinksBackfillStateKey, commitLinksBackfillNeeded, result); err != nil {
+			return result, err
+		}
+		if err := completeBackfill(ctx, state, dialogueCopyBackfillStateKey, dialogueCopyBackfillNeeded, result); err != nil {
+			return result, err
+		}
 	}
 	if err := completeBackfill(ctx, state, messageDialogueBackfillStateKey, messageDialogueBackfillNeeded, result); err != nil {
 		return result, err
@@ -924,6 +1046,20 @@ func (s *Sync) pushWithOptions(
 		); err != nil {
 			return result, err
 		}
+		if !full {
+			if err := s.runTargetedBackfills(
+				ctx, state, markerID, legacyMarkerMachines,
+				externalParentBackfillNeeded, relationshipProvenanceBackfillNeeded, commitLinksBackfillNeeded, dialogueCopyBackfillNeeded,
+				onProgress,
+			); err != nil {
+				return result, err
+			}
+			if retirePendingRun {
+				if err := state.SetSyncState(ctx, fullPushRunStateKey, ""); err != nil {
+					return result, fmt.Errorf("clearing %s: %w", fullPushRunStateKey, err)
+				}
+			}
+		}
 	} else {
 		log.Printf(
 			"pgsync: skipping project identity and mapping publication after %d session push errors",
@@ -937,11 +1073,12 @@ func (s *Sync) pushWithOptions(
 	if err != nil {
 		return result, err
 	}
+	indexErr := s.restoreDeferredContentIndexes(ctx)
 	if err := run.complete(ctx, result.Errors); err != nil {
-		return result, err
+		return result, errors.Join(indexErr, err)
 	}
 	result.Duration = time.Since(start)
-	return result, markCompletedDiagnosticPush(diagnosticErr)
+	return result, markCompletedDiagnosticPush(errors.Join(diagnosticErr, indexErr))
 }
 
 // runVectorPushPhase runs the vector push phase and wraps its error. With no
@@ -1424,29 +1561,41 @@ func (s *Sync) pushBatch(
 ) (batchResult, error) {
 	preloadComparisons := len(batch) > 0 && !rewriteTranscripts
 	batchNewSessions := !s.sequentialNewSessions
-	for {
-		result, err := s.pushBatchAttempt(
-			ctx, batch, rewriteTranscripts, markerID, legacyMarkerMachines,
-			sessionUsageFingerprints, externalParents, pushed, preloadComparisons,
-			batchNewSessions,
-		)
-		switch {
-		case preloadComparisons && errors.Is(err, errPushComparisonPreload):
-			log.Printf(
-				"pgsync: preloading pg comparison fingerprints failed, "+
-					"retrying batch without preload: %v",
-				err,
+	batchExistingSessions := !s.sequentialExistingSessions && !rewriteTranscripts
+	return s.retryPushBatch(ctx, func() (batchResult, error) {
+		for {
+			result, err := s.pushBatchAttempt(
+				ctx, batch, rewriteTranscripts, markerID, legacyMarkerMachines,
+				sessionUsageFingerprints, externalParents, pushed, preloadComparisons,
+				batchNewSessions, batchExistingSessions,
 			)
-			preloadComparisons = false
-		case batchNewSessions && errors.Is(err, errPushNewSessionBatch):
-			log.Printf(
-				"pgsync: %v; retrying batch one statement at a time", err,
-			)
-			batchNewSessions = false
-		default:
-			return result, err
+			if err != nil && errors.Is(err, errPushTransientPGConn) {
+				return result, err
+			}
+			switch {
+			case preloadComparisons && errors.Is(err, errPushComparisonPreload):
+				log.Printf(
+					"pgsync: preloading pg comparison fingerprints failed, "+
+						"retrying batch without preload: %v",
+					err,
+				)
+				preloadComparisons = false
+				batchExistingSessions = false
+			case batchNewSessions && errors.Is(err, errPushNewSessionBatch):
+				log.Printf(
+					"pgsync: %v; retrying batch one statement at a time", err,
+				)
+				batchNewSessions = false
+			case batchExistingSessions && errors.Is(err, errPushExistingSessionBatch):
+				log.Printf(
+					"pgsync: %v; retrying batch one statement at a time", err,
+				)
+				batchExistingSessions = false
+			default:
+				return result, err
+			}
 		}
-	}
+	})
 }
 
 func (s *Sync) pushBatchAttempt(
@@ -1457,29 +1606,40 @@ func (s *Sync) pushBatchAttempt(
 	legacyMarkerMachines []string,
 	sessionUsageFingerprints, externalParents map[string]string,
 	pushed *[]db.Session,
-	preloadComparisons, batchNewSessions bool,
+	preloadComparisons, batchNewSessions, batchExistingSessions bool,
 ) (batchResult, error) {
-	// A dedicated connection lets the new-session batch reach the pgx
+	pushedStart := len(*pushed)
+	// A dedicated connection lets batched preloads and writes reach the pgx
 	// connection that holds this transaction.
 	conn, err := s.pg.Conn(ctx)
 	if err != nil {
-		return batchResult{}, fmt.Errorf(
+		return batchResult{}, wrapTransientPGConn(ctx, fmt.Errorf(
 			"begin pg tx: %w", err,
-		)
+		))
 	}
 	defer conn.Close()
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
-		return batchResult{}, fmt.Errorf(
+		return batchResult{}, wrapTransientPGConn(ctx, fmt.Errorf(
 			"begin pg tx: %w", err,
-		)
+		))
 	}
 	// End the transaction before conn.Close, which waits for it, even if
 	// the attempt panics. After a commit this is a no-op.
 	defer func() { _ = tx.Rollback() }()
 	if err := s.migrateCodexPages(ctx, tx, batch, markerID, legacyMarkerMachines); err != nil {
 		_ = tx.Rollback()
-		return batchResult{}, err
+		return batchResult{}, wrapTransientPGConn(ctx, err)
+	}
+
+	failSession := func(label, id string, err error) (batchResult, error) {
+		_ = tx.Rollback()
+		*pushed = (*pushed)[:pushedStart]
+		if isTransientPGConnectionError(ctx, err) {
+			return batchResult{}, wrapTransientPGConn(ctx, fmt.Errorf("%s %s: %w", label, id, err))
+		}
+		log.Printf("pgsync: %s %s: %v", label, id, err)
+		return batchResult{}, nil
 	}
 
 	n := 0
@@ -1489,13 +1649,20 @@ func (s *Sync) pushBatchAttempt(
 	for _, sess := range batch {
 		sessionIDs = append(sessionIDs, sess.ID)
 	}
+	receivedByPush, err := s.local.SessionPushReservations(ctx, sessionIDs)
+	if err != nil {
+		return batchResult{}, fmt.Errorf("reading session push receipts: %w", err)
+	}
 	comparisons := (*pushMessageComparison)(nil)
 	if preloadComparisons && len(sessionIDs) > 0 {
-		comparisonsBatch, err := readPushSessionMessageComparisons(
-			ctx, tx, sessionIDs, true,
+		comparisonsBatch, err := readPushSessionMessageComparisonsWithConn(
+			ctx, conn, tx, sessionIDs, true,
 		)
 		if err != nil {
 			_ = tx.Rollback()
+			if isTransientPGConnectionError(ctx, err) {
+				return batchResult{}, wrapTransientPGConn(ctx, err)
+			}
 			return batchResult{}, fmt.Errorf(
 				"%w: %w", errPushComparisonPreload, err,
 			)
@@ -1505,7 +1672,19 @@ func (s *Sync) pushBatchAttempt(
 
 	var newSessions *newSessionBatch
 	if batchNewSessions {
-		newSessions, err = s.prepareNewSessionBatch(ctx, conn, tx, batch, comparisons, markerID, legacyMarkerMachines, externalParents)
+		newSessions, err = s.prepareNewSessionBatch(ctx, conn, tx, batch, comparisons, markerID, legacyMarkerMachines, externalParents, receivedByPush)
+		if err != nil {
+			_ = tx.Rollback()
+			return batchResult{}, err
+		}
+	}
+
+	var existingSessions *existingSessionBatch
+	if batchExistingSessions && comparisons != nil {
+		existingSessions, err = s.prepareExistingSessionBatch(
+			ctx, conn, tx, batch, comparisons, markerID, legacyMarkerMachines,
+			externalParents, receivedByPush, sessionUsageFingerprints,
+		)
 		if err != nil {
 			_ = tx.Rollback()
 			return batchResult{}, err
@@ -1514,42 +1693,67 @@ func (s *Sync) pushBatchAttempt(
 
 	for _, sess := range batch {
 		if newSessions != nil && newSessions.has(sess) {
+			if err := existingSessions.send(ctx); err != nil {
+				_ = tx.Rollback()
+				*pushed = (*pushed)[:pushedStart]
+				return batchResult{}, err
+			}
 			if err := newSessions.queue(ctx, sess); err != nil {
 				_ = tx.Rollback()
-				*pushed = (*pushed)[:len(*pushed)-n]
+				*pushed = (*pushed)[:pushedStart]
 				return batchResult{}, err
 			}
 			continue
+		}
+		if existingSessions != nil {
+			canBatch, err := existingSessions.canQueue(ctx, sess)
+			if err != nil {
+				_ = tx.Rollback()
+				*pushed = (*pushed)[:pushedStart]
+				return batchResult{}, err
+			}
+			if canBatch {
+				if err := newSessions.send(ctx); err != nil {
+					_ = tx.Rollback()
+					*pushed = (*pushed)[:pushedStart]
+					return batchResult{}, err
+				}
+				if err := existingSessions.queue(ctx, sess); err != nil {
+					_ = tx.Rollback()
+					*pushed = (*pushed)[:pushedStart]
+					return batchResult{}, err
+				}
+				continue
+			}
 		}
 		// Keep chunk order: this session's writes may read rows the queued
 		// sessions write.
 		if err := newSessions.send(ctx); err != nil {
 			_ = tx.Rollback()
-			*pushed = (*pushed)[:len(*pushed)-n]
+			*pushed = (*pushed)[:pushedStart]
+			return batchResult{}, err
+		}
+		if err := existingSessions.send(ctx); err != nil {
+			_ = tx.Rollback()
+			*pushed = (*pushed)[:pushedStart]
 			return batchResult{}, err
 		}
 		frictionUnchanged := false
 		if !rewriteTranscripts {
 			frictionUnchanged, err = sessionFrictionUnchanged(ctx, tx, sess, comparisons)
 			if err != nil {
-				log.Printf("pgsync: friction metadata %s: %v", sess.ID, err)
-				_ = tx.Rollback()
-				*pushed = (*pushed)[:len(*pushed)-n]
-				return batchResult{}, nil
+				return failSession("friction metadata", sess.ID, err)
 			}
 		}
 		imageRows, err := s.local.SessionImageTextRows(ctx, sess.ID)
 		if err != nil {
-			log.Printf("pgsync: reading local image text %s: %v", sess.ID, err)
-			_ = tx.Rollback()
-			*pushed = (*pushed)[:len(*pushed)-n]
-			return batchResult{}, nil
+			return failSession("reading local image text", sess.ID, fmt.Errorf("%w: %w", errLocalPushRead, err))
 		}
 		mirrored := sess
 		mirrored.DataVersion = db.MirrorDataVersion(sess.DataVersion, len(imageRows) > 0)
 		if err := writePGSession(ctx, tx, mirrored, markerID, legacyMarkerMachines, pgSessionWriteOptions{
-			ExternalParent: externalParents[sess.ID],
-			Machine:        s.machine, ArchiveID: s.archiveID, DatabaseGeneration: s.databaseGeneration, UsageOnly: s.local.ArchiveContent().UsageOnly(),
+			ExternalParent: externalParents[sess.ID], ReceivedByPush: receivedByPush[sess.ID],
+			Machine: s.machine, ArchiveID: s.archiveID, DatabaseGeneration: s.databaseGeneration, UsageOnly: s.local.ArchiveContent().UsageOnly(),
 		}); err != nil {
 			if errors.Is(err, errSessionOwnershipConflict) {
 				skippedConflicts++
@@ -1558,13 +1762,7 @@ func (s *Sync) pushBatchAttempt(
 			if errors.Is(err, errSessionExcluded) {
 				continue
 			}
-			log.Printf(
-				"pgsync: session %s: %v",
-				sess.ID, err,
-			)
-			_ = tx.Rollback()
-			*pushed = (*pushed)[:len(*pushed)-n]
-			return batchResult{}, nil
+			return failSession("session", sess.ID, err)
 		}
 
 		msgCount, messagesChanged, err := s.pushMessages(
@@ -1572,70 +1770,37 @@ func (s *Sync) pushBatchAttempt(
 			sessionUsageFingerprints, comparisons,
 		)
 		if err != nil {
-			log.Printf(
-				"pgsync: session %s: %v",
-				sess.ID, err,
-			)
-			_ = tx.Rollback()
-			*pushed = (*pushed)[:len(*pushed)-n]
-			return batchResult{}, nil
+			return failSession("session", sess.ID, err)
 		}
 
 		findingsChanged, err := s.pushSecretFindings(ctx, tx, sess.ID)
 		if err != nil {
-			log.Printf(
-				"pgsync: secret findings %s: %v",
-				sess.ID, err,
-			)
-			_ = tx.Rollback()
-			*pushed = (*pushed)[:len(*pushed)-n]
-			return batchResult{}, nil
+			return failSession("secret findings", sess.ID, err)
 		}
 		commitLinksChanged, err := s.pushCommitLinks(ctx, tx, sess.ID)
 		if err != nil {
-			log.Printf("pgsync: commit links %s: %v", sess.ID, err)
-			_ = tx.Rollback()
-			*pushed = (*pushed)[:len(*pushed)-n]
-			return batchResult{}, nil
+			return failSession("commit links", sess.ID, err)
 		}
 		imageTextChanged, err := s.pushImageText(ctx, tx, sess.ID, imageRows)
 		if err != nil {
-			log.Printf("pgsync: image text %s: %v", sess.ID, err)
-			_ = tx.Rollback()
-			*pushed = (*pushed)[:len(*pushed)-n]
-			return batchResult{}, nil
+			return failSession("image text", sess.ID, err)
 		}
 		frictionChanged := false
 		if !frictionUnchanged {
 			frictionChanged, err = s.pushFrictionFindings(ctx, tx, sess.ID)
 			if err != nil {
-				log.Printf("pgsync: friction findings %s: %v", sess.ID, err)
-				_ = tx.Rollback()
-				*pushed = (*pushed)[:len(*pushed)-n]
-				return batchResult{}, nil
+				return failSession("friction findings", sess.ID, err)
 			}
 		}
 
 		planUsageChanged, err := s.replacePlanUsage(ctx, tx, sess.ID)
 		if err != nil {
-			log.Printf(
-				"pgsync: plan usage %s: %v",
-				sess.ID, err,
-			)
-			_ = tx.Rollback()
-			*pushed = (*pushed)[:len(*pushed)-n]
-			return batchResult{}, nil
+			return failSession("plan usage", sess.ID, err)
 		}
 
 		sessionTotalChanged, err := s.replaceSessionUsageTotal(ctx, tx, sess.ID)
 		if err != nil {
-			log.Printf(
-				"pgsync: session total %s: %v",
-				sess.ID, err,
-			)
-			_ = tx.Rollback()
-			*pushed = (*pushed)[:len(*pushed)-n]
-			return batchResult{}, nil
+			return failSession("session total", sess.ID, err)
 		}
 
 		// Publish findings, commit links, image text, friction, plan usage,
@@ -1649,13 +1814,7 @@ func (s *Sync) pushBatchAttempt(
 				WHERE id = $1`,
 				sess.ID,
 			); err != nil {
-				log.Printf(
-					"pgsync: bumping updated_at %s: %v",
-					sess.ID, err,
-				)
-				_ = tx.Rollback()
-				*pushed = (*pushed)[:len(*pushed)-n]
-				return batchResult{}, nil
+				return failSession("bumping updated_at", sess.ID, err)
 			}
 		}
 
@@ -1668,7 +1827,7 @@ func (s *Sync) pushBatchAttempt(
 	written, err := newSessions.finish(ctx)
 	if err != nil {
 		_ = tx.Rollback()
-		*pushed = (*pushed)[:len(*pushed)-n]
+		*pushed = (*pushed)[:pushedStart]
 		return batchResult{}, err
 	}
 	for _, write := range written {
@@ -1676,12 +1835,25 @@ func (s *Sync) pushBatchAttempt(
 		n++
 		msgs += write.messages
 	}
+	existingWritten, err := existingSessions.finish(ctx)
+	if err != nil {
+		_ = tx.Rollback()
+		*pushed = (*pushed)[:pushedStart]
+		return batchResult{}, err
+	}
+	for _, write := range existingWritten {
+		*pushed = append(*pushed, write.session)
+		n++
+	}
 
 	if err := tx.Commit(); err != nil {
+		*pushed = (*pushed)[:pushedStart]
+		if isTransientPGConnectionError(ctx, err) {
+			return batchResult{}, wrapTransientPGConn(ctx, fmt.Errorf("commit pg batch: %w", err))
+		}
 		log.Printf(
 			"pgsync: batch commit failed: %v", err,
 		)
-		*pushed = (*pushed)[:len(*pushed)-n]
 		return batchResult{}, nil
 	}
 	return batchResult{ok: true, sessions: n, messages: msgs, skippedConflicts: skippedConflicts}, nil
@@ -1761,6 +1933,13 @@ func clearPushState(ctx context.Context, local syncStateStore) error {
 	); err != nil {
 		return fmt.Errorf(
 			"clearing last_push_at: %w", err,
+		)
+	}
+	if err := local.SetSyncState(ctx,
+		incrementalPushRunStateKey, "",
+	); err != nil {
+		return fmt.Errorf(
+			"clearing %s: %w", incrementalPushRunStateKey, err,
 		)
 	}
 	return nil
@@ -2068,6 +2247,9 @@ func (s *Sync) savePushState(ctx context.Context,
 		return err
 	}
 	if err := batch.SetSyncState(ctx, pushStateSavedKey, "1"); err != nil {
+		return err
+	}
+	if err := batch.SetSyncState(ctx, incrementalPushRunStateKey, ""); err != nil {
 		return err
 	}
 	writer, ok := state.(databaseSyncStateWriter)
@@ -2703,6 +2885,10 @@ func sessionPushFingerprint(
 			sess.FrictionHash,
 		)
 	}
+	// Only forks carry a fork source, so other sessions keep their fingerprint.
+	if sess.ForkedFromSessionID != "" {
+		fields = append(fields, "forked_from", sess.ForkedFromSessionID)
+	}
 	fields = append(fields, usageEventFingerprint)
 	fields = append(fields, sess.Labels...)
 	var b strings.Builder
@@ -2791,10 +2977,25 @@ func (s *Sync) pushSession(
 	if err != nil {
 		return err
 	}
+	receivedByPush, err := s.receivedByPush(ctx, sess.ID)
+	if err != nil {
+		return err
+	}
 	return writePGSession(ctx, tx, sess, markerID, legacyMarkerMachines, pgSessionWriteOptions{
-		ExternalParent: externalParent,
-		Machine:        s.machine, ArchiveID: s.archiveID, DatabaseGeneration: s.databaseGeneration, UsageOnly: s.local.ArchiveContent().UsageOnly(),
+		ExternalParent: externalParent, ReceivedByPush: receivedByPush,
+		Machine: s.machine, ArchiveID: s.archiveID, DatabaseGeneration: s.databaseGeneration, UsageOnly: s.local.ArchiveContent().UsageOnly(),
 	})
+}
+
+func (s *Sync) receivedByPush(ctx context.Context, id string) (bool, error) {
+	if s.local == nil {
+		return false, nil
+	}
+	pushed, err := s.local.SessionPushReservations(ctx, []string{id})
+	if err != nil {
+		return false, fmt.Errorf("reading session push receipt for %s: %w", id, err)
+	}
+	return pushed[id], nil
 }
 
 func (s *Sync) externalParent(ctx context.Context, id string) (string, error) {
@@ -2812,7 +3013,10 @@ func (s *Sync) externalParent(ctx context.Context, id string) (string, error) {
 }
 
 type pgSessionWriteOptions struct {
-	ExternalParent     string
+	ExternalParent string
+	// ReceivedByPush marks a transcript another archive pushed here. Its tool
+	// calls only name other sessions; they never show that it launched them.
+	ReceivedByPush     bool
 	Machine, ArchiveID string
 	DatabaseGeneration string
 	UsageOnly          bool
@@ -2911,7 +3115,8 @@ func pgSessionUpsert(sess db.Session, markerID string, legacyMarkerMachines []st
 			trash_includes_codex_pages, source_trash_includes_codex_pages,
 			pr_links, labels,
 			friction_count, friction_rules_version, friction_hash,
-			parser_relationship_type, relationship_inferred, spawn_linked,
+			parser_relationship_type, relationship_inferred, spawn_linked, received_by_push,
+			forked_from_session_id,
 			updated_at
 			)
 			SELECT
@@ -2932,7 +3137,7 @@ func pgSessionUpsert(sess db.Session, markerID string, legacyMarkerMachines []st
 				$52, $53, $54, $55, $56, $57, $58, $59, $60, $61,
 				$62, $63, $64, $65, $66, $67, $68,
 				$70, $71, $72, $72, $73, $74::text[], $75, $76, $77,
-				$80, $81, $82, NOW()
+				$80, $81, $82, $83, $84, NOW()
 			WHERE NOT EXISTS (
 				SELECT 1 FROM excluded_session
 			)
@@ -2999,6 +3204,7 @@ func pgSessionUpsert(sess db.Session, markerID string, legacyMarkerMachines []st
 			cwd = EXCLUDED.cwd,
 			git_branch = EXCLUDED.git_branch,
 			source_session_id = EXCLUDED.source_session_id,
+			forked_from_session_id = EXCLUDED.forked_from_session_id,
 			source_version = EXCLUDED.source_version,
 			group_key = EXCLUDED.group_key,
 			transcript_fidelity = EXCLUDED.transcript_fidelity,
@@ -3013,6 +3219,7 @@ func pgSessionUpsert(sess db.Session, markerID string, legacyMarkerMachines []st
 			parser_relationship_type = EXCLUDED.parser_relationship_type,
 			relationship_inferred = EXCLUDED.relationship_inferred,
 			spawn_linked = EXCLUDED.spawn_linked,
+			received_by_push = EXCLUDED.received_by_push,
 			tool_failure_signal_count = EXCLUDED.tool_failure_signal_count,
 			tool_retry_count = EXCLUDED.tool_retry_count,
 			edit_churn_count = EXCLUDED.edit_churn_count,
@@ -3099,6 +3306,7 @@ func pgSessionUpsert(sess db.Session, markerID string, legacyMarkerMachines []st
 			OR sessions.cwd IS DISTINCT FROM EXCLUDED.cwd
 			OR sessions.git_branch IS DISTINCT FROM EXCLUDED.git_branch
 			OR sessions.source_session_id IS DISTINCT FROM EXCLUDED.source_session_id
+			OR sessions.forked_from_session_id IS DISTINCT FROM EXCLUDED.forked_from_session_id
 			OR sessions.source_version IS DISTINCT FROM EXCLUDED.source_version
 			OR sessions.group_key IS DISTINCT FROM EXCLUDED.group_key
 			OR sessions.transcript_fidelity IS DISTINCT FROM EXCLUDED.transcript_fidelity
@@ -3113,6 +3321,7 @@ func pgSessionUpsert(sess db.Session, markerID string, legacyMarkerMachines []st
 			OR sessions.parser_relationship_type IS DISTINCT FROM EXCLUDED.parser_relationship_type
 			OR sessions.relationship_inferred IS DISTINCT FROM EXCLUDED.relationship_inferred
 			OR sessions.spawn_linked IS DISTINCT FROM EXCLUDED.spawn_linked
+			OR sessions.received_by_push IS DISTINCT FROM EXCLUDED.received_by_push
 			OR sessions.tool_failure_signal_count IS DISTINCT FROM EXCLUDED.tool_failure_signal_count
 			OR sessions.tool_retry_count IS DISTINCT FROM EXCLUDED.tool_retry_count
 			OR sessions.edit_churn_count IS DISTINCT FROM EXCLUDED.edit_churn_count
@@ -3202,6 +3411,8 @@ func pgSessionUpsert(sess db.Session, markerID string, legacyMarkerMachines []st
 		sanitizePG(options.ExternalParent),
 		options.InsertOnly,
 		parserRelationship, relationshipInferred, sess.SpawnLinked(),
+		options.ReceivedByPush,
+		sanitizePG(sess.ForkedFromSessionID),
 	}
 	return query, args, nil
 }
@@ -3276,13 +3487,14 @@ func writePGSession(ctx context.Context, tx *sql.Tx, sess db.Session, markerID s
 			)
 			return errSessionOwnershipConflict
 		}
-	}
-	excluded, excludedErr := deletePGSessionIfExcluded(ctx, tx, sess, markerID, options.Machine, legacyMarkerMachines)
-	if excludedErr != nil {
-		return excludedErr
-	}
-	if excluded {
-		return errSessionExcluded
+	} else {
+		excluded, excludedErr := deletePGSessionIfExcluded(ctx, tx, sess, markerID, options.Machine, legacyMarkerMachines)
+		if excludedErr != nil {
+			return excludedErr
+		}
+		if excluded {
+			return errSessionExcluded
+		}
 	}
 	if options.UsageOnly {
 		if err := clearSessionVectorsTx(ctx, tx, sess.ID); err != nil {
@@ -3311,7 +3523,7 @@ func (s *Sync) pushMessages(
 ) (count int, changed bool, err error) {
 	snapshot, err := s.local.BeginMessageSnapshot(ctx)
 	if err != nil {
-		return 0, false, err
+		return 0, false, fmt.Errorf("%w: %w", errLocalPushRead, err)
 	}
 	defer func() { err = errors.Join(err, snapshot.Close()) }()
 	if s.afterMessageSnapshot != nil {
@@ -3338,13 +3550,13 @@ func (s *Sync) pushMessages(
 		var transcriptChanged bool
 		boundary, transcriptChanged, err = pushSuffixBoundary(ctx, snapshot, sessionID, comparisons.messageFields(sessionID))
 		if err != nil {
-			return 0, false, err
+			return 0, false, fmt.Errorf("%w: %w", errLocalPushRead, err)
 		}
 		usageFP, known := sessionUsageFingerprints[sessionID]
 		if !known {
 			usageFP, err = localUsageEventPGFingerprint(ctx, snapshot, sessionID)
 			if err != nil {
-				return 0, false, err
+				return 0, false, fmt.Errorf("%w: %w", errLocalPushRead, err)
 			}
 		}
 		usageChanged = usageFP != comparisons.UsageEventFingerprint[sessionID]
@@ -3819,16 +4031,16 @@ func resolvePinnedMessageTarget(
 		return 0, "", false, nil
 	}
 	if pin.sourceUUID != "" {
-		// The stored uuid is matched alongside its session-scoped
-		// form so a pin saved against a bare Devin node/step id
-		// re-attaches after the re-parse restamps rows. Passing the
-		// raw value twice when no scoped form applies keeps the
-		// query shape static. Every uniqueness and multiplicity
-		// count below measures the COMBINED {bare, scoped}
-		// candidate set, not just the form one candidate row
-		// carries: if a bare and a scoped row ever coexist, each
-		// per-row count would look unique and the pin would attach
-		// to whichever row the scan returned first.
+		// Measure uniqueness and occurrence rank across bare and scoped
+		// IDs together. A legacy Pi pin lacks the entry timestamp, so
+		// match its ID up to the @ delimiter (id and id:skill differ).
+		_, rawID := parser.StripHostPrefix(sessionID)
+		barePi := strings.HasPrefix(rawID, "pi:") && !strings.Contains(pin.sourceUUID, "@")
+		const candidates = `WITH candidates AS (
+			SELECT ordinal, source_uuid, role, content FROM messages
+			WHERE session_id = $1 AND (source_uuid IN ($2, $3)
+				OR ($4 AND left(source_uuid, length($2)+1) = $2 || '@'))
+		) `
 		scopedUUID := pin.sourceUUID
 		if scoped, ok := legacyDevinScopedSourceUUID(
 			sessionID, pin.sourceUUID,
@@ -3837,18 +4049,10 @@ func resolvePinnedMessageTarget(
 		}
 		if pin.sourceUUIDCount == 1 {
 			target, sourceUUID, ok, err := scanPinnedMessageTarget(
-				tx.QueryRowContext(ctx, `
-					SELECT m.ordinal, m.source_uuid
-					FROM messages m
-					WHERE m.session_id = $1
-						AND m.source_uuid IN ($2, $3)
-						AND (
-							SELECT COUNT(*)
-							FROM messages same_uuid
-							WHERE same_uuid.session_id = m.session_id
-								AND same_uuid.source_uuid IN ($2, $3)
-						) = 1`,
-					sessionID, pin.sourceUUID, scopedUUID,
+				tx.QueryRowContext(ctx, candidates+`
+					SELECT ordinal, source_uuid FROM candidates
+					WHERE (SELECT COUNT(*) FROM candidates) = 1`,
+					sessionID, pin.sourceUUID, scopedUUID, barePi,
 				),
 			)
 			if err != nil {
@@ -3874,31 +4078,22 @@ func resolvePinnedMessageTarget(
 		// multiplicity, so the pin drops instead of attaching to an
 		// arbitrary row.
 		target, sourceUUID, ok, err := scanPinnedMessageTarget(
-			tx.QueryRowContext(ctx, `
+			tx.QueryRowContext(ctx, candidates+`
 				SELECT m.ordinal, m.source_uuid
-				FROM messages m
-				WHERE m.session_id = $1
-					AND m.source_uuid IN ($2, $3)
-					AND m.role = $4
-					AND m.content = $5
+				FROM candidates m
+				WHERE m.role = $5 AND m.content = $6
 					AND (
-						SELECT COUNT(*)
-						FROM messages same_identity
-						WHERE same_identity.session_id = m.session_id
-							AND same_identity.source_uuid IN ($2, $3)
-							AND same_identity.role = m.role
+						SELECT COUNT(*) FROM candidates same_identity
+						WHERE same_identity.role = m.role
 							AND same_identity.content = m.content
-					) = $6
+					) = $7
 					AND (
-						SELECT COUNT(*)
-						FROM messages identity_rank
-						WHERE identity_rank.session_id = m.session_id
-							AND identity_rank.source_uuid IN ($2, $3)
-							AND identity_rank.role = m.role
+						SELECT COUNT(*) FROM candidates identity_rank
+						WHERE identity_rank.role = m.role
 							AND identity_rank.content = m.content
 							AND identity_rank.ordinal <= m.ordinal
-					) = $7`,
-				sessionID, pin.sourceUUID, scopedUUID,
+					) = $8`,
+				sessionID, pin.sourceUUID, scopedUUID, barePi,
 				pin.role, pin.content,
 				pin.sourceIdentityCount, pin.sourceIdentityRank,
 			),
@@ -4021,23 +4216,24 @@ func bulkInsertMessages(
 			provider_id,
 			has_context_tokens, has_output_tokens,
 			claude_message_id, claude_request_id,
-			source_type, source_subtype, prompt_source, source_uuid,
+			source_type, source_subtype, prompt_source, direct_skills, source_uuid,
 			source_parent_uuid, is_sidechain,
-			is_compact_boundary) VALUES `)
-		args := make([]any, 0, len(batch)*30)
+			is_compact_boundary, dialogue_is_content) VALUES `)
+		const columns = 32
+		args := make([]any, 0, len(batch)*columns)
 		for j, m := range batch {
 			if j > 0 {
 				b.WriteByte(',')
 			}
-			p := j*30 + 1
+			p := j*columns + 1
 			fmt.Fprintf(&b,
-				"($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
+				"($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
 				p, p+1, p+2, p+3, p+4,
 				p+5, p+6, p+7, p+8, p+9,
 				p+10, p+11, p+12, p+13, p+14, p+15,
 				p+16, p+17, p+18, p+19, p+20,
 				p+21, p+22, p+23, p+24, p+25, p+26, p+27,
-				p+28, p+29,
+				p+28, p+29, p+30, p+31,
 			)
 			ts, err := optionalSQLiteTimestamp(m.Timestamp)
 			if err != nil {
@@ -4052,7 +4248,8 @@ func bulkInsertMessages(
 			// bytes (e.g. raw protobuf fragments), which PG
 			// rejects with SQLSTATE 22021.
 			var dialogue any
-			if stored, _ := db.StoredDialogue(m.Content, m.ThinkingText, m.DialogueText); stored != nil {
+			stored, dialogueIsContent := db.StoredDialogue(m.Content, m.ThinkingText, m.DialogueText)
+			if stored != nil {
 				dialogue = sanitizePG(*stored)
 			}
 			tokenUsage := sanitizePG(string(m.TokenUsage))
@@ -4075,10 +4272,11 @@ func bulkInsertMessages(
 				sanitizePG(m.SourceType),
 				sanitizePG(m.SourceSubtype),
 				sanitizePG(m.PromptSource),
+				m.DirectSkills.Encode(),
 				sanitizePG(m.SourceUUID),
 				sanitizePG(m.SourceParentUUID),
 				m.IsSidechain,
-				m.IsCompactBoundary,
+				m.IsCompactBoundary, dialogueIsContent,
 			)
 		}
 		if _, err := tx.ExecContext(
@@ -4165,7 +4363,7 @@ func bulkInsertUsageEvents(
 }
 
 func bulkInsertCursorUsageEvents(
-	ctx context.Context, tx *sql.Tx, events []db.CursorUsageEvent,
+	ctx context.Context, tx *sql.Tx, events []db.CursorUsageEvent, conversations bool,
 ) error {
 	if len(events) == 0 {
 		return nil
@@ -4176,24 +4374,39 @@ func bulkInsertCursorUsageEvents(
 		batch := events[i:end]
 
 		var b strings.Builder
-		b.WriteString(`INSERT INTO cursor_usage_events (
+		table := "cursor_usage_events"
+		if conversations {
+			table = "cursor_usage_conversations"
+		}
+		b.WriteString(`INSERT INTO ` + table + ` (
 			occurred_at, model, kind,
 			input_tokens, output_tokens,
 			cache_write_tokens, cache_read_tokens,
 			charged_microdollars, cursor_token_fee_microdollars,
-			user_id, user_email, is_headless, dedup_key, agent
-		) VALUES `)
+			user_id, user_email, is_headless, dedup_key, agent`)
+		if conversations {
+			b.WriteString(", fingerprint")
+		}
+		b.WriteString(`) VALUES `)
 		args := make([]any, 0, len(batch)*14)
 		for j, ev := range batch {
 			if j > 0 {
 				b.WriteByte(',')
 			}
-			p := j*14 + 1
+			width := 14
+			if conversations {
+				width++
+			}
+			p := j*width + 1
 			fmt.Fprintf(&b,
-				"($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)",
+				"($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d",
 				p, p+1, p+2, p+3, p+4, p+5, p+6,
 				p+7, p+8, p+9, p+10, p+11, p+12, p+13,
 			)
+			if conversations {
+				fmt.Fprintf(&b, ", $%d", p+14)
+			}
+			b.WriteByte(')')
 			occurredAt, ok := ParseSQLiteTimestamp(ev.OccurredAt)
 			if !ok {
 				return fmt.Errorf("parsing cursor usage occurred_at %q", ev.OccurredAt)
@@ -4218,6 +4431,9 @@ func bulkInsertCursorUsageEvents(
 				sanitizePG(ev.DedupKey),
 				sanitizePG(agent),
 			)
+			if conversations {
+				args = append(args, sanitizePG(db.CursorUsageFingerprint(ev.DedupKey)))
+			}
 		}
 		b.WriteString(` ON CONFLICT DO NOTHING`)
 		if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
@@ -4241,7 +4457,7 @@ func bulkInsertToolCalls(
 	var rows []tcRow
 	for _, m := range msgs {
 		for i, tc := range m.ToolCalls {
-			rows = append(rows, tcRow{m.Ordinal, i, tc})
+			rows = append(rows, tcRow{m.Ordinal, db.ResolvedToolCallIndex(i, tc), tc})
 		}
 	}
 	if len(rows) == 0 {
@@ -4312,8 +4528,9 @@ func bulkInsertToolResultEvents(
 	var rows []evRow
 	for _, m := range msgs {
 		for i, tc := range m.ToolCalls {
+			callIndex := db.ResolvedToolCallIndex(i, tc)
 			for _, ev := range tc.ResultEvents {
-				rows = append(rows, evRow{m.Ordinal, i, ev})
+				rows = append(rows, evRow{m.Ordinal, callIndex, ev})
 			}
 		}
 	}
@@ -4406,8 +4623,8 @@ func (s *Sync) pushSecretFindings(
 	findings, err := s.local.SessionSecretFindings(ctx, sessionID)
 	if err != nil {
 		return false, fmt.Errorf(
-			"reading local secret_findings for %s: %w",
-			sessionID, err,
+			"%w: reading local secret_findings for %s: %w",
+			errLocalPushRead, sessionID, err,
 		)
 	}
 	if len(findings) == 0 {
@@ -4581,6 +4798,13 @@ const cursorUsageHighWaterKeyPrefix = "cursor_usage_max_id:"
 // generation, or a full push, sends every row again. The dedup index makes
 // rows the target already holds no-ops.
 func (s *Sync) syncCursorUsageEvents(ctx context.Context, full bool) error {
+	if err := s.syncCursorUsageTable(ctx, full, false); err != nil {
+		return err
+	}
+	return s.syncCursorUsageTable(ctx, full, true)
+}
+
+func (s *Sync) syncCursorUsageTable(ctx context.Context, full, conversations bool) error {
 	// Cursor admin rows are global and unattributed, so project-filtered pushes
 	// cannot sync them honestly.
 	if s.isFiltered() {
@@ -4595,6 +4819,9 @@ func (s *Sync) syncCursorUsageEvents(ctx context.Context, full bool) error {
 		return nil
 	}
 	key := cursorUsageHighWaterKeyPrefix + s.archiveID
+	if conversations {
+		key = "cursor_conversation_max_id_v1:" + s.archiveID
+	}
 	var sinceID int64
 	if !full {
 		var stored string
@@ -4603,10 +4830,9 @@ func (s *Sync) syncCursorUsageEvents(ctx context.Context, full bool) error {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("reading cursor usage high-water id: %w", err)
 		}
-		if id, generation, ok := strings.Cut(stored, ":"); ok && generation == s.databaseGeneration {
-			if sinceID, err = strconv.ParseInt(id, 10, 64); err != nil {
-				return fmt.Errorf("parsing cursor usage high-water id %q: %w", stored, err)
-			}
+		sinceID, err = storage.ParseUsagePosition(stored, s.databaseGeneration)
+		if err != nil {
+			return fmt.Errorf("parsing cursor usage high-water id %q: %w", stored, err)
 		}
 	}
 	if sinceID >= localMax {
@@ -4631,7 +4857,15 @@ func (s *Sync) syncCursorUsageEvents(ctx context.Context, full bool) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if err := bulkInsertCursorUsageEvents(ctx, tx, events); err != nil {
+	selected := make([]db.CursorUsageEvent, 0, len(events))
+	for _, ev := range events {
+		ev, ok := db.CursorUsageMirrorRow(ev, conversations)
+		if !ok {
+			continue
+		}
+		selected = append(selected, ev)
+	}
+	if err := bulkInsertCursorUsageEvents(ctx, tx, selected, conversations); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `

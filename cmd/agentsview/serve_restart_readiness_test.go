@@ -23,7 +23,7 @@ func TestRestartDuringRuntimePublication(t *testing.T) {
 	require.NoError(t, cmd.Flags().Parse([]string{"--host=127.0.0.1", "--port=0", "--no-sync", "--require-auth=false"}))
 	cfg, err := config.LoadPFlags(cmd.Flags())
 	require.NoError(t, err)
-	opts := serveOptions{NoSyncExplicit: true, RestartArgs: serveRestartArgs(cmd.Flags()), ReloadConfig: func() (config.Config, error) { return config.LoadPFlags(cmd.Flags()) }}
+	opts := serveOptions{RestartArgs: serveRestartArgs(cmd.Flags()), ReloadConfig: func() (config.Config, error) { return config.LoadPFlags(cmd.Flags()) }}
 	previousArgs := os.Args
 	original := writeDaemonRuntimeWithAuthAndNoSync
 	entered, unblock := make(chan struct{}), make(chan struct{})
@@ -111,6 +111,7 @@ func TestRestartLaunchLockRespectsCancellation(t *testing.T) {
 }
 
 func TestRestartLaunchLockReportsDirectoryFailure(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, nil, 0o600))
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

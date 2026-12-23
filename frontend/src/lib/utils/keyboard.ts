@@ -7,11 +7,15 @@ import { ignoreShortcut } from "../search/find-input.js";
 import { inSessionSearch } from "../stores/inSessionSearch.svelte.js";
 import { openPromptPicker } from "../components/layout/prompt-picker.js";
 import { messages } from "../stores/messages.svelte.js";
-import { getExportUrl } from "../api/client.js";
+import { exportActiveSession } from "./session-export.js";
 import { SessionsService, type ResumeRequest } from "../api/generated/index";
-import { supportsResume, buildResumeCommand, formatResumeResponseCommand } from "./resume.js";
+import {
+  canResumeSession,
+  buildResumeCommand,
+  formatResumeResponseCommand,
+  reportTranscriptGone,
+} from "./resume.js";
 import { copyToClipboard } from "./clipboard.js";
-import { reportTelemetry } from "./telemetry.js";
 import { toggleSidebarWithFocus } from "./sidebar-toggle.js";
 import {
   getSessionListElement,
@@ -188,33 +192,24 @@ export function registerShortcuts(opts: ShortcutOptions): () => void {
       return;
     }
 
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (router.route !== "sessions") return;
+      const target = resolveArrowTarget(
+        document.activeElement,
+        getSessionListElement(),
+        lastArrowInteraction,
+      );
+      if (target === "none" || !sessions.activeSessionId) return;
+      e.preventDefault();
+      const delta = e.key === "ArrowDown" ? 1 : -1;
+      if (target === "sessionList") navigateRegisteredSessionList(delta);
+      else opts.navigateMessage(delta);
+      return;
+    }
+
     const keyActions: Record<string, () => void> = {
       j: () => opts.navigateMessage(1),
-      ArrowDown: () => {
-        const target = resolveArrowTarget(
-          document.activeElement,
-          getSessionListElement(),
-          lastArrowInteraction,
-        );
-        if (target === "sessionList") {
-          navigateRegisteredSessionList(1);
-        } else if (target === "message") {
-          opts.navigateMessage(1);
-        }
-      },
       k: () => opts.navigateMessage(-1),
-      ArrowUp: () => {
-        const target = resolveArrowTarget(
-          document.activeElement,
-          getSessionListElement(),
-          lastArrowInteraction,
-        );
-        if (target === "sessionList") {
-          navigateRegisteredSessionList(-1);
-        } else if (target === "message") {
-          opts.navigateMessage(-1);
-        }
-      },
       "]": () => navigateSessions(1),
       "[": () => navigateSessions(-1),
       t: () => {
@@ -226,10 +221,7 @@ export function registerShortcuts(opts: ShortcutOptions): () => void {
       // A trashed session opened from search is read-only, so export,
       // publish, star, resume, and delete skip it as its header does.
       e: () => {
-        if (sessions.activeSessionId && !sessions.activeSessionTrashed) {
-          window.open(getExportUrl(sessions.activeSessionId), "_blank");
-          reportTelemetry("export_run", { format: "html" });
-        }
+        if (!sessions.activeSessionTrashed) void exportActiveSession();
       },
       p: () => {
         const id = sessions.activeSessionId;
@@ -246,7 +238,7 @@ export function registerShortcuts(opts: ShortcutOptions): () => void {
       },
       c: () => {
         const session = sync.hostSessionActionsAvailable && sessions.activeSession;
-        if (session && !session.deleted_at && supportsResume(session.agent)) {
+        if (session && !session.deleted_at && canResumeSession(session)) {
           // Copy a runnable resume command. Cursor needs the backend cwd
           // applied client-side so the copied command is self-contained.
           SessionsService.postApiV1SessionsByIdResume({ id: session.id }, {
@@ -260,7 +252,8 @@ export function registerShortcuts(opts: ShortcutOptions): () => void {
                 });
               if (cmd) void copyToClipboard(cmd);
             })
-            .catch(() => {
+            .catch((error) => {
+              if (reportTranscriptGone(error)) return;
               const cmd = buildResumeCommand(session.agent, session.id, {
                 model: activeResumeModel(session.id),
               });

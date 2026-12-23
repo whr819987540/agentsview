@@ -54,7 +54,7 @@ func replicaVectorUnavailableReason(
 // restart re-runs this gate.
 func wireReplicaVectorSearch(
 	ctx context.Context, appCfg config.Config, backend storage.Replica,
-	store storage.ReplicaStore, label string,
+	store storage.ReplicaStore, label string, warmer *queryWarmer,
 ) error {
 	vectorStore, ok := store.(storage.VectorSearchStore)
 	if !ok {
@@ -103,8 +103,9 @@ func wireReplicaVectorSearch(
 	if err != nil {
 		return fmt.Errorf("building query encoder: %w", err)
 	}
+	encode := enc.Encode
 	encodeQuery := func(ctx context.Context, text string) ([]float32, error) {
-		return kitvec.EncodeOne(ctx, enc, text)
+		return kitvec.EncodeOne(ctx, encode, text)
 	}
 	info := storage.VectorGenerationInfo{Fingerprint: gen.Fingerprint(), Model: gen.Model}
 	searcher, unavailable, err := provider.OpenVectorSearcher(
@@ -126,6 +127,9 @@ func wireReplicaVectorSearch(
 		log.Printf("%s: %s", label, reason)
 		return nil
 	}
+	if warmer != nil {
+		encode = warmer.wrap(enc, appCfg.Vector.Embeddings)
+	}
 	vectorStore.SetVectorSearcher(searcher)
 	log.Printf("%s: semantic search enabled (fingerprint %s, model %s)",
 		label, info.Fingerprint, gen.Model)
@@ -145,15 +149,27 @@ var wireReplicaReadVectorSearchFn = wireReplicaReadVectorSearch
 // as a warning and the command continues with semantic search returning
 // db.ErrSemanticUnavailable. Stores that are not replica stores (test fakes
 // injected through the store opener) are left untouched.
+// blockHostedReplicaRead keeps the hosted switch, which retires workstation
+// derivation, from giving a direct read an encoder. Replica servers own their
+// own encoding and never pass through here.
+func blockHostedReplicaRead(cfg config.Config, store storage.ReplicaStore) bool {
+	vectorStore, ok := store.(storage.VectorSearchStore)
+	if !ok || !cfg.HostedRawMode() {
+		return false
+	}
+	vectorStore.SetSemanticUnavailableReason(config.ErrHostedRawMode.Error())
+	return true
+}
+
 func wireReplicaReadVectorSearch(
-	ctx context.Context, cfg config.Config, backend storage.Replica, store db.Store,
+	ctx context.Context, cfg config.Config, backend storage.Replica, store db.Store, warmer *queryWarmer,
 ) {
 	replicaStore, ok := store.(storage.ReplicaStore)
-	if !ok {
+	if !ok || blockHostedReplicaRead(cfg, replicaStore) {
 		return
 	}
 	if err := wireReplicaVectorSearch(
-		ctx, cfg, backend, replicaStore, backend.Name()+" read",
+		ctx, cfg, backend, replicaStore, backend.Name()+" read", warmer,
 	); err != nil {
 		log.Printf(
 			"warning: wiring %s semantic search: %v; continuing without semantic search",

@@ -16,6 +16,14 @@ func TestResolveFilePathFromJSON(t *testing.T) {
 		{"path key", `{"path":"src/x.go"}`, "src/x.go"},
 		{"filePath key", `{"filePath":"app.ts"}`, "app.ts"},
 		{"file key", `{"file":"new.go"}`, "new.go"},
+		{"notebook", `{"notebook_path":"notes.ipynb"}`, "notes.ipynb"},
+		{"directory", `{"dir_path":"src"}`, "src"},
+		{"file_path beats directory", `{"file_path":"a","dir_path":"src"}`, "a"},
+		{"path beats directory", `{"path":"b","dir_path":"src"}`, "b"},
+		{"filePath beats directory", `{"filePath":"c","dir_path":"src"}`, "c"},
+		{"file beats directory", `{"file":"d","dir_path":"src"}`, "d"},
+		{"skip empty and nonstrings", `{"file_path":[],"path":false,"filePath":2,"file":"","dir_path":"src"}`, "src"},
+		{"nonstring directory", `{"dir_path":{"path":"src"}}`, ""},
 		{"precedence file_path wins", `{"path":"p","file_path":"fp"}`, "fp"},
 		{"precedence path beats filePath", `{"path":"b","filePath":"c"}`, "b"},
 		{"precedence filePath beats file", `{"filePath":"c","file":"d"}`, "c"},
@@ -78,6 +86,7 @@ func TestRedactedToolUseRenderingKeepsPathsAndDropsArguments(t *testing.T) {
 }
 
 func TestToolUseRenderingCandidatesRebuildGrokSummaries(t *testing.T) {
+	t.Parallel()
 	pairs := ToolUseRenderingCandidates(
 		"", "WebSearch", "web_search", `{"type":"search","query":"payroll export"}`,
 	)
@@ -163,6 +172,7 @@ func TestRedactToolUseRenderingHandlesProviderRenderers(t *testing.T) {
 }
 
 func TestReduceToolInputToPathsStable(t *testing.T) {
+	t.Parallel()
 	const input = `{"path":"src/main.go","file_path":"src/other.go","dir_path":"src","notebook_path":"notes.ipynb","content":"discard"}`
 	for range 20 {
 		assert.Equal(t, `{"dir_path":"src","file_path":"src/other.go","notebook_path":"notes.ipynb","path":"src/main.go"}`, reduceToolInputToPaths(input))

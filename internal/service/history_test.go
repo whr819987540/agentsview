@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/dbtest"
 	"go.kenn.io/agentsview/internal/service"
+	"go.kenn.io/agentsview/internal/signals"
 )
 
 // seedEditHistory stores a parent session that edits two files and two
@@ -34,6 +35,11 @@ func seedEditHistory(t *testing.T, d *db.DB) {
 		edit("parent", 1, "internal/app/util.go", "2024-06-01T10:01:00Z"),
 	)
 	dbtest.SeedMessages(t, d, edit("other", 0, "internal/app/main.go", "2024-06-01T11:00:00Z"))
+	read := dbtest.AsstMsg("parent", 2, "[Read: internal/app/main.go]")
+	read.Timestamp = "2024-06-01T12:00:00Z"
+	read.HasToolUse = true
+	read.ToolCalls = []db.ToolCall{{SessionID: "parent", ToolName: "Read", Category: "Read", FilePath: "internal/app/main.go"}}
+	dbtest.SeedMessages(t, d, read)
 	for _, child := range []struct{ id, relationship, started string }{
 		{"child-sub", "subagent", "2024-06-01T10:05:00Z"},
 		{"child-fork", "fork", "2024-06-01T10:06:00Z"},
@@ -82,32 +88,41 @@ func TestChildSessionsBothBackends(t *testing.T) {
 	}
 }
 
-func TestRecentEditsBothBackends(t *testing.T) {
+func TestRecentFileActivityBothBackends(t *testing.T) {
 	t.Parallel()
 	for name, svc := range historyBackends(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			res, err := svc.RecentEdits(t.Context(), service.RecentEditsFilter{Search: "MAIN.go"})
+			res, err := svc.RecentFileActivity(t.Context(), service.RecentFileActivityFilter{Search: "MAIN.go"})
 			require.NoError(t, err)
 			require.Len(t, res.Files, 2, "one group per project")
 			assert.Equal(t, "proj-b", res.Files[0].Project)
 			assert.Equal(t, "other", res.Files[0].LastSessionID)
 			assert.Equal(t, "proj", res.Files[1].Project)
-			require.Len(t, res.Files[1].Edits, 1)
-			assert.Equal(t, "parent", res.Files[1].Edits[0].SessionID)
+			require.Len(t, res.Files[1].Calls, 1)
+			assert.Equal(t, "parent", res.Files[1].Calls[0].SessionID)
+			assert.Equal(t, (signals.ToolCallRow{ToolName: "Edit"}).Fingerprint(), res.Files[1].Calls[0].CallFingerprint)
 			assert.False(t, res.HasMore)
 
-			oversized, err := svc.RecentEdits(t.Context(), service.RecentEditsFilter{Limit: 201})
+			oversized, err := svc.RecentFileActivity(t.Context(), service.RecentFileActivityFilter{Limit: 201})
 			require.NoError(t, err, "out-of-range limits fall back to the default")
 			assert.Len(t, oversized.Files, 3)
 
-			page, err := svc.RecentEdits(t.Context(), service.RecentEditsFilter{
+			page, err := svc.RecentFileActivity(t.Context(), service.RecentFileActivityFilter{
 				Project: "proj", Limit: 1, Offset: 1,
 			})
 			require.NoError(t, err)
 			require.Len(t, page.Files, 1)
 			assert.Equal(t, "internal/app/main.go", page.Files[0].FilePath)
 			assert.False(t, page.HasMore)
+
+			reads, err := svc.RecentFileActivity(t.Context(), service.RecentFileActivityFilter{Search: "MAIN.go", Category: "Read"})
+			require.NoError(t, err)
+			require.Len(t, reads.Files, 1)
+			assert.Equal(t, "proj", reads.Files[0].Project)
+			assert.Equal(t, 1, reads.Files[0].SessionCount)
+			require.Len(t, reads.Files[0].Calls, 1)
+			assert.Equal(t, "Read", reads.Files[0].Calls[0].Category)
 		})
 	}
 }
@@ -190,10 +205,43 @@ func TestToolAndSignalAnalyticsBothBackends(t *testing.T) {
 	}
 }
 
+func TestSkillAnalyticsBothBackends(t *testing.T) {
+	t.Parallel()
+	env := newHTTPBackendEnv(t)
+	const timestamp = "2024-06-04T10:00:00Z"
+	msg := dbtest.AsstMsg("skill", 0, "Reviewing")
+	msg.Timestamp = timestamp
+	msg.HasToolUse = true
+	msg.ToolCalls = []db.ToolCall{{SessionID: "skill", ToolName: "Skill", Category: "Skill", SkillName: "review"}}
+	dbtest.SeedSessionWithMessages(t, env.DB, "skill", "app", []db.Message{msg}, func(s *db.Session) { s.StartedAt = new(timestamp) })
+	window := service.AnalyticsRequest{From: "2024-06-04", To: "2024-06-04", IncludeOneShot: true}
+	for name, svc := range map[string]service.SessionService{
+		"direct": service.NewDirectBackend(env.DB, nil),
+		"http":   env.Backend("", false),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct{ granularity, date string }{
+				{"", "2024-06-03"}, {"day", "2024-06-04"}, {"month", "2024-06-01"},
+			} {
+				got, err := svc.SkillAnalytics(t.Context(), service.SkillAnalyticsRequest{
+					AnalyticsRequest: window, Granularity: tc.granularity,
+				})
+				require.NoError(t, err)
+				assert.Equal(t, []db.SkillTrendEntry{{Date: tc.date, BySkill: map[string]int{"review": 1}}}, got.Trend, "granularity %q", tc.granularity)
+			}
+
+			_, err := svc.SkillAnalytics(t.Context(), service.SkillAnalyticsRequest{Granularity: "year"})
+			var inputErr *service.AnalyticsInputError
+			require.ErrorAs(t, err, &inputErr)
+		})
+	}
+}
+
 func TestActivityReportBothBackendsReturnsEverySession(t *testing.T) {
 	t.Parallel()
-	// More sessions than one daemon page, so the HTTP backend must follow
-	// the session cursor.
+	// More sessions than the daemon's default page verifies both backends
+	// return the complete report.
 	const extra = activity.DefaultSessionPageLimit + 5
 	for name, svc := range analyticsBackends(t, extra) {
 		t.Run(name, func(t *testing.T) {

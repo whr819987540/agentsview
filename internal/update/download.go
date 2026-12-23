@@ -114,7 +114,7 @@ func aria2Args(url, dir, name string) []string {
 // downloadWithAria2 runs the aria2c at aria2 to download url to dest.
 // aria2c writes its progress and errors to the terminal.
 func downloadWithAria2(ctx context.Context, aria2, url, dest string) error {
-	cmd := exec.CommandContext(ctx, aria2,
+	cmd := exec.CommandContext(ctx, aria2, //nolint:forbidigo // aria2c draws its progress in the parent's console; a hidden console of its own would lose it
 		aria2Args(url, filepath.Dir(dest), filepath.Base(dest))...,
 	)
 	cmd.Stdout = os.Stdout

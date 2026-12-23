@@ -98,7 +98,9 @@ func CodexForkReplayMessages(
 	// them collected, not suppressed.
 	b := newCodexSessionBuilder(AgentCodex, false, nil, sink)
 
-	snapshot, err := openCodexRollout(ctx, path)
+	// The stored path can name the form of the rollout that is gone, since
+	// Codex compresses a rollout in place after a while.
+	snapshot, err := openCodexRollout(ctx, codexCurrentRolloutPath(path))
 	if err != nil {
 		return nil, false, err
 	}
@@ -173,6 +175,13 @@ func CodexForkReplayMessages(
 			b.model = payload.Get("model").Str
 		case codexTypeResponseItem:
 			b.handleResponseItem(ctx, payload, ts)
+		case codexTypeEventMsg:
+			// The full parse stores a row for each completed patch that no
+			// call shows, so the prefix needs one to match the parent's rows.
+			switch payload.Get("type").Str {
+			case "item_completed", "patch_apply_end":
+				b.handleCompletedPatch(ctx, payload)
+			}
 		}
 	}
 	lr := newLineReaderContext(ctx, snapshot.Reader, maxLineSize)

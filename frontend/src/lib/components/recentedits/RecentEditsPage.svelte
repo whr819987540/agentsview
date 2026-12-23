@@ -1,40 +1,28 @@
 <script lang="ts">
-  import { SearchInput } from "@kenn-io/kit-ui";
+  import { Notice, SearchInput } from "@kenn-io/kit-ui";
   import { PencilIcon } from "../../icons.js";
   import { m } from "../../i18n/index.js";
-  import { RecentEditsService } from "../../api/generated/index";
+  import {
+    RecentFileActivityService,
+    SessionsService,
+    type DbFileActivity,
+    type DbFileToolCall,
+  } from "../../api/generated/index";
   import { isAbortError } from "../../api/runtime.js";
   import { ui } from "../../stores/ui.svelte.js";
   import { router } from "../../stores/router.svelte.js";
   import { sessions } from "../../stores/sessions.svelte.js";
   import { formatRelativeTime } from "../../utils/format.js";
+  import { findToolCallByIndex } from "../../utils/tool-call-index.js";
+  import { toolCallFingerprint } from "../../utils/tool-call-fingerprint.js";
+  import { isAbsolutePath } from "../../utils/tool-params.js";
   import ProjectTypeahead from "../layout/ProjectTypeahead.svelte";
   import LoadError from "../shared/LoadError.svelte";
   import { failureMessage } from "../../utils/failure.js";
   import { LatestRead } from "../../utils/latest-read.js";
 
-  interface Edit {
-    session_id: string;
-    ordinal: number;
-    call_index: number;
-    tool_use_id?: string;
-    tool_name: string;
-    category: string;
-    timestamp?: string;
-  }
-
-  interface FileRow {
-    project: string;
-    file_path: string;
-    edit_count: number;
-    last_edited_at?: string;
-    last_session_id: string;
-    edits: Edit[];
-    edits_truncated: boolean;
-  }
-
   const PAGE = 50;
-  let files = $state<FileRow[]>([]);
+  let files = $state<DbFileActivity[]>([]);
   let hasMore = $state(false);
   let loadError: string | null = $state(null);
   let loading = $state(true);
@@ -47,19 +35,24 @@
   // Debounce timer for the file-path search box; plain, gates control flow.
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   const pageRead = new LatestRead();
+  // The edit whose call no longer matches the saved list, and the check that
+  // reads the transcript's current call before jumping.
+  const jumpRead = new LatestRead();
+  let changed = $state.raw<DbFileToolCall | null>(null);
 
-  function key(f: FileRow) {
+  function key(f: DbFileActivity) {
     return JSON.stringify([f.project, f.file_path]);
   }
 
   function shortPath(p: string) {
-    const parts = p.split("/");
-    return parts.slice(-2).join("/");
+    const sep = isAbsolutePath(p) && !p.startsWith("/") ? /([\\/])/ : /(\/)/;
+    return p.split(sep).slice(-3).join("");
   }
 
   async function load(reset = false) {
     const seq = ++requestSeq;
     const signal = pageRead.begin();
+    if (reset) dropJump();
     const project = sessions.filters.project || undefined;
     const searchTerm = search.trim() || undefined;
     // Derive the page offset from what is already loaded so a failed page
@@ -72,7 +65,7 @@
       files = [];
     }
     try {
-      const res = (await RecentEditsService.getApiV1RecentEdits({
+      const res = (await RecentFileActivityService.getApiV1RecentEdits({
           limit: PAGE,
           offset: requestOffset,
           project,
@@ -94,7 +87,7 @@
     }
   }
 
-  function toggle(f: FileRow) {
+  function toggle(f: DbFileActivity) {
     const k = key(f);
     const next = new Set(expanded);
     if (next.has(k)) {
@@ -105,9 +98,53 @@
     expanded = next;
   }
 
-  function jump(e: Edit) {
-    ui.scrollToOrdinal(e.ordinal, e.session_id);
+  // Forget a pending check and the notice it may have raised.
+  function dropJump() {
+    jumpRead.cancel();
+    changed = null;
+  }
+
+  function open(e: DbFileToolCall) {
+    // The transcript rejects the selection if the call changed while it loads.
+    ui.scrollToOrdinal(e.ordinal, e.session_id, {
+      index: e.call_index,
+      toolUseId: e.tool_use_id ?? "",
+      fingerprint: e.call_fingerprint,
+    });
     router.navigateToSession(e.session_id);
+  }
+
+  // The list is a snapshot, so a rescan can move or replace the call. Read
+  // the message now at the saved ordinal and open the session only when it
+  // still holds the same call.
+  async function jump(e: DbFileToolCall) {
+    const signal = jumpRead.begin();
+    changed = null;
+    let holds: boolean;
+    try {
+      const res = await SessionsService.getApiV1SessionsByIdMessages(
+        { id: e.session_id },
+        { from: e.ordinal, limit: 1, direction: "asc" },
+        { signal },
+      );
+      if (!jumpRead.isCurrent(signal)) return;
+      // The read starts at the ordinal and returns the next message when
+      // that one is gone.
+      const msg = res.messages[0];
+      const held =
+        msg?.ordinal === e.ordinal ? findToolCallByIndex(msg.tool_calls, e.call_index) : undefined;
+      holds =
+        held !== undefined &&
+        (held.tool_use_id ?? "") === (e.tool_use_id ?? "") &&
+        toolCallFingerprint(held.tool_name, held.input_json ?? "") === e.call_fingerprint;
+    } catch (err) {
+      if (isAbortError(err) || !jumpRead.isCurrent(signal)) return;
+      // No answer; the transcript still rejects a changed call.
+      holds = true;
+    }
+    jumpRead.finish(signal);
+    if (holds) open(e);
+    else changed = e;
   }
 
   function loadMore() {
@@ -115,6 +152,7 @@
   }
 
   function refresh() {
+    dropJump();
     load(true);
   }
 
@@ -122,6 +160,7 @@
   // reset load so paging restarts from the top of the filtered results.
   function scheduleSearch() {
     clearTimeout(searchTimer);
+    dropJump();
     searchTimer = setTimeout(() => load(true), 250);
   }
 
@@ -129,6 +168,7 @@
   $effect(() => () => {
     clearTimeout(searchTimer);
     pageRead.cancel();
+    jumpRead.cancel();
   });
 
   // Initial load, and reload when the header's project filter changes.
@@ -138,6 +178,7 @@
     const proj = sessions.filters.project;
     if (proj !== lastProject) {
       lastProject = proj;
+      dropJump();
       load(true);
     }
   });
@@ -190,17 +231,17 @@
               >{shortPath(f.file_path)}</span
             >
             <span class="re-count"
-              >{m.recent_edits_count({ count: f.edit_count })}</span
+              >{m.recent_edits_count({ count: f.call_count })}</span
             >
-            {#if f.last_edited_at}
+            {#if f.last_activity_at}
               <span class="re-time"
-                >{formatRelativeTime(f.last_edited_at)}</span
+                >{formatRelativeTime(f.last_activity_at)}</span
               >
             {/if}
           </button>
           {#if expanded.has(key(f))}
             <div class="re-edits">
-              {#each f.edits as e}
+              {#each f.calls as e}
                 <button class="re-edit" onclick={() => jump(e)}>
                   <span class="re-edit-tool">{e.tool_name}</span>
                   <span class="re-edit-session">{e.session_id}</span>
@@ -210,12 +251,22 @@
                     >
                   {/if}
                 </button>
+                {#if changed === e}
+                  <div class="re-changed">
+                    <Notice
+                      tone="warning"
+                      toneLabel={m.recent_edits_changed()}
+                      actionLabel={m.recent_edits_refresh()}
+                      onaction={refresh}
+                    />
+                  </div>
+                {/if}
               {/each}
-              {#if f.edits_truncated}
+              {#if f.calls_truncated}
                 <div class="re-truncated">
                   {m.recent_edits_truncated({
-                    shown: f.edits.length,
-                    total: f.edit_count,
+                    shown: f.calls.length,
+                    total: f.call_count,
                   })}
                 </div>
               {/if}
@@ -428,6 +479,11 @@
     color: var(--text-muted);
     flex-shrink: 0;
     white-space: nowrap;
+  }
+
+  /* Same inset as the edit buttons, so the notice lines up under its edit. */
+  .re-changed {
+    padding: 8px 14px 8px 24px;
   }
 
   .re-truncated {

@@ -67,21 +67,22 @@ const usageMessageFields = `session_id, ordinal, timestamp, model, provider_id,
 var usageMessagesOrderBy = []string{"session_id", "ordinal"}
 
 // usageMessageLowCardinality are the usage_messages columns that hold few
-// distinct values; see convertToLowCardinality.
+// distinct values; see upgradeColumns.
 var usageMessageLowCardinality = []columnSpec{
 	col("model", tLowString), col("provider_id", tLowString),
 }
 
-// ensureUsageMessages creates usage_messages and its view. current holds
-// the table's column types before this call, nil when it is new.
-func ensureUsageMessages(ctx context.Context, conn *sql.DB, current map[string]string) error {
+// usageMessagesSchema returns the CREATE TABLE DDL, SELECT field list, and
+// INSERT target column list for usage_messages so both push and serve share
+// one definition.
+func usageMessagesSchema() (createSQL, selection string, targets []string) {
 	columns := []string{
 		"session_id String", "ordinal Int64", "timestamp Nullable(DateTime64(6, 'UTC'))",
 		"model " + tLowString, "provider_id " + tLowString, "claude_message_id String",
 		"claude_request_id String", "source_uuid String", "push_version UInt64",
 	}
 	fields := []string{usageMessageFields}
-	targets := []string{usageMessageFields}
+	targets = []string{usageMessageFields}
 	for _, column := range usageColumns {
 		columns = append(columns, column.name+" "+column.typ)
 		fields = append(fields, column.expression+" AS "+column.name)
@@ -90,16 +91,24 @@ func ensureUsageMessages(ctx context.Context, conn *sql.DB, current map[string]s
 	columns = append(columns, usageRecordedCostColumn+" Nullable(Int64)")
 	fields = append(fields, chRecordedCostSQL("token_usage")+" AS "+usageRecordedCostColumn)
 	targets = append(targets, usageRecordedCostColumn, "revision")
-	selection := strings.Join(fields, ", ")
+	selection = strings.Join(fields, ", ")
 	// The low bit makes a live insert beat a concurrent, older backfill of
 	// the same push version. UInt128 preserves every possible UInt64 version.
 	columns = append(columns, "revision UInt128")
-	if _, err := conn.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS usage_messages ("+strings.Join(columns, ", ")+`)
-		 ENGINE = ReplacingMergeTree(revision) ORDER BY (`+strings.Join(usageMessagesOrderBy, ", ")+`)
-		 SETTINGS index_granularity = 64`); err != nil {
+	createSQL = "CREATE TABLE IF NOT EXISTS usage_messages (" + strings.Join(columns, ", ") + `)
+		 ENGINE = ReplacingMergeTree(revision) ORDER BY (` + strings.Join(usageMessagesOrderBy, ", ") + `)
+		 SETTINGS index_granularity = 64`
+	return createSQL, selection, targets
+}
+
+// ensureUsageMessages creates usage_messages and its view. current holds
+// the table's column types before this call, nil when it is new.
+func ensureUsageMessages(ctx context.Context, conn *sql.DB, current map[string]columnSpec) error {
+	createSQL, selection, targets := usageMessagesSchema()
+	if _, err := conn.ExecContext(ctx, createSQL); err != nil {
 		return fmt.Errorf("creating stored usage messages: %w", err)
 	}
-	if err := convertToLowCardinality(ctx, conn, "usage_messages", current, usageMessageLowCardinality); err != nil {
+	if err := upgradeColumns(ctx, conn, "usage_messages", current, usageMessageLowCardinality); err != nil {
 		return err
 	}
 	// Mirrors created before the recorded cost column gain it before the view
@@ -128,7 +137,7 @@ func ensureUsageMessages(ctx context.Context, conn *sql.DB, current map[string]s
 	if metadata[marker] == "1" {
 		return nil
 	}
-	log.Print("ClickHouse: filling usage messages before serving; source messages remain unchanged")
+	log.Print("ClickHouse: filling usage messages; source messages remain unchanged")
 	// Name the target columns: an upgraded table has the recorded cost after
 	// revision, a new one before it.
 	if _, err := conn.ExecContext(ctx, "INSERT INTO usage_messages ("+strings.Join(targets, ", ")+
@@ -168,11 +177,7 @@ func usageSessionSnapshotSpec() (tableSpec, error) {
 	}, nil
 }
 
-func ensureUsageSessionSnapshots(ctx context.Context, conn *sql.DB) error {
-	spec, err := usageSessionSnapshotSpec()
-	if err != nil {
-		return err
-	}
+func usageSessionSnapshotsCreateSQL(spec tableSpec) string {
 	var columns []string
 	for _, column := range spec.columns {
 		columns = append(columns, column.ddl())
@@ -199,9 +204,16 @@ func ensureUsageSessionSnapshots(ctx context.Context, conn *sql.DB) error {
 	columns = append(columns, "usage_facts Array(Tuple("+strings.Join(factTypes, ",")+
 		")) MATERIALIZED arrayMap(m -> tuple("+strings.Join(factValues, ",")+"),usage_messages)",
 		chSnapshotPreparesUsageColumn)
-	_, err = conn.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS "+spec.name+" ("+
-		strings.Join(columns, ",")+") ENGINE=ReplacingMergeTree(revision) ORDER BY id")
+	return "CREATE TABLE IF NOT EXISTS " + spec.name + " (" +
+		strings.Join(columns, ",") + ") ENGINE=ReplacingMergeTree(revision) ORDER BY id"
+}
+
+func ensureUsageSessionSnapshots(ctx context.Context, conn *sql.DB) error {
+	spec, err := usageSessionSnapshotSpec()
 	if err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, usageSessionSnapshotsCreateSQL(spec)); err != nil {
 		return fmt.Errorf("creating complete usage snapshots: %w", err)
 	}
 	// Snapshots copy the sessions columns, so a sessions column added later must reach a snapshot table created before it.
@@ -217,7 +229,7 @@ func ensureUsageSessionSnapshots(ctx context.Context, conn *sql.DB) error {
 			return fmt.Errorf("adding clickhouse column %s.%s: %w", spec.name, c.name, err)
 		}
 	}
-	if err := convertToLowCardinality(ctx, conn, spec.name, existing[spec.name], spec.columns); err != nil {
+	if err := upgradeColumns(ctx, conn, spec.name, existing[spec.name], spec.columns); err != nil {
 		return err
 	}
 	if _, has := existing[spec.name][chSnapshotPreparesUsage]; !has {
@@ -328,6 +340,34 @@ const chPreparedUsageRefresh = "EVERY 1 DAY"
 // share of what they read. On a 300,000-row test table, a 5,000-row delta
 // added about 0.13 seconds to the first read after a push.
 const chPreparedUsageBehindShare = 50
+
+// chPreparedUsageRefreshSpacing is the least time between a refresh or
+// rebuild and the next one a push starts because reads prepare too many rows;
+// see preparedUsageRebuildDue. The count covers every usage row of each
+// session pushed since the refresh, so a few long sessions in active use
+// pass the limit again within a push or two of any refresh. On a mirror of
+// 1.7 million prepared rows, pushes 35 seconds apart started about 250
+// refreshes a day that way, each rewriting the whole table, and the push
+// after each one found the count over the limit again. An empty table or
+// changed prices still start one at once.
+const chPreparedUsageRefreshSpacing = time.Hour
+
+// chPreparedUsageRefreshRequestedKey is the sync_metadata key that records
+// the server time, in Unix seconds, at which a push last started a refresh
+// of the view.
+const chPreparedUsageRefreshRequestedKey = "agentsview_prepared_usage_refresh_requested"
+
+// chPreparedUsageAgeSQL returns how many seconds ago prepared_usage last got
+// new rows or a push last started the view's refresh, whichever is later. A
+// refresh still running counts from the push that started it, so pushes
+// during the refresh do not queue another behind it. A rebuild publishes its
+// parts at once, so the newest active part dates it. It takes
+// chPreparedUsageRefreshRequestedKey. Reading system.view_refreshes instead
+// would take a grant the push role does not otherwise need.
+const chPreparedUsageAgeSQL = `SELECT toInt64(toUnixTimestamp(now())) - toInt64(greatest(
+	(SELECT toUnixTimestamp(max(modification_time)) FROM system.parts
+		WHERE database = currentDatabase() AND table = 'prepared_usage' AND active),
+	(SELECT max(toUInt32OrZero(value)) FROM sync_metadata WHERE key = ? SETTINGS final = 0)))`
 
 // chPreparedUsageRefreshSettings apply to every query that fills
 // prepared_usage, whether the view runs it or a push does.
@@ -597,14 +637,19 @@ func chPreparedUsageQuery() string {
 		chUsagePriceRowsSQL()+" WHERE pricing_digest = "+chPreparedUsagePricingDigestSQL, true)
 }
 
-// chUsageChangedSessionsWhere selects the snapshots of the sessions in the
-// usage_changed_sessions query parameter: sessions pushed since the
-// refresh, whose stored rows are missing or from an older snapshot. The
-// ids are a parameter rather than an external table so the snapshot key
-// narrows the read to their granules; through an external table the read
-// took most of the snapshot index. A parameter is not query text, so the
-// list is not limited by the query size.
-const chUsageChangedSessionsWhere = "has({usage_changed_sessions:Array(String)}, s.id)"
+// chUsageChangedSessionsTable is the external table carrying the session ids
+// for delta reads: sessions pushed since the last prepared_usage refresh,
+// whose stored rows are missing or from an older snapshot.
+const chUsageChangedSessionsTable = "usage_changed_sessions"
+
+// chUsageChangedSessionsWhere selects the snapshots of the sessions in
+// chUsageChangedSessionsTable. An Array(String) query parameter stops
+// rewriting has(param, s.id) to an IN set once the array crosses ~1 MiB
+// (~21k session ids), falling back to an O(rows * len(ids)) linear scan over
+// the array on every snapshot row (and hitting URL limits over HTTP). An
+// external table keeps primary-key granule pruning and builds a hash set at
+// every size with constant query text.
+const chUsageChangedSessionsWhere = "s.id IN (SELECT id FROM " + chUsageChangedSessionsTable + ")"
 
 // chPreparedUsageDeltaColumns are the columns of a prepared row a read
 // takes, with their types, in the order chPreparedUsageDeltaRowsSQL selects
@@ -948,10 +993,11 @@ func chExchangeSupported(ctx context.Context, conn *sql.DB) (supported bool, err
 // found that the database cannot swap tables, it dropped the view and left a
 // rebuild lock, and the push rebuilds the table before it returns.
 //
-// wrote reports whether the push changed what the stamp covers; see
-// preparedUsageRebuildDue. started reports that the push started the view's
-// refresh, which runs on after it returns.
-func refreshPreparedUsage(ctx context.Context, conn *sql.DB, wrote bool) (started bool, err error) {
+// wrote reports whether the push changed what the stamp covers, and spacing
+// how long after the last refresh too many rows prepared at read time make
+// one due; see preparedUsageRebuildDue. started reports that the push started
+// the view's refresh, which runs on after it returns.
+func refreshPreparedUsage(ctx context.Context, conn *sql.DB, wrote bool, spacing time.Duration) (started bool, err error) {
 	hasView, err := preparedUsageViewExists(ctx, conn)
 	if err != nil {
 		return false, err
@@ -986,18 +1032,25 @@ func refreshPreparedUsage(ctx context.Context, conn *sql.DB, wrote bool) (starte
 				return false, err
 			}
 		}
-		if err := rebuildPreparedUsage(ctx, conn, wrote); err != nil {
+		if err := rebuildPreparedUsage(ctx, conn, wrote, spacing); err != nil {
 			return false, fmt.Errorf("rebuilding prepared usage (the next push retries): %w", err)
 		}
 		return false, nil
 	}
-	due, reason, err := preparedUsageRebuildDue(ctx, conn, wrote)
+	due, reason, err := preparedUsageRebuildDue(ctx, conn, wrote, spacing)
 	if err != nil || !due {
 		return false, err
 	}
 	log.Printf("clickhouse push: starting prepared usage refresh: %s", reason)
 	if _, err := conn.ExecContext(ctx, "SYSTEM REFRESH VIEW prepare_usage"); err != nil {
 		return false, fmt.Errorf("starting prepared usage refresh (the next push that writes retries): %w", err)
+	}
+	var now string
+	if err := conn.QueryRowContext(ctx, "SELECT toString(toUnixTimestamp(now()))").Scan(&now); err != nil {
+		return true, fmt.Errorf("reading the prepared usage refresh start time: %w", err)
+	}
+	if err := writeMetadata(ctx, conn, map[string]string{chPreparedUsageRefreshRequestedKey: now}); err != nil {
+		return true, fmt.Errorf("recording the prepared usage refresh start: %w", err)
 	}
 	return true, nil
 }
@@ -1038,9 +1091,11 @@ func finishScheduledRefreshSwitch(ctx context.Context, conn *sql.DB) error {
 // refresh.
 //
 // wrote applies to the first check only; the checks after taking the lock
-// look for changes other pushes made.
-func rebuildPreparedUsage(ctx context.Context, conn *sql.DB, wrote bool) (err error) {
-	due, _, err := preparedUsageRebuildDue(ctx, conn, wrote)
+// look for changes other pushes made. spacing applies to every check, so a
+// rebuild that just published waits for it before rebuilding again for rows
+// alone.
+func rebuildPreparedUsage(ctx context.Context, conn *sql.DB, wrote bool, spacing time.Duration) (err error) {
+	due, _, err := preparedUsageRebuildDue(ctx, conn, wrote, spacing)
 	if err != nil || !due {
 		return err
 	}
@@ -1076,7 +1131,7 @@ func rebuildPreparedUsage(ctx context.Context, conn *sql.DB, wrote bool) (err er
 	// The first pass checks again because the previous holder may have
 	// published these snapshots while this push waited for the lock.
 	for pass := range 3 {
-		due, reason, err := preparedUsageRebuildDue(ctx, conn, true)
+		due, reason, err := preparedUsageRebuildDue(ctx, conn, true, spacing)
 		if err != nil || !due {
 			return err
 		}
@@ -1348,7 +1403,9 @@ func chPreparedUsageBehindSQL() string {
 // or start the view's refresh, and why. Reads stay exact either way, so a
 // rebuild is due only when it changes what reads cost: the table is empty, the
 // stored price copies no longer serve reads, or reads prepare too many rows
-// themselves; see chPreparedUsageBehindShare.
+// themselves; see chPreparedUsageBehindShare. The last reason waits until
+// spacing has passed since the last refresh or rebuild; see
+// chPreparedUsageRefreshSpacing.
 //
 // A push that wrote no snapshots, deletions, price records, or pricing digest
 // passes wrote=false and checks only that the table is not empty. Any push
@@ -1357,7 +1414,9 @@ func chPreparedUsageBehindSQL() string {
 // before its check, or a rebuild leaves the next push to rebuild, reads stay
 // exact but slower until a push writes again or the view's daily refresh
 // runs.
-func preparedUsageRebuildDue(ctx context.Context, conn *sql.DB, wrote bool) (due bool, reason string, err error) {
+func preparedUsageRebuildDue(
+	ctx context.Context, conn *sql.DB, wrote bool, spacing time.Duration,
+) (due bool, reason string, err error) {
 	var stored, live usageStamp
 	var prepared uint64
 	err = conn.QueryRowContext(ctx, `SELECT snapshot_count, snapshot_hash, pricing_digest, price_count,
@@ -1383,6 +1442,17 @@ func preparedUsageRebuildDue(ctx context.Context, conn *sql.DB, wrote bool) (due
 		// Until the stored price copies match the price records again, reads
 		// price every row through the per-request join.
 		return true, "prices changed", nil
+	}
+	if spacing > 0 {
+		// Checked before the count, which reads the usage arrays of every
+		// snapshot pushed since the refresh.
+		var age int64
+		if err := conn.QueryRowContext(ctx, chPreparedUsageAgeSQL, chPreparedUsageRefreshRequestedKey).Scan(&age); err != nil {
+			return false, "", fmt.Errorf("reading prepared usage age: %w", err)
+		}
+		if time.Duration(age)*time.Second < spacing {
+			return false, "", nil
+		}
 	}
 	var behind uint64
 	if err := conn.QueryRowContext(ctx, chPreparedUsageBehindSQL()).Scan(&behind); err != nil {

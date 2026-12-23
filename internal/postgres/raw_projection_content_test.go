@@ -338,6 +338,10 @@ func TestRawContentRevisionJSONRepresentation(t *testing.T) {
 	derived, err := rawContentRevision(p)
 	require.NoError(t, err)
 	assert.Equal(t, got, derived)
+	p.Session.Models = []string{"listing-only-model"}
+	withModels, err := rawContentRevision(p)
+	require.NoError(t, err)
+	assert.Equal(t, got, withModels, "list-only Models never change content revision")
 	derivedKey, err := rawMessageKey(p.Messages[0])
 	require.NoError(t, err)
 	assert.Equal(t, key, derivedKey)
@@ -348,6 +352,29 @@ func TestRawContentRevisionJSONRepresentation(t *testing.T) {
 	projectedKey, err := rawMessageKey(p.Messages[0])
 	require.NoError(t, err)
 	assert.Equal(t, key, projectedKey)
+	p.Messages[0].DirectSkills = db.SkillInvocations{}
+	emptyKey, err := rawMessageKey(p.Messages[0])
+	require.NoError(t, err)
+	assert.Equal(t, key, emptyKey)
+	p.Messages[0].DirectSkills = db.SkillInvocations{{SkillName: "review"}}
+	withSkill, err := rawMessageKey(p.Messages[0])
+	require.NoError(t, err)
+	assert.NotEqual(t, key, withSkill)
+}
+
+func TestRawPayloadOmitsStartCwd(t *testing.T) {
+	p := ingest.PreparedSession{Session: db.Session{StartCwd: "/private/start"}}
+	withFolder, err := rawContentRevision(p)
+	require.NoError(t, err)
+	raw, err := encodeRawPayload(p)
+	require.NoError(t, err)
+	decoded, err := decodeRawPayload(raw)
+	require.NoError(t, err)
+	assert.Empty(t, decoded.Session.StartCwd)
+	p.Session.StartCwd = ""
+	withoutFolder, err := rawContentRevision(p)
+	require.NoError(t, err)
+	assert.Equal(t, withoutFolder, withFolder)
 }
 
 func BenchmarkRawContentRevisionEncoding(b *testing.B) {

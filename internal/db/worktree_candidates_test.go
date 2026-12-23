@@ -13,6 +13,7 @@ import (
 )
 
 func TestListArchiveWorktreeCandidatesFallsBackAndBoundsExamples(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	const raw = "branch-label"
@@ -91,6 +92,7 @@ func TestBuildWorktreeCandidatesDoesNotSuggestFilesystemRoots(t *testing.T) {
 }
 
 func TestBuildWorktreeCandidatesCollapsesObservedPaths(t *testing.T) {
+	t.Parallel()
 	fixtures := []struct{ id, cwd string }{
 		{"claude-a", "/srv/repo/.claude/worktrees/run-a/src"},
 		{"claude-b", "/srv/repo/.claude/worktrees/run-b"},
@@ -132,6 +134,7 @@ func TestBuildWorktreeCandidatesCollapsesObservedPaths(t *testing.T) {
 }
 
 func TestListArchiveWorktreeCandidatesSelectsByProjectIdentity(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	const (
@@ -231,6 +234,7 @@ func TestListArchiveWorktreeCandidatesExcludesDifferentProjectKeys(
 }
 
 func TestListArchiveWorktreeCandidatesIgnoresDateRange(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	const raw = "date-spread-project"
@@ -262,6 +266,7 @@ func TestListArchiveWorktreeCandidatesIgnoresDateRange(t *testing.T) {
 }
 
 func TestListArchiveWorktreeCandidatesKeyMismatch(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	const raw = "mismatch-project"
@@ -285,7 +290,8 @@ func TestListArchiveWorktreeCandidatesKeyMismatch(t *testing.T) {
 	require.Error(t, err, "empty project key must error")
 }
 
-func TestListArchiveWorktreeCandidatesBoundsIdentityLookupToClickedLabel(t *testing.T) {
+func TestListArchiveWorktreeCandidatesManyDistinctProjectLabels(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	const raw = "clicked-project"
@@ -298,11 +304,12 @@ func TestListArchiveWorktreeCandidatesBoundsIdentityLookupToClickedLabel(t *test
 		"/srv/worktrees/repository", "/srv/worktrees/repository/feature")
 	setCandidateSnapshot(t, d, "clicked-b", raw, "host-a.example",
 		"/srv/worktrees/repository", "/srv/worktrees/repository/feature")
-	// Exceed SQLite's bind-variable budget (32766) with distinct visible
+	// Exceed the forced bind-variable limit (999) with distinct visible
 	// project labels: passing every label to BuildProjectIdentityMap would
 	// expand one placeholder each and fail the whole request, so the
-	// selection must prefilter to the clicked label's raw variants.
-	seedDistinctProjectSessions(t, d, 33000)
+	// identity lookup must chunk.
+	seedDistinctProjectSessions(t, d, 1200)
+	forceReaderVarLimit(t, d, 999)
 
 	projects, err := d.BuildProjectIdentityMap(ctx, []string{raw})
 	require.NoError(t, err)
@@ -318,6 +325,7 @@ func TestListArchiveWorktreeCandidatesBoundsIdentityLookupToClickedLabel(t *test
 }
 
 func TestListArchiveWorktreeCandidatesManyCollidingRawLabels(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	const clickedRaw = "/bulk/clicked-project"
@@ -326,11 +334,11 @@ func TestListArchiveWorktreeCandidatesManyCollidingRawLabels(t *testing.T) {
 		"/srv/worktrees/repository/feature/cmd", "2025-06-02T10:00:00Z")
 	setCandidateSnapshot(t, d, "clicked", clickedRaw, "host-a.example",
 		"/srv/worktrees/repository", "/srv/worktrees/repository/feature")
-	// Exceed SQLite's bind-variable budget (32766) with distinct raw labels
+	// Exceed the forced bind-variable limit (999) with distinct raw labels
 	// that all sanitize to the SAME display label as clickedRaw (absolute
-	// paths display as ""), so the clicked-label prefilter cannot bound the
-	// identity-map lookup and the observation queries must chunk instead.
-	seedBulkProjectSessions(t, d, 33000, "/bulk/project-%05d")
+	// paths display as ""), so the identity lookup must chunk.
+	seedBulkProjectSessions(t, d, 1200, "/bulk/project-%05d")
+	forceReaderVarLimit(t, d, 999)
 	require.Empty(t, export.SafeProjectDisplayLabel(clickedRaw),
 		"fixture labels must collide on the empty display label")
 
@@ -351,8 +359,8 @@ func TestListArchiveWorktreeCandidatesManyCollidingRawLabels(t *testing.T) {
 }
 
 // seedDistinctProjectSessions batch-inserts n visible sessions, each under
-// its own distinct project label, bypassing UpsertSession so seeding tens of
-// thousands of rows stays cheap.
+// its own distinct project label, bypassing UpsertSession so seeding past a
+// forced variable limit stays cheap.
 func seedDistinctProjectSessions(t *testing.T, d *DB, n int) {
 	t.Helper()
 	seedBulkProjectSessions(t, d, n, "bulk-project-%05d")
@@ -360,7 +368,7 @@ func seedDistinctProjectSessions(t *testing.T, d *DB, n int) {
 
 // seedBulkProjectSessions batch-inserts n visible sessions whose project
 // labels follow projectFormat (one %05d verb), bypassing UpsertSession so
-// seeding tens of thousands of rows stays cheap.
+// seeding past a forced variable limit stays cheap.
 func seedBulkProjectSessions(t *testing.T, d *DB, n int, projectFormat string) {
 	t.Helper()
 	const batch = 400
@@ -415,6 +423,7 @@ func setCandidateSnapshot(
 }
 
 func TestWorktreeCandidatesReloadPreservesSelection(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	seedCandidateSession(t, d, "moving", "alpha", "host.example", "/repo/alpha", "2025-06-02T10:00:00Z")
 	seedCandidateSession(t, d, "retimed", "alpha", "host.example", "/repo/alpha", "2025-06-02T10:00:00Z")

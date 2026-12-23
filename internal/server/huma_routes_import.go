@@ -44,6 +44,16 @@ func (s *Server) registerImportRoutes() {
 	}
 	registerRoute(group, http.MethodGet, "/claude-ai/chrome", "Get Chrome Sync status", s.humaChromeStatus,
 		func(op *huma.Operation) { op.Middlewares = append(op.Middlewares, localChrome) })
+	registerRoute(group, http.MethodPost, "/claude-ai/chrome", "Set up Chrome Sync", s.humaChromeSetup,
+		func(op *huma.Operation) { op.Middlewares = append(op.Middlewares, localChrome) })
+	registerRoute(group, http.MethodGet, "/chatgpt/projects", "List saved ChatGPT Projects", s.humaListChatGPTProjects,
+		func(op *huma.Operation) { op.Middlewares = append(op.Middlewares, localChrome) })
+	registerRoute(group, http.MethodPost, "/chatgpt/projects", "Save a ChatGPT Project", s.humaSaveChatGPTProject,
+		func(op *huma.Operation) { op.Middlewares = append(op.Middlewares, localChrome) })
+	registerRoute(group, http.MethodPut, "/chatgpt/projects/selection", "Save the selected ChatGPT Projects", s.humaSaveChatGPTProjectSelection,
+		func(op *huma.Operation) { op.Middlewares = append(op.Middlewares, localChrome) })
+	registerRoute(group, http.MethodDelete, "/chatgpt/projects/{id}", "Remove a saved ChatGPT Project", s.humaDeleteChatGPTProject,
+		func(op *huma.Operation) { op.Middlewares = append(op.Middlewares, localChrome) })
 	s.stream(group, http.MethodPost, "/{platform}/sync", "Sync browser conversations",
 		func(ctx context.Context, in *browserSyncInput) (*huma.StreamResponse, error) {
 			return s.humaSyncBrowser(ctx, in, &results)
@@ -74,18 +84,46 @@ func (s *Server) registerImportRoutes() {
 		}, maxBodyBytes(2*importer.BrowserResponseLimit+64<<10))
 
 	s.stream(group, http.MethodPost, "/claude-ai",
-		"Import Claude.ai archive", s.humaImportClaudeAI,
-		streamJSONResponseSchema("ImporterImportStats"),
+		"Import Claude.ai archive", closeArchiveUpload(s.humaImportClaudeAI),
+		streamJSONResponseSchema("ImporterImportStats"), removeMultipartFiles,
 	)
 	s.stream(group, http.MethodPost, "/chatgpt",
-		"Import ChatGPT archive", s.humaImportChatGPT,
-		streamJSONResponseSchema("ImporterImportStats"),
+		"Import ChatGPT archive", closeArchiveUpload(s.humaImportChatGPT),
+		streamJSONResponseSchema("ImporterImportStats"), removeMultipartFiles,
 	)
+}
+
+// closeArchiveUpload closes the upload Huma opened while decoding the form,
+// once the handler and any streamed body it returned are done with it. Huma
+// never closes it, and Windows cannot remove an open file, so
+// removeMultipartFiles would leave the spooled upload behind.
+func closeArchiveUpload(
+	handler func(context.Context, *importArchiveInput) (*huma.StreamResponse, error),
+) func(context.Context, *importArchiveInput) (*huma.StreamResponse, error) {
+	return func(ctx context.Context, in *importArchiveInput) (*huma.StreamResponse, error) {
+		resp, err := handler(ctx, in)
+		file := in.RawBody.Data().File
+		if file.File == nil {
+			return resp, err
+		}
+		// Huma runs the body only for a response returned without an error.
+		if err != nil || resp == nil {
+			_ = file.Close()
+			return resp, err
+		}
+		body := resp.Body
+		resp.Body = func(hctx huma.Context) {
+			defer file.Close()
+			body(hctx)
+		}
+		return resp, nil
+	}
 }
 
 type chromeStatusOutput struct {
 	Body struct {
-		Connected bool `json:"connected"`
+		Connected              bool `json:"connected"`
+		LauncherProgramMissing bool `json:"launcher_program_missing,omitzero"`
 	}
 }
 
@@ -98,6 +136,29 @@ func (s *Server) humaChromeStatus(_ context.Context, _ *struct{}) (*chromeStatus
 	}
 	out := &chromeStatusOutput{}
 	out.Body.Connected = s.chrome.Connected()
+	if !out.Body.Connected {
+		out.Body.LauncherProgramMissing = chromehost.MissingProgram(s.cfg.DataDir) != ""
+	}
+	return out, nil
+}
+
+type chromeSetupOutput struct {
+	Body struct {
+		Folder string `json:"folder" doc:"Extension folder to load unpacked in Chrome"`
+	}
+}
+
+func (s *Server) humaChromeSetup(_ context.Context, _ *struct{}) (*chromeSetupOutput, error) {
+	// Replica and read-only servers have no archive to set Chrome up for.
+	if s.chrome.setup == nil || s.db.ReadOnly() {
+		return nil, apiError(http.StatusNotImplemented, "Chrome setup is not available from this server")
+	}
+	folder, err := s.chrome.setup()
+	if err != nil {
+		return nil, apiError(http.StatusInternalServerError, err.Error())
+	}
+	out := &chromeSetupOutput{}
+	out.Body.Folder = folder
 	return out, nil
 }
 
@@ -146,6 +207,20 @@ func (s *Server) humaSyncBrowser(ctx context.Context, in *browserSyncInput, resu
 		return nil, apiError(http.StatusNotImplemented, "sync requires a local archive")
 	}
 	opts := importer.BrowserSyncOptions{Machine: s.cfg.InstallationID}
+	if platform.Agent == parser.AgentChatGPT {
+		s.mu.RLock()
+		chatGPT := s.cfg.ChatGPT
+		s.mu.RUnlock()
+		if err := chatGPT.Err; err != nil {
+			return nil, apiErrorWithCode(http.StatusConflict, "chatgpt_config_invalid", err.Error())
+		}
+		opts.ChatGPTProjects = chatGPT.SelectedProjects()
+		opts.ChatGPTIncludeRegular = !chatGPT.SkipRegular
+		if len(opts.ChatGPTProjects) == 0 && chatGPT.SkipRegular {
+			return nil, apiErrorWithCode(http.StatusConflict, "chatgpt_scope_empty",
+				"Select regular conversations or a saved ChatGPT Project, then Sync again")
+		}
+	}
 	if platform.Agent == parser.AgentClaudeAI {
 		if err := s.cfg.ClaudeAI.Err; err != nil {
 			return nil, apiErrorWithCode(http.StatusConflict, "claude_ai_config_invalid", err.Error())
@@ -308,7 +383,7 @@ func (s *Server) importClaudeAIFromFileWithCallbacks(
 	var stats importer.ImportStats
 	err = s.SerializeArchiveWrite(ctx, func() error {
 		var importErr error
-		stats, importErr = importer.ImportClaudeAIWithOptions(ctx, s.db, reader, cb, opts)
+		stats, importErr = importer.ImportClaudeAIWithOptions(s.importContext(ctx), s.db, reader, cb, opts)
 		return importErr
 	})
 	// Refresh after every import attempt; even a failed import can commit title-only changes counted as skipped.
@@ -323,6 +398,14 @@ func (s *Server) importClaudeAIFromFileWithCallbacks(
 			"import failed: "+err.Error())
 	}
 	return stats, nil
+}
+
+// importContext makes a daemon shutdown, not a disconnected request, stop an import's index restoration.
+func (s *Server) importContext(ctx context.Context) context.Context {
+	if s.baseCtx == nil {
+		return ctx
+	}
+	return importer.WithCleanupOwner(ctx, s.baseCtx)
 }
 
 func claudeImportReader(file huma.FormFile) (io.Reader, func(), error) {
@@ -451,7 +534,7 @@ func (s *Server) importChatGPTFromFile(
 	var stats importer.ImportStats
 	err = s.SerializeArchiveWrite(ctx, func() error {
 		var importErr error
-		stats, importErr = importer.ImportChatGPTWithOptions(ctx, s.db, dir,
+		stats, importErr = importer.ImportChatGPTWithOptions(s.importContext(ctx), s.db, dir,
 			filepath.Join(s.cfg.DataDir, "assets"), cb, opts)
 		return importErr
 	})

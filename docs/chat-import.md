@@ -80,17 +80,26 @@ refreshes automatically.
 Chrome Sync registers Google Chrome only; Chromium, Edge, and Brave are not
 supported. Set up Chrome once:
 
-1. Run `agentsview source chrome setup`.
-2. If AgentsView is already running, restart it. AgentsView opens its Chrome
-   connection only after setup, so a server started before setup cannot reach
-   Chrome.
+1. Click **Set up Chrome** on the Chrome card in **Import conversations**, or
+   run `agentsview source chrome setup`.
+2. If you ran the command while AgentsView was running, restart AgentsView. It
+   opens its Chrome connection at startup only when setup has already run. The
+   **Set up Chrome** button opens the connection right away.
 3. Open `chrome://extensions` in Chrome and turn on **Developer mode**.
-4. Click **Load unpacked** and select the folder printed by the setup command.
+4. Click **Load unpacked** and select the extension folder that the card shows
+   or the command prints.
 
 Keep Chrome open while Sync runs. If your executable path or data directory
 changes, rerun setup and reload the extension at `chrome://extensions`. After
-an upgrade mismatch, restart AgentsView if you upgraded it, rerun setup, reload
-the extension, and click **Sync** again. The extension reconnects automatically
+moving an AppImage, quit AgentsView and stop its background server. If you have
+the CLI installed, run `agentsview serve stop`; otherwise, restart your computer.
+Open the AppImage from its new location, click **Set up Chrome**, and reload the
+extension. If the program the launcher names is gone, the Chrome card says so
+and the server logs it at startup. After
+an upgrade, Sync may report that the extension needs an update. Click **Set up
+Chrome**, reload the extension, and click **Sync** again. If you use the command
+instead, restart AgentsView first so the running server matches the extension
+the command writes. The extension reconnects automatically
 when AgentsView restarts. Registration is per OS user, and the last setup wins.
 AgentsView uses the first Chrome profile that connects until it disconnects.
 
@@ -127,8 +136,8 @@ macOS and Linux. Also delete the native host registration for your platform:
   `$CHROME_CONFIG_HOME/google-chrome` first, then
   `$XDG_CONFIG_HOME/google-chrome`, then `~/.config/google-chrome`.
 
-If Sync reports a disconnected host after setup, restart AgentsView if it was
-running during setup, then open Chrome and enable the extension at
+If Sync reports a disconnected host after setup, restart AgentsView if you ran
+the setup command while it was running, then open Chrome and enable the extension at
 `chrome://extensions`. If it still fails, check the server startup error log
 for a Chrome host endpoint bind failure.
 
@@ -136,20 +145,23 @@ To start a sync from the UI, open **Import conversations** and select
 **Claude.ai**. Local web UIs connected to a writable archive show a Chrome
 card; other connections show file upload alone. The card checks the connection
 automatically, and **Sync** stays disabled until Chrome connects. **Not
-connected** asks you to open Chrome and shows the setup command and extension
-loading steps. Once the card shows **Connected**, **Sync** is enabled and uses
-your existing Claude.ai session, including Google sign-in.
+connected** asks you to open Chrome and offers **Set up Chrome**, which shows
+the extension folder with a copy button and the extension loading steps. Once
+the card shows **Connected**, **Sync** is enabled and uses your existing
+Claude.ai session, including Google sign-in.
 
 ![Claude.ai Sync with Chrome connected](/docs/assets/generated/screenshots/import-claude-sync.png)
 
 If Sync needs authentication, the card shows **Signed out**. Click **Sign in**,
 complete sign-in in the Chrome profile that has the AgentsView extension, then
 return and click **Sync**. Enable the extension in only one Chrome profile.
-Sync uses the first profile that connects. **Update needed** keeps **Sync**
-enabled and shows the restart, setup, and reload steps described above. While
-Sync runs, progress replaces the file upload area and **Stop** cancels the run.
-Finished runs show the new, updated, unchanged, and error counts. Other
-failures show **Sync failed** with a **Retry** button.
+Sync uses the first profile that connects. **Update needed** means the
+extension doesn't match this version of AgentsView. Click **Set up Chrome**,
+then reload the extension at `chrome://extensions`. **Sync** stays enabled
+while Chrome is connected. While Sync runs, progress replaces the file
+upload area and **Stop** cancels the run. Finished runs show the new, updated,
+unchanged, and error counts. Other failures show **Sync failed** with a
+**Retry** button.
 
 Closing the dialog does not stop Sync. While it runs, the **Import** button in
 the header shows a spinner, and you can reopen the dialog to check progress,
@@ -207,7 +219,7 @@ Claude.ai restores those turns, while dropped pins and notes remain in the
 Trash copy. Trashed and permanently deleted chats stay deleted.
 
 Each chat has a 32 MiB response limit. Larger chats count as failed while Sync
-continues. An expired sign-in or two chat failures in a row ends Sync.
+continues. An expired sign-in or five chat failures in a row ends Sync.
 Completed chats stay imported and refresh in the session list, and the next
 Sync fetches unfinished chats. After you click **Stop**, the server may briefly
 report that Chrome Sync is already running; wait a moment, then click
@@ -230,8 +242,9 @@ command line.
 
 1. Set up the Chrome extension by following
    [Sync Claude.ai chats](#sync-claudeai-chats). If you set it up before this
-   release, rerun `agentsview source chrome setup`, reload the extension at
-   `chrome://extensions`, and approve its new access to `chatgpt.com`.
+   release, click **Set up Chrome** or rerun `agentsview source chrome setup`,
+   reload the extension at `chrome://extensions`, and approve its new access to
+   `chatgpt.com`.
 2. Sign in to ChatGPT in the Chrome profile that has the extension enabled.
 3. Open **Import conversations**, select **ChatGPT**, and click **Sync** on the
    Chrome card above the ZIP upload. Alternatively, with AgentsView and Chrome
@@ -247,6 +260,35 @@ in a new tab, and keeps Sync running if you close the dialog. The desktop app
 also syncs ChatGPT through Chrome; its own sign-in window serves Claude.ai
 only.
 
+To include chats from a ChatGPT Project, paste its project page link into the
+ChatGPT card and choose **Save Project**. A saved project starts selected;
+change the selection under **Sync scope**, and leave **Regular conversations**
+selected to include both the active and archived chat lists in the same run.
+Remove a project with the button next to its name. The Chrome profile must be
+signed in to an account that can open each selected project.
+
+The dialog stores these choices in `config.toml`, so
+`agentsview source import --type chatgpt --sync` syncs the same scope. You can
+also edit the table by hand:
+
+```toml
+[agents.chatgpt]
+include_regular = true
+
+[[agents.chatgpt.projects]]
+id = "g-p-0123456789abcdef0123456789abcdef"
+name = "Research"
+selected = true
+```
+
+- `id` is the `g-p-` part of the project page link. `name` is optional, and an
+  entry without `selected` is selected.
+- An invalid value or any other key in `[agents.chatgpt]` stops ChatGPT Sync
+  with an error naming `config.toml`, and the dialog will not edit the table
+  until it is fixed.
+- The server reads hand edits when it starts. Restart AgentsView after editing
+  the file.
+
 Sync reuses an open ChatGPT tab. If none is open, it opens one in the
 background and leaves it open.
 
@@ -258,13 +300,17 @@ extension.
 
 What Sync fetches:
 
-- Both active and archived chat lists. Coverage of Project chats and Business
-  workspaces is unverified.
-- Only chats whose list `update_time` differs from the last Sync, or whose
-  stored copy changed since then. A chat whose list and conversation timestamps
-  differ by more than 5 seconds is fetched again on the next Sync. The first
-  Sync fetches every listed chat, including chats already stored from a ZIP
-  import.
+- The selected ChatGPT Project lists and, when selected, the regular active and
+  archived lists. A chat listed in more than one place is processed once using
+  its latest list timestamp.
+- A selected project that this account cannot open (HTTP 403) or that no longer
+  exists (HTTP 404) counts as one error. Sync still imports the other scopes,
+  then reports the project by name.
+- Project Sync reads conversations. Project files and instructions stay in
+  ChatGPT. Coverage for Business workspaces is unverified.
+- Chats whose list `update_time` differs from the last Sync, or whose stored
+  copy changed since then. The first Sync fetches every listed chat, including
+  chats already stored from a ZIP import.
 - One chat about every 3 seconds. A 2,000-chat first Sync takes about 100
   minutes.
 - Any chat with nothing to import yet is skipped until its `update_time`
@@ -280,11 +326,14 @@ How Sync updates stored chats:
   change again creates no additional copy.
 - Your messages now store their ChatGPT message and parent IDs, while ChatGPT's
   replies do not. Sync fills these IDs and missing models into chats imported
-  earlier; ZIP re-imports do not.
+  earlier; ZIP re-imports fill only the models, and nothing in usage-only
+  archives.
 - ChatGPT does not signal when a reply is still being written. A chat synced
   mid-reply keeps that partial reply until its `update_time` changes. Sync
-  accepts a difference of up to 5 seconds between the list and conversation
-  timestamps, which differ slightly for the same chat.
+  normally fetches a conversation again if its list and detail timestamps
+  differ by more than 5 seconds. Sync can record the list version after
+  saving a detail that is newer than the list entry and was last updated at
+  least 24 hours before Sync started.
 
 Images appear as `[image unavailable]`. Sync keeps an uploaded image from a ZIP
 import when the user turn's position, role, timestamp, and surrounding text
@@ -297,11 +346,11 @@ When Sync stops:
 
 - Each chat has a 32 MiB response limit. Larger chats count as failed while
   Sync continues.
-- Two failed chats in a row end Sync. Oversized chats do not count toward this
+- Five failed chats in a row end Sync. Oversized chats do not count toward this
   limit.
 - A rate limit that outlasts the retries, or a requested wait longer than 60
   seconds, ends Sync early. Run Sync again later to continue.
-- A chat in a format this version cannot read counts as a failed chat, so two
+- A chat in a format this version cannot read counts as a failed chat, so five
   in a row end Sync. Either way, Sync reports that AgentsView needs an update.
 - An expired sign-in ends Sync. Sign in to ChatGPT in Chrome and run Sync
   again.
@@ -375,11 +424,11 @@ When Sync stops:
 
 - Each chat has a 32 MiB limit across all its turn pages. Larger chats count as
   failed while Sync continues.
-- Two failed chats in a row end Sync. Oversized chats and chats Gemini refuses
+- Five failed chats in a row end Sync. Oversized chats and chats Gemini refuses
   to return count as failures, but do not count toward this limit.
 - A rate limit that outlasts the retries, or a requested wait longer than 60
   seconds, ends Sync early. Run Sync again later to continue.
-- A chat in a format this version cannot read counts as a failed chat, so two
+- A chat in a format this version cannot read counts as a failed chat, so five
   in a row end Sync. Either way, Sync reports that AgentsView needs an update.
   A chat list in an unreadable format ends Sync with the same message.
 - An expired sign-in ends Sync. Sign in to Gemini in Chrome and run Sync again.
@@ -450,11 +499,11 @@ When Sync stops:
 
 - Each chat has a 32 MiB limit. Larger chats count as failed while Sync
   continues.
-- Two failed chats in a row end Sync. Oversized chats count as failures, but do
+- Five failed chats in a row end Sync. Oversized chats count as failures, but do
   not count toward this limit.
 - A rate limit that outlasts the retries, or a requested wait longer than 60
   seconds, ends Sync early. Run Sync again later to continue.
-- A chat in a format this version cannot read counts as a failed chat, so two
+- A chat in a format this version cannot read counts as a failed chat, so five
   in a row end Sync. Either way, Sync reports that AgentsView needs an update.
   A chat list in an unreadable format ends Sync with the same message.
 - An expired sign-in (HTTP 401 or 403) ends Sync. Sign in to Grok in Chrome and
@@ -548,7 +597,10 @@ You can safely re-import the same export file:
   result. Shorter exports and other changes are reported as errors and leave
   the archive unchanged unless you explicitly replace the session with
   `--replace`. Trashed conversations are skipped, and user display names are
-  preserved.
+  preserved. A reply the export gives no model for is imported without one.
+  Re-importing keeps stored models and, except in usage-only archives, fills
+  missing ones that the new export names. When `--replace` replaces a chat, its
+  models come only from the new export.
 - **Gemini Apps.** Existing sessions are matched by the canonical UTC timestamp
   and its zero-based occurrence among records sharing that timestamp. Inserting
   or reordering records with other timestamps does not change existing IDs.

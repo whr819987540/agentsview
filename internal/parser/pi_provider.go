@@ -70,7 +70,16 @@ func (p *piProvider) DiscoverScopesEach(ctx context.Context, scopes []Reconcilia
 }
 
 func (p *piProvider) WatchPlan(ctx context.Context) (WatchPlan, error) {
-	return p.sources.WatchPlan(ctx)
+	plan, err := p.sources.WatchPlan(ctx)
+	if err != nil {
+		return WatchPlan{}, err
+	}
+	if p.Def.Type == AgentPi {
+		for i := range plan.Roots {
+			plan.Roots[i].FollowSymlinkFiles = p.sources.options.FollowSymlinkFiles
+		}
+	}
+	return plan, nil
 }
 
 func (p *piProvider) ChangedPathRelevance(
@@ -138,7 +147,7 @@ func (p *piProvider) FindSource(
 			if !isJSONL {
 				continue
 			}
-			headerID, valid := piSessionHeaderID(src.Path)
+			headerID, valid := piSessionHeaderID(ctx, src.Path)
 			if valid && (headerID == req.RawSessionID ||
 				(headerID == "" &&
 					piSessionIDFromPath("", src.Path) == req.RawSessionID)) {
@@ -191,7 +200,7 @@ func (p *piProvider) sourceForPrimeSessionID(
 		if !ok {
 			continue
 		}
-		headerID, valid := piSessionHeaderID(src.Path)
+		headerID, valid := piSessionHeaderID(ctx, src.Path)
 		if valid && (headerID == "" || headerID == sessionID) {
 			return source, true, nil
 		}
@@ -249,7 +258,7 @@ func (p *piProvider) sourceForHeaderSessionID(
 		if !ok {
 			continue
 		}
-		headerID, ok := piSessionHeaderID(src.Path)
+		headerID, ok := piSessionHeaderID(ctx, src.Path)
 		if !ok {
 			continue
 		}
@@ -283,8 +292,30 @@ func (p *piProvider) Parse(
 		return ParseOutcome{}, errors.New("pi source path unavailable")
 	}
 	machine := firstNonEmptyJSONLString(req.Machine, p.Config.Machine)
-	sess, msgs, err := p.parseSession(ctx, path, req.Source.ProjectHint, machine)
+	var resolver func(string) (string, bool)
+	if req.StoredPathResolver != nil {
+		// Stored parents can carry a bare recorded path (hosted raw replay) or
+		// a machine-qualified path (legacy remote imports); try both.
+		resolver = func(stored string) (string, bool) {
+			if local, ok := req.StoredPathResolver(stored); ok {
+				return local, true
+			}
+			return req.StoredPathResolver(machine + ":" + stored)
+		}
+	}
+	sess, msgs, err := parsePiLikeSessionContext(
+		ctx, path, req.Source.ProjectHint, machine, p.Def.Type, p.Def.IDPrefix,
+		p.parentHeaderLookup(ctx, resolver), resolver,
+	)
 	if err != nil {
+		// Hosted raw capture uploads physical .jsonl files without header filtering,
+		// so non-session or malformed files skip cleanly during materialized replay.
+		if errors.Is(err, errNotPiSession) && p.Config.StableSourceSnapshots && p.Config.PathRewriter != nil {
+			return ParseOutcome{
+				ResultSetComplete: true,
+				SkipReason:        SkipNoSession,
+			}, nil
+		}
 		return ParseOutcome{}, err
 	}
 	if sess == nil {
@@ -454,6 +485,13 @@ func piProviderCapabilities(agent AgentType) Capabilities {
 			PerMessageTokenUsage: CapabilitySupported,
 			Model:                CapabilitySupported,
 		},
+	}
+	if IsPiRawCaptureAgent(agent) {
+		caps.RawCapture = RawCaptureCapabilities{
+			Support: CapabilitySupported,
+			Shape:   RawCaptureShapeFiles,
+			Append:  RawCaptureAppendMany,
+		}
 	}
 	caps.Source.StreamingDiscovery = CapabilitySupported
 	if agent == AgentPi || agent == AgentOMO || agent == AgentStepCode {

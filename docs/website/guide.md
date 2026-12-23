@@ -4,9 +4,11 @@ Your agents already write the raw session data. AgentsView turns it into a
 searchable archive, and turns that archive into answers your agents can use on
 their next run. Nine stops, five minutes.
 
-Updated for [v0.48.0](/docs/changelog/#0480) with Chrome Sync for ChatGPT,
-Gemini Apps, and Grok web, word-order and image-text search, a prompt jump
-picker, and one-command agent setup.
+Updated for [v0.52.0](/docs/changelog/#0520) with Git branch filtering and
+grouping across sessions, Activity, and Usage, Granite 30M built-in semantic
+search, daemon-managed hosted raw sync, saved remote hub routing, Codex
+`session materialize`, in-app Recall and Chrome Sync setup, and major search
+and sidebar speedups.
 
 ## 01. Capture every session
 
@@ -23,18 +25,21 @@ servers. Muse Code, Muse Personal, Direct API, and fx sessions sync as well.
 ## 02. Browse the full conversation
 
 Read the prompts, responses, reasoning, and tool calls each agent recorded.
-Filter sessions by project, agent, date, and message count, press `Ctrl/Cmd+G`
-to open a session by ID, or press `t` inside a session to search typed prompts
-and jump straight to one. From the Resume menu, supported agents, including Pi,
-can pick up where they left off. [Usage guide](/docs/usage/).
+Filter sessions by project, branch, agent, date, and message count, press
+`Ctrl/Cmd+G` to open a session by ID or T3 Code thread, or press `t` inside a
+session to search typed prompts and jump straight to one. From the Resume menu,
+supported agents, including Pi, can pick up where they left off.
+[Usage guide](/docs/usage/).
 
 To fix project names, turn on the opt-in
 [project workspace](/docs/data/#enable-the-project-workspace) for folder
 suggestions, transcript previews, and bulk corrections.
 
 Find related work using exact labels and pull-request links, including pull
-requests named in prompts. Launcher links group independently started workers
-under their manager and fold their costs into its total.
+requests named in prompts or pushed to a PR branch. Copy a direct link to any
+message, or pick Default, Wider, or Full reading width from the View menu.
+Launcher links group independently started `claude -p` and `codex exec` runs
+under their launching session and fold their costs into its total.
 
 ## 03. Monitor the fleet
 
@@ -58,18 +63,19 @@ for a single Claude or Codex CI run. Total Input includes prompt-cache reads and
 writes, while Uncached Input keeps those tokens separate. For the cost chart,
 choose Smooth, Lines, or Bars. [Token usage and costs](/docs/token-usage/).
 
-Select a project, model, or agent in the cost breakdown to narrow the page. Open
-hermes-cron to compare individual jobs. Model aliases combine variants after
-each variant has been priced.
+Select a project, model, agent, or branch in the cost breakdown to narrow the
+page. Open hermes-cron to compare individual jobs. Model aliases combine
+variants after each variant has been priced.
 
 ## 05. Search by words or by meaning
 
 Press `Ctrl/Cmd+K` to search, then pick a project and date range in the palette.
 To widen the search without changing the sidebar, select **All Projects**.
-Full-text search matches words in any order, ranks exact matches first, and can
-index text inside tool-result images; you can also turn on search by meaning
-from the palette or Settings to find related ideas and cite the matching
-conversation. [Search controls](/docs/usage/#command-palette) ·
+Full-text search matches words in any order and can index text inside
+tool-result images. Relevance sorting puts exact phrases first among equally
+scored matches. You can also turn on search by meaning from the palette or
+Settings to find related ideas and cite the matching conversation.
+[Search controls](/docs/usage/#command-palette) ·
 [Semantic search](/docs/semantic-search/).
 
 ## 06. Assess session health

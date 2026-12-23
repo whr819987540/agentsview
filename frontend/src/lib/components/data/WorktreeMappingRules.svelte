@@ -2,6 +2,7 @@
   import {
     Button,
     Checkbox,
+    Chip,
     Modal,
     Table,
     TableHeaderCell,
@@ -20,6 +21,7 @@
   import { formatDateTime, m } from "../../i18n/index.js";
   import { LatestRead } from "../../utils/latest-read.js";
   import { sessions } from "../../stores/sessions.svelte.js";
+  import LoadError from "../shared/LoadError.svelte";
 
   interface Props {
     readOnly?: boolean;
@@ -44,6 +46,8 @@
 
   const explicitLayout = "explicit";
   const repoDotWorktreesLayout = "repo_dot_worktrees";
+  const patternLayout = "pattern";
+  const repoPlaceholder = "{repo}";
 
   let {
     readOnly = false,
@@ -65,8 +69,14 @@
   let machines: string[] = $state([]);
   let mappings: DbProjectRule[] = $state([]);
   let loading = $state(true);
+  let mappingsLoaded = $state(false);
   let saving = $state(false);
   let applying = $state(false);
+  // A load error belongs to one machine, so changing machine resets it.
+  let loadError = $derived.by(() => {
+    void machine;
+    return "";
+  });
   let error = $state("");
   let applyMessage = $state("");
   let editingId: number | null = $state(null);
@@ -74,12 +84,13 @@
   let pathPrefix = $state("");
   let layout = $state(explicitLayout);
   let project = $state("");
+  let pattern = $state("");
   let enabled = $state(true);
   let confirmation: Confirmation | null = $state(null);
   // Upstream's column sorting (#2327) on the fork's table markup.
   const sort = new TableSort<DbProjectRule>({
     prefix: row => row.path_prefix,
-    project: row => row.project || derivedLayoutLabel(row),
+    project: row => row.project || row.pattern || derivedLayoutLabel(row.layout),
     original: row => row.original_project || null,
     enabled: row => row.enabled ? m.worktree_on() : m.worktree_off(),
     updated: { value: row => new Date(row.updated_at), firstDirection: "desc" },
@@ -99,10 +110,27 @@
       meta: sessions.machineLabel(name) !== name ? name : undefined,
     })),
   );
-  const isRepoDotWorktrees = $derived(layout === repoDotWorktreesLayout);
+  const layoutOptions = $derived(
+    [explicitLayout, repoDotWorktreesLayout, patternLayout].map((value) => ({
+      value,
+      label: derivedLayoutLabel(value),
+    })),
+  );
+  const isDynamicLayout = $derived(layout !== explicitLayout);
+  // Apply only does something when an enabled rule, stored or from
+  // config.toml, is listed for the machine.
+  const canApply = $derived(
+    !readOnly &&
+      mappingsLoaded &&
+      machine !== "" &&
+      !applying &&
+      mappings.some((mapping) => mapping.enabled),
+  );
   const canSave = $derived(
     pathPrefix.trim() !== "" &&
-      (layout === repoDotWorktreesLayout || project.trim() !== ""),
+      (layout === explicitLayout
+        ? project.trim() !== ""
+        : layout !== patternLayout || pattern.trim() !== ""),
   );
 
   $effect(() => {
@@ -124,7 +152,7 @@
     if (disposed) return;
     const signal = mappingsRead.begin();
     loading = true;
-    error = "";
+    mappingsLoaded = false;
     try {
       const res = await DataService.getApiV1DataProjectRules({
             machine: requestedMachine || undefined,
@@ -135,9 +163,11 @@
       machines = Array.from(new Set([res.machine, ...(res.machines ?? [])]))
         .filter(Boolean);
       mappings = res.rules ?? [];
+      mappingsLoaded = true;
+      loadError = "";
     } catch (err) {
       if (isAbortError(err) || !mappingsRead.isCurrent(signal)) return;
-      error = err instanceof Error ? err.message : m.worktree_failed_load();
+      loadError = err instanceof Error ? err.message : m.worktree_failed_load();
     } finally {
       if (mappingsRead.finish(signal)) loading = false;
     }
@@ -154,6 +184,7 @@
     pathPrefix = "";
     layout = explicitLayout;
     project = "";
+    pattern = "";
     enabled = true;
     confirmation = null;
   }
@@ -188,6 +219,7 @@
     pathPrefix = mapping.path_prefix;
     layout = mapping.layout || explicitLayout;
     project = mapping.project;
+    pattern = mapping.pattern ?? "";
     enabled = mapping.enabled;
     applyMessage = "";
     error = "";
@@ -198,12 +230,11 @@
       machine,
       path_prefix: pathPrefix.trim(),
       layout,
-      project: project.trim(),
+      project: isDynamicLayout ? "" : project.trim(),
+      pattern: layout === patternLayout ? pattern.trim() : "",
       enabled,
     } satisfies WorktreeMappingRequest;
-    if (!input.path_prefix) return null;
-    if (layout !== repoDotWorktreesLayout && !input.project) return null;
-    return input;
+    return canSave ? input : null;
   }
 
   async function requestSave() {
@@ -280,6 +311,7 @@
   }
 
   async function applyMappings() {
+    if (!canApply) return;
     const initiatingMachine = machine;
     const generation = machineGeneration;
     applying = true;
@@ -301,10 +333,15 @@
     }
   }
 
-  function derivedLayoutLabel(mapping: DbProjectRule): string {
-    return mapping.layout === repoDotWorktreesLayout
-      ? m.worktree_layout_repo_dot_worktrees({ repo: "repo", branch: "branch" })
-      : m.worktree_layout_explicit({});
+  function derivedLayoutLabel(value: string): string {
+    switch (value) {
+      case repoDotWorktreesLayout:
+        return m.worktree_layout_repo_dot_worktrees({ repo: "repo", branch: "branch" });
+      case patternLayout:
+        return m.worktree_layout_pattern();
+      default:
+        return m.worktree_layout_explicit({});
+    }
   }
 
   function fmtUpdated(ts: string): string {
@@ -334,16 +371,23 @@
   />
 {/snippet}
 
+{#snippet loadFailure()}
+  <LoadError
+    message={loadError}
+    onRetry={() => void loadMappings(machine || requestedMachine || undefined)}
+  />
+{/snippet}
+
 <section class="rules-view">
   <div class="heading-row">
     <h3>{m.worktree_title()}</h3>
     <p class="description">{m.worktree_description()}</p>
   </div>
 
-  {#if loading && machine === ""}
+  {#if loadError && machine === ""}
+    {@render loadFailure()}
+  {:else if loading && machine === ""}
     <div class="muted">{m.worktree_loading()}</div>
-  {:else if error && machine === ""}
-    <div class="error-text">{error}</div>
   {:else}
     <div class="machine-row">
       <span class="label">{m.worktree_machine()}</span>
@@ -358,11 +402,17 @@
       />
     </div>
 
+    {#if loadError}
+      {@render loadFailure()}
+    {/if}
+
     <div class="rules-list" aria-busy={loading}>
-      {#if loading}
+      {#if loading && mappings.length === 0 && !loadError}
         <div class="muted">{m.worktree_loading()}</div>
       {:else if mappings.length === 0}
-        <div class="empty">{m.worktree_no_mappings()}</div>
+        {#if !loadError}
+          <div class="empty">{m.worktree_no_mappings()}</div>
+        {/if}
       {:else}
         <div class="table-scroll">
           <!-- A bare kit-ui Table renders the fork's plain <table> without
@@ -390,10 +440,19 @@
                    documented replication identity (source_archive_id,
                    path_prefix) instead of id. That pair is unique on SQLite
                    too, since a single archive enforces UNIQUE(machine,
-                   path_prefix). -->
-              {#each sort.sort(mappings) as mapping (`${mapping.source_archive_id}:${mapping.path_prefix}`)}
+                   path_prefix). A config.toml rule can share a prefix with a
+                   stored rule, so the key also names the rule's source. -->
+              {#each sort.sort(mappings) as mapping (`${mapping.from_config ? "config" : mapping.source_archive_id}:${mapping.path_prefix}`)}
                 <tr class="rule-row" class:disabled={!mapping.enabled}>
-                  <td class="col-prefix" title={mapping.path_prefix}>{mapping.path_prefix}</td>
+                  <td class="col-prefix" title={mapping.path_prefix}
+                    >{mapping.path_prefix}{#if mapping.from_config}<Chip
+                        size="xs"
+                        tone="muted"
+                        uppercase={false}
+                        class="source-tag"
+                        title={m.worktree_config_rule_hint()}>{m.worktree_config_rule()}</Chip
+                      >{/if}</td
+                  >
                   <td>
                     {#if mapping.project && onSelectProject}
                       <button
@@ -403,26 +462,32 @@
                       >{mapping.project}</button>
                     {:else if mapping.project}
                       <span>{mapping.project}</span>
+                    {:else if mapping.pattern}
+                      <code class="derived-label">{mapping.pattern}</code>
                     {:else}
-                      <span class="derived-label">{derivedLayoutLabel(mapping)}</span>
+                      <span class="derived-label">{derivedLayoutLabel(mapping.layout)}</span>
                     {/if}
                   </td>
                   <td>{mapping.original_project || "—"}</td>
                   <td>{mapping.enabled ? m.worktree_on() : m.worktree_off()}</td>
                   <td>{fmtUpdated(mapping.updated_at)}</td>
                   <td class="col-num">{mapping.governed_sessions}</td>
-                  {#if !readOnly}
+                  {#if !readOnly && mapping.from_config}
+                    <td></td>
+                  {:else if !readOnly}
                     <td>
                       <div class="row-actions">
                         <Button
                           size="sm"
                           label={m.worktree_edit()}
+                          disabled={loading}
                           onclick={() => editMapping(mapping)}
                         />
                         <Button
                           size="sm"
                           tone="danger"
                           label={m.worktree_delete()}
+                          disabled={loading}
                           onclick={() => requestDelete(mapping)}
                         />
                       </div>
@@ -443,45 +508,54 @@
         <div class="field">
           <span>{m.worktree_layout()}</span>
           <div class="layout-options" role="group" aria-label={m.worktree_layout()}>
-            <Button
-              label={m.worktree_layout_explicit({})}
-              tone={layout === explicitLayout ? "info" : "neutral"}
-              surface={layout === explicitLayout ? "soft" : "outline"}
-              onclick={() => (layout = explicitLayout)}
-            />
-            <Button
-              label={m.worktree_layout_repo_dot_worktrees({ repo: "repo", branch: "branch" })}
-              tone={layout === repoDotWorktreesLayout ? "info" : "neutral"}
-              surface={layout === repoDotWorktreesLayout ? "soft" : "outline"}
-              onclick={() => (layout = repoDotWorktreesLayout)}
-            />
+            {#each layoutOptions as option (option.value)}
+              <Button
+                label={option.label}
+                tone={layout === option.value ? "info" : "neutral"}
+                surface={layout === option.value ? "soft" : "outline"}
+                onclick={() => (layout = option.value)}
+              />
+            {/each}
           </div>
         </div>
         <label class="field">
-          <span>{isRepoDotWorktrees ? m.worktree_parent_directory() : m.worktree_path_prefix()}</span>
+          <span>{isDynamicLayout ? m.worktree_parent_directory() : m.worktree_path_prefix()}</span>
           <TextInput
             bind:value={pathPrefix}
             block
-            ariaLabel={isRepoDotWorktrees ? m.worktree_parent_directory() : m.worktree_path_prefix()}
-            placeholder={isRepoDotWorktrees ? "/Users/me" : "/Users/me/project.worktrees"}
+            ariaLabel={isDynamicLayout ? m.worktree_parent_directory() : m.worktree_path_prefix()}
+            placeholder={isDynamicLayout ? "/Users/me" : "/Users/me/project.worktrees"}
           />
-          {#if isRepoDotWorktrees}
+          {#if layout === repoDotWorktreesLayout}
             <div class="hint">{m.worktree_parent_directory_hint()}</div>
           {/if}
         </label>
-        <label class="field">
-          <span>{m.worktree_project()}</span>
-          <TextInput
-            bind:value={project}
-            block
-            ariaLabel={m.worktree_project()}
-            placeholder="project-name"
-            disabled={isRepoDotWorktrees}
-          />
-          <div class="hint">
-            {isRepoDotWorktrees ? m.worktree_project_derived() : m.worktree_project_required()}
-          </div>
-        </label>
+        {#if layout === patternLayout}
+          <label class="field">
+            <span>{m.worktree_pattern()}</span>
+            <TextInput
+              bind:value={pattern}
+              block
+              ariaLabel={m.worktree_pattern()}
+              placeholder={`${repoPlaceholder}.*`}
+            />
+            <div class="hint">{m.worktree_pattern_hint({ placeholder: repoPlaceholder })}</div>
+          </label>
+        {:else}
+          <label class="field">
+            <span>{m.worktree_project()}</span>
+            <TextInput
+              bind:value={project}
+              block
+              ariaLabel={m.worktree_project()}
+              placeholder="project-name"
+              disabled={isDynamicLayout}
+            />
+            <div class="hint">
+              {isDynamicLayout ? m.worktree_project_derived() : m.worktree_project_required()}
+            </div>
+          </label>
+        {/if}
         <Checkbox bind:checked={enabled} label={m.worktree_enabled()} />
       </div>
     {/if}
@@ -511,7 +585,7 @@
         {/if}
         <Button
           label={applying ? m.worktree_applying() : m.worktree_apply_mappings()}
-          disabled={applying || loading || mappings.length === 0}
+          disabled={!canApply}
           onclick={applyMappings}
         />
       </div>
@@ -630,6 +704,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
     font-family: var(--font-mono, monospace);
+  }
+
+  .col-prefix :global(.source-tag) {
+    margin-left: 6px;
   }
 
   .col-num {

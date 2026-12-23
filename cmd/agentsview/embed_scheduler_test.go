@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -21,8 +22,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/embedmodel"
 	kitvec "go.kenn.io/kit/vector"
+	"go.kenn.io/kit/vector/sqlitevec"
 
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
@@ -40,6 +43,7 @@ type fakeEmbedManager struct {
 	mu      sync.Mutex
 	calls   []vector.BuildRequest
 	results []fakeTryBuildResult
+	paused  bool
 }
 
 type fakeTryBuildResult struct {
@@ -52,11 +56,13 @@ type blockingEmbedManager struct {
 	startedOnce sync.Once
 	release     chan struct{}
 	releasedFn  sync.Once
+	calls       atomic.Int32
 }
 
 func (b *blockingEmbedManager) TryBuild(
 	_ context.Context, _ vector.BuildRequest,
 ) (bool, error) {
+	b.calls.Add(1)
 	b.startedOnce.Do(func() { close(b.started) })
 	<-b.release
 	return true, nil
@@ -64,6 +70,14 @@ func (b *blockingEmbedManager) TryBuild(
 
 func (b *blockingEmbedManager) releaseOnce() {
 	b.releasedFn.Do(func() { close(b.release) })
+}
+
+func (b *blockingEmbedManager) BuildState() (<-chan struct{}, bool) { return nil, false }
+
+func (f *fakeEmbedManager) BuildState() (<-chan struct{}, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return nil, f.paused
 }
 
 func (f *fakeEmbedManager) TryBuild(
@@ -96,6 +110,130 @@ func (f *fakeEmbedManager) callsSnapshot() []vector.BuildRequest {
 	return append([]vector.BuildRequest(nil), f.calls...)
 }
 
+func TestEmbedSchedulerContinuousNotificationsAreEmbedded(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		mgr := &fakeEmbedManager{}
+		s := newEmbedScheduler(mgr, 30*time.Second, 0, false, nil)
+		go s.Run(t.Context())
+		defer s.Stop()
+
+		for range 6 {
+			s.Notify()
+			synctest.Sleep(5 * time.Second)
+		}
+		synctest.Wait()
+		assert.Equal(t, 1, mgr.callCount())
+	})
+}
+
+func TestEmbedSchedulerFollowsOwnBuildImmediately(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		mgr := &blockingEmbedManager{
+			started: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		s := newEmbedScheduler(mgr, 30*time.Second, 0, false, nil)
+		go s.Run(t.Context())
+		defer s.Stop()
+		s.Notify()
+		synctest.Sleep(30 * time.Second)
+		synctest.Wait()
+		<-mgr.started
+		s.Notify()
+		mgr.releaseOnce()
+		synctest.Wait()
+		assert.EqualValues(t, 2, mgr.calls.Load())
+	})
+}
+
+type collisionEmbedManager struct {
+	done  chan struct{}
+	calls chan struct{}
+	busy  atomic.Bool
+}
+
+func (m *collisionEmbedManager) TryBuild(_ context.Context, _ vector.BuildRequest) (bool, error) {
+	m.calls <- struct{}{}
+	return !m.busy.Load(), nil
+}
+
+func (m *collisionEmbedManager) BuildState() (<-chan struct{}, bool) {
+	if m.busy.Load() {
+		return m.done, false
+	}
+	return nil, false
+}
+
+func TestEmbedSchedulerRemembersFinishedBuildBeforeReceivingNotification(t *testing.T) {
+	tests := []struct {
+		name               string
+		runBeforeBuildEnds bool
+		fullDirtyQueue     bool
+	}{
+		{name: "run waits for build", runBeforeBuildEnds: true},
+		{name: "run starts after build ends"},
+		{name: "full queue when build ends", fullDirtyQueue: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				mgr := &collisionEmbedManager{done: make(chan struct{}), calls: make(chan struct{}, 2)}
+				s := newEmbedScheduler(mgr, 30*time.Second, 0, false, nil)
+				if tt.runBeforeBuildEnds {
+					mgr.busy.Store(true)
+					go s.Run(t.Context())
+					s.Notify()
+					synctest.Wait()
+				} else {
+					if tt.fullDirtyQueue {
+						s.Notify()
+					}
+					mgr.busy.Store(true)
+					s.Notify()
+				}
+				mgr.busy.Store(false)
+				close(mgr.done)
+				if !tt.runBeforeBuildEnds {
+					go s.Run(t.Context())
+				}
+				defer s.Stop()
+				synctest.Wait()
+				assert.Len(t, mgr.calls, 1)
+			})
+		})
+	}
+}
+
+func TestEmbedSchedulerCollisionWaitsForBuild(t *testing.T) {
+	for _, backstop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("backstop=%t", backstop), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				mgr := &collisionEmbedManager{done: make(chan struct{}), calls: make(chan struct{}, 2)}
+				s := newEmbedScheduler(mgr, 30*time.Second, 0, false, nil)
+				ticks := make(chan time.Time, 1)
+				go s.run(t.Context(), ticks)
+				defer s.Stop()
+				if !backstop {
+					s.Notify()
+					synctest.Wait()
+				}
+				mgr.busy.Store(true)
+				if backstop {
+					ticks <- time.Now()
+				}
+				<-mgr.calls
+				synctest.Sleep(5 * time.Second)
+				mgr.busy.Store(false)
+				close(mgr.done)
+				synctest.Wait()
+				assert.Len(t, mgr.calls, 1)
+			})
+		})
+	}
+}
+
 // waitForSchedulerCondition polls cond until it is true or 2s pass, failing
 // the test with msg otherwise. Avoids fixed sleeps that would either flake
 // under load or slow the suite down needlessly.
@@ -112,6 +250,7 @@ func waitForSchedulerConditionWithin(
 }
 
 func TestEmbedSchedulerBurstOfNotifyProducesExactlyOneBuild(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fake := &fakeEmbedManager{}
 		s := newEmbedScheduler(fake, 20*time.Millisecond, 0, false, nil)
@@ -138,6 +277,7 @@ func TestEmbedSchedulerBurstOfNotifyProducesExactlyOneBuild(t *testing.T) {
 // backstop ticker -- so scheduled builds stay config-authoritative rather
 // than silently reverting to includeAutomated=false.
 func TestEmbedSchedulerIncludeAutomatedThreadsIntoBuildRequests(t *testing.T) {
+	t.Parallel()
 	fake := &fakeEmbedManager{}
 	s := newEmbedScheduler(fake, 5*time.Millisecond, 20*time.Millisecond, true, nil)
 
@@ -158,30 +298,35 @@ func TestEmbedSchedulerIncludeAutomatedThreadsIntoBuildRequests(t *testing.T) {
 	}
 }
 
-func TestEmbedSchedulerNotifyDuringRunningBuildRearmsForFollowUpPass(t *testing.T) {
-	fake := &fakeEmbedManager{
-		results: []fakeTryBuildResult{
-			{started: false, err: nil}, // a build is already running elsewhere
-			{started: true, err: nil},  // the follow-up pass actually runs
-		},
+func TestEmbedSchedulerCollisionRetryUsesPauseState(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paused=%t", paused), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fake := &fakeEmbedManager{
+					results: []fakeTryBuildResult{{started: false}, {started: true}},
+					paused:  paused,
+				}
+				s := newEmbedScheduler(fake, 15*time.Millisecond, 0, false, nil)
+				go s.Run(t.Context())
+				defer s.Stop()
+
+				s.Notify()
+				synctest.Sleep(15 * time.Millisecond)
+				synctest.Wait()
+				if paused {
+					assert.Equal(t, 1, fake.callCount(),
+						"paused retries must wait for the debounce interval")
+					synctest.Sleep(15 * time.Millisecond)
+					synctest.Wait()
+				}
+				assert.Equal(t, []vector.BuildRequest{{}, {}}, fake.callsSnapshot())
+			})
+		})
 	}
-	s := newEmbedScheduler(fake, 15*time.Millisecond, 0, false, nil)
-
-	ctx := t.Context()
-	go s.Run(ctx)
-	defer s.Stop()
-
-	s.Notify()
-
-	waitForSchedulerCondition(t, func() bool { return fake.callCount() >= 2 },
-		"expected the scheduler to re-arm and retry after a dropped build")
-	calls := fake.callsSnapshot()
-	require.Len(t, calls, 2)
-	assert.Equal(t, vector.BuildRequest{}, calls[0])
-	assert.Equal(t, vector.BuildRequest{}, calls[1])
 }
 
 func TestEmbedSchedulerBackstopTickIssuesBackstopBuild(t *testing.T) {
+	t.Parallel()
 	fake := &fakeEmbedManager{}
 	// A very long debounce so only the backstop ticker can fire a build.
 	s := newEmbedScheduler(fake, time.Hour, 20*time.Millisecond, false, nil)
@@ -381,7 +526,102 @@ func TestEmbedSchedulerRepeatedBackstopFailuresReleaseIdleLease(
 	})
 }
 
+func TestEmbedSchedulerNotificationsDoNotRenewPendingRetry(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fake := &fakeEmbedManager{results: []fakeTryBuildResult{{started: true, err: errors.New("embedding request rejected")}}}
+		s := newEmbedScheduler(fake, 30*time.Second, 0, false, nil)
+		go s.Run(t.Context())
+		defer s.Stop()
+
+		s.Notify()
+		synctest.Sleep(30 * time.Second)
+		synctest.Wait()
+		require.Equal(t, 1, fake.callCount())
+		for range 5 {
+			s.Notify()
+			synctest.Wait()
+			synctest.Sleep(5 * time.Second)
+		}
+		synctest.Sleep(5 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, 2, fake.callCount())
+		synctest.Sleep(30 * time.Second)
+		synctest.Wait()
+		assert.Equal(t, 2, fake.callCount())
+	})
+}
+
+func TestEmbedSchedulerUnapprovedLocalDownloadWaitsForNewWork(t *testing.T) {
+	notApproved := fmt.Errorf("prepare: %w", errLocalDownloadNotApproved)
+	t.Run("one attempt per signal and one log line", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			logs := captureLogOutput(t)
+			fake := &fakeEmbedManager{results: []fakeTryBuildResult{
+				{started: true, err: notApproved},
+				{started: true, err: notApproved},
+				{started: true, err: notApproved},
+				{started: true},
+				{started: true, err: notApproved},
+			}}
+			ticks := make(chan time.Time, 1)
+			s := newEmbedScheduler(fake, 30*time.Second, 0, false, nil)
+			go s.run(t.Context(), ticks)
+			defer s.Stop()
+
+			s.Notify()
+			synctest.Sleep(10 * time.Minute)
+			synctest.Wait()
+			assert.Equal(t, 1, fake.callCount(), "an unapproved download must not retry on its own")
+
+			s.Notify()
+			synctest.Sleep(30 * time.Second)
+			synctest.Wait()
+			ticks <- time.Now()
+			synctest.Sleep(10 * time.Minute)
+			synctest.Wait()
+			assert.Equal(t, 3, fake.callCount(), "each notification or tick gets one attempt")
+			assert.Equal(t, 1, strings.Count(logs.String(), errLocalDownloadNotApproved.Error()),
+				"repeated attempts log the approval error once")
+
+			s.Notify()
+			synctest.Sleep(30 * time.Second)
+			synctest.Wait()
+			s.Notify()
+			synctest.Sleep(30 * time.Second)
+			synctest.Wait()
+			assert.Equal(t, 5, fake.callCount())
+			assert.Equal(t, 2, strings.Count(logs.String(), errLocalDownloadNotApproved.Error()),
+				"a successful build re-arms the approval log")
+		})
+	})
+	t.Run("releases the idle lease", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			fake := &fakeEmbedManager{results: []fakeTryBuildResult{{started: true, err: notApproved}}}
+			idled := make(chan struct{})
+			ctx, cancel := context.WithCancel(t.Context())
+			tracker := server.NewIdleTracker(time.Minute, func() {
+				close(idled)
+				cancel()
+			})
+			s := newEmbedScheduler(fake, 30*time.Second, 0, false, tracker)
+			s.Notify()
+			go tracker.Run(ctx)
+			go s.Run(ctx)
+			defer s.Stop()
+
+			select {
+			case <-idled:
+			case <-time.After(2 * time.Minute):
+				require.Fail(t, "daemon never idled after an unapproved download")
+			}
+			assert.Equal(t, 1, fake.callCount())
+		})
+	})
+}
+
 func TestEmbedSchedulerLaterBackstopStartsFreshLifecycle(t *testing.T) {
+	t.Parallel()
 	buildErr := errors.New("embedding request rejected")
 	fake := &fakeEmbedManager{results: []fakeTryBuildResult{
 		{started: true, err: buildErr},
@@ -454,17 +694,14 @@ func TestEmbedSchedulerExhaustedBackstopCarriesIntoNextNotification(
 	}
 }
 
-// TestEmbedSchedulerDroppedBackstopRetriesOnNextDebouncedBuild is the fix-4
-// regression test: a backstop tick that collides with a build already
-// running elsewhere must not be silently dropped for a full backstop
-// interval (24h in production). The scheduler must remember it and fold
-// Backstop: true into the next debounced build request instead.
-func TestEmbedSchedulerDroppedBackstopRetriesOnNextDebouncedBuild(t *testing.T) {
+// A backstop that collides with another build retries with its full-reconciliation intent.
+func TestEmbedSchedulerDroppedBackstopRetriesAfterCollision(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fake := &fakeEmbedManager{
 			results: []fakeTryBuildResult{
 				{started: false, err: nil}, // the backstop tick collides with a build elsewhere
-				{started: true, err: nil},  // the following debounced build recovers it
+				{started: true, err: nil},  // the automatic retry recovers it
 			},
 		}
 		s := newEmbedScheduler(fake, 10*time.Millisecond, 500*time.Millisecond, false, nil)
@@ -472,7 +709,6 @@ func TestEmbedSchedulerDroppedBackstopRetriesOnNextDebouncedBuild(t *testing.T) 
 		defer s.Stop()
 
 		synctest.Sleep(500 * time.Millisecond)
-		require.Equal(t, 1, fake.callCount(), "expected the backstop tick to collide")
 
 		// Let the automatic retry finish without a new notification, keeping
 		// the clock before the next periodic backstop tick.
@@ -482,7 +718,7 @@ func TestEmbedSchedulerDroppedBackstopRetriesOnNextDebouncedBuild(t *testing.T) 
 		require.Len(t, calls, 2, "the dropped backstop must be retried exactly once, not repeatedly")
 		assert.True(t, calls[0].Backstop, "the original (dropped) backstop tick request")
 		assert.True(t, calls[1].Backstop,
-			"the debounced build must carry the pending backstop forward instead of dropping it")
+			"the retry must carry the pending backstop forward")
 
 		// Once the recovered build actually succeeded, the pending flag must
 		// clear: a further, unrelated debounced build must not keep carrying
@@ -504,6 +740,7 @@ func TestEmbedSchedulerDroppedBackstopRetriesOnNextDebouncedBuild(t *testing.T) 
 // very next debounced build rather than silently deferred to the next
 // backstop interval (24h in production).
 func TestEmbedSchedulerBackstopTickStartedButFailedKeepsPendingBackstop(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		buildErr := errors.New("embeddings endpoint unreachable")
 		fake := &fakeEmbedManager{
@@ -543,17 +780,16 @@ func TestEmbedSchedulerBackstopTickStartedButFailedKeepsPendingBackstop(t *testi
 }
 
 // TestEmbedSchedulerDebouncedBuildStartedButFailedKeepsPendingBackstop is the
-// fix-5 regression test for the debounced-build path: once a dropped
-// backstop tick is being carried by pendingBackstop, a debounced build that
-// starts but then fails must not clear it either -- the same
-// started-but-failed rule applies on both paths that can clear the flag.
-func TestEmbedSchedulerDebouncedBuildStartedButFailedKeepsPendingBackstop(t *testing.T) {
+// regression test for the retry path: a retry that starts but fails must
+// keep the pending backstop until a later build succeeds.
+func TestEmbedSchedulerFollowUpBuildStartedButFailedKeepsPendingBackstop(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		buildErr := errors.New("embeddings endpoint unreachable")
 		fake := &fakeEmbedManager{
 			results: []fakeTryBuildResult{
 				{started: false, err: nil},     // the backstop tick collides with a build elsewhere
-				{started: true, err: buildErr}, // the recovering debounced build starts but fails
+				{started: true, err: buildErr}, // the automatic retry starts but fails
 				{started: true, err: nil},      // a further debounced build finally succeeds
 			},
 		}
@@ -562,7 +798,6 @@ func TestEmbedSchedulerDebouncedBuildStartedButFailedKeepsPendingBackstop(t *tes
 		defer s.Stop()
 
 		synctest.Sleep(500 * time.Millisecond)
-		require.Equal(t, 1, fake.callCount(), "expected the backstop tick to collide")
 
 		// Both retries are automatic. Extra notifications could arrive after
 		// recovery and trigger an unrelated build. Advance past the retries,
@@ -579,6 +814,7 @@ func TestEmbedSchedulerDebouncedBuildStartedButFailedKeepsPendingBackstop(t *tes
 }
 
 func TestEmbedSchedulerStopTerminatesRun(t *testing.T) {
+	t.Parallel()
 	fake := &fakeEmbedManager{}
 	s := newEmbedScheduler(fake, time.Hour, 0, false, nil)
 
@@ -600,6 +836,7 @@ func TestEmbedSchedulerStopTerminatesRun(t *testing.T) {
 }
 
 func TestEmbedSchedulerNotifyNeverBlocksWithoutAReader(t *testing.T) {
+	t.Parallel()
 	fake := &fakeEmbedManager{}
 	s := newEmbedScheduler(fake, time.Hour, 0, false, nil)
 
@@ -638,6 +875,7 @@ func (e *recordingEmitter) count() int {
 }
 
 func TestEmbeddingSyncEmitterForwardsThenNotifiesBothStores(t *testing.T) {
+	t.Parallel()
 	primary := &recordingEmitter{}
 	var notifications []bool
 	wrapEmbeddingSyncEmitter(primary, func(recall bool) {
@@ -682,6 +920,8 @@ func TestLiveVectorServingNotify(t *testing.T) {
 		})
 	}
 }
+
+var _ db.ProjectConceptSearcher = searcherAdapter{}
 
 // --- searcherAdapter error taxonomy ---
 
@@ -793,7 +1033,7 @@ func TestSearcherAdapterVersionMismatchedIndexReturnsSemanticUnavailable(t *test
 
 	enc, err := newVectorQueryEncoder(cfg.Vector.Embeddings, "")
 	require.NoError(t, err)
-	adapter := newSearcherAdapter(ix, enc, vectorSpace(
+	adapter := newSearcherAdapter(ix, enc.Encode, vectorSpace(
 		cfg.Vector.Embeddings, vectorGeneration(cfg.Vector.Embeddings),
 	))
 
@@ -803,6 +1043,69 @@ func TestSearcherAdapterVersionMismatchedIndexReturnsSemanticUnavailable(t *test
 		"a version-mismatched index must surface the semantic-unavailable taxonomy")
 	assert.Contains(t, err.Error(), "embeddings build",
 		"the error must tell the user to rebuild the index")
+}
+
+func TestSearcherAdapterStaleIndexSuggestsAutomaticRebuild(t *testing.T) {
+	ctx := t.Context()
+	cfg := enabledVectorConfig(t)
+	ix, err := vector.Open(ctx, cfg.Vector.ResolvedDBPath(cfg.DataDir), false, cfg.Vector.Embeddings.MaxInputChars)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, ix.Close()) })
+	gen := kitvec.Generation{Model: "old-model", Dimensions: 4}
+	_, err = ix.Build(ctx, testPushUnitSource(), fakePushEncoder(), gen, vector.BuildOptions{})
+	require.NoError(t, err)
+	adapter := newSearcherAdapter(ix, fakePushEncoder(), generationSpace(kitvec.Generation{Model: "new-model", Dimensions: 4}))
+	_, _, err = adapter.PrepareSemanticSearch(ctx, "query")
+	require.ErrorContains(t, err, "if it isn't rebuilding automatically, run 'agentsview index embeddings build'")
+
+	_, err = ix.EnsureGeneration(ctx, kitvec.Generation{Model: "new-model", Dimensions: 4}, sqlitevec.StateBuilding)
+	require.NoError(t, err)
+	_, _, err = adapter.PrepareSemanticSearch(ctx, "query")
+	require.ErrorContains(t, err, "index is building: 0% complete")
+	require.ErrorContains(t, err, "if it isn't rebuilding automatically, run 'agentsview index embeddings build'")
+
+	err = staleIndexError(ctx, ix, adapter.space, translateRecallSearchError,
+		"if it isn't rebuilding automatically, run 'agentsview index embeddings build --store recall'")
+	require.ErrorContains(t, err, "recall index is building: 0% complete")
+	require.ErrorContains(t, err, "if it isn't rebuilding automatically, run 'agentsview index embeddings build --store recall'")
+}
+
+func TestSearcherAdapterProjectConceptKeepsWindowAcrossWrites(t *testing.T) {
+	ctx := t.Context()
+	cfg := enabledVectorConfig(t)
+	ix, err := vector.Open(ctx, cfg.Vector.ResolvedDBPath(cfg.DataDir), false, cfg.Vector.Embeddings.MaxInputChars)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, ix.Close()) })
+	gen := kitvec.Generation{Model: "fake-model", Dimensions: 4}
+	vectors := map[string][]float32{"query": {1, 0, 0, 0}, "best": {1, 0, 0, 0}, "first": {1, 0.2, 0, 0}, "second": {1, 0.5, 0, 0}}
+	enc := func(_ context.Context, texts []string) ([][]float32, error) {
+		out := make([][]float32, len(texts))
+		for i, text := range texts {
+			out[i] = vectors[text]
+		}
+		return out, nil
+	}
+	source := fakePushUnitSource{units: []db.EmbeddableUnit{
+		{SessionID: "first", Kind: "user", SourceUUID: "u1", Content: "first"},
+		{SessionID: "second", Kind: "user", SourceUUID: "u2", Content: "second"},
+	}}
+	_, err = ix.Build(ctx, source, enc, gen, vector.BuildOptions{})
+	require.NoError(t, err)
+	adapter := newSearcherAdapter(ix, enc, generationSpace(gen))
+	search, _, err := adapter.PrepareProjectConceptSearch(ctx, "query")
+	require.NoError(t, err)
+	first, _, err := search(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, first, 1)
+	assert.Equal(t, "first", first[0].SessionID)
+
+	source.units = append(source.units, db.EmbeddableUnit{SessionID: "new", Kind: "user", SourceUUID: "u3", Content: "best"})
+	_, err = ix.Build(ctx, source, enc, gen, vector.BuildOptions{})
+	require.NoError(t, err)
+	kept, _, err := search(ctx, 2)
+	require.NoError(t, err)
+	require.Len(t, kept, 2)
+	assert.Equal(t, []string{"first", "second"}, []string{kept[0].SessionID, kept[1].SessionID})
 }
 
 func TestSearcherAdapterActivityCandidateExpansion(t *testing.T) {
@@ -879,6 +1182,105 @@ func TestSearcherAdapterSemanticReadinessCoverageAndCompatibility(t *testing.T) 
 	require.NoError(t, err)
 	assert.Equal(t, "unavailable", status.State)
 	assert.Equal(t, "configuration_mismatch", status.Reason)
+}
+
+func TestSearcherAdapterServesBuiltGenerationBesideOlderModel(t *testing.T) {
+	ctx := t.Context()
+	ix, err := vector.Open(ctx, filepath.Join(t.TempDir(), "vectors.db"), false, 4000)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, ix.Close()) })
+	nomic := kitvec.Generation{Model: embedlocal.TextModel, Dimensions: 4}
+	granite := kitvec.Generation{Model: embedlocal.Granite30MModel, Dimensions: 4}
+	_, err = ix.Build(ctx, testPushUnitSource(), fakePushEncoder(), nomic, vector.BuildOptions{})
+	require.NoError(t, err)
+	_, err = ix.Build(ctx, testPushUnitSource(), fakePushEncoder(), granite, vector.BuildOptions{})
+	require.NoError(t, err)
+	adapter := newSearcherAdapter(ix, fakePushEncoder(), generationSpace(granite))
+	search, _, err := adapter.PrepareSemanticSearch(ctx, "needle")
+	require.NoError(t, err)
+	hits, _, err := search(ctx, 5)
+	require.NoError(t, err)
+	assert.NotEmpty(t, hits)
+}
+
+func TestMigrateLocalModelSkipsCompletedMigration(t *testing.T) {
+	setTestHome(t, t.TempDir())
+	ix, err := vector.Open(t.Context(), filepath.Join(t.TempDir(), "vectors.db"), false, 4000)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, ix.Close()) })
+	_, err = ix.EnsureGeneration(t.Context(), kitvec.Generation{Model: embedlocal.TextModel, Dimensions: 768}, sqlitevec.StateRetired)
+	require.NoError(t, err)
+	_, err = ix.EnsureGeneration(t.Context(), kitvec.Generation{Model: embedlocal.Granite30MModel, Dimensions: 384}, sqlitevec.StateActive)
+	require.NoError(t, err)
+	oldInstall := installLocalEmbeddings
+	t.Cleanup(func() { installLocalEmbeddings = oldInstall })
+	downloaded, notified := false, false
+	installLocalEmbeddings = func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		if opts.Confirm != nil {
+			downloaded = true
+		}
+		return embedlocal.Installation{}, nil
+	}
+	migrateLocalModel(t.Context(), nil, func() { notified = true }, time.Millisecond, ix)
+	assert.False(t, downloaded)
+	assert.False(t, notified)
+}
+
+func TestMigrateLocalModel(t *testing.T) {
+	oldInstall := installLocalEmbeddings
+	t.Cleanup(func() { installLocalEmbeddings = oldInstall })
+	for _, tc := range []struct {
+		name, model              string
+		state                    sqlitevec.State
+		nomic                    bool
+		wantDownload, wantNotify bool
+		failFirst                bool
+	}{
+		{"active nomic", embedlocal.TextModel, sqlitevec.StateActive, false, true, true, false},
+		{"building nomic", embedlocal.TextModel, sqlitevec.StateBuilding, false, true, true, false},
+		{"installed nomic", "", "", true, true, true, false},
+		{"installed Nomic, first download fails", "", "", true, true, true, true},
+		{"retired nomic", embedlocal.TextModel, sqlitevec.StateRetired, false, false, false, false},
+		{"fresh install", "", "", false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t, t.TempDir())
+			ix, err := vector.Open(t.Context(), filepath.Join(t.TempDir(), "vectors.db"), false, 4000)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, ix.Close()) })
+			if tc.model != "" {
+				gen := kitvec.Generation{Model: tc.model, Dimensions: 768}
+				_, err := ix.EnsureGeneration(t.Context(), gen, tc.state)
+				require.NoError(t, err)
+			}
+			downloaded, notified := false, false
+			attempts := 0
+			installLocalEmbeddings = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+				if opts.Confirm != nil {
+					require.Equal(t, embedlocal.Granite30MModel, opts.Model)
+					attempts++
+					if tc.failFirst && attempts == 1 {
+						return embedlocal.Installation{}, errors.New("temporary failure")
+					}
+					approved, err := opts.Confirm(ctx, 1)
+					require.NoError(t, err)
+					require.True(t, approved)
+					downloaded = true
+					return embedlocal.Installation{DataDir: opts.DataDir}, nil
+				}
+				if opts.Model == embedlocal.TextModel && tc.nomic {
+					return embedlocal.Installation{}, nil
+				}
+				return embedlocal.Installation{}, errors.New("missing or corrupt model")
+			}
+			migrateLocalModel(t.Context(), nil, func() { notified = true }, time.Millisecond, ix)
+			assert.Equal(t, tc.wantDownload, downloaded)
+			assert.Equal(t, tc.wantNotify, notified)
+			if tc.failFirst {
+				assert.Equal(t, 2, attempts)
+			}
+		})
+	}
 }
 
 // generationSpace describes gen the way vectorSpace does for configured
@@ -961,6 +1363,89 @@ func liveVectorServingFixture(t *testing.T, cfg config.Config, database *db.DB, 
 	}
 }
 
+func TestServingReportsSearchEndpoint(t *testing.T) {
+	dataDir := t.TempDir()
+	database := dbtest.OpenTestDBAt(t, filepath.Join(dataDir, "sessions.db"))
+	ln, port := listenLoopback(t)
+	cfg := vectorTestConfig(dataDir)
+	cfg.Host, cfg.Port = "127.0.0.1", port
+	ix, err := vector.OpenSpec(t.Context(), cfg.Vector.ResolvedDBPath(dataDir), vector.MessageIndexSpec(), false, cfg.Vector.Embeddings.MaxInputChars)
+	require.NoError(t, err)
+	_, err = ix.EnsureGeneration(t.Context(), vectorGeneration(cfg.Vector.Embeddings), sqlitevec.StateActive)
+	require.NoError(t, err)
+	require.NoError(t, ix.Close())
+	vs, err := setupVectorServing(t.Context(), cfg, database, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, vs.Close()) })
+	started, err := vs.recallManager.TryBuild(t.Context(), vector.BuildRequest{})
+	require.NoError(t, err)
+	require.True(t, started)
+	changed := cfg.Vector.Embeddings.Servers["local"]
+	changed.Endpoint = "https://example.com/changed"
+	cfg.Vector.Embeddings.Servers["local"] = changed
+	srv := server.New(cfg, database, nil, liveVectorServingFixture(t, cfg, database, vs).ServerOptions()...)
+	ts := startTestServer(t, ln, srv.Handler())
+	for _, store := range []string{"messages", "recall"} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/api/v1/embeddings/generations?store="+store, nil)
+		require.NoError(t, err)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		var body struct {
+			Generations []vector.GenerationInfo `json:"generations"`
+		}
+		require.NoError(t, json.UnmarshalRead(resp.Body, &body))
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.Len(t, body.Generations, 1)
+		assert.Equal(t, "http://127.0.0.1:1/v1", body.Generations[0].SearchEndpoint)
+	}
+}
+
+func TestEmbeddingsTableDoesNotProbeEndpoint(t *testing.T) {
+	dataDir := testDataDir(t)
+	writeTestConfig(t, dataDir, "[vector]\nenabled = true\n[vector.embeddings]\nmodel = 'nomic-embed-text'\ndimension = 768\n[vector.embeddings.servers.local]\nlocal = true\n")
+	cfg, err := config.LoadMinimal()
+	require.NoError(t, err)
+	ix, err := vector.Open(t.Context(), cfg.Vector.ResolvedDBPath(dataDir), false, cfg.Vector.Embeddings.MaxInputChars)
+	require.NoError(t, err)
+	_, err = ix.EnsureGeneration(t.Context(), vectorGeneration(cfg.Vector.Embeddings), sqlitevec.StateActive)
+	require.NoError(t, err)
+	require.NoError(t, ix.Close())
+
+	oldEndpoint := localEmbeddingEndpoint
+	t.Cleanup(func() { localEmbeddingEndpoint = oldEndpoint })
+	var probes atomic.Int32
+	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) {
+		probes.Add(1)
+		return "http://127.0.0.1:1/v1", nil
+	}
+
+	t.Run("direct", func(t *testing.T) {
+		var out bytes.Buffer
+		require.NoError(t, runEmbeddingsList(t.Context(), &out, false, "messages"))
+		assert.Contains(t, out.String(), "nomic-embed-text")
+		assert.Zero(t, probes.Load(), "table must not probe the endpoint")
+	})
+
+	t.Run("daemon", func(t *testing.T) {
+		probes.Store(0)
+		database := dbtest.OpenTestDBAt(t, cfg.DBPath)
+		ln, port := listenLoopback(t)
+		cfg.Host, cfg.Port = "127.0.0.1", port
+		vs, err := setupVectorServing(t.Context(), cfg, database, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, vs.Close()) })
+		srv := server.New(cfg, database, nil, liveVectorServingFixture(t, cfg, database, vs).ServerOptions()...)
+		ts := startTestServer(t, ln, srv.Handler())
+		endpoint := serverEndpoint(t, ts)
+		writeDaemonRuntimeForTest(t, dataDir, endpoint.Host, endpoint.Port, "test", false)
+		var out bytes.Buffer
+		require.NoError(t, runEmbeddingsList(t.Context(), &out, false, "messages"))
+		assert.Contains(t, out.String(), "nomic-embed-text")
+		assert.Zero(t, probes.Load(), "table must not probe the endpoint")
+	})
+}
+
 func TestRecallSchedulerBackstopRemovesArchivedEntryVectors(t *testing.T) {
 	dataDir := t.TempDir()
 	database := dbtest.OpenTestDBAt(t, filepath.Join(dataDir, "sessions.db"))
@@ -999,7 +1484,7 @@ func TestRecallSchedulerBackstopRemovesArchivedEntryVectors(t *testing.T) {
 
 	embeddedCount := func() int64 {
 		generations, err := directListGenerations(
-			t.Context(), cfg, vector.RecallIndexSpec(),
+			t.Context(), cfg, vector.RecallIndexSpec(), true,
 		)
 		if err != nil || len(generations) == 0 {
 			return -1
@@ -1051,7 +1536,7 @@ func TestRecallSchedulerSyncRemovesDeletedEntryWithoutExtraction(t *testing.T) {
 
 	embeddedCount := func() int64 {
 		generations, listErr := directListGenerations(
-			t.Context(), cfg, vector.RecallIndexSpec(),
+			t.Context(), cfg, vector.RecallIndexSpec(), true,
 		)
 		if listErr != nil || len(generations) == 0 {
 			return -1
@@ -1118,7 +1603,7 @@ func TestRecallSchedulerSessionDeletionRemovesImportedEntryWithoutExtraction(t *
 
 			embeddedCount := func() int64 {
 				generations, listErr := directListGenerations(
-					t.Context(), cfg, vector.RecallIndexSpec(),
+					t.Context(), cfg, vector.RecallIndexSpec(), true,
 				)
 				if listErr != nil || len(generations) == 0 {
 					return -1
@@ -1224,7 +1709,7 @@ func TestRecallSchedulerStartupBuildsOfflineImportedCorpus(t *testing.T) {
 
 	waitForSchedulerCondition(t, func() bool {
 		generations, err := directListGenerations(
-			t.Context(), cfg, vector.RecallIndexSpec(),
+			t.Context(), cfg, vector.RecallIndexSpec(), true,
 		)
 		return err == nil && len(generations) == 1 && generations[0].Embedded == 1
 	}, "daemon startup did not reconcile an offline imported recall entry")
@@ -1265,7 +1750,7 @@ func TestRecallSchedulerStartupDoesNotDependOnRunAfterSync(t *testing.T) {
 
 	waitForSchedulerCondition(t, func() bool {
 		generations, listErr := directListGenerations(
-			t.Context(), cfg, vector.RecallIndexSpec(),
+			t.Context(), cfg, vector.RecallIndexSpec(), true,
 		)
 		return listErr == nil && len(generations) == 1 && generations[0].Embedded == 1
 	}, "Recall startup reconciliation must not depend on run_after_sync")
@@ -1279,7 +1764,7 @@ func TestRecallSchedulerStartupDoesNotDependOnRunAfterSync(t *testing.T) {
 	vs.RecallMutationNotify()
 	waitForSchedulerCondition(t, func() bool {
 		generations, listErr := directListGenerations(
-			t.Context(), cfg, vector.RecallIndexSpec(),
+			t.Context(), cfg, vector.RecallIndexSpec(), true,
 		)
 		return listErr == nil && len(generations) == 1 && generations[0].Embedded == 2
 	}, "a non-sync Recall mutation must refresh when run_after_sync is disabled")
@@ -1325,18 +1810,18 @@ func newLaggedRecallSearch(t *testing.T, maxLag int) laggedRecallSearch {
 	t.Cleanup(func() { require.NoError(t, ix.Close()) })
 	encoders, err := vectorDocumentEncoderSet(cfg.Vector.Embeddings)
 	require.NoError(t, err)
-	mgr := embeddingManager(ix, database, encoders, cfg, vector.RecallIndexSpec().Name)
+	queryEncoder, err := newVectorQueryEncoder(cfg.Vector.Embeddings, "")
+	require.NoError(t, err)
+	mgr := embeddingManager(ix, database, encoders, cfg, vector.RecallIndexSpec().Name, queryEncoder.Endpoint)
 	started, err := mgr.TryBuild(t.Context(), vector.BuildRequest{})
 	require.NoError(t, err)
 	require.True(t, started)
 
-	queryEncoder, err := newVectorQueryEncoder(cfg.Vector.Embeddings, "")
-	require.NoError(t, err)
 	searcher := recallSearcherAdapter{
-		ix: ix, enc: queryEncoder, database: database, cfg: cfg,
+		ix: ix, enc: queryEncoder.Encode, database: database, cfg: cfg,
 	}
 	return laggedRecallSearch{
-		database: database, mgr: mgr, searcher: searcher, queryEncoder: queryEncoder,
+		database: database, mgr: mgr, searcher: searcher, queryEncoder: queryEncoder.Encode,
 	}
 }
 
@@ -1371,6 +1856,13 @@ func TestRecallSearchServesIndexWithinRevisionLag(t *testing.T) {
 	searcher.enc = writeDuringSearch(`UPDATE recall_entries SET status = 'rejected' WHERE id = 'entry-2'`)
 	_, _, _, err = searcher.SearchRecall(t.Context(), "connection reuse", 5)
 	require.NoError(t, err, "two revisions behind is within a lag of 2")
+	reportedEndpoint := func() string {
+		gens, err := l.mgr.Generations(t.Context())
+		require.NoError(t, err)
+		require.Len(t, gens, 1)
+		return gens[0].SearchEndpoint
+	}
+	assert.NotEmpty(t, reportedEndpoint(), "a searchable index reports its endpoint")
 
 	// One more revision puts the index past the bound.
 	searcher.enc = l.queryEncoder
@@ -1378,6 +1870,7 @@ func TestRecallSearchServesIndexWithinRevisionLag(t *testing.T) {
 	_, _, _, err = searcher.SearchRecall(t.Context(), "connection reuse", 5)
 	require.ErrorIs(t, err, db.ErrSemanticUnavailable)
 	assert.Contains(t, err.Error(), "embeddings build --store recall")
+	assert.Empty(t, reportedEndpoint(), "an index search refuses reports no endpoint")
 
 	started, err := l.mgr.TryBuild(t.Context(), vector.BuildRequest{})
 	require.NoError(t, err)
@@ -1445,7 +1938,7 @@ func TestRecallSchedulerRequiresExplicitOptInForAutomaticBuilds(t *testing.T) {
 
 	assert.Never(t, func() bool {
 		generations, listErr := directListGenerations(
-			t.Context(), cfg, vector.RecallIndexSpec(),
+			t.Context(), cfg, vector.RecallIndexSpec(), true,
 		)
 		return listErr != nil || len(generations) != 0
 	}, 100*time.Millisecond, 5*time.Millisecond,
@@ -1473,7 +1966,7 @@ func TestRecallSchedulerRequiresExplicitOptInForAutomaticBuilds(t *testing.T) {
 
 	assert.Never(t, func() bool {
 		generations, listErr := directListGenerations(
-			t.Context(), cfg, vector.RecallIndexSpec(),
+			t.Context(), cfg, vector.RecallIndexSpec(), true,
 		)
 		return listErr != nil || len(generations) != 0
 	}, 100*time.Millisecond, 5*time.Millisecond,
@@ -1533,7 +2026,7 @@ func TestRecallImportSchedulesEmbeddingRefresh(t *testing.T) {
 
 	waitForSchedulerCondition(t, func() bool {
 		generations, err := directListGenerations(
-			t.Context(), cfg, vector.RecallIndexSpec(),
+			t.Context(), cfg, vector.RecallIndexSpec(), true,
 		)
 		return err == nil && len(generations) == 1 && generations[0].Embedded == 1
 	}, "a corpus-changing import did not schedule recall embedding")
@@ -1717,6 +2210,7 @@ func TestSetupVectorServingAcquiresAndReleasesWriteLock(t *testing.T) {
 }
 
 func TestSetupVectorServingDisabled(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	database := dbtest.OpenTestDBAt(t, filepath.Join(dataDir, "sessions.db"))
 	cfg := config.Config{DataDir: dataDir, DBPath: filepath.Join(dataDir, "sessions.db")}
@@ -1730,6 +2224,7 @@ func TestSetupVectorServingDisabled(t *testing.T) {
 // --- installDirectVectorSearcher (direct, non-daemon CLI path) ---
 
 func TestInstallDirectVectorSearcherNoOpWhenVectorDisabled(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	database := dbtest.OpenTestDBAt(t, filepath.Join(dataDir, "sessions.db"))
 
@@ -1740,6 +2235,7 @@ func TestInstallDirectVectorSearcherNoOpWhenVectorDisabled(t *testing.T) {
 }
 
 func TestInstallDirectVectorSearcherNoOpWhenVectorsDBMissing(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	database := dbtest.OpenTestDBAt(t, filepath.Join(dataDir, "sessions.db"))
 
@@ -1776,6 +2272,7 @@ func TestInstallDirectVectorSearcherWiresSearcherWhenVectorsDBExists(t *testing.
 // error, leaving non-semantic reads unaffected and semantic search falling
 // back to the standard unavailable error.
 func TestInstallDirectVectorSearcherDegradesOnCorruptVectorsDB(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	database := dbtest.OpenTestDBAt(t, filepath.Join(dataDir, "sessions.db"))
 	cfg := vectorTestConfig(dataDir)
@@ -1935,6 +2432,7 @@ func TestMessageSchedulerAutomaticBuildSettings(t *testing.T) {
 		{name: "after sync only", runAfterSync: true, backstop: "0", wantMarker: true},
 		{name: "backstop only", backstop: "24h", wantMarker: true},
 		{name: "automatic builds disabled", backstop: "0"},
+		{name: "automatic builds disabled with off", backstop: "off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dataDir := t.TempDir()
@@ -1982,7 +2480,7 @@ func TestEmbedSchedulerFiltersAgents(t *testing.T) {
 		return out, nil
 	}
 	encoders := vector.EncoderSet{Default: "test", ByName: map[string]vector.ManagedEncoder{"test": {Encode: enc, Settings: vector.EncodeSettings{BatchSize: 10}}}}
-	mgr := embeddingManager(ix, database, encoders, cfg, vector.MessageIndexSpec().Name)
+	mgr := embeddingManager(ix, database, encoders, cfg, vector.MessageIndexSpec().Name, nil)
 	scheduler := newEmbedScheduler(mgr, time.Millisecond, 0, false, nil)
 	go scheduler.Run(t.Context())
 	defer scheduler.Stop()
@@ -1995,4 +2493,233 @@ func TestEmbedSchedulerFiltersAgents(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Contains(t, encoded[0], "claude question")
+}
+
+func TestSetupVectorServingMigratesBuildingNomic(t *testing.T) {
+	setTestHome(t, t.TempDir())
+	dir := testDataDir(t)
+	writeTestConfig(t, dir, "[vector]\nenabled = true\n")
+	cfg, err := config.LoadReadOnly()
+	require.NoError(t, err)
+	cfg.Vector.Embed.Recall = true
+	database := dbtest.OpenTestDBAt(t, filepath.Join(dir, "sessions.db"))
+	ix, err := vector.Open(t.Context(), cfg.Vector.ResolvedDBPath(dir), false, cfg.Vector.Embeddings.MaxInputChars)
+	require.NoError(t, err)
+	old := cfg.Vector.Embeddings
+	old.Model = embedlocal.TextModel
+	_, err = ix.EnsureGeneration(t.Context(), vectorGeneration(old), sqlitevec.StateBuilding)
+	require.NoError(t, err)
+	require.NoError(t, ix.Close())
+	oldInstall, oldEndpoint := installLocalEmbeddings, localEmbeddingEndpoint
+	t.Cleanup(func() { installLocalEmbeddings, localEmbeddingEndpoint = oldInstall, oldEndpoint })
+	started, resume := make(chan struct{}), make(chan struct{})
+	installLocalEmbeddings = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		if opts.Confirm == nil {
+			return embedlocal.Installation{}, errors.New("missing")
+		}
+		require.Equal(t, embedlocal.Granite30MModel, opts.Model)
+		close(started)
+		select {
+		case <-resume:
+			return embedlocal.Installation{DataDir: opts.DataDir}, nil
+		case <-ctx.Done():
+			return embedlocal.Installation{}, ctx.Err()
+		}
+	}
+	localEmbeddingEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
+		if opts.DataDir == "" || opts.Model != embedlocal.Granite30MModel {
+			return "", embedlocal.ErrNotFound
+		}
+		return "http://127.0.0.1:1/v1", nil
+	}
+	serving, err := setupVectorServing(t.Context(), cfg, database, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, serving.Close()) })
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "migration did not start")
+	}
+	select {
+	case release := <-serving.Scheduler.dirty:
+		release()
+		require.FailNow(t, "build queued before download finished")
+	default:
+	}
+	// Consume the startup notification while the download is in flight.
+	select {
+	case release := <-serving.RecallScheduler.dirty:
+		release()
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "startup did not queue a recall build")
+	}
+	close(resume)
+	select {
+	case release := <-serving.RecallScheduler.dirty:
+		release()
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "migration did not queue a recall build")
+	}
+	select {
+	case release := <-serving.Scheduler.dirty:
+		release()
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "migration did not queue a build")
+	}
+}
+
+func TestSetupVectorServingMigratesRecallOnlyNomic(t *testing.T) {
+	setTestHome(t, t.TempDir())
+	dir := testDataDir(t)
+	writeTestConfig(t, dir, "[vector]\nenabled = true\n")
+	cfg, err := config.LoadReadOnly()
+	require.NoError(t, err)
+	cfg.Vector.Embed.Recall = true
+	cfg.Vector.Embed.RunAfterSync = new(false)
+	cfg.Vector.Embed.BackstopInterval = "0s"
+	database := dbtest.OpenTestDBAt(t, filepath.Join(dir, "sessions.db"))
+	ix, err := vector.OpenSpec(t.Context(), cfg.Vector.ResolvedDBPath(dir), vector.RecallIndexSpec(), false, cfg.Vector.Embeddings.MaxInputChars)
+	require.NoError(t, err)
+	old := cfg.Vector.Embeddings
+	old.Model = embedlocal.TextModel
+	_, err = ix.EnsureGeneration(t.Context(), vectorGeneration(old), sqlitevec.StateBuilding)
+	require.NoError(t, err)
+	require.NoError(t, ix.Close())
+	oldInstall, oldEndpoint := installLocalEmbeddings, localEmbeddingEndpoint
+	t.Cleanup(func() { installLocalEmbeddings, localEmbeddingEndpoint = oldInstall, oldEndpoint })
+	started, resume := make(chan struct{}), make(chan struct{})
+	installLocalEmbeddings = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		if opts.Confirm == nil {
+			return embedlocal.Installation{}, errors.New("missing")
+		}
+		require.Equal(t, embedlocal.Granite30MModel, opts.Model)
+		close(started)
+		select {
+		case <-resume:
+			return embedlocal.Installation{DataDir: opts.DataDir}, nil
+		case <-ctx.Done():
+			return embedlocal.Installation{}, ctx.Err()
+		}
+	}
+	localEmbeddingEndpoint = func(_ context.Context, opts embedlocal.Options) (string, error) {
+		if opts.DataDir == "" || opts.Model != embedlocal.Granite30MModel {
+			return "", embedlocal.ErrNotFound
+		}
+		return "http://127.0.0.1:1/v1", nil
+	}
+	serving, err := setupVectorServing(t.Context(), cfg, database, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, serving.Close()) })
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "migration did not start")
+	}
+	select {
+	case release := <-serving.Scheduler.dirty:
+		release()
+		require.FailNow(t, "build queued before download finished")
+	default:
+	}
+	// Consume the startup notification while the download is in flight.
+	select {
+	case release := <-serving.RecallScheduler.dirty:
+		release()
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "startup did not queue a recall build")
+	}
+	close(resume)
+	select {
+	case release := <-serving.RecallScheduler.dirty:
+		release()
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "migration did not queue a recall build")
+	}
+	select {
+	case release := <-serving.Scheduler.dirty:
+		release()
+		require.FailNow(t, "migration queued a disabled message build")
+	default:
+	}
+}
+
+func TestSetupVectorServingMigratesOnlyAutomaticIndexes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		recall bool
+		idle   vector.IndexSpec
+	}{
+		{"manual message index", true, vector.MessageIndexSpec()},
+		{"disabled recall index", false, vector.RecallIndexSpec()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t, t.TempDir())
+			dir := testDataDir(t)
+			writeTestConfig(t, dir, "[vector]\nenabled = true\n")
+			cfg, err := config.LoadReadOnly()
+			require.NoError(t, err)
+			cfg.Vector.Embed.Recall = tc.recall
+			// Only one of the two indexes is built automatically.
+			cfg.Vector.Embed.RunAfterSync = new(!tc.recall)
+			cfg.Vector.Embed.BackstopInterval = "0s"
+			database := dbtest.OpenTestDBAt(t, filepath.Join(dir, "sessions.db"))
+			ix, err := vector.OpenSpec(t.Context(), cfg.Vector.ResolvedDBPath(dir), tc.idle, false, cfg.Vector.Embeddings.MaxInputChars)
+			require.NoError(t, err)
+			old := cfg.Vector.Embeddings
+			old.Model = embedlocal.TextModel
+			_, err = ix.EnsureGeneration(t.Context(), vectorGeneration(old), sqlitevec.StateBuilding)
+			require.NoError(t, err)
+			require.NoError(t, ix.Close())
+			oldInstall := installLocalEmbeddings
+			t.Cleanup(func() { installLocalEmbeddings = oldInstall })
+			downloads := make(chan bool, 1)
+			installLocalEmbeddings = func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+				// A call without Confirm only looks for installed Nomic files.
+				downloads <- opts.Confirm != nil
+				return embedlocal.Installation{}, errors.New("missing")
+			}
+			serving, err := setupVectorServing(t.Context(), cfg, database, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, serving.Close()) })
+			select {
+			case download := <-downloads:
+				assert.False(t, download, "an index that isn't built automatically started a migration")
+			case <-time.After(5 * time.Second):
+				require.FailNow(t, "migration check did not run")
+			}
+		})
+	}
+}
+
+func TestMigrationRetryAllowsIdleShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		setTestHome(t, t.TempDir())
+		ix, err := vector.Open(t.Context(), filepath.Join(t.TempDir(), "vectors.db"), false, 4000)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, ix.Close()) })
+		_, err = ix.EnsureGeneration(t.Context(), kitvec.Generation{Model: embedlocal.TextModel, Dimensions: 768}, sqlitevec.StateBuilding)
+		require.NoError(t, err)
+		oldInstall := installLocalEmbeddings
+		t.Cleanup(func() { installLocalEmbeddings = oldInstall })
+		attempted := make(chan struct{}, 1)
+		installLocalEmbeddings = func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+			if opts.Confirm != nil {
+				require.Equal(t, embedlocal.Granite30MModel, opts.Model)
+				attempted <- struct{}{}
+			}
+			return embedlocal.Installation{}, errors.New("download failed")
+		}
+		idled := make(chan struct{})
+		tracker := server.NewIdleTracker(50*time.Millisecond, func() { close(idled) })
+		ctx, cancel := context.WithCancel(t.Context())
+		trackerDone, migrated := make(chan struct{}), make(chan struct{})
+		go func() { defer close(trackerDone); tracker.Run(ctx) }()
+		go func() {
+			defer close(migrated)
+			migrateLocalModel(ctx, tracker, func() {}, time.Hour, ix)
+		}()
+		t.Cleanup(func() { cancel(); <-trackerDone; <-migrated })
+		<-attempted
+		<-idled
+	})
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -103,6 +105,7 @@ func TestRawSyncBackfillRejectsUnreadableCrushRegistry(t *testing.T) {
 }
 
 func TestSelectRawSyncBackfillProvidersBindsConfiguredRoots(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	claudeRoot := filepath.Join(base, "claude")
 	codexHome := filepath.Join(base, "codex-home")
@@ -151,6 +154,7 @@ func TestSelectRawSyncBackfillProvidersRefusesInvalidSelections(t *testing.T) {
 }
 
 func TestSelectRawSyncBackfillProvidersIgnoresUnselectedProviderFailures(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	cfg := config.Config{AgentDirs: map[parser.AgentType][]string{
 		parser.AgentClaude:   {root},
@@ -166,6 +170,7 @@ func TestSelectRawSyncBackfillProvidersIgnoresUnselectedProviderFailures(t *test
 }
 
 func TestWriteRawSyncBackfillProgressFormatsFinalResult(t *testing.T) {
+	t.Parallel()
 	progress := rawcheckpoint.BackfillProgress{
 		RunID: "run-a", Discovery: "sealed", Captured: 2,
 		Acknowledged: 2, Watermark: 2, Failures: map[string]int64{}, Complete: true,
@@ -319,6 +324,7 @@ func TestRawSyncBackfillIncompleteErrorIsSilentAfterProgress(t *testing.T) {
 }
 
 func TestRawSyncBackfillCommandRegistersPublicContract(t *testing.T) {
+	t.Parallel()
 	help, err := executeCommand(newRootCommand(), "source", "raw", "backfill", "--help")
 	require.NoError(t, err)
 	for _, want := range []string{
@@ -331,7 +337,7 @@ func TestRawSyncBackfillCommandRegistersPublicContract(t *testing.T) {
 	assert.NotContains(t, help, "--credential")
 }
 
-func TestRawSyncBackfillCommandReturnsIncompleteWithoutWaitingOffline(t *testing.T) {
+func TestRawSyncBackfillReturnsIncompleteWithoutWaitingOffline(t *testing.T) {
 	dataDir := t.TempDir()
 	root := filepath.Join(t.TempDir(), "claude")
 	rawtest.Claude(t, root)
@@ -340,31 +346,37 @@ func TestRawSyncBackfillCommandReturnsIncompleteWithoutWaitingOffline(t *testing
 		[]byte(fmt.Sprintf("[agents.claude]\ndirs = [%q]\n", root)), 0o600,
 	))
 	t.Setenv("AGENTSVIEW_DATA_DIR", dataDir)
-	t.Setenv("AGENTSVIEW_RAW_SYNC_URL", "http://127.0.0.1:1")
-	t.Setenv("AGENTSVIEW_RAW_SYNC_DEVICE_ID", "device-a")
-	t.Setenv("AGENTSVIEW_RAW_SYNC_CREDENTIAL", "credential-value")
-	args := []string{
-		"source", "raw", "backfill", "--run-id", "offline-a", "--provider", "claude",
-		"--batch-size", "1", "--json", "--allow-insecure-http",
-	}
+	cfg, err := normalizeRawSyncBackfillConfig(rawSyncBackfillConfig{
+		Server: "http://127.0.0.1:1", DeviceID: "device-a", AllowInsecureHTTP: true,
+		RunID: "offline-a", Providers: []string{"claude"}, BatchSize: 1, Format: "json",
+	}, "credential-value")
+	require.NoError(t, err)
 
-	started := time.Now()
-	output, err := executeCommand(newRootCommand(), args...)
-	require.Error(t, err)
-	assert.True(t, isSilentExitError(err))
-	assert.Less(t, time.Since(started), 15*time.Second,
-		"a finite invocation must not wait for the one-minute upload retry")
-	assert.JSONEq(t, `{"run_id":"offline-a","discovery":"open","captured":1,"acknowledged":0,"pending":1,"watermark":0,"failures":{"upload":1},"complete":false}`, output)
-	assert.NotContains(t, output, root)
-	assert.NotContains(t, err.Error(), root)
-	assert.NotContains(t, err.Error(), "credential-value")
+	// The bubble's clock advances only while every goroutine waits on a
+	// timer, so the elapsed time below counts retry waits and none of the
+	// real work. The command's signal wiring cannot run in a bubble, so this
+	// calls the backfill it wraps.
+	synctest.Test(t, func(t *testing.T) {
+		var output bytes.Buffer
+		started := time.Now()
+		err := runRawSyncBackfill(t.Context(), &output, cfg, "credential-value")
+		require.Error(t, err)
+		assert.True(t, isSilentExitError(err))
+		assert.Less(t, time.Since(started), 15*time.Second,
+			"a finite invocation must not wait for the one-minute upload retry")
+		assert.JSONEq(t, `{"run_id":"offline-a","discovery":"open","captured":1,"acknowledged":0,"pending":1,"watermark":0,"failures":{"upload":1},"complete":false}`, output.String())
+		assert.NotContains(t, output.String(), root)
+		assert.NotContains(t, err.Error(), root)
+		assert.NotContains(t, err.Error(), "credential-value")
 
-	started = time.Now()
-	output, err = executeCommand(newRootCommand(), args...)
-	require.Error(t, err)
-	assert.Less(t, time.Since(started), 15*time.Second,
-		"deferred work must return without waiting for its retry deadline")
-	assert.JSONEq(t, `{"run_id":"offline-a","discovery":"open","captured":1,"acknowledged":0,"pending":1,"watermark":0,"failures":{"deferred":1},"complete":false}`, output)
+		output.Reset()
+		started = time.Now()
+		err = runRawSyncBackfill(t.Context(), &output, cfg, "credential-value")
+		require.Error(t, err)
+		assert.Less(t, time.Since(started), 15*time.Second,
+			"deferred work must return without waiting for its retry deadline")
+		assert.JSONEq(t, `{"run_id":"offline-a","discovery":"open","captured":1,"acknowledged":0,"pending":1,"watermark":0,"failures":{"deferred":1},"complete":false}`, output.String())
+	})
 }
 
 func TestRawSyncBackfillCommandReportsSpoolCapacity(t *testing.T) {
@@ -388,6 +400,37 @@ func TestRawSyncBackfillCommandReportsSpoolCapacity(t *testing.T) {
 	assert.Zero(t, progress.Pending)
 	assert.Equal(t, int64(1), progress.Failures["capacity"])
 	assert.False(t, progress.Complete)
+}
+
+func TestRawSyncBackfillCommandUsesAntigravityCLIDirs(t *testing.T) {
+	dataDir := t.TempDir()
+	root := t.TempDir()
+	primary := filepath.Join(root, "conversations", "11111111-2222-3333-4444-555555555551.db")
+	require.NoError(t, os.MkdirAll(filepath.Dir(primary), 0o700))
+	conn, err := sql.Open("sqlite3", primary)
+	require.NoError(t, err)
+	_, err = conn.ExecContext(t.Context(), `CREATE TABLE steps(idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB); INSERT INTO steps VALUES (0, 1, X'00')`)
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	server, hub := newStubRawSyncHub(t, "device-a", "credential-value")
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "config.toml"), []byte(fmt.Sprintf("antigravity_cli_dirs = [%q]\n", root)), 0o600))
+	t.Setenv("AGENTSVIEW_DATA_DIR", dataDir)
+	t.Setenv("AGENTSVIEW_RAW_SYNC_URL", server.URL)
+	t.Setenv("AGENTSVIEW_RAW_SYNC_DEVICE_ID", "device-a")
+	t.Setenv("AGENTSVIEW_RAW_SYNC_CREDENTIAL", "credential-value")
+	output, err := executeCommand(newRootCommand(), "source", "raw", "backfill", "--run-id", "antigravity-a", "--provider", "antigravity-cli", "--format", "json", "--allow-insecure-http")
+	require.NoError(t, err, output)
+	progress := decodeRawSyncBackfillProgress(t, output)
+	assert.True(t, progress.Complete)
+	assert.Equal(t, int64(1), progress.Acknowledged)
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	require.Len(t, hub.manifests, 1)
+	committed := hub.manifests[0]
+	assert.Equal(t, parser.AgentAntigravityCLI, committed.Provider)
+	resolvedPrimary, err := filepath.EvalSymlinks(primary)
+	require.NoError(t, err)
+	assert.Equal(t, resolvedPrimary, committed.SourceKey)
 }
 
 func TestRawSyncBackfillCommandReportsUnreadableSelectedRoot(t *testing.T) {

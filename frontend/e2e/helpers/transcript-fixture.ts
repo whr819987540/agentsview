@@ -1,5 +1,8 @@
 import { expect, type Locator, type Page, type Request, type Route } from "@playwright/test";
-import type { DbMessage as Message } from "../../src/lib/api/generated/index.js";
+import type {
+  DbMessage as Message,
+  DbSession as Session,
+} from "../../src/lib/api/generated/index.js";
 import { waitForStableValue } from "./virtual-list-helpers";
 
 /**
@@ -107,7 +110,7 @@ export class FakeTranscript {
       (url) => url.pathname === `/api/v1/sessions/${this.sessionId}`,
       async (route) => {
         const response = await route.fetch();
-        const session = await response.json();
+        const session = (await response.json()) as Session;
         await route.fulfill({
           response,
           json: {

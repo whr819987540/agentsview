@@ -42,18 +42,32 @@ func rawSourceID(m rawsync.CanonicalManifest) string {
 	return rawDigest("source-v1", m.Identity.TenantID, m.Identity.DeviceID, string(m.Manifest.Provider), m.Manifest.ConfiguredRootID, m.Manifest.SourceKey)
 }
 
+// rawLocalSourceID names the source that scopes a source-local session. An
+// Antigravity conversation keeps one identity when its .pb becomes a .db.
+func rawLocalSourceID(m rawsync.CanonicalManifest) string {
+	if m.Manifest.Provider != parser.AgentAntigravityCLI {
+		return rawSourceID(m)
+	}
+	m.Manifest.SourceKey = strings.TrimSuffix(strings.TrimSuffix(m.Manifest.SourceKey, ".pb"), ".db")
+	// The absolute source path already identifies the installation. A fresh
+	// uploader archive assigns a new configured-root ID to that same path.
+	m.Manifest.ConfiguredRootID = ""
+	return rawSourceID(m)
+}
+
 func rawGroupID(m rawsync.CanonicalManifest, s db.Session) (string, string) {
 	key := s.SourceSessionID
-	// Piebald chat and fork IDs are SQLite row IDs, local to one source.
-	if key == "" || s.Agent == string(parser.AgentPiebald) {
-		key = rawDigest("source-local-v1", rawSourceID(m), s.ID)
+	// Native Piebald and Hermes IDs are local to one database/home.
+	// Hermes transcript fallback must keep the same identity as its DB member.
+	if key == "" || rawSessionIdentityIsSourceLocal(s.Agent) {
+		key = rawDigest("source-local-v1", rawLocalSourceID(m), s.ID)
 	}
 	return rawDigest("group-v1", m.Identity.TenantID, s.Agent, key), key
 }
 
 func rawBaseAlias(m rawsync.CanonicalManifest, s db.Session) string {
-	if s.Agent == string(parser.AgentPiebald) {
-		return s.ID + "~source-" + rawSourceID(m)
+	if rawSessionIdentityIsSourceLocal(s.Agent) {
+		return s.ID + "~source-" + rawLocalSourceID(m)
 	}
 	return s.ID
 }
@@ -63,7 +77,21 @@ type rawRelationshipProvenance struct {
 	Inferred           bool
 }
 
+var rawSourceLocalAgents = []string{
+	string(parser.AgentPiebald),
+	string(parser.AgentHermes),
+	string(parser.AgentAntigravityCLI),
+}
+
+var rawSourceLocalProvidersSQL = "'" + strings.Join(rawSourceLocalAgents, "','") + "'"
+
+func rawSessionIdentityIsSourceLocal(agent string) bool {
+	return slices.Contains(rawSourceLocalAgents, agent)
+}
+
 func encodeRawPayload(p ingest.PreparedSession) ([]byte, error) {
+	// The starting folder belongs only to the local archive. Gob ignores JSON tags.
+	p.Session.StartCwd = ""
 	// Dialogue belongs to mutable derived state, outside immutable content.
 	p.Messages = slices.Clone(p.Messages)
 	for i := range p.Messages {
@@ -221,7 +249,7 @@ func rawJSONContentRevision(structure any) (string, error) {
 
 var (
 	rawSessionType         = reflect.TypeFor[db.Session]()
-	rawPostV1SessionFields = map[string]bool{"PRLinks": true, "Labels": true}
+	rawPostV1SessionFields = map[string]bool{"PRLinks": true, "Labels": true, "ForkedFromSessionID": true}
 )
 
 func rawCanonicalValue(v reflect.Value, field string) (any, error) {
@@ -270,15 +298,22 @@ func rawCanonicalValue(v reflect.Value, field string) (any, error) {
 			// DialogueText is a derived search projection; reparses refresh it in place.
 			// Rewound inputs and fork points are SQLite-only and no PostgreSQL
 			// store keeps them.
+			// PriorContent only lets a re-import recognize an earlier parse and is never stored.
+			// Images is cleared after its placeholders are written into message content.
+			// Commands is read from InputJSON, which the revision already covers.
 			if !f.IsExported() || f.Name == "UsageAutomationProjected" || f.Name == "TrashIncludesCodexPages" ||
 				f.Name == "RewoundInputs" || f.Name == "ForkPointUUID" ||
-				(v.Type() == reflect.TypeFor[db.Message]() && f.Name == "DialogueText") ||
-				(v.Type() == reflect.TypeFor[db.ToolCall]() && f.Name == "RepositoryTouches") ||
-				(v.Type() == rawSessionType && (f.Name == "SourceMachines" || f.Name == "RecordedProject")) ||
+				(v.Type() == reflect.TypeFor[db.Message]() && (f.Name == "DialogueText" || f.Name == "PriorContent" || f.Name == "Images")) ||
+				(v.Type() == reflect.TypeFor[db.ToolCall]() && (f.Name == "RepositoryTouches" || f.Name == "Commands")) ||
+				(v.Type() == rawSessionType && (f.Name == "SourceMachines" || f.Name == "RecordedProject" || f.Name == "LaunchedRuns" || f.Name == "Models" || f.Name == "StartCwd")) ||
 				f.Name == "ToolObservations" || f.Name == "ObservedOutcome" || f.Name == "ObservedRepeat" || f.Name == "SequenceEnding" ||
 				(v.Type() == reflect.TypeFor[db.Session]() && f.Name == "GroupKey" && v.Field(i).IsZero()) ||
 				(v.Type() == reflect.TypeFor[ingest.PreparedSession]() &&
 					(f.Name == "PlanUsage" || f.Name == "SessionTotal") && v.Field(i).IsZero()) {
+				continue
+			}
+			// Preserve the original revision and pin key for messages without skills.
+			if v.Type() == reflect.TypeFor[db.Message]() && f.Name == "DirectSkills" && v.Field(i).Len() == 0 {
 				continue
 			}
 			// Session fields added after normalized-content-v1 was recorded

@@ -4,6 +4,7 @@ import {
   HealthService,
   SettingsService,
   type SettingsResponse,
+  type SettingsUpdateRequest,
   type SessionProviderResponse,
   type TerminalResponse,
 } from "../api/generated/index";
@@ -46,21 +47,40 @@ function delay(ms: number, signal: AbortSignal): Promise<boolean> {
   });
 }
 
+export type ArchiveContentPolicy = "full" | "transcripts" | "usage";
+
 export type ToolResultImagesPolicy = "keep" | "drop" | "offload";
 
 type TerminalConfig = TerminalResponse;
 
+/** Recall's saved model server, as Settings reads it. */
+export type RecallExtractSettings = NonNullable<SettingsResponse["recall_extract"]>;
+/** A Recall change; an omitted field keeps its saved value. */
+export type RecallExtractSave = NonNullable<SettingsUpdateRequest["recall_extract"]>;
+
 interface AppSettings extends Omit<
   SettingsResponse,
-  "terminal" | "agent_dirs" | "chart_palette" | "session_providers" | "disabled_agents"
+  | "terminal"
+  | "agent_dirs"
+  | "chart_palette"
+  | "session_providers"
+  | "disabled_agents"
+  | "recall_extract"
 > {
   agent_dirs: Record<string, string[]>;
   session_providers: SessionProvider[];
   disabled_agents: string[];
   agent_homes?: Record<string, string[]>;
+  /** Replaces each listed agent's saved scan folders. */
+  scan_dirs?: Record<string, string[]>;
+  /** Agents whose saved scan folders go back to the built-in list. */
+  reset_scan_dirs?: string[];
+  friction_enabled?: true;
+  /** Replaces each listed agent's directories hidden from lists and search. */
   agent_hidden_dirs?: Record<string, string[]>;
   terminal: TerminalConfig;
   chart_palette: ChartPalette;
+  recall_extract?: RecallExtractSave;
 }
 
 export interface SessionProvider extends Omit<SessionProviderResponse, "dirs" | "hidden_dirs"> {
@@ -91,7 +111,9 @@ function forbiddenMessage(serverMessage: string): string {
 class SettingsStore {
   private mutationQueue: Promise<void> | null = null;
   private loadVersion = 0;
-  private serverUrl = getServerUrl();
+  /** Counts applied responses, so a background refresh never overwrites a newer one. */
+  private appliedVersion = 0;
+  private serverUrl?: string;
   agentDirs: Record<string, string[]> = $state({});
   sessionProviders: SessionProvider[] = $state([]);
   disabledAgents: string[] = $state([]);
@@ -105,7 +127,18 @@ class SettingsStore {
   requireAuth: boolean = $state(false);
   readOnly: boolean = $state(false);
   chartPalette: ChartPalette = $state(DEFAULT_CHART_PALETTE);
+  archiveContent: ArchiveContentPolicy | null = $state(null);
+  syncIncludeCwdPrefixes: string[] = $state([]);
+  resultContentBlockedCategories: string[] = $state([]);
   toolResultImages: ToolResultImagesPolicy = $state("keep");
+  /** Null when the server predates this setting. */
+  disableUpdateCheck: boolean | null = $state(null);
+  /** Go duration text, such as "5s" or "10m0s". */
+  syncInterval: string = $state("");
+  backgroundSyncInterval: string = $state("");
+  syncIdleAfter: string = $state("");
+  /** Null when the server predates Recall settings. */
+  recallExtract: RecallExtractSettings | null = $state(null);
   loaded: boolean = $state(false);
   loading: boolean = $state(false);
   saving: boolean = $state(false);
@@ -118,6 +151,7 @@ class SettingsStore {
   restarting: boolean = $state(false);
   restartFailed: boolean = $state(false);
   restartCanRetry: boolean = $state(false);
+  frictionEnableServer: string | null = $state(null);
   private originalInstance = "";
   private restartUncertain = false;
   /** The server the last restart attempt was sent to, kept for rechecks. */
@@ -130,13 +164,11 @@ class SettingsStore {
 
   async load(): Promise<void> {
     const serverUrl = getServerUrl();
-    if (serverUrl !== this.serverUrl) {
-      this.serverUrl = serverUrl;
+    if (this.serverUrl !== undefined && serverUrl !== this.serverUrl) {
       insights.resetAgent();
-      this.restartFailed = false;
-      this.restartCanRetry = false;
-      this.restartError = null;
+      if (this.frictionEnableServer !== serverUrl) this.clearRestartRecovery();
     }
+    this.serverUrl = serverUrl;
     if (this.saving && this.mutationQueue) {
       await this.mutationQueue;
       return this.load();
@@ -171,6 +203,23 @@ class SettingsStore {
     }
   }
 
+  /** Reread the session providers, such as which of their folders exist,
+   *  without marking settings as loading. Keeps the current list on error. */
+  async refreshSessionProviders(): Promise<void> {
+    if (this.loading || this.saving) return;
+    const appliedVersion = this.appliedVersion;
+    let data: SettingsResponse;
+    try {
+      data = await SettingsService.getApiV1Settings();
+    } catch {
+      return;
+    }
+    if (appliedVersion !== this.appliedVersion || this.loading || this.saving) return;
+    this.appliedVersion++;
+    this.sessionProviders = data.session_providers ?? [];
+    this.disabledAgents = data.disabled_agents ?? [];
+  }
+
   /** The image policy only takes effect after a restart, so its saved response must say whether one is pending. */
   private applySaved(patch: Partial<AppSettings>, data: SettingsResponse): void {
     this.applySettings(data);
@@ -185,6 +234,7 @@ class SettingsStore {
     if (!isChartPalette(data.chart_palette)) {
       throw new Error(`Invalid chart_palette in settings response: ${String(data.chart_palette)}`);
     }
+    this.appliedVersion++;
     this.agentDirs = data.agent_dirs;
     this.sessionProviders = data.session_providers ?? [];
     this.disabledAgents = data.disabled_agents ?? [];
@@ -198,8 +248,16 @@ class SettingsStore {
     this.chartPalette = data.chart_palette;
     this.restartSupported = data.restart_supported === true;
     this.restartRequired = data.restart_required === true;
-    // A response without the field, including every fixture that predates
-    // it, reads as the default keep policy instead of failing the load.
+    // Fixtures that predate the sync fields leave them out; the Sync
+    // panel then marks no choice instead of failing the load.
+    this.syncInterval = data.sync_interval ?? "";
+    this.backgroundSyncInterval = data.background_sync_interval ?? "";
+    this.syncIdleAfter = data.sync_idle_after ?? "";
+    this.archiveContent = data.archive_content ?? null;
+    this.recallExtract = data.recall_extract ?? null;
+    this.disableUpdateCheck = data.disable_update_check ?? null;
+    this.syncIncludeCwdPrefixes = data.sync_include_cwd_prefixes ?? [];
+    this.resultContentBlockedCategories = data.result_content_blocked_categories ?? [];
     this.toolResultImages =
       data.tool_result_images === "drop" || data.tool_result_images === "offload"
         ? data.tool_result_images
@@ -218,7 +276,11 @@ class SettingsStore {
 
   /** Restart the daemon and reload once a new instance answers. Queued
    *  behind saves so it restarts with the settings just written. */
-  restartDaemon(): Promise<void> {
+  restartDaemon(expectedServer: string | null = this.frictionEnableServer): Promise<void> {
+    if (expectedServer !== null && expectedServer !== getServerUrl()) {
+      if (this.frictionEnableServer === expectedServer) this.clearRestartRecovery();
+      return Promise.resolve();
+    }
     if (this.restarting) return Promise.resolve();
     this.restarting = true;
     this.restartFailed = false;
@@ -227,6 +289,13 @@ class SettingsStore {
     this.restartUncertain = false;
     this.restartTargetUsed = restartTarget();
     return this.runMutation(() => this.performRestart(true, this.restartTargetUsed));
+  }
+
+  private clearRestartRecovery(): void {
+    this.frictionEnableServer = null;
+    this.restartFailed = false;
+    this.restartCanRetry = false;
+    this.restartError = null;
   }
 
   /** Check again for the same replacement without sending another restart. */
@@ -333,7 +402,8 @@ class SettingsStore {
       this.applySaved(patch, data);
       return true;
     } catch (e) {
-      this.saveError = e instanceof Error ? e.message : m.settings_save_failed();
+      // Every panel and the app-wide error message show this text.
+      this.saveError = (e instanceof Error && e.message) || m.settings_save_failed();
       return false;
     }
   }

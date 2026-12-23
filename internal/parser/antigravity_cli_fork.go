@@ -172,21 +172,7 @@ const maxAntigravityForkHops = 8
 func loadAntigravityCLIForkFromPath(
 	ctx context.Context, path, id string,
 ) (antigravityCLIFork, error) {
-	fork, err := loadAntigravityCLIForkWithOptions(ctx, path, id, sqliteReadOptions{})
-	if err != nil && !sqliteWALHasFrames(path+"-wal") {
-		if retry, retryErr := loadAntigravityCLIForkWithOptions(
-			ctx, path, id, sqliteReadOptions{stableSnapshot: true},
-		); retryErr == nil {
-			return retry, nil
-		}
-	}
-	return fork, err
-}
-
-func loadAntigravityCLIForkWithOptions(
-	ctx context.Context, path, id string, opts sqliteReadOptions,
-) (antigravityCLIFork, error) {
-	db, err := openSQLiteReadOnly(path, opts)
+	db, err := openSQLiteReadOnly(path, sqliteReadOptions{})
 	if err != nil {
 		return antigravityCLIFork{}, err
 	}
@@ -311,21 +297,27 @@ func isAntigravityToolResultCarrier(msg ParsedMessage) bool {
 }
 
 // dropInheritedAntigravityUsage removes the usage events of generations a
-// fork copied from its parent, which the parent already reports. steps holds
-// the highest step index each event's generation covered, or -1 when
-// unknown; an event with no known step is kept.
+// fork copied from its parent, which the parent already reports, together with
+// their entries in steps. An event with no known step is kept.
 func dropInheritedAntigravityUsage(
-	fork antigravityCLIFork, events []ParsedUsageEvent, steps []int,
-) []ParsedUsageEvent {
+	fork antigravityCLIFork,
+	events []ParsedUsageEvent, steps []antigravityUsageEventSteps,
+) ([]ParsedUsageEvent, []antigravityUsageEventSteps) {
 	if !fork.ok() {
-		return events
+		return events, steps
 	}
 	out := make([]ParsedUsageEvent, 0, len(events))
+	outSteps := make([]antigravityUsageEventSteps, 0, len(events))
 	for i, event := range events {
-		if i < len(steps) && fork.inherited(steps[i]) {
+		kept := antigravityUsageEventSteps{last: -1}
+		if i < len(steps) {
+			kept = steps[i]
+		}
+		if fork.inherited(kept.last) {
 			continue
 		}
 		out = append(out, event)
+		outSteps = append(outSteps, kept)
 	}
-	return out
+	return out, outSteps
 }

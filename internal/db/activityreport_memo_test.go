@@ -193,6 +193,7 @@ func reportModels(artifacts activity.CandidateArtifacts) []string {
 }
 
 func TestActivityMemoProductionWrites(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "s", "p")
 	seedMessage(t, d, "s", 0, "assistant", "2026-06-16T10:00:00Z", "m")
@@ -208,6 +209,7 @@ func TestActivityMemoProductionWrites(t *testing.T) {
 }
 
 func TestActivityMemoReportReuse(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	for i, id := range []string{"idle", "changed"} {
 		insertSession(t, d, id, "p", func(s *Session) {
@@ -241,12 +243,18 @@ func TestActivityMemoReportReuse(t *testing.T) {
 	assert.Equal(t, []string{"changed-reread", "m"}, reportModels(updated))
 }
 
-// A report over thousands of sessions finds every one kept.
+// A report finds every one of its sessions kept, and the default byte budget
+// holds a report over far more sessions than the test seeds: the memo has no
+// entry cap, so its byte budget alone decides how many sessions a report keeps.
 func TestActivityMemoReportKeepsManySessions(t *testing.T) {
+	t.Parallel()
+	const sessions = 64
 	d := testDB(t)
 	start := time.Date(2026, 6, 16, 10, 0, 0, 0, time.UTC)
-	for i := range 4_097 {
+	ids := make([]string, sessions)
+	for i := range ids {
 		id := fmt.Sprintf("s-%04d", i)
+		ids[i] = id
 		at := start.Add(time.Duration(i) * time.Second)
 		insertSession(t, d, id, "p", func(s *Session) {
 			s.StartedAt = Ptr(at.Format(time.RFC3339))
@@ -259,22 +267,23 @@ func TestActivityMemoReportKeepsManySessions(t *testing.T) {
 	f := AnalyticsFilter{Timezone: "UTC"}
 	cold, err := d.BuildActivityReportArtifacts(t.Context(), f, q, nil)
 	require.NoError(t, err)
-	assert.InEpsilon(t, 4_097.0, cold.Report.Totals.AgentMinutes, 1e-9)
-	require.Equal(t, 4_097, d.activityMemo.Len())
-	ids := make([]string, 4_097)
-	for i := range ids {
-		ids[i] = fmt.Sprintf("s-%04d", i)
-	}
+	assert.InEpsilon(t, float64(sessions), cold.Report.Totals.AgentMinutes, 1e-9)
+	require.Equal(t, sessions, d.activityMemo.Len())
+	// The documented sizing: a month of 100,000 sessions fits the default
+	// budget. Project it from what these sessions take.
+	perSession := d.activityMemo.bytes / sessions
+	assert.GreaterOrEqual(t, activityMemoMaxBytes/perSession, int64(100_000))
 	rewriteActivityModels(t, d, "reread", ids...)
 	clearKeptActivity(d)
 	warm, err := d.BuildActivityReportArtifacts(t.Context(), f, q, nil)
 	require.NoError(t, err)
 	assert.Equal(t, cold.Report.Totals, warm.Report.Totals)
-	assert.Equal(t, 4_097, d.activityMemo.Len())
+	assert.Equal(t, sessions, d.activityMemo.Len())
 	assert.Equal(t, []string{"m"}, reportModels(warm))
 }
 
 func TestActivityMemoEmptyIDsWithCanceledContext(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	d := testDB(t)
@@ -324,6 +333,7 @@ func TestActivityMemoRefreshPreservesTies(t *testing.T) {
 }
 
 func TestActivityMemoPartialInvalidationPreservesSubmicrosecondReport(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	for _, id := range []string{"a", "b"} {
 		insertSession(t, d, id, "p", func(s *Session) {

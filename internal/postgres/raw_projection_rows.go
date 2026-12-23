@@ -39,7 +39,7 @@ func rawGroupHasStaleFriction(
 // syncSelectedRawPRLinks refreshes materialized revisions selected by active
 // branches, including longer retained captures whose source has departed.
 func syncSelectedRawPRLinks(ctx context.Context, tx *sql.Tx, group string, dialogueChanges []string) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.session_id,s.data_version FROM raw_session_branches b JOIN sessions s ON s.id=b.session_id WHERE b.group_id=$1 AND b.active AND (s.data_version<$2 OR b.session_id=ANY($3::text[]))`, group, db.CurrentDataVersion(), dialogueChanges)
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT b.session_id,s.data_version FROM raw_session_branches b JOIN sessions s ON s.id=b.session_id WHERE b.group_id=$1 AND b.active AND (s.data_version<$2 OR b.session_id=ANY($3::text[]))`, group, db.CurrentMirrorDataVersion(), dialogueChanges)
 	if err != nil {
 		return false, err
 	}
@@ -84,7 +84,7 @@ func syncSelectedRawPRLinks(ctx context.Context, tx *sql.Tx, group string, dialo
  FROM prior WHERE id=$1 AND (sessions.pr_links IS DISTINCT FROM $2 OR data_version<$3)
  RETURNING prior.pr_links IS DISTINCT FROM $2 AS links_changed
 )
-SELECT COALESCE((SELECT links_changed FROM updated),false)`, id, links, db.CurrentDataVersion()).Scan(&linksChanged)
+SELECT COALESCE((SELECT links_changed FROM updated),false)`, id, links, db.CurrentMirrorDataVersion()).Scan(&linksChanged)
 		if err != nil {
 			return false, err
 		}
@@ -230,7 +230,7 @@ func (s *RawProjectionStore) refreshStaleRawFriction(
 	p.Session.FilePath = nil
 	p.Session.Machine = "hosted"
 	p.Session.TranscriptRevision = &revision
-	p.Session.DataVersion = db.CurrentDataVersion()
+	p.Session.DataVersion = db.CurrentMirrorDataVersion()
 	if err := ingest.RefreshFriction(&p, s.options.Content); err != nil {
 		return err
 	}
@@ -245,7 +245,8 @@ func (s *RawProjectionStore) refreshStaleRawFriction(
 	); err != nil {
 		return err
 	}
-	return insertPGFrictionFindings(ctx, tx, id, p.Friction.Findings)
+	// Hosted raw writes retain compatibility with pre-group tenant schemas.
+	return insertPGFrictionFindings(ctx, tx, id, p.Friction.Findings, false)
 }
 
 // syncRawDialogue runs under Project's group locks and lease fence. It keeps
@@ -287,10 +288,10 @@ func syncRawDialogue(ctx context.Context, tx *sql.Tx, id string, messages []db.M
 ), pruned AS (
  DELETE FROM raw_message_dialogue WHERE session_id=$1 AND ordinal <> ALL($2::int[]) RETURNING 1
 ), updated AS (
- UPDATE messages AS m SET dialogue_text=i.materialized
+ UPDATE messages AS m SET dialogue_text=i.materialized, dialogue_is_content=COALESCE(i.is_content,FALSE)
  FROM messages cur LEFT JOIN input i ON i.ordinal=cur.ordinal
  WHERE cur.session_id=$1 AND m.session_id=$1 AND m.ordinal=cur.ordinal
-  AND m.dialogue_text IS DISTINCT FROM i.materialized
+  AND (m.dialogue_text IS DISTINCT FROM i.materialized OR m.dialogue_is_content IS DISTINCT FROM COALESCE(i.is_content,FALSE))
  RETURNING 1
 ), versioned AS (
  UPDATE sessions SET data_version=$4
@@ -298,7 +299,7 @@ func syncRawDialogue(ctx context.Context, tx *sql.Tx, id string, messages []db.M
 )
 SELECT (SELECT count(*) FROM upserted)+(SELECT count(*) FROM pruned),
  (SELECT count(*) FROM updated)`,
-		id, ordinals, dialogue, db.CurrentDataVersion(), isContent).Scan(&retained, &materialized)
+		id, ordinals, dialogue, db.CurrentMirrorDataVersion(), isContent).Scan(&retained, &materialized)
 	if err != nil {
 		return false, err
 	}
@@ -316,7 +317,7 @@ func (s *RawProjectionStore) writePayload(ctx context.Context, tx *sql.Tx, id, g
 	p.Session.Machine = "hosted"
 	p.Session.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	p.Session.TranscriptRevision = &revision
-	p.Session.DataVersion = db.CurrentDataVersion()
+	p.Session.DataVersion = db.CurrentMirrorDataVersion()
 	p.Session.IsAutomated = refreshRawSessionAutomation(
 		p.Session, p.Messages, s.options.Content.ArchiveContent.UsageOnly(),
 	)
@@ -389,7 +390,7 @@ func (s *RawProjectionStore) writePayload(ctx context.Context, tx *sql.Tx, id, g
 			return err
 		}
 	}
-	return insertPGFrictionFindings(ctx, tx, id, p.Friction.Findings)
+	return insertPGFrictionFindings(ctx, tx, id, p.Friction.Findings, false)
 }
 
 func refreshRawSessionAutomation(s db.Session, messages []db.Message, usageOnly bool) bool {

@@ -14,6 +14,7 @@ import (
 )
 
 func TestCopyReparsedFrustrationCounts(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	source := testDB(t)
 	for _, id := range []string{"unchanged", "changed", "stale", "orphan", "sanitized", "trashed-clean"} {
@@ -121,6 +122,7 @@ func TestCopyOrphanedDataCodexTrashIsNotAReparse(t *testing.T) {
 }
 
 func TestCopySyncStateQueuesBothRecordedLocalArtifactIdentities(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	source := testDB(t)
 	require.NoError(t, source.SetSyncState(ctx, "artifact_origin_id", "origin-a"))
@@ -144,6 +146,7 @@ func TestCopySyncStateQueuesBothRecordedLocalArtifactIdentities(t *testing.T) {
 }
 
 func TestCopySyncStatePreservesArtifactImportAuthority(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "source.db")
@@ -267,6 +270,7 @@ func TestCopySyncStatePreservesArtifactImportAuthority(t *testing.T) {
 }
 
 func TestFullResyncPreservesImportedSessionUsage(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "source.db")
@@ -326,6 +330,7 @@ func TestFullResyncPreservesImportedSessionUsage(t *testing.T) {
 }
 
 func TestCopySyncStateAcceptsDatabaseWithoutArtifactImportTables(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "old.db")
 	source, err := sql.Open("sqlite3", makeDSN(sourcePath, false))
@@ -422,6 +427,7 @@ func TestCopySyncStateRejectsIncompatibleCheckpointStages(t *testing.T) {
 }
 
 func TestCopySyncStateMergesCompatibleCheckpointStagePrefix(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "source.db")
@@ -468,35 +474,36 @@ func TestCopySyncStateMergesCompatibleCheckpointStagePrefix(t *testing.T) {
 }
 
 func stageCheckpointForCopyTest(
-	t *testing.T,
+	tb testing.TB,
 	database *DB,
 	landing ArtifactCheckpointLanding,
 	entries []ArtifactCheckpointSession,
 	offset int64,
 	complete bool,
 ) {
-	t.Helper()
+	tb.Helper()
 
-	ctx := t.Context()
-	require.NoError(t, database.BeginArtifactCheckpointStage(ctx, landing, 1))
+	ctx := tb.Context()
+	require.NoError(tb, database.BeginArtifactCheckpointStage(ctx, landing, 1))
 	if complete {
 		for start := 0; start < len(entries); start += maxArtifactImportSessionPageSize {
 			end := min(start+maxArtifactImportSessionPageSize, len(entries))
-			require.NoError(t, database.StageArtifactCheckpointSessions(
+			require.NoError(tb, database.StageArtifactCheckpointSessions(
 				ctx, landing, entries[start:end],
 			))
 		}
-		require.NoError(t, database.CompleteArtifactCheckpointStage(
+		require.NoError(tb, database.CompleteArtifactCheckpointStage(
 			ctx, landing, len(entries),
 		))
 		return
 	}
-	require.NoError(t, database.StageArtifactCheckpointSessionPage(
+	require.NoError(tb, database.StageArtifactCheckpointSessionPage(
 		ctx, landing, entries, 0, offset,
 	))
 }
 
 func TestExecWithoutCancelDropsTempTableWithCanceledContext(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "test.db")
 	pool, err := sql.Open("sqlite3", path)
 	require.NoError(t, err, "open sqlite")
@@ -575,6 +582,7 @@ func TestCopyOrphanedDataPreservesHermesCronGroups(t *testing.T) {
 }
 
 func TestCopyOrphanedDataPreservesSessionKindAndPromptSource(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
 	srcPath := filepath.Join(dir, "old.db")
@@ -615,6 +623,7 @@ func TestCopyOrphanedDataPreservesSessionKindAndPromptSource(t *testing.T) {
 }
 
 func TestCopyOrphanedDataSanitizesCopiedContent(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
 	srcPath := filepath.Join(dir, "old.db")
@@ -892,6 +901,7 @@ func TestCopySkipsSanitizeForSanitizedSource(t *testing.T) {
 }
 
 func TestCopySessionMetadataDoesNotCarryRevisionCounters(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "source.db")
 	source := testDBAtPath(t, sourcePath, "source")
@@ -916,6 +926,7 @@ func TestCopySessionMetadataDoesNotCarryRevisionCounters(t *testing.T) {
 // A full resync keeps an imported Codex cloud chat's account key, so the
 // rebuilt archive still reports the chat under its account.
 func TestFullResyncPreservesImportedCodexCloudAccount(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "source.db")
@@ -940,4 +951,17 @@ func TestFullResyncPreservesImportedCodexCloudAccount(t *testing.T) {
 	require.NoError(t, destination.Reader().QueryRowContext(ctx,
 		`SELECT account_key FROM codex_cloud_accounts WHERE session_id = ?`, gid).Scan(&account))
 	assert.Equal(t, "0f1e2d3c4b5a69788796a5b4c3d2e1f0", account)
+}
+
+func TestCopyOrphanedDataKeepsStartCwd(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	source := testDB(t)
+	insertSession(t, source, "orphan-start", "project", func(s *Session) { s.StartCwd = "/work/start" })
+	destination := testDB(t)
+	_, err := destination.CopyOrphanedDataFrom(ctx, source.Path())
+	require.NoError(t, err)
+	var folder string
+	require.NoError(t, destination.getReader().QueryRowContext(ctx, `SELECT start_cwd FROM sessions WHERE id = 'orphan-start'`).Scan(&folder))
+	assert.Equal(t, "/work/start", folder)
 }

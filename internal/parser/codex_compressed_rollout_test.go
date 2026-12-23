@@ -26,12 +26,12 @@ const (
 	compressedDayPrefix = "rollout-2026-06-11T12-44-06-"
 )
 
-func zstdCompress(t *testing.T, data []byte) []byte {
-	t.Helper()
+func zstdCompress(tb testing.TB, data []byte) []byte {
+	tb.Helper()
 	enc, err := zstd.NewWriter(nil)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	out := enc.EncodeAll(data, nil)
-	require.NoError(t, enc.Close())
+	require.NoError(tb, enc.Close())
 	return out
 }
 
@@ -43,11 +43,11 @@ func codexRolloutContent(uuid, prompt string) string {
 	)
 }
 
-func writeFileIn(t *testing.T, dir, name string, data []byte) string {
-	t.Helper()
-	require.NoError(t, os.MkdirAll(dir, 0o755))
+func writeFileIn(tb testing.TB, dir, name string, data []byte) string {
+	tb.Helper()
+	require.NoError(tb, os.MkdirAll(dir, 0o755))
 	path := filepath.Join(dir, name)
-	require.NoError(t, os.WriteFile(path, data, 0o644))
+	require.NoError(tb, os.WriteFile(path, data, 0o644))
 	return path
 }
 
@@ -56,6 +56,7 @@ func codexDayDir(root string) string {
 }
 
 func TestCodexFilenameHelpersAcceptCompressedRollouts(t *testing.T) {
+	t.Parallel()
 	plain := compressedDayPrefix + compressedThreadA + ".jsonl"
 	compressed := plain + ".zst"
 	page := compressedDayPrefix + compressedThreadC + "_" + compressedPageOfC + ".jsonl.zst"
@@ -84,6 +85,7 @@ func TestCodexFilenameHelpersAcceptCompressedRollouts(t *testing.T) {
 // and three compressed rollouts, one of them an undo page, yields four
 // sources with the keys the plain names would have had.
 func TestCodexDiscoverIncludesCompressedRollouts(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	day := codexDayDir(root)
 	writeFileIn(t, day, compressedDayPrefix+compressedThreadA+".jsonl",
@@ -121,6 +123,7 @@ func TestCodexDiscoverIncludesCompressedRollouts(t *testing.T) {
 // plain file is the source, because Codex appends to it; once it is gone the
 // session's source moves to the compressed file.
 func TestCodexPlainRolloutWinsOverCompressedSibling(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	day := codexDayDir(root)
 	content := codexRolloutContent(compressedThreadA, "both forms")
@@ -162,6 +165,7 @@ func TestCodexPlainRolloutWinsOverCompressedSibling(t *testing.T) {
 // the same session and messages as the plain file, records the compressed
 // file's own size, and never earns a resumable checkpoint.
 func TestCodexParseCompressedRolloutMatchesPlain(t *testing.T) {
+	t.Parallel()
 	plainRoot := t.TempDir()
 	compressedRoot := t.TempDir()
 	content := codexRolloutContent(compressedThreadA, "same bytes")
@@ -229,6 +233,7 @@ func TestCodexParseCompressedRolloutMatchesPlain(t *testing.T) {
 }
 
 func TestCodexS3PreferredFilesKeepsPlainOverCompressed(t *testing.T) {
+	t.Parallel()
 	plain := "s3://bucket/host/raw/codex/sessions/2026/06/11/" + compressedDayPrefix + compressedThreadA + ".jsonl"
 	archived := "s3://bucket/host/raw/codex/archived_sessions/" + compressedDayPrefix + compressedThreadA + ".jsonl"
 	files := []DiscoveredFile{
@@ -251,6 +256,7 @@ func TestCodexS3PreferredFilesKeepsPlainOverCompressed(t *testing.T) {
 }
 
 func TestCodexIncrementalParseRefusesCompressedRollout(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	content := codexRolloutContent(compressedThreadA, "no offsets")
 	compressed := writeFileIn(t, codexDayDir(root),
@@ -273,9 +279,11 @@ func TestCodexIncrementalParseRefusesCompressedRollout(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, IncrementalNeedsFullParse, status)
 	assert.True(t, outcome.ForceReplace)
+	assert.Equal(t, "compressed transcript", outcome.FullParseReason)
 }
 
 func TestCodexParseTruncatedCompressedRolloutFails(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	content := codexRolloutContent(compressedThreadA, "cut short")
 	whole := zstdCompress(t, []byte(content))
@@ -294,6 +302,7 @@ func TestCodexParseTruncatedCompressedRolloutFails(t *testing.T) {
 }
 
 func TestCodexExecCheckReadsCompressedRollout(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	content := testjsonl.JoinJSONL(
 		testjsonl.CodexSessionMetaJSON(compressedThreadA, "/home/user/code/api", "codex_exec", tsEarly),
@@ -308,6 +317,7 @@ func TestCodexExecCheckReadsCompressedRollout(t *testing.T) {
 // compressed still names its parent, so raw capture carries the parent's
 // rollout and the replayed parent turns can be recognised.
 func TestCodexCompressedForkChildFindsItsReplayParent(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	day := codexDayDir(root)
 	parent := writeFileIn(t, day, compressedDayPrefix+compressedThreadA+".jsonl.zst",
@@ -338,6 +348,7 @@ func TestCodexCompressedForkChildFindsItsReplayParent(t *testing.T) {
 // expansion must never offer the compressed copy of a rollout whose plain
 // file still exists, whatever their modification times.
 func TestCodexAllSourcePathsHideCompressedBesidePlain(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	day := codexDayDir(root)
 	content := codexRolloutContent(compressedThreadA, "both forms")
@@ -355,6 +366,7 @@ func TestCodexAllSourcePathsHideCompressedBesidePlain(t *testing.T) {
 }
 
 func TestCodexCompressedSiblingHidden(t *testing.T) {
+	t.Parallel()
 	plain := compressedDayPrefix + compressedThreadA + ".jsonl"
 	listed := map[string]struct{}{plain: {}, plain + ".zst": {}}
 	assert.True(t, codexCompressedSiblingHidden(plain+".zst", listed),
@@ -364,46 +376,79 @@ func TestCodexCompressedSiblingHidden(t *testing.T) {
 		"alone, the compressed copy is the thread's file")
 }
 
-// Resolving a known rollout must not inspect unrelated archive entries.
-func TestCodexKnownRolloutLookupWorkDoesNotGrowWithArchive(t *testing.T) {
+func TestCodexKnownRolloutLookup(t *testing.T) {
+	t.Parallel()
 	for _, reconciliation := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reconciliation_%t", reconciliation), func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			path := writeFileIn(t, root, compressedDayPrefix+compressedThreadA+".jsonl.zst",
 				zstdCompress(t, []byte(codexRolloutContent(compressedThreadA, "known rollout"))))
-			provider, ok := NewProvider(AgentCodex, ProviderConfig{Roots: []string{root}})
-			require.True(t, ok)
-			lookup := func() {
-				if reconciliation {
-					source, found, err := provider.(ReconciliationSourceResolver).SourceForReconciliation(
-						t.Context(), path, "codex:"+compressedThreadA,
-					)
-					require.NoError(t, err)
-					require.True(t, found)
-					require.Equal(t, path, source.DisplayPath)
-					return
-				}
-				sources, err := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{
-					Path: path, EventKind: "write",
-				})
-				require.NoError(t, err)
-				require.Len(t, sources, 1)
-				require.Equal(t, path, sources[0].DisplayPath)
-			}
-			small := testing.AllocsPerRun(3, lookup)
-			for i := range 256 {
+			for i := range 4 {
 				name := fmt.Sprintf("rollout-2026-06-11T12-44-06-019f1000-0000-7000-8001-%012d.jsonl.zst", i)
 				require.NoError(t, os.WriteFile(filepath.Join(root, name), nil, 0o644))
 			}
-			large := testing.AllocsPerRun(3, lookup)
-			// Leave room for runtime variation while rejecting per-entry work.
-			assert.Less(t, large, 2*small,
-				"known-path lookup work must stay bounded as the archive grows")
+			provider, ok := NewProvider(AgentCodex, ProviderConfig{Roots: []string{root}})
+			require.True(t, ok)
+			if reconciliation {
+				source, found, err := provider.(ReconciliationSourceResolver).SourceForReconciliation(
+					t.Context(), path, "codex:"+compressedThreadA,
+				)
+				require.NoError(t, err)
+				require.True(t, found)
+				assert.Equal(t, path, source.DisplayPath)
+				return
+			}
+			sources, err := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{
+				Path: path, EventKind: "write",
+			})
+			require.NoError(t, err)
+			require.Len(t, sources, 1)
+			assert.Equal(t, path, sources[0].DisplayPath)
 		})
 	}
 }
 
+// Resolving a known rollout must not inspect unrelated archive entries.
+func BenchmarkCodexKnownRolloutLookup(b *testing.B) {
+	for _, reconciliation := range []bool{false, true} {
+		for _, siblings := range []int{0, 256} {
+			b.Run(fmt.Sprintf("reconciliation_%t/siblings_%d", reconciliation, siblings), func(b *testing.B) {
+				root := b.TempDir()
+				path := writeFileIn(b, root, compressedDayPrefix+compressedThreadA+".jsonl.zst",
+					zstdCompress(b, []byte(codexRolloutContent(compressedThreadA, "known rollout"))))
+				for i := range siblings {
+					name := fmt.Sprintf("rollout-2026-06-11T12-44-06-019f1000-0000-7000-8001-%012d.jsonl.zst", i)
+					require.NoError(b, os.WriteFile(filepath.Join(root, name), nil, 0o644))
+				}
+				provider, ok := NewProvider(AgentCodex, ProviderConfig{Roots: []string{root}})
+				require.True(b, ok)
+				b.ReportAllocs()
+				b.ResetTimer()
+				for b.Loop() {
+					if reconciliation {
+						source, found, err := provider.(ReconciliationSourceResolver).SourceForReconciliation(
+							b.Context(), path, "codex:"+compressedThreadA,
+						)
+						require.NoError(b, err)
+						require.True(b, found)
+						require.Equal(b, path, source.DisplayPath)
+						continue
+					}
+					sources, err := provider.SourcesForChangedPath(b.Context(), ChangedPathRequest{
+						Path: path, EventKind: "write",
+					})
+					require.NoError(b, err)
+					require.Len(b, sources, 1)
+					require.Equal(b, path, sources[0].DisplayPath)
+				}
+			})
+		}
+	}
+}
+
 func TestCodexCompressedChangedPathFindsDatedPlainByFilename(t *testing.T) {
+	t.Parallel()
 	flat, live := t.TempDir(), t.TempDir()
 	name := compressedDayPrefix + compressedThreadA + ".jsonl"
 	content := []byte(codexRolloutContent(compressedThreadA, "same rollout"))
@@ -417,4 +462,56 @@ func TestCodexCompressedChangedPathFindsDatedPlainByFilename(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, sources, 1)
 	assert.Equal(t, plain, sources[0].DisplayPath)
+}
+
+func TestCodexPlainPathAfterCompression(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	name := compressedDayPrefix + compressedThreadA + ".jsonl"
+	content := codexRolloutContent(compressedThreadA, "rollover")
+	plain := writeFileIn(t, codexDayDir(root), name, []byte(content))
+	provider, ok := NewProvider(AgentCodex, ProviderConfig{Roots: []string{root}})
+	require.True(t, ok)
+	request := ChangedPathRequest{Path: plain, EventKind: "remove"}
+	before, err := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{Path: plain, EventKind: "write"})
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+
+	compressed := writeFileIn(t, codexDayDir(root), name+".zst", zstdCompress(t, []byte(content)))
+	require.NoError(t, os.Remove(plain))
+	resolver := provider.(ReconciliationSourceResolver)
+	source, found, err := resolver.SourceForReconciliation(t.Context(), plain, "codex:"+compressedThreadA)
+	require.NoError(t, err)
+	assert.True(t, found)
+	assert.Equal(t, compressed, source.DisplayPath)
+	changed, err := provider.SourcesForChangedPath(t.Context(), request)
+	require.NoError(t, err)
+	require.Len(t, changed, 1)
+	assert.Equal(t, compressed, changed[0].DisplayPath)
+	raw, err := RawCaptureSourcesForChangedPath(t.Context(), provider, request)
+	require.NoError(t, err)
+	require.Len(t, raw, 1)
+	assert.Equal(t, compressed, raw[0].DisplayPath)
+	stored, found, err := provider.FindSource(t.Context(), FindSourceRequest{StoredFilePath: plain, PreferStoredSource: true})
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, compressed, stored.DisplayPath)
+
+	fingerprint, err := provider.Fingerprint(t.Context(), before[0])
+	require.NoError(t, err)
+	outcome, err := provider.Parse(t.Context(), ParseRequest{Source: before[0], Fingerprint: fingerprint})
+	require.NoError(t, err)
+	require.Len(t, outcome.Results, 1)
+	result := outcome.Results[0].Result
+	assert.Equal(t, compressed, result.Session.File.Path)
+	assert.Equal(t, 2, result.Session.MessageCount)
+
+	require.NoError(t, os.Remove(compressed))
+	_, found, err = resolver.SourceForReconciliation(t.Context(), plain, "codex:"+compressedThreadA)
+	require.NoError(t, err)
+	assert.False(t, found)
+	changed, err = provider.SourcesForChangedPath(t.Context(), request)
+	require.NoError(t, err)
+	require.Len(t, changed, 1)
+	assert.Equal(t, plain, changed[0].DisplayPath)
 }

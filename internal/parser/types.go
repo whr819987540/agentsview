@@ -6,10 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"go.kenn.io/agentsview/internal/money"
+	"go.kenn.io/agentsview/internal/pathutil"
 )
 
 // AgentType identifies the AI agent that produced a session.
@@ -104,6 +108,16 @@ const AgentDeepSeekHarness AgentType = "deepseek-harness"
 
 const AgentCodexCloud AgentType = "codex-cloud"
 
+const AgentFreebuffDesktop AgentType = "freebuff-desktop"
+
+// HasConversationContext reports whether consecutive assistant context-token
+// measurements belong to one growing conversation transcript. Direct API
+// sessions log independent stateless calls in one stream, so prompt-size drops
+// between calls do not indicate context compaction.
+func (a AgentType) HasConversationContext() bool {
+	return a != AgentDirectAPI
+}
+
 // AgentDef describes a supported coding agent's filesystem
 // layout, configuration keys, and session ID conventions.
 type AgentDef struct {
@@ -150,6 +164,10 @@ type AgentDef struct {
 	// data directory in slash form, for sources AgentsView writes itself. Such an agent
 	// has no user-configurable directories.
 	DataDirRoot string
+
+	// RootDBFile names the database file a configured root may point at
+	// directly. Empty means the agent's roots must be directories.
+	RootDBFile string
 
 	// WatchRootsFunc resolves the directories to watch for live
 	// updates under a configured root, for agents whose watch
@@ -834,6 +852,7 @@ var Registry = []AgentDef{
 	},
 	{
 		Type:                  AgentHermes,
+		RootDBFile:            "state.db",
 		DisplayName:           "Hermes Agent",
 		EnvVar:                "HERMES_SESSIONS_DIR",
 		ConfigKey:             "hermes_sessions_dirs",
@@ -854,6 +873,7 @@ var Registry = []AgentDef{
 		// Hermes store is never claimed, while explicitly configured roots
 		// are trusted as given (TraeX precedent).
 		Type:        AgentAugureDesktop,
+		RootDBFile:  "state.db",
 		DisplayName: "Augure Desktop",
 		EnvVar:      "AUGURE_DESKTOP_DIR",
 		ConfigKey:   "augure_desktop_dirs",
@@ -873,13 +893,17 @@ var Registry = []AgentDef{
 		RemoteSyncExcluded: true,
 	},
 	{
-		Type:        AgentGrok,
-		DisplayName: "Grok",
-		EnvVar:      "GROK_DIR",
-		ConfigKey:   "grok_dirs",
-		DefaultDirs: []string{".grok/sessions"},
-		IDPrefix:    "grok:",
-		FileBased:   true,
+		Type:              AgentGrok,
+		DisplayName:       "Grok",
+		EnvVar:            "GROK_DIR",
+		DefaultRootEnvVar: "GROK_HOME",
+		ConfigKey:         "grok_dirs",
+		DefaultDirs: []string{
+			".grok/agent-host/sessions",
+			".grok/sessions",
+		},
+		IDPrefix:  "grok:",
+		FileBased: true,
 	},
 	{
 		Type:        AgentFactory,
@@ -895,6 +919,7 @@ var Registry = []AgentDef{
 	},
 	{
 		Type:              AgentGoose,
+		RootDBFile:        GooseDBName,
 		DisplayName:       "Goose",
 		EnvVar:            "GOOSE_PATH_ROOT",
 		ConfigKey:         "goose_dirs",
@@ -1052,6 +1077,7 @@ var Registry = []AgentDef{
 			"conversations",
 			"implicit",
 			"brain",
+			"annotations",
 		},
 		FileBased: true,
 	},
@@ -1264,11 +1290,26 @@ var Registry = []AgentDef{
 		},
 	},
 	{
+		// Freebuff Desktop keeps one WAL-mode SQLite store per project under
+		// ~/.config/freebuff-desktop/projects/<project>/desktop-v2.db. The root
+		// is the projects directory so auth material in state.json one level up
+		// stays outside discovery and raw capture.
+		Type:              AgentFreebuffDesktop,
+		DisplayName:       "Freebuff Desktop",
+		EnvVar:            "FREEBUFF_DESKTOP_DIR",
+		ConfigKey:         "freebuff_desktop_dirs",
+		DefaultDirs:       []string{".config/freebuff-desktop/projects"},
+		IDPrefix:          "freebuff-desktop:",
+		FileBased:         false,
+		PeriodicReconcile: true,
+	},
+	{
 		// Charm Crush keeps one SQLite store per project at
 		// <project>/.crush/crush.db and records the project list in
 		// ~/.local/share/crush/projects.json; the provider expands that
 		// registry into roots at configuration time.
 		Type:        AgentCrush,
+		RootDBFile:  CrushDBName,
 		DisplayName: "Charm Crush",
 		EnvVar:      "CRUSH_DIR",
 		ConfigKey:   "crush_dirs",
@@ -1297,6 +1338,17 @@ var Registry = []AgentDef{
 	},
 }
 
+// SessionIDCandidates returns the exact ID followed by registered agent prefixes.
+func SessionIDCandidates(raw string) []string {
+	ids := []string{raw}
+	for _, def := range Registry {
+		if def.IDPrefix != "" {
+			ids = append(ids, def.IDPrefix+raw)
+		}
+	}
+	return ids
+}
+
 // AgentByType returns the AgentDef for the given type.
 func AgentByType(t AgentType) (AgentDef, bool) {
 	for _, def := range Registry {
@@ -1305,6 +1357,27 @@ func AgentByType(t AgentType) (AgentDef, bool) {
 		}
 	}
 	return AgentDef{}, false
+}
+
+// CheckScanRootKind rejects an existing local root that is a file, unless it is
+// the database file the agent's provider accepts in place of a directory.
+func CheckScanRootKind(ctx context.Context, agent AgentType, root string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	path, err := pathutil.ExpandHome(root)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return err
+	}
+	def, _ := AgentByType(agent)
+	if def.RootDBFile == "" || filepath.Base(path) != def.RootDBFile {
+		return errors.New("not a folder")
+	}
+	return nil
 }
 
 // RemoteSyncExcludedAgent reports whether the agent's raw source tree must
@@ -1507,11 +1580,41 @@ const (
 	RoleTool   RoleType = "tool"
 )
 
+// SourceTypeInherited marks transcript rows copied from a fork's parent.
+const SourceTypeInherited = "inherited"
+
+func (m *ParsedMessage) markInherited() {
+	m.SourceType = SourceTypeInherited
+	m.TokenUsage = nil
+	m.ContextTokens, m.OutputTokens = 0, 0
+	m.HasContextTokens, m.HasOutputTokens = false, false
+}
+
+// attachedText keeps expanded text searchable without copying prompt usage.
+func attachedText(prompt ParsedMessage, text string) ParsedMessage {
+	row := ParsedMessage{Ordinal: prompt.Ordinal + 1, Role: RoleTool, IsSidechain: prompt.IsSidechain, Timestamp: prompt.Timestamp, Content: text, ContentLength: len(text), SourceSubtype: SourceSubtypeToolResult}
+	if prompt.SourceUUID != "" {
+		row.SourceUUID = prompt.SourceUUID + ":attached"
+	}
+	return row
+}
+
+// SourceSubtypeLocalCommand marks Claude Code local slash commands and shell input.
+const SourceSubtypeLocalCommand = "local_command"
+
 // SourceSubtypeToolResult marks a user- or system-role row whose text is tool
 // output rather than something a person or model wrote. Providers that have
 // no separate tool role set it on fallback rows so storage policies that drop
 // tool output can recognize them.
 const SourceSubtypeToolResult = "tool_result"
+
+// SourceSubtypeCodexPatchEvent marks a completed patch event, not a model response.
+const SourceSubtypeCodexPatchEvent = "codex_patch_event"
+
+// SourceSubtypeAcceptedPlan marks the prompt Claude Code writes when a person
+// accepts a plan with the context cleared. It stays on the stored message so
+// the session keeps its provider-owned session kind.
+const SourceSubtypeAcceptedPlan = "accepted_plan"
 
 // Transcript fidelity values for ParsedSession.TranscriptFidelity. Empty
 // is treated as full (no degradation signalled).
@@ -1588,14 +1691,26 @@ type ParsedSession struct {
 	ParentSessionID  string
 	RelationshipType RelationshipType
 	Cwd              string
-	GitBranch        string
+	// StartCwd is the first recorded working folder; empty means unknown.
+	StartCwd string
+	// SourceRootPath is the git root the source recorded as exact bytes; empty
+	// means the source recorded none or only a lossy spelling.
+	SourceRootPath string
+	// SourceRepositoryPath is the main checkout of SourceRootPath as recorded by the source.
+	SourceRepositoryPath string
+	GitBranch            string
 	// GitRemote is the sanitized repository URL recorded by the provider.
 	// It remains evidence when the original checkout is no longer available.
-	GitRemote          string
-	SourceSessionID    string
-	SourceVersion      string
-	GroupKey           string `json:"group_key,omitempty"`
-	KeepStoredGroupKey bool   `json:"keep_stored_group_key,omitempty"`
+	GitRemote       string
+	SourceSessionID string
+	SourceVersion   string
+	// ForkedFromSessionID is the session this one was forked from, set when
+	// ParentSessionID names the agent that launched it instead.
+	ForkedFromSessionID string
+	GroupKey            string            `json:"group_key,omitempty"`
+	KeepStoredGroupKey  bool              `json:"keep_stored_group_key,omitempty"`
+	GrokMissingUsage    *GrokMissingUsage `json:"grok_missing_usage,omitempty"`
+	GrokLegacyTurns     int               `json:"grok_legacy_turns,omitzero"`
 	// TranscriptFidelity classifies how complete a stored transcript is
 	// relative to the agent's full session data: "full" when the
 	// high-resolution source was used, "summary" for a degraded/fallback
@@ -1634,6 +1749,9 @@ type ParsedSession struct {
 	MessageCount     int
 	UserMessageCount int
 	File             FileInfo
+	// LaunchedRuns lists the stored IDs of the codex exec and claude -p runs
+	// whose starting shell call in this transcript shows the run's own ID.
+	LaunchedRuns []string
 
 	// TerminationStatus describes how the session appears to have
 	// ended. Empty string = unknown (parser did not classify, or
@@ -1669,6 +1787,12 @@ type ParsedSession struct {
 	// .meta.json sidecar rather than a transcript title record, so transcript
 	// ai-title records keep precedence across subagent continuations.
 	claudeMetaTitleOnly bool
+
+	// HasOpenClawStrippedNavigation reports that at least one SQLite
+	// transcript_events row decoded from metadata-only navigation_json with
+	// empty message or tool-result body content, so sync preserves previously
+	// archived transcript content instead of overwriting it with placeholders.
+	HasOpenClawStrippedNavigation bool `json:"has_openclaw_stripped_navigation,omitempty"`
 
 	TotalOutputTokens    int
 	PeakContextTokens    int
@@ -1720,7 +1844,7 @@ type ParsedToolCall struct {
 	Category          string // normalized: Read, Edit, Write, Bash, etc.
 	InputJSON         string // raw JSON of the input object
 	FilePath          string // resolved edit/write target path, when known natively
-	SkillName         string // skill name when ToolName is "Skill"
+	SkillInvocation          // explicit skill call or inferred load, e.g. reading SKILL.md
 	SubagentSessionID string // linked subagent session file (e.g. "agent-{task_id}")
 	ResultEvents      []ParsedToolResultEvent
 	// Rendering is the exact text, if any, the parser inlined into the
@@ -1819,10 +1943,18 @@ type ParsedToolResultEvent struct {
 // the transcript hides it while usage and cost count its tokens. Build that row
 // with usageOnlyMessage.
 type ParsedMessage struct {
+	Images []MessageImage `json:"-"`
+
 	CodexOrigin   CodexMessageOrigin `json:"-"`
+	CodexImported bool               `json:"-"`
 	Ordinal       int
 	Role          RoleType
 	Content       string
+	// PriorContent is the text an earlier version of this parser stored for
+	// the message, set only when it differs from Content. A re-import may
+	// then update an archived row in place instead of refusing it as changed
+	// history. It is never stored.
+	PriorContent  string `json:"-"`
 	DialogueText  *string
 	ThinkingText  string // concatenated text of all thinking blocks; "" if none
 	Timestamp     time.Time
@@ -1830,6 +1962,7 @@ type ParsedMessage struct {
 	HasToolUse    bool
 	IsSystem      bool
 	ContentLength int
+	DirectSkills  []SkillInvocation
 	ToolCalls     []ParsedToolCall
 	ToolResults   []ParsedToolResult
 
@@ -1868,7 +2001,6 @@ type ParsedMessage struct {
 
 	// claudeChannelOrigin limits preview unwrapping to channel entries.
 	claudeChannelOrigin     bool
-	antigravityTypedPrompt  bool
 	antigravitySlashCommand bool
 
 	// StopReason is the reason the assistant stopped generating
@@ -2236,6 +2368,12 @@ type ParseResult struct {
 	Session     ParsedSession
 	Messages    []ParsedMessage
 	UsageEvents []ParsedUsageEvent
+	// ChatGPTOmittedReplies retain original ordinals so re-import can align
+	// with empty replies that earlier parsers stored.
+	ChatGPTOmittedReplies []ParsedMessage `json:"-"`
+	// ChatGPTUnvoiced holds what imports saved before voice transcripts
+	// were read; nil when the chat has none.
+	ChatGPTUnvoiced *ParseResult `json:"-"`
 	// Checkpoint is opaque provider continuation state (a parser
 	// checkpoint) that the sync engine persists after this result's
 	// session rows commit, so later appends can resume without rescanning

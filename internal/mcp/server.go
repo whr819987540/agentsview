@@ -1,5 +1,5 @@
 // ABOUTME: Builds and serves the agentsview MCP server (stdio or
-// ABOUTME: StreamableHTTP) over the supported read-only history tools.
+// ABOUTME: StreamableHTTP) over the supported history tools.
 package mcp
 
 import (
@@ -38,15 +38,22 @@ const (
 	ToolGetSessionUsage      = "get_session_usage"
 	ToolGetToolCalls         = "get_tool_calls"
 	ToolGetRecentEdits       = "get_recent_edits"
+	ToolGetRecentReads       = "get_recent_reads"
+	ToolGetSessionCommits    = "get_session_commits"
+	ToolGetCommitSessions    = "get_commit_sessions"
 	ToolGetChildSessions     = "get_child_sessions"
 	ToolCompareUsage         = "compare_usage"
 	ToolGetActivityReport    = "get_activity_report"
 	ToolGetToolUsage         = "get_tool_usage"
+	ToolGetSkillUsage        = "get_skill_usage"
 	ToolGetQualitySignals    = "get_quality_signals"
 	ToolGetTermTrends        = "get_term_trends"
 	ToolSearchDocs           = "search_docs"
+	ToolResolveProject       = "resolve_project"
 	ToolGetFrictionDigest    = "get_friction_digest"
 	ToolListFrictionPatterns = "list_friction_patterns"
+
+	ToolListFrictionErrorGroups = "list_friction_error_groups"
 )
 
 const ToolGetSessionFileReferences = "get_session_file_references"
@@ -69,7 +76,7 @@ var routeInstructions = "\nFind sessions by topic: use " + ToolSearchContent + "
 type Profile string
 
 const (
-	// ProfileFull preserves the complete read-only AgentsView MCP surface.
+	// ProfileFull preserves the complete AgentsView MCP surface.
 	ProfileFull Profile = "full"
 	// ProfileMemory limits discovery to the evidence search/read pair used by
 	// conversation-memory clients.
@@ -145,12 +152,14 @@ func newServer(opts ServeOptions) *mcp.Server {
 			if method != "tools/call" {
 				return next(ctx, method, request)
 			}
-			ctx, stale := apiclient.TrackArchiveFreshness(ctx, nil)
+			ctx, _ = apiclient.TrackArchiveFreshness(ctx, nil)
 			start := time.Now()
 			result, err := next(ctx, method, request)
 			elapsed := time.Since(start)
-			if call, ok := result.(*mcp.CallToolResult); ok && call != nil && stale() {
-				call.Content = append(call.Content, &mcp.TextContent{Text: "Warning: " + apiclient.ArchiveStaleWarning})
+			if call, ok := result.(*mcp.CallToolResult); ok && call != nil {
+				for _, warning := range apiclient.ArchiveWarnings(ctx) {
+					call.Content = append(call.Content, &mcp.TextContent{Text: apiclient.FormatArchiveWarning(warning)})
+				}
 			}
 			if req, ok := request.(*mcp.CallToolRequest); ok {
 				var tool *mcp.Tool
@@ -189,7 +198,12 @@ func newServer(opts ServeOptions) *mcp.Server {
 
 	memoryOnly := opts.Profile == ProfileMemory
 
-	mcp.AddTool(s, &mcp.Tool{Name: ToolGetCompactionSummaries, Description: "Read full compaction summaries for one session_id or sessions active since active_since. Use next_cursor to continue.", Annotations: readOnly}, t.compactionSummaries)
+	mcp.AddTool(s, &mcp.Tool{
+		Name: ToolGetCompactionSummaries,
+		Description: "Read one session_id, or use active_since to filter and cap compaction summaries. " +
+			"next_cursor skips the whole page; read omitted_sessions by ID.",
+		Annotations: readOnly,
+	}, t.compactionSummaries)
 
 	if !memoryOnly {
 		addFileReferencesTool(s, t, externalRead)
@@ -234,24 +248,27 @@ func newServer(opts ServeOptions) *mcp.Server {
 			Annotations: readOnly,
 		}, t.listSessions)
 
+		// A listener that requires a token may serve callers on other
+		// machines, and resolution reads this machine's filesystem.
+		if opts.Token == "" {
+			addResolveProjectTool(s, t, readOnly)
+		}
+
 		mcp.AddTool(s, &mcp.Tool{
 			Name: ToolGetSessionOverview,
 			Description: "Cheap summary of one session: metadata, the opening user message, and the last few " +
-				"conversation messages. Call this before get_messages to decide whether a session is relevant.",
+				"conversation messages. Call this before get_messages to decide whether a session is relevant. " +
+				"Its status says if the session may still be working; answer from it, not from processes or files. " +
+				"If unknown, say you can't tell.",
 			Annotations: readOnly,
 		}, t.sessionOverview)
 	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: ToolGetMessages,
-		Description: "Read a slice of one session's transcript. Choose linear pagination (from/direction/" +
-			"limit) or a symmetric window centered on an ordinal (around, with before/after sizing each " +
-			"side, default 5; mutually exclusive with from/direction). Defaults return only user and " +
-			"assistant messages, each truncated to 2000 characters; truncated messages are flagged so you " +
-			"can re-fetch with a higher max_chars_per_message. Each page reports how many scanned messages " +
-			"the role/system filter dropped as filtered, so across a full pagination sweep, returned plus " +
-			"filtered messages add up to the session's message_count (which counts all stored messages, " +
-			"system included).",
+		Description: "Read one session's transcript by page or around an ordinal. " +
+			"Use visible text mode to omit inline thinking and tool renderings where available. " +
+			"Follow body_cursor before advancing with next_from.",
 		Annotations: readOnly,
 	}, t.getMessages)
 
@@ -280,6 +297,7 @@ func newServer(opts ServeOptions) *mcp.Server {
 			"current conversation) are excluded unless include_active is set; current_session_id replaces " +
 			"that heuristic with one exact exclusion. One-shot and automated " +
 			"sessions are excluded by default; set include_one_shot or include_automated to include them. " +
+			"System messages such as hook output are excluded unless exclude_system is false. " +
 			"Empty first pages return measured hints with code, message, and retry_with arguments; preserve other arguments when retrying.",
 		Annotations: externalRead,
 	}, t.searchContent)
@@ -301,7 +319,7 @@ func newServer(opts ServeOptions) *mcp.Server {
 				"source, models with no known price, input, output, and cache read and write tokens and " +
 				"cost per model, and a page of per-request rows (breakdown_sort cost puts the most " +
 				"expensive requests first). Totals include subagent sessions unless own_only is set. " +
-				"Reads the archive as stored without refreshing source files.",
+				"A session not yet indexed is indexed first; an indexed one is read as stored.",
 			Annotations: readOnly,
 		}, t.sessionUsage)
 
@@ -317,6 +335,25 @@ func newServer(opts ServeOptions) *mcp.Server {
 				"edit first, each with its recent Edit and Write calls and the session that made each one.",
 			Annotations: readOnly,
 		}, t.recentEdits)
+
+		mcp.AddTool(s, &mcp.Tool{
+			Name: ToolGetRecentReads,
+			Description: "Find which sessions read a path, newest read first. Supply path to narrow the search: " +
+				"Read calls are common and include directory listings such as list_directory.",
+			Annotations: readOnly,
+		}, t.recentReads)
+
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        ToolGetSessionCommits,
+			Description: "List Git commits linked to one session in the archive.",
+			Annotations: readOnly,
+		}, t.sessionCommits)
+
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        ToolGetCommitSessions,
+			Description: "Find sessions linked to each Git commit SHA, optionally filtered by repository origin.",
+			Annotations: readOnly,
+		}, t.commitSessions)
 
 		mcp.AddTool(s, &mcp.Tool{
 			Name:        ToolGetChildSessions,
@@ -346,6 +383,12 @@ func newServer(opts ServeOptions) *mcp.Server {
 				"with a weekly trend. Use get_quality_signals for tool failures and retries.",
 			Annotations: readOnly,
 		}, t.toolUsage)
+
+		mcp.AddTool(s, &mcp.Tool{
+			Name:        ToolGetSkillUsage,
+			Description: "Count skill calls and sessions by skill, with agent and project breakdowns and usage over time.",
+			Annotations: readOnly,
+		}, t.skillUsage)
 
 		mcp.AddTool(s, &mcp.Tool{
 			Name: ToolGetQualitySignals,
@@ -390,6 +433,12 @@ func newServer(opts ServeOptions) *mcp.Server {
 				"Filter by kind or since (YYYY-MM-DD).",
 			Annotations: readOnly,
 		}, t.listFrictionPatterns)
+		mcp.AddTool(s, &mcp.Tool{
+			Name: ToolListFrictionErrorGroups,
+			Description: "Rank current stored tool failures grouped by normalized error text. Includes call and session counts " +
+				"and the latest failed call's location. Optionally restrict the counts to one session.",
+			Annotations: readOnly,
+		}, t.listFrictionErrorGroups)
 	}
 
 	return s
@@ -400,6 +449,17 @@ func addFileReferencesTool(s *mcp.Server, t *toolset, readOnly *mcp.ToolAnnotati
 	if service.SupportsFileReferences(t.svc) {
 		mcp.AddTool(s, &mcp.Tool{Name: ToolGetSessionFileReferences, Description: "Find exact bytes of session files and images in Docbank by SHA-256. Returns current, prior, and trashed versions, or explicit unavailable evidence.", Annotations: readOnly}, t.fileReferences)
 	}
+}
+
+func addResolveProjectTool(s *mcp.Server, t *toolset, readOnly *mcp.ToolAnnotations) {
+	mcp.AddTool(s, &mcp.Tool{
+		Name: ToolResolveProject,
+		Description: "Resolve an absolute working directory to the project AgentsView records for sessions " +
+			"started there, following linked Git worktrees and this machine's project mapping rules. Pass the " +
+			"returned project_key to list_sessions, search_sessions, or search_content. has_sessions is false " +
+			"when none are recorded yet.",
+		Annotations: readOnly,
+	}, t.resolveProject)
 }
 
 // newHTTPHandler builds the StreamableHTTP handler with its protections.

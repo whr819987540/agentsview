@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"go.kenn.io/agentsview/internal/kept"
+	"go.kenn.io/agentsview/internal/stringutil"
 	"go.kenn.io/kit/search/lexical"
 )
 
@@ -18,6 +20,21 @@ const (
 	DefaultSearchLimit = 50
 	MaxSearchLimit     = 500
 	snippetTokenLength = 32
+	snippetMaxBytes    = 512
+)
+
+// recencySearchSessionLimit is a variable so tests can fill it with a few sessions.
+var recencySearchSessionLimit = MaxSearchLimit + 1
+
+// recencyWalkSessions and recencyWalkMaxMessages cap the sessions and messages
+// a newest-first search reads before it ranks every match in the archive. A
+// word in 1 of 24 sessions needs about 750 sessions to fill a page. Message ids
+// interleave across sessions, so each attempt may also step through every match
+// id between its oldest and newest message, without reading the other sessions'
+// messages. They are variables so tests can shrink them.
+var (
+	recencyWalkSessions    = 8 * (MaxSearchLimit + 1)
+	recencyWalkMaxMessages = 200_000
 )
 
 // SystemMsgPrefixes lists non-goal content prefixes that identify
@@ -371,6 +388,7 @@ type SearchResult struct {
 type SearchFilter struct {
 	DateFrom string
 	DateTo   string
+	Timezone string
 	Query    string
 	Project  string
 	Sort     string // "relevance" (default) or "recency"
@@ -443,6 +461,9 @@ func (db *DB) Search(
 		return db.search(ctx, f, cjk)
 	}
 	key := fmt.Sprintf("%s|%t", f.Slot(), cjk)
+	if !cjk && containsCJK(f.Query) {
+		key += "|literal"
+	}
 	version := db.searchVersion(ctx, cjk)
 	if version == "" {
 		return db.search(ctx, f, cjk)
@@ -460,6 +481,64 @@ func (db *DB) Search(
 	})
 }
 
+// searchSessionWhere renders the session filters of a global search against
+// the sessions row alias: trash, project, date range, hidden directories, and
+// the subagent exclusion. The message, image, and name branches and the
+// newest-first shortlist all use it, so a shortlist holds exactly the sessions
+// the branches would keep and its size limit counts no session they drop.
+func searchSessionWhere(f SearchFilter, alias string) (string, []any) {
+	q := func(col string) string { return alias + "." + col }
+	b := NewQueryBuilder(SQLiteQueryDialect(), 0)
+	var preds []string
+	if !f.IncludeTrashed {
+		preds = append(preds, q("deleted_at")+" IS NULL")
+	}
+	if f.Project != "" {
+		preds = append(preds, q("project")+" = "+b.Add(f.Project))
+	}
+	preds = append(preds, b.SessionDateRangePredicates(f.DateFrom, f.DateTo, f.Timezone, q)...)
+	if pred := b.HiddenSourcesPredicate(f.HiddenSources, q); pred != "" {
+		preds = append(preds, pred)
+	}
+	if f.ExcludeSubagents {
+		preds = append(preds, NotSubagentSQL(q("relationship_type")))
+	}
+	if len(preds) == 0 {
+		preds = append(preds, SQLiteQueryDialect().TrueLiteral())
+	}
+	return strings.Join(preds, " AND "), b.Args()
+}
+
+func searchRecencyCandidates(
+	ctx context.Context, tx *sql.Tx, f SearchFilter, required, size int,
+) (ids []string, messageCounts []int, err error) {
+	if required <= 0 || required > recencySearchSessionLimit {
+		return nil, nil, nil
+	}
+	sessionWhere, sessionArgs := searchSessionWhere(f, "s")
+	querySQL := fmt.Sprintf(`SELECT s.id, s.message_count FROM sessions s WHERE %s ORDER BY julianday(COALESCE(s.ended_at, s.started_at)) DESC, s.id ASC LIMIT %d`, sessionWhere, size)
+	rows, err := tx.QueryContext(ctx, querySQL, sessionArgs...)
+	if err != nil {
+		return nil, nil, fmt.Errorf("finding recent search candidates: %w", err)
+	}
+	defer rows.Close()
+	ids = make([]string, 0, required)
+	messageCounts = make([]int, 0, required)
+	for rows.Next() {
+		var id string
+		var messages int
+		if err := rows.Scan(&id, &messages); err != nil {
+			return nil, nil, fmt.Errorf("scanning recent search candidate: %w", err)
+		}
+		ids = append(ids, id)
+		messageCounts = append(messageCounts, messages)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("reading recent search candidates: %w", err)
+	}
+	return ids, messageCounts, nil
+}
+
 func (db *DB) searchVersion(ctx context.Context, cjk bool) string {
 	var id, token string
 	err := db.getReader().QueryRowContext(ctx, `SELECT
@@ -474,181 +553,68 @@ func (db *DB) searchVersion(ctx context.Context, cjk bool) string {
 	if cjk {
 		fingerprint = simpleFTSRuntimeConfig.fingerprint
 	}
-	return fmt.Sprintf("rank-v1|%s|%s|%s", id, token, fingerprint)
+	return fmt.Sprintf("rank-v3|%s|%s|%s", id, token, fingerprint)
+}
+
+// Private FTS delimiters have the same byte lengths as their rendered tags.
+const snippetOpen, snippetClose = "\xffmark>", "\xff/mark>"
+
+var snippetMarkup = strings.NewReplacer(snippetOpen, "<mark>", snippetClose, "</mark>")
+
+// boundSnippet preserves the first generated highlight while bounding the complete markup.
+func boundSnippet(s string) string {
+	rendered := snippetMarkup.Replace(s)
+	if len(s) <= snippetMaxBytes {
+		return rendered
+	}
+	start, head := 0, ""
+	if mark := strings.Index(s, snippetOpen); mark >= 0 {
+		start, _ = SnippetBounds(rendered, mark, mark, ContentSnippetRadius)
+	}
+	if start >= len("...") {
+		head = "..."
+	} else {
+		start = 0
+	}
+	// Rendered markup is valid UTF-8 and has the same byte lengths as the delimiters.
+	cut := len(stringutil.SafeTruncate(rendered[start:], snippetMaxBytes-len(head)-len("...")-len(snippetClose)))
+	w := s[start : start+cut]
+	if i := strings.LastIndexByte(w, 0xff); i >= 0 && !strings.HasPrefix(w[i:], snippetOpen) && !strings.HasPrefix(w[i:], snippetClose) {
+		w = w[:i]
+	}
+	dropped := len(w) < len(s)-start
+	if strings.Count(w, snippetOpen) > strings.Count(w, snippetClose) {
+		w += snippetClose
+	}
+	if dropped {
+		w = strings.TrimSuffix(w, "...") + "..."
+	}
+	return snippetMarkup.Replace(head + w)
 }
 
 func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage, error) {
-	ftsQuery, err := db.prepareMessageFTSQueryWithCJK(ctx, f.Query, cjk)
-	if err != nil {
-		return SearchPage{}, err
+	page, retry, walked, err := db.searchAttempt(ctx, f, cjk, recencySearchSessionLimit)
+	if retry && walked {
+		page, retry, _, err = db.searchAttempt(ctx, f, cjk, recencyWalkSessions)
 	}
-	f.Query = ftsQuery.match
+	if retry {
+		page, _, _, err = db.searchAttempt(ctx, f, cjk, 0)
+	}
+	// A query that starts with a quote reaches FTS5 unchanged, so an unclosed
+	// quote or a dangling operator fails in whichever statement first reads
+	// the index. The service checks HasFTS first, as content search does.
+	return page, classifyFTSError(err)
+}
 
-	// ORDER BY for the outer query. FTS5 ranks are negative (lower = better),
-	// so rank ASC places message matches (negative rank) before name-only rows
-	// (rank=0.0). Within FTS results, match_pos ASC prefers earlier positions.
-	// julianday() normalises RFC3339Nano text to a numeric value, avoiding
-	// lexicographic misorderings from variable fractional-second precision
-	// (e.g. "…T12:00:00Z" vs "…T12:00:00.123Z"). SQLite NULLs sort smaller
-	// than any value, so julianday(NULL) DESC naturally places NULLs last.
-	orderBy := "rank ASC, match_pos ASC, julianday(session_ended_at) DESC, session_id ASC"
-	matchPosSQL := "instr(LOWER(m.content), LOWER(best.best_query))"
-	if f.Sort == "recency" {
-		orderBy = "julianday(session_ended_at) DESC, session_id ASC"
-		matchPosSQL = "0"
-	}
-
-	// innerWhere selects the message matches used by both search branches.
-	matchSQL := "messages_fts.rendered MATCH ?"
-	if hasFTSColumnFilter(f.Query) {
-		matchSQL = "messages_fts MATCH ?"
-	}
-	innerWhere := []string{
-		matchSQL,
-		"m2.is_system = 0",
-		SystemPrefixSQL("m2.content", "m2.role"),
-	}
-	deletedClause := " AND s.deleted_at IS NULL"
-	if f.IncludeTrashed {
-		deletedClause = ""
-	} else {
-		innerWhere = append(innerWhere, "s2.deleted_at IS NULL")
-	}
-	ftsArgs := []any{f.Query} // args for one copy of innerWhere
-
-	nameProjectClause := ""
-	var nameProjectArgs []any
-	if f.Project != "" {
-		innerWhere = append(innerWhere, "s2.project = ?")
-		ftsArgs = append(ftsArgs, f.Project)
-		nameProjectClause = "AND s.project = ?"
-		nameProjectArgs = []any{f.Project}
-	}
-
-	dateBuilder := NewQueryBuilder(SQLiteQueryDialect(), 0)
-	innerQ := func(col string) string { return "s2." + col }
-	datePreds := dateBuilder.SessionDateRangePredicates(f.DateFrom, f.DateTo, "", innerQ)
-	if pred := dateBuilder.HiddenSourcesPredicate(f.HiddenSources, innerQ); pred != "" {
-		datePreds = append(datePreds, pred)
-	}
-	innerWhere = append(innerWhere, datePreds...)
-	ftsArgs = append(ftsArgs, dateBuilder.Args()...)
-	nameDateBuilder := NewQueryBuilder(SQLiteQueryDialect(), 0)
-	nameQ := func(col string) string { return "s." + col }
-	namePreds := nameDateBuilder.SessionDateRangePredicates(f.DateFrom, f.DateTo, "", nameQ)
-	if pred := nameDateBuilder.HiddenSourcesPredicate(f.HiddenSources, nameQ); pred != "" {
-		namePreds = append(namePreds, pred)
-	}
-	var nameProjectClauseSb394 strings.Builder
-	for _, pred := range namePreds {
-		nameProjectClauseSb394.WriteString(" AND " + pred)
-	}
-	nameProjectClause += nameProjectClauseSb394.String()
-	nameProjectArgs = append(nameProjectArgs, nameDateBuilder.Args()...)
-	if f.ExcludeSubagents {
-		innerWhere = append(innerWhere, NotSubagentSQL("s2.relationship_type"))
-		nameProjectClause += " AND " + NotSubagentSQL("s.relationship_type")
-	}
-
-	innerWhereSQL := strings.Join(innerWhere, " AND ")
-	// Strip FTS quoting before substring operations. PrepareFTSQuery wraps
-	// each term in double quotes for FTS (e.g. "fix bug" → `"fix" "bug"`).
-	// LIKE and instr() must use the plain text form so name/content substring
-	// searches work correctly.
-	plainQuery := ftsQuery.plain
-	if plainQuery == "" {
-		return SearchPage{}, nil
-	}
-	likePattern := "%" + escapeLike(plainQuery) + "%"
-
-	// Relevance pages come from a walk over the matches in rank order when
-	// it can stop early; see walkSearchRanks. Recency pages rank every match
-	// inside the query.
-	// The walk and the page query share one snapshot: a sync that edits a
-	// walked message between them would leave its snippet NULL.
-	tx, err := db.getReader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return SearchPage{}, fmt.Errorf("starting search read: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	var walk *searchRankWalk
-	floor := int64(math.MinInt64)
-	if f.Sort != "recency" {
-		floor, err = searchTierFloor(ctx, tx, ftsQuery.table, innerWhereSQL, ftsArgs)
-		if err != nil {
-			return SearchPage{}, err
-		}
-		walk, err = walkSearchRanks(ctx, tx, ftsQuery.table, innerWhereSQL, ftsArgs, f.Cursor+f.Limit+1, floor)
-		if err != nil {
-			return SearchPage{}, err
-		}
-	}
-	bestTier, rowTier, imageTier, nameTier := "0", "0", "0", "0"
-	if floor != math.MinInt64 {
-		tier := fmt.Sprintf("CASE WHEN %%s >= %d THEN 0 ELSE 1 END", floor)
-		bestTier, rowTier = fmt.Sprintf(tier, "messages_fts.rowid"), fmt.Sprintf(tier, "best.best_rowid")
-		imageTier, nameTier = "1", "2"
-		orderBy = "tier ASC, " + orderBy
-	}
-
-	args := ftsArgs
-	withSQL := `WITH best_rows AS MATERIALIZED (SELECT session_id, best_rowid, best_ordinal, best_rank
-				FROM (
-					SELECT m2.session_id,
-						messages_fts.rowid AS best_rowid,
-						m2.ordinal AS best_ordinal,
-						rank AS best_rank,
-						ROW_NUMBER() OVER (
-							PARTITION BY m2.session_id
-							ORDER BY ` + bestTier + ` ASC, rank ASC, m2.ordinal ASC,
-								messages_fts.rowid ASC
-						) AS rn
-					FROM messages_fts
-					JOIN messages m2 ON messages_fts.rowid = m2.id
-					JOIN sessions s2 ON m2.session_id = s2.id
-					WHERE ` + innerWhereSQL + `
-				)
-				WHERE rn = 1), `
-	bestSQL := "SELECT session_id, best_rowid, best_ordinal, best_rank, ? AS best_query FROM best_rows"
-	bestArgs := []any{plainQuery}
-	ftsSessionsSQL := "SELECT session_id FROM best_rows"
-	var ftsSessionsArgs []any
-	includeNames := true
-	if walk != nil {
-		withSQL, args = walk.bestRowsSQL()
-		// Name rows rank after every message and image match.
-		includeNames = walk.complete
-	}
-	args = append(args, bestArgs...)
-
-	imageOccurrenceSQL := ` JOIN image_text_occurrences o ON o.image_hash=c.image_hash
-		 LEFT JOIN tool_result_events e ON e.id=o.event_id
-		 LEFT JOIN tool_calls tc ON tc.id=o.call_id
-		 LEFT JOIN messages cm ON cm.id=tc.message_id
-		 JOIN messages im ON im.session_id=o.session_id AND im.ordinal=COALESCE(e.tool_call_message_ordinal,cm.ordinal)`
-	imageVisibilitySQL := `im.is_system = 0 AND ` + SystemPrefixSQL("im.content", "im.role")
-	args = append(args, f.Query)
-	args = append(args, nameProjectArgs...)
-	imageBranchSQL := fmt.Sprintf(`
-			UNION ALL
-			SELECT s.id,s.project,s.agent,s.machine,
-			 COALESCE(s.display_name,s.session_name,s.first_message,'') AS name,
-			 COALESCE(s.ended_at,s.started_at,'') AS session_ended_at,
-			 s.deleted_at,
-			 im.ordinal,NULL,c.rowid,NULL,messages_fts.rank,0,%s AS tier
-			 FROM messages_fts JOIN image_text_cache c ON c.rowid=messages_fts.rowid AND c.succeeded=1
-			 %s
-			 JOIN sessions s ON s.id=o.session_id
-			 WHERE messages_fts MATCH ?%s AND %s %s`, imageTier, imageOccurrenceSQL, deletedClause, imageVisibilitySQL, nameProjectClause)
-	nameBranchSQL := ""
-	if includeNames {
-		args = append(args, likePattern)        // CASE COALESCE(display_name,session_name) LIKE
-		args = append(args, likePattern)        // CASE first_message LIKE
-		args = append(args, likePattern)        // name WHERE COALESCE(display_name,session_name) LIKE
-		args = append(args, likePattern)        // name WHERE first_message LIKE
-		args = append(args, nameProjectArgs...) // optional name branch project and dates
-		args = append(args, ftsSessionsArgs...) // NOT IN WHERE
-		nameBranchSQL = fmt.Sprintf(`
+// searchNameSelect is one UNION ALL select of display_name, session_name, and
+// first_message matches that the FTS branch didn't return.
+func searchNameSelect(
+	from, where, tier, filterClause, excludeSQL, likePattern string,
+	filterArgs []any,
+) (string, []any) {
+	// Two LIKEs for the snippet CASE, two for the WHERE.
+	args := append([]any{likePattern, likePattern, likePattern, likePattern}, filterArgs...)
+	return fmt.Sprintf(`
 			UNION ALL
 
 			-- Name branch: display_name / session_name / first_message matches not in FTS branch
@@ -667,9 +633,9 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 				0.0 AS rank,
 				0 AS match_pos,
 				%s AS tier
-			FROM sessions s
-			WHERE (COALESCE(s.display_name, s.session_name) LIKE ? ESCAPE '\'
-				OR s.first_message LIKE ? ESCAPE '\')%s
+			FROM %s
+			WHERE %s (COALESCE(s.display_name, s.session_name) LIKE ? ESCAPE '\'
+				OR s.first_message LIKE ? ESCAPE '\')
 				AND EXISTS (
 					SELECT 1 FROM messages mx
 					WHERE mx.session_id = s.id
@@ -679,10 +645,381 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 				%s
 				AND s.id NOT IN (
 					%s
-				)`, nameTier, deletedClause, nameProjectClause, ftsSessionsSQL)
+				)`, tier, from, where, filterClause, excludeSQL), args
+}
+
+// searchAttempt reads one page. A newest-first attempt with a shortlist
+// considers only that many of the newest sessions and asks for a retry when
+// they don't fill the page; 0 considers the whole archive. walked reports
+// that it read only the shortlisted sessions' messages.
+func (db *DB) searchAttempt(
+	ctx context.Context, f SearchFilter, cjk bool, shortlist int,
+) (page SearchPage, retry, walked bool, err error) {
+	if StripFTSQuotes(PrepareFTSQuery(f.Query)) == "" {
+		return SearchPage{}, false, false, nil
+	}
+	// Hold an FTS lane slot for the rank walk so session search bursts leave readers for pages.
+	release, err := db.acquireFTSLane(ctx)
+	if err != nil {
+		return SearchPage{}, false, false, err
+	}
+	defer release()
+	ftsQuery, err := db.prepareMessageFTSQueryWithCJK(ctx, f.Query, cjk)
+	if err != nil {
+		return SearchPage{}, false, false, err
+	}
+	literal := len(ftsQuery.literals) != 0
+	f.Query = ftsQuery.match
+
+	// ORDER BY for the outer query. FTS5 ranks are negative (lower = better),
+	// so rank ASC places message matches (negative rank) before name-only rows
+	// (rank=0.0). On rank ties, exact phrases precede missing phrases, then earlier positions win.
+	// julianday() normalises RFC3339Nano text to a numeric value, avoiding
+	// lexicographic misorderings from variable fractional-second precision
+	// (e.g. "…T12:00:00Z" vs "…T12:00:00.123Z"). SQLite NULLs sort smaller
+	// than any value, so julianday(NULL) DESC naturally places NULLs last.
+	orderBy := "rank ASC, (match_pos = 0) ASC, match_pos ASC, julianday(session_ended_at) DESC, session_id ASC"
+	matchPosSQL := "CASE WHEN agentsview_terms_contains(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END, best.best_query) THEN max(instr(LOWER(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END), LOWER(best.best_query)), 1) ELSE 0 END"
+	if len(ftsQuery.literals) == 1 && uncasedCJKTerm(ftsQuery.plain) {
+		// Every candidate already contains this term.
+		matchPosSQL = "max(instr(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END, best.best_query), 1)"
+	}
+	if f.Sort == "recency" {
+		orderBy = "julianday(session_ended_at) DESC, session_id ASC"
+		matchPosSQL = "0"
+	}
+
+	// innerWhere selects the message matches used by both search branches.
+	matchSQL := "messages_fts.rendered MATCH ?"
+	if hasFTSColumnFilter(f.Query) {
+		matchSQL = "messages_fts MATCH ?"
+	}
+	ftsArgs := []any{f.Query}
+	wordRows := "SELECT rowid FROM messages_fts WHERE " + matchSQL
+	if literal {
+		matchSQL, ftsArgs = ftsQuery.where("CASE WHEN m2.role = 'user' THEN COALESCE(m2.dialogue_text, m2.content) ELSE m2.content END", "m2.id", wordRows)
+	}
+	sessionWhere, sessionArgs := searchSessionWhere(f, "s2")
+	innerWhere := []string{
+		matchSQL,
+		"m2.is_system = 0",
+		SystemPrefixSQL("m2.content", "m2.role"),
+		sessionWhere,
+	}
+	ftsArgs = append(ftsArgs, sessionArgs...)
+	// nameSessionWhere applies the same session filters to the name and image
+	// branches, which read sessions as s.
+	nameSessionWhere, nameSessionArgs := searchSessionWhere(f, "s")
+
+	innerWhereSQL := strings.Join(innerWhere, " AND ")
+	// Strip FTS quoting before substring operations. PrepareFTSQuery wraps
+	// each term in double quotes for FTS (e.g. "fix bug" → `"fix" "bug"`).
+	// LIKE and instr() must use the plain text form so name/content substring
+	// searches work correctly.
+	plainQuery := ftsQuery.plain
+	if plainQuery == "" {
+		return SearchPage{}, false, false, nil
+	}
+	likePattern := "%" + escapeLike(plainQuery) + "%"
+
+	// Relevance pages come from a walk over the matches in rank order when
+	// it can stop early; see walkSearchRanks. Recency pages rank every match
+	// inside the query.
+	// The walk and the page query share one snapshot: a sync that edits a
+	// walked message between them would leave its snippet NULL.
+	tx, err := db.getReader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return SearchPage{}, false, false, fmt.Errorf("starting search read: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var recentIDs []string
+	var recentMessages []int
+	// SQLite reads a negative OFFSET as zero; count the required rows the same way.
+	f.Cursor = max(f.Cursor, 0)
+	required := f.Cursor + f.Limit + 1
+	if shortlist > 0 && f.Sort == "recency" && !cjk && !hasFTSColumnFilter(f.Query) {
+		if literal {
+			shortlist = min(shortlist, 4*required)
+		}
+		candidates, messageCounts, err := searchRecencyCandidates(ctx, tx, f, required, shortlist)
+		if err != nil {
+			return SearchPage{}, false, false, err
+		}
+		if len(candidates) > 0 {
+			recentIDs, recentMessages = candidates, messageCounts
+		}
+	}
+	// A shortlist shorter than asked for holds every eligible session.
+	exhausted := len(recentIDs) < shortlist
+	// Rare words are cheaper to read straight from the index.
+	if !literal && len(recentIDs) > 0 {
+		_, rare, err := ftsProbeMatch(ctx, tx, "rendered", f.Query, wordRareProbeLimit)
+		if err != nil {
+			return SearchPage{}, false, false, err
+		}
+		walked = !rare
+	}
+	if walked {
+		messages := 0
+		for i, n := range recentMessages {
+			if messages+n > recencyWalkMaxMessages {
+				// The first shortlist stays whole: over budget, it is
+				// searched without the walk.
+				keep := i
+				if i < recencySearchSessionLimit {
+					walked = false
+					keep = min(len(recentIDs), recencySearchSessionLimit)
+				}
+				exhausted = exhausted && keep == len(recentIDs)
+				recentIDs = recentIDs[:keep]
+				break
+			}
+			messages += n
+		}
+	}
+	if walked {
+		// The walk reads only the message ids, so it skips the intervals.
+		if _, err := populateBatchTemp(ctx, tx, recentIDs, 0, false, -1); err != nil {
+			return SearchPage{}, false, false, err
+		}
+	}
+	warmed := false
+	warmPostings := func() {
+		if warmed {
+			return
+		}
+		warmed = true
+		query := strings.ReplaceAll(`SELECT rowid FROM messages_fts WHERE `+matchSQL+` ORDER BY rowid DESC LIMIT ?`, "messages_fts", ftsQuery.table)
+		db.readAhead(ctx, tx, query, f.Query, searchTierMatches+1)
+	}
+	var walk *searchRankWalk
+	var tierOnly bool
+	floor := int64(math.MinInt64)
+	if !literal && f.Sort != "recency" {
+		floor, err = searchTierFloor(ctx, tx, ftsQuery.table, matchSQL, f.Query, innerWhereSQL, ftsArgs, warmPostings)
+		if err != nil {
+			return SearchPage{}, false, false, err
+		}
+		walk, tierOnly, err = walkSearchRanks(ctx, tx, ftsQuery.table, innerWhereSQL, ftsArgs, plainQuery, f.Cursor+f.Limit+1, floor)
+		if err != nil {
+			return SearchPage{}, false, false, err
+		}
+	}
+	if !literal && walk == nil && !walked && len(recentIDs) == 0 && floor == math.MinInt64 {
+		warmPostings()
+	}
+	bestTier, rowTier, imageTier, nameTier := "0", "0", "0", "0"
+	if floor != math.MinInt64 {
+		tier := fmt.Sprintf("CASE WHEN %%s >= %d THEN 0 ELSE 1 END", floor)
+		bestTier, rowTier = fmt.Sprintf(tier, "messages_fts.rowid"), fmt.Sprintf(tier, "best.best_rowid")
+		imageTier, nameTier = "1", "2"
+		orderBy = "tier ASC, " + orderBy
+	}
+
+	recentPageCTE := ""
+	var recentPageArgs []any
+	if len(recentIDs) > 0 {
+		values := make([]string, len(recentIDs))
+		recentPageArgs = make([]any, len(recentIDs))
+		for i, id := range recentIDs {
+			values[i] = "(?)"
+			recentPageArgs[i] = id
+		}
+		recentPageCTE = "recent_page(id) AS MATERIALIZED (VALUES " + strings.Join(values, ",") + "), "
+	}
+	bestRowsFrom := `FROM messages_fts
+					JOIN messages m2 ON messages_fts.rowid = m2.id
+					JOIN sessions s2 ON m2.session_id = s2.id`
+	bestRowsWhere := innerWhereSQL
+	bestRank := "rank"
+	if literal {
+		bestRowsFrom = "FROM messages m2 JOIN sessions s2 ON m2.session_id = s2.id"
+		bestRank = "-1.0"
+		if match := ftsQuery.trigramQuery(); len(recentIDs) == 0 && match != "" && db.hasSubstringIndex(ctx, tx) {
+			// The index omits rendered tool and thinking text. Check non-user
+			// messages with separate dialogue directly so those hits survive.
+			bestRowsWhere += ` AND m2.id IN (SELECT rowid FROM message_trigram_fts WHERE message_trigram_fts MATCH ?
+				UNION ALL SELECT id FROM messages WHERE dialogue_text IS NOT NULL AND role <> 'user'
+				UNION ALL ` + wordRows + `)`
+			ftsArgs = append(ftsArgs, match, f.Query)
+		}
+	}
+	switch {
+	case walked:
+		// CROSS JOIN keeps one text search outermost and drops other sessions'
+		// matches before reading their messages.
+		bestRowsFrom = `FROM messages_fts
+					CROSS JOIN content_word_batch b ON b.id = messages_fts.rowid
+					CROSS JOIN messages m2 ON m2.id = b.id
+					CROSS JOIN sessions s2 ON s2.id = m2.session_id`
+		bestRowsWhere += ` AND messages_fts.rowid BETWEEN
+			(SELECT min(id) FROM content_word_batch) AND (SELECT max(id) FROM content_word_batch)`
+	case literal && len(recentIDs) > 0:
+		bestRowsFrom = "FROM recent_page CROSS JOIN messages m2 ON m2.session_id = recent_page.id JOIN sessions s2 ON s2.id = m2.session_id"
+	case len(recentIDs) > 0:
+		bestRowsWhere += ` AND m2.session_id IN (SELECT id FROM recent_page)`
+	case tierOnly:
+		bestRowsWhere += ` AND messages_fts.rowid >= ?`
+	}
+	args := slices.Clone(recentPageArgs)
+	args = append(args, ftsArgs...)
+	if tierOnly {
+		args = append(args, floor)
+	}
+	bestPhraseOrder := "0"
+	if f.Sort != "recency" && len(ftsQuery.literals) != 1 {
+		bestPhraseOrder = "(agentsview_terms_contains(CASE WHEN m2.role = 'user' THEN COALESCE(m2.dialogue_text, m2.content) ELSE m2.content END, ?) = 0)"
+		args = append(args, plainQuery)
+	}
+	withSQL := `WITH ` + recentPageCTE + `ranked_rows AS MATERIALIZED (
+				SELECT m2.session_id, m2.id AS best_rowid, m2.ordinal AS best_ordinal,
+					` + bestRank + ` AS best_rank,
+					RANK() OVER (PARTITION BY m2.session_id ORDER BY ` + bestTier + ` ASC, ` + bestRank + ` ASC) AS rank_order
+				` + bestRowsFrom + ` WHERE ` + bestRowsWhere + `
+			), best_rows AS MATERIALIZED (
+				SELECT session_id, best_rowid, best_ordinal, best_rank FROM (
+					SELECT r.session_id, r.best_rowid, r.best_ordinal, r.best_rank,
+						ROW_NUMBER() OVER (PARTITION BY r.session_id ORDER BY ` + bestPhraseOrder + ` ASC, r.best_ordinal ASC, r.best_rowid ASC) AS rn
+					FROM ranked_rows r JOIN messages m2 ON m2.id = r.best_rowid
+					WHERE r.rank_order = 1
+				) WHERE rn = 1), `
+	bestSQL := "SELECT session_id, best_rowid, best_ordinal, best_rank, ? AS best_query FROM best_rows"
+	bestArgs := []any{plainQuery}
+	ftsSessionsSQL := "SELECT session_id FROM best_rows"
+	var ftsSessionsArgs []any
+	includeNames := !tierOnly
+	if walk != nil {
+		withSQL, args = walk.bestRowsSQL()
+		// Name rows rank after every message and image match.
+		includeNames = walk.complete
+	}
+	imageOccurrenceSQL := ` JOIN image_text_occurrences o ON o.image_hash=c.image_hash
+		 LEFT JOIN tool_result_events e ON e.id=o.event_id
+		 LEFT JOIN tool_calls tc ON tc.id=o.call_id
+		 LEFT JOIN messages cm ON cm.id=tc.message_id
+		 JOIN messages im ON im.session_id=o.session_id AND im.ordinal=COALESCE(e.tool_call_message_ordinal,cm.ordinal,(SELECT ordinal FROM messages WHERE id=o.message_id))`
+	imageVisibilitySQL := `im.is_system = 0 AND ` + SystemPrefixSQL("im.content", "im.role")
+	imageCandidateClause := ""
+	nameSource := "sessions s"
+	if len(recentIDs) > 0 {
+		imageCandidateClause = "AND o.session_id IN (SELECT id FROM recent_page)"
+		// CROSS JOIN looks up only the candidates, whatever index exists.
+		nameSource = "recent_page CROSS JOIN sessions s ON s.id = recent_page.id"
+	}
+	imageRank, imageFrom, imageWhere := "messages_fts.rank", "messages_fts JOIN image_text_cache c ON c.rowid=messages_fts.rowid", "messages_fts MATCH ?"
+	imageArgs := []any{f.Query}
+	imageSnippet := fmt.Sprintf(`SELECT snippet(messages_fts, 1, x'ff6d61726b3e', x'ff2f6d61726b3e', '...', %d) FROM messages_fts WHERE messages_fts.rowid=page.image_rowid AND messages_fts MATCH ?`, snippetTokenLength)
+	if literal {
+		imageRank, imageFrom = "-1.0", "image_text_cache c"
+		imageWhere, imageArgs = ftsQuery.where("c.text", "c.rowid", wordRows)
+		imageSnippet = "SELECT text FROM image_text_cache WHERE rowid=page.image_rowid"
+	}
+	imageSelectSQL := fmt.Sprintf(`
+			SELECT s.id,s.project,s.agent,s.machine,
+			 COALESCE(s.display_name,s.session_name,s.first_message,'') AS name,
+			 COALESCE(s.ended_at,s.started_at,'') AS session_ended_at,
+			 s.deleted_at,
+			 im.ordinal,NULL,c.rowid,NULL,%s,0,%s AS tier
+			 FROM %s
+			 %s
+			 JOIN sessions s ON s.id=o.session_id
+			 WHERE c.succeeded=1 AND %s AND %s AND %s %s`, imageRank, imageTier, imageFrom, imageOccurrenceSQL, imageWhere, imageVisibilitySQL, nameSessionWhere, imageCandidateClause)
+	imageArgs = append(imageArgs, nameSessionArgs...)
+	imageBranchSQL := `
+			UNION ALL` + imageSelectSQL
+	if tierOnly {
+		imageBranchSQL = ""
+		imageArgs = nil
+	}
+	// Sessions whose title or opening message can match, when the title index
+	// narrows them enough; empty reads every one.
+	nameQuery := ""
+	if includeNames {
+		nameQuery, err = db.sessionNameCandidates(ctx, tx, plainQuery)
+		if err != nil {
+			return SearchPage{}, false, false, err
+		}
+	}
+	// A newest-first page only needs names at least as new as its required-th
+	// message or image match; older name matches rank below all of those. A
+	// NULL day (too few matches, or an undated one) sets no cutoff. Only
+	// relevance order walks ranks, so walk is nil whenever this applies.
+	// A project-filtered search of the whole archive skips the cutoff: with no
+	// (project, recency) index, idx_sessions_search_recency reads other projects.
+	boundNames := f.Sort == "recency" && (f.Project == "" || len(recentIDs) > 0)
+	if boundNames {
+		withSQL += `image_matches AS MATERIALIZED (` + imageSelectSQL + `),
+		name_floor(day) AS MATERIALIZED (SELECT (
+				SELECT julianday(COALESCE(x.ended_at, x.started_at)) AS d
+				FROM (SELECT session_id FROM best_rows
+					UNION SELECT id FROM image_matches) b
+				CROSS JOIN sessions x ON x.id = b.session_id
+				ORDER BY d DESC LIMIT 1 OFFSET ?)), `
+		args = append(args, imageArgs...)
+		args = append(args, required-1)
+		imageBranchSQL = `
+			UNION ALL SELECT * FROM image_matches`
+	}
+	args = append(args, bestArgs...)
+	if !boundNames {
+		args = append(args, imageArgs...)
+	}
+	nameBranchSQL := ""
+	if includeNames {
+		from, where, cutoff := "sessions s", "", ""
+		if boundNames {
+			// A rowid list lets SQLite read sessions in storage order. CROSS
+			// JOIN keeps the one-row floor as the outer loop, so the select
+			// that doesn't apply reads no sessions.
+			cutoff = `SELECT s.rowid FROM name_floor CROSS JOIN ` + nameSource + `
+				WHERE julianday(COALESCE(s.ended_at, s.started_at)) >= name_floor.day`
+			if nameQuery == "" {
+				where = `s.rowid IN (` + cutoff + `) AND `
+			}
+		}
+		// name branch session filters, then NOT IN
+		add := func(from, where, cutoff string) {
+			nameClause := "AND " + nameSessionWhere
+			filterArgs := slices.Concat(nameSessionArgs, ftsSessionsArgs)
+			if nameQuery != "" {
+				list := "SELECT rowid FROM " + sessionNameIndexTable +
+					" WHERE " + sessionNameIndexTable + " MATCH ?"
+				if cutoff != "" {
+					// SQLite tests a subquery term after LIKE, so the cutoff
+					// narrows the list to leave old openings unread.
+					list += " AND +rowid IN (" + cutoff + ")"
+				}
+				nameClause += " AND s.rowid IN (" + list + ")"
+				filterArgs = slices.Concat(nameSessionArgs, []any{nameQuery}, ftsSessionsArgs)
+				// The project index rejects listed sessions of other
+				// projects without reading them.
+				if f.Project != "" && strings.HasSuffix(from, "sessions s") {
+					from += " INDEXED BY idx_sessions_project"
+				}
+			}
+			part, selectArgs := searchNameSelect(from, where, nameTier,
+				nameClause, ftsSessionsSQL, likePattern, filterArgs)
+			nameBranchSQL += part
+			args = append(args, selectArgs...)
+		}
+		add(from, where, cutoff)
+		if boundNames {
+			// Without a cutoff, one scan of the source and no rowid list.
+			add("name_floor CROSS JOIN "+nameSource, "name_floor.day IS NULL AND ", "")
+		}
 	}
 	args = append(args, f.Limit+1, f.Cursor) // LIMIT / OFFSET
-	args = append(args, f.Query, f.Query)    // paged image and message snippet MATCH
+	if !literal {
+		args = append(args, f.Query)
+	}
+	messageSnippet := fmt.Sprintf(`SELECT snippet(messages_fts, -1, x'ff6d61726b3e', x'ff2f6d61726b3e', '...', %d)
+				FROM messages_fts
+				WHERE messages_fts.rowid = page.best_rowid AND %s`, snippetTokenLength, matchSQL)
+	if literal {
+		messageSnippet = "SELECT CASE WHEN role = 'user' THEN COALESCE(dialogue_text, content) ELSE content END FROM messages WHERE id = page.best_rowid"
+	} else {
+		args = append(args, f.Query)
+	}
 
 	// Relevance ordering needs match_pos before pagination. Recency ordering
 	// does not, so it avoids scanning every matching message for the position.
@@ -715,11 +1052,7 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 		)
 		SELECT session_id, project, agent, machine, name,
 			session_ended_at, deleted_at, ordinal,
-			CASE WHEN image_rowid IS NOT NULL THEN (SELECT snippet(messages_fts, 1, '<mark>', '</mark>', '...', %d) FROM messages_fts WHERE messages_fts.rowid=page.image_rowid AND messages_fts MATCH ?) WHEN best_rowid IS NULL THEN snippet ELSE (
-				SELECT snippet(messages_fts, -1, '<mark>', '</mark>', '...', %d)
-				FROM messages_fts
-				WHERE messages_fts.rowid = page.best_rowid AND %s
-			) END AS snippet,
+			CASE WHEN image_rowid IS NOT NULL THEN (%s) WHEN best_rowid IS NULL THEN snippet ELSE (%s) END AS snippet,
 			rank, match_pos
 		FROM page
 		ORDER BY %s`,
@@ -730,16 +1063,15 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 		imageBranchSQL,
 		nameBranchSQL,
 		orderBy, // ORDER BY (%s)
-		snippetTokenLength,
-		snippetTokenLength,
-		matchSQL,
+		imageSnippet,
+		messageSnippet,
 		orderBy,
 	)
 	query = strings.ReplaceAll(query, "messages_fts", ftsQuery.table)
 
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return SearchPage{}, fmt.Errorf("searching: %w", err)
+		return SearchPage{}, false, false, fmt.Errorf("searching: %w", err)
 	}
 	defer rows.Close()
 
@@ -753,24 +1085,35 @@ func (db *DB) search(ctx context.Context, f SearchFilter, cjk bool) (SearchPage,
 			&r.SessionEndedAt, &deletedAt, &r.Ordinal,
 			&r.Snippet, &r.Rank, &matchPos,
 		); err != nil {
-			return SearchPage{},
+			return SearchPage{}, false, false,
 				fmt.Errorf("scanning result: %w", err)
 		}
-		if deletedAt.Valid && deletedAt.String != "" {
-			r.DeletedAt = &deletedAt.String
+		r.DeletedAt = nonEmptyNullStringPtr(deletedAt)
+		// Name matches have no highlight to center a window around.
+		if r.Ordinal != -1 {
+			if literal && !strings.Contains(r.Snippet, snippetOpen) {
+				start, end := FTSSnippetRange(ftsQuery.match, r.Snippet)
+				if end > start {
+					r.Snippet = r.Snippet[:start] + snippetOpen + r.Snippet[start:end] + snippetClose + r.Snippet[end:]
+				}
+			}
+			r.Snippet = boundSnippet(r.Snippet)
 		}
 		results = append(results, r)
 	}
 	if err := rows.Err(); err != nil {
-		return SearchPage{}, err
+		return SearchPage{}, false, false, err
 	}
 
-	page := SearchPage{Results: results}
+	if len(recentIDs) > 0 && !exhausted && len(results) <= f.Limit {
+		return SearchPage{}, true, walked, nil
+	}
+	page = SearchPage{Results: results}
 	if len(results) > f.Limit {
 		page.Results = results[:f.Limit]
 		page.NextCursor = f.Cursor + f.Limit
 	}
-	return page, nil
+	return page, false, walked, nil
 }
 
 // SearchSession performs a case-insensitive substring search within a single
@@ -804,7 +1147,7 @@ func (db *DB) SearchSession(
 		 WHERE m.session_id = ?
 		   AND m.is_system = 0
 		   AND `+SystemPrefixSQL("m.content", "m.role")+`
-		   AND (m.content LIKE ? ESCAPE '\'
+		   AND ((CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END) LIKE ? ESCAPE '\'
 		        OR tc.result_content LIKE ? ESCAPE '\'
 		        OR tre.content LIKE ? ESCAPE '\')
 		 ORDER BY m.ordinal ASC`,

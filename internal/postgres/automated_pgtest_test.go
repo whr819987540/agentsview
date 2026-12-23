@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/storage"
 )
 
@@ -837,4 +838,92 @@ func TestAutomationAuditPGRelationshipFailureRollsBackAndRetries(t *testing.T) {
 	assert.Empty(t, rel)
 	assert.Equal(t, "unknown", outcome)
 	assert.NotNil(t, auditHash)
+}
+
+func TestAutomationAuditPGIgnoresPushedTranscriptReference(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	local, syncer, _ := newUsageJournalFixture(t)
+	require.NoError(t, local.UpsertSession(ctx, db.Session{
+		ID: "review", Machine: "local", Project: "project", Agent: "codex",
+		SessionKind:  "non-interactive",
+		FirstMessage: new("You are a code reviewer. Review this change."), UserMessageCount: 1, MessageCount: 1,
+		CreatedAt: "2026-06-14T10:00:00Z",
+	}))
+	// A transcript pushed from another archive names the run in a tool call.
+	// The reference does not show that the transcript launched it.
+	_, err := local.ApplySessionPush(ctx,
+		db.SessionPushReceipt{SessionID: "pushed", SourceOrigin: "push-0123456789abcdef0123456789abcdef", PayloadHash: "fixture"},
+		db.SessionBatchWrite{
+			Session: db.Session{ID: "pushed", Project: "project", Agent: "claude", CreatedAt: "2026-06-14T10:00:00Z", MessageCount: 1, UserMessageCount: 1},
+			Messages: []db.Message{{SessionID: "pushed", Ordinal: 0, Role: "assistant", Content: "delegated", Timestamp: "2026-06-14T10:00:00Z",
+				ToolCalls: []db.ToolCall{{SessionID: "pushed", ToolName: "Task", Category: "Task", SubagentSessionID: "review"}}}},
+			ReplaceMessages: true,
+		})
+	require.NoError(t, err)
+	sqliteRow, err := local.GetSessionFull(ctx, "review")
+	require.NoError(t, err)
+	require.True(t, sqliteRow.IsAutomated)
+	require.Empty(t, sqliteRow.RelationshipType, "SQLite keeps the run Automated")
+	pgKeptPush(t, syncer, false)
+
+	require.NoError(t, backfillIsAutomatedPG(ctx, syncer.DB()))
+	var relationship string
+	var automated bool
+	require.NoError(t, syncer.DB().QueryRowContext(ctx,
+		`SELECT relationship_type, is_automated FROM sessions WHERE id = 'review'`,
+	).Scan(&relationship, &automated))
+	assert.True(t, automated)
+	assert.Empty(t, relationship, "the replica must match SQLite")
+}
+
+func TestAutomationAuditPGKeepsAcceptedPlanVisible(t *testing.T) {
+	t.Parallel()
+	pgURL := testPGSchemaURL(t, "agentsview")
+	ps, err := New(t.Context(), pgURL, "agentsview", testDB(t), "accepted-plan-machine", true, storage.PusherOptions{})
+	require.NoError(t, err)
+	defer ps.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, ps.EnsureSchema(ctx))
+	const wrapper = "Implement the following plan:\n\n"
+	rows := []struct {
+		id, text, subtype string
+		automated         bool
+	}{
+		{id: "short", text: wrapper + "# Add dark mode", subtype: parser.SourceSubtypeAcceptedPlan},
+		// Past the bounded prefix, the audit rereads the full prompt.
+		{id: "long", text: wrapper + strings.Repeat("x", db.AutomationEvidencePrefixBytes), subtype: parser.SourceSubtypeAcceptedPlan},
+		{id: "pasted", text: wrapper + "# Add dark mode", automated: true},
+	}
+	for _, row := range rows {
+		_, err = ps.DB().ExecContext(ctx, `INSERT INTO sessions (id, machine, project, agent, first_message, user_message_count, is_automated, prompt_evidence_discarded)
+			VALUES ($1, 'other-machine', 'project', 'claude', $2, 1, NOT $3, false)`,
+			row.id, row.text, row.automated)
+		require.NoError(t, err)
+		_, err = ps.DB().ExecContext(ctx, `INSERT INTO messages (session_id, ordinal, role, content, content_length, source_subtype)
+			VALUES ($1, 1, 'user', $2, $3, $4)`, row.id, row.text, len(row.text), row.subtype)
+		require.NoError(t, err)
+	}
+	check := func(step string) {
+		t.Helper()
+		for _, row := range rows {
+			var automated bool
+			require.NoError(t, ps.DB().QueryRowContext(ctx,
+				`SELECT is_automated FROM sessions WHERE id = $1`, row.id,
+			).Scan(&automated))
+			assert.Equal(t, row.automated, automated, step+" "+row.id)
+		}
+	}
+	// A matching classifier hash runs the bounded audit.
+	require.NoError(t, backfillIsAutomatedPG(ctx, ps.DB()))
+	check("bounded audit")
+
+	// A changed hash makes the audit reread every row.
+	_, err = ps.DB().ExecContext(ctx, `UPDATE sessions SET is_automated = NOT is_automated`)
+	require.NoError(t, err)
+	_, err = ps.DB().ExecContext(ctx, `INSERT INTO sync_metadata(key,value) VALUES($1,'old') ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, db.ClassifierHashKey)
+	require.NoError(t, err)
+	require.NoError(t, EnsureSchema(ctx, ps.DB(), "agentsview"))
+	check("full audit")
 }

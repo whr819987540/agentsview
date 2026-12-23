@@ -145,6 +145,7 @@ func TestIdleDirectReadSkipsSyncWhileDaemonOwnsArchive(t *testing.T) {
 }
 
 func TestIdleAutomaticWakeReconcilesDeletedSource(t *testing.T) {
+	t.Parallel()
 	f := newIngestionLifecycleFixture(t)
 	pauseAfterStartup(t, f.ingestion)
 	path := reloadGeminiSessionPath(f.root, "retained")
@@ -170,6 +171,7 @@ func TestIdleAutomaticWakeReconcilesDeletedSource(t *testing.T) {
 }
 
 func TestIdleManualWakeReconcilesDeletedSource(t *testing.T) {
+	t.Parallel()
 	f := newIngestionLifecycleFixture(t)
 	pauseAfterStartup(t, f.ingestion)
 	path := reloadGeminiSessionPath(f.root, "retained")
@@ -194,6 +196,7 @@ func TestIdleManualWakeReconcilesDeletedSource(t *testing.T) {
 }
 
 func TestIdleWakeReleasesSkippedStartupMaintenance(t *testing.T) {
+	t.Parallel()
 	database := dbtest.OpenTestDB(t)
 	root := t.TempDir()
 	cfg := config.Config{Host: "127.0.0.1", SkipInitialSync: true, AgentDirs: map[parser.AgentType][]string{parser.AgentGemini: {root}}}
@@ -215,6 +218,56 @@ func TestIdleWakeReleasesSkippedStartupMaintenance(t *testing.T) {
 	requireStartupMaintenanceReleased(t, engine)
 
 	assert.True(t, engine.StartupReconciled())
+}
+
+type idleVanishingFactory struct {
+	parser.ProviderFactory
+	path string
+}
+
+func (f idleVanishingFactory) NewProvider(cfg parser.ProviderConfig) parser.Provider {
+	provider := f.ProviderFactory.NewProvider(cfg)
+	return idleVanishingProvider{Provider: provider, StreamingDiscoverer: provider.(parser.StreamingDiscoverer), path: f.path}
+}
+
+type idleVanishingProvider struct {
+	parser.Provider
+	parser.StreamingDiscoverer
+	path string
+}
+
+func (p idleVanishingProvider) Fingerprint(ctx context.Context, source parser.SourceRef) (parser.SourceFingerprint, error) {
+	if source.DisplayPath == p.path {
+		if err := os.Remove(p.path); err != nil {
+			return parser.SourceFingerprint{}, err
+		}
+	}
+	return p.Provider.Fingerprint(ctx, source)
+}
+
+func TestIdleCatchupSkipsSourceDeletedAfterDiscovery(t *testing.T) {
+	t.Parallel()
+	database := dbtest.OpenTestDB(t)
+	root := t.TempDir()
+	writeReloadGeminiSession(t, root, "vanished")
+	path := reloadGeminiSessionPath(root, "vanished")
+	factory, ok := parser.ProviderFactoryByType(parser.AgentGemini)
+	require.True(t, ok)
+	cfg := config.Config{Host: "127.0.0.1", SkipInitialSync: true, AgentDirs: map[parser.AgentType][]string{parser.AgentGemini: {root}}}
+	engine := agentsync.NewEngine(t.Context(), database, agentsync.EngineConfig{
+		AgentDirs: cfg.AgentDirs, Machine: "test-machine", DeferStartupMaintenance: true,
+		ProviderFactories: []parser.ProviderFactory{idleVanishingFactory{ProviderFactory: factory, path: path}},
+	})
+	t.Cleanup(engine.Close)
+	ingestion := newDaemonIngestion(t.Context(), cfg, engine, database, server.NewIdleTracker(0, func() {}), nil)
+	t.Cleanup(ingestion.Stop)
+	ingestion.Suspend()
+	ingestion.applying.Wait()
+	require.NoError(t, ingestion.catchUp(t.Context(), false, false))
+	_, err := os.Stat(path)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.True(t, engine.StartupReconciled())
+	assert.Zero(t, engine.LastSyncStats().Failed)
 }
 
 func TestDaemonIngestionFailedCatchupClearsPending(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 )
 
 func TestAntigravityProviderSourceMethods(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	dbPath := filepath.Join(root, "conversations", id+".db")
@@ -74,6 +75,7 @@ func TestAntigravityProviderSourceMethods(t *testing.T) {
 }
 
 func TestAntigravityProviderFingerprintAndParse(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	dbPath := filepath.Join(root, "conversations", id+".db")
@@ -129,6 +131,7 @@ func TestAntigravityProviderFingerprintAndParse(t *testing.T) {
 }
 
 func TestAntigravityProviderStoredPathFreshness(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	dbPath := filepath.Join(root, "conversations", id+".db")
@@ -167,6 +170,7 @@ func TestAntigravityProviderStoredPathFreshness(t *testing.T) {
 }
 
 func TestAntigravityProviderRejectsInvalidStoredPaths(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	otherID := "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
@@ -200,6 +204,7 @@ func TestAntigravityProviderRejectsInvalidStoredPaths(t *testing.T) {
 }
 
 func TestAntigravityCLIProviderSourceMethods(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "33333333-4444-5555-6666-777777777777"
 	dbPath := filepath.Join(root, "conversations", id+".db")
@@ -214,33 +219,44 @@ func TestAntigravityCLIProviderSourceMethods(t *testing.T) {
 
 	plan, err := provider.WatchPlan(t.Context())
 	require.NoError(t, err)
-	require.Len(t, plan.Roots, 5)
-	assert.Equal(t, filepath.Join(root, "brain"), plan.Roots[0].Path)
-	assert.True(t, plan.Roots[0].Recursive)
-	assert.Equal(t, 1, plan.Roots[0].MaxDepth)
+	for _, watched := range plan.Roots {
+		assert.NotEqual(t, filepath.Join(root, "annotations"), watched.Path,
+			"a missing annotations directory must not become a watch root")
+	}
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, "annotations"), 0o755))
+	plan, err = provider.WatchPlan(t.Context())
+	require.NoError(t, err)
+	require.Len(t, plan.Roots, 6)
+	assert.Equal(t, filepath.Join(root, "annotations"), plan.Roots[0].Path)
+	assert.False(t, plan.Roots[0].Recursive)
+	assert.Equal(t, []string{"*.pbtxt"}, plan.Roots[0].IncludeGlobs)
+	assert.Equal(t, filepath.Join(root, "brain"), plan.Roots[1].Path)
+	assert.True(t, plan.Roots[1].Recursive)
+	assert.Equal(t, 1, plan.Roots[1].MaxDepth)
 	assert.Equal(t, []string{
 		"*/.system_generated/logs",
-	}, plan.Roots[0].ExtraDirectories)
+	}, plan.Roots[1].ExtraDirectories)
 	assert.Equal(t, []string{
 		"*.md",
 		"*.md.metadata.json",
 		"transcript_full.jsonl",
 		"transcript.jsonl",
-	}, plan.Roots[0].IncludeGlobs)
-	assert.Equal(t, filepath.Join(root, "conversations"), plan.Roots[1].Path)
-	assert.False(t, plan.Roots[1].Recursive)
-	assert.Equal(t, filepath.Clean(root), filepath.Clean(plan.Roots[2].Path))
+	}, plan.Roots[1].IncludeGlobs)
+	assert.Equal(t, filepath.Join(root, "conversations"), plan.Roots[2].Path)
 	assert.False(t, plan.Roots[2].Recursive)
+	assert.Equal(t, filepath.Clean(root), filepath.Clean(plan.Roots[3].Path))
+	assert.False(t, plan.Roots[3].Recursive)
 	assert.Equal(t, []string{
 		"history.jsonl",
 		AntigravitySummariesDBName,
 		AntigravitySummariesDBName + "-wal",
-	}, plan.Roots[2].IncludeGlobs)
-	assert.Equal(t, filepath.Join(root, "cache"), plan.Roots[3].Path)
-	assert.False(t, plan.Roots[3].Recursive)
-	assert.Equal(t, []string{"last_conversations.json"}, plan.Roots[3].IncludeGlobs)
-	assert.Equal(t, filepath.Join(root, "implicit"), plan.Roots[4].Path)
+	}, plan.Roots[3].IncludeGlobs)
+	assert.Equal(t, filepath.Join(root, "cache"), plan.Roots[4].Path)
 	assert.False(t, plan.Roots[4].Recursive)
+	assert.Equal(t, []string{"last_conversations.json"}, plan.Roots[4].IncludeGlobs)
+	assert.Equal(t, filepath.Join(root, "implicit"), plan.Roots[5].Path)
+	assert.False(t, plan.Roots[5].Recursive)
 
 	discovered, err := provider.Discover(t.Context())
 	require.NoError(t, err)
@@ -315,6 +331,7 @@ func TestAntigravityCLIProviderSourceMethods(t *testing.T) {
 }
 
 func TestAntigravityCLIProviderUsesLastConversationsWorkspace(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "44444444-5555-6666-7777-888888888888"
 	writeAntigravityCLIProviderFixture(t, root, id)
@@ -360,7 +377,7 @@ func TestAntigravityCLIProviderUsesLastConversationsWorkspace(t *testing.T) {
 	assert.NotEqual(t, before.Hash, after.Hash)
 }
 
-func TestAntigravityCLIProviderMarksRemoteCwd(t *testing.T) {
+func TestAntigravityCLIProviderPreservesRemoteCwd(t *testing.T) {
 	tests := map[string]func(string) ProviderConfig{
 		"path rewriter": func(root string) ProviderConfig {
 			return ProviderConfig{
@@ -393,14 +410,19 @@ func TestAntigravityCLIProviderMarksRemoteCwd(t *testing.T) {
 			})
 			require.NoError(t, err)
 			require.True(t, ok)
-			assert.Equal(t, SourceCwdRemote, source.CwdResolution.State)
-			assert.Empty(t, source.CwdResolution.Path)
+			assert.Equal(t, SourceCwdResolution{State: SourceCwdResolved, Path: "/tmp/db-proj"}, source.CwdResolution)
 			assert.Equal(t, "/tmp/db-proj", source.ProjectHint)
+
+			outcome, err := provider.Parse(t.Context(), ParseRequest{Source: source})
+			require.NoError(t, err)
+			require.Len(t, outcome.Results, 1)
+			assert.Equal(t, "/tmp/db-proj", outcome.Results[0].Result.Session.Cwd)
 		})
 	}
 }
 
 func TestAntigravityCLIProviderForeignMachineSkipsLocalProjectDiscovery(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "44444444-5555-6666-7777-888888888888"
 	writeAntigravityCLIProviderFixture(t, root, id)
@@ -434,6 +456,7 @@ func TestAntigravityCLIProviderForeignMachineSkipsLocalProjectDiscovery(t *testi
 }
 
 func TestAntigravityCLIProviderParseCanSkipRecordedWorkspaceDiscovery(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "44444444-5555-6666-7777-888888888888"
 	writeAntigravityCLIProviderFixture(t, root, id)
@@ -463,6 +486,7 @@ func TestAntigravityCLIProviderParseCanSkipRecordedWorkspaceDiscovery(t *testing
 }
 
 func TestAntigravityCLIProviderDiscoverEachReportsHistoryReadError(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	mustMkdir(t, filepath.Join(root, "history.jsonl"))
 
@@ -476,6 +500,7 @@ func TestAntigravityCLIProviderDiscoverEachReportsHistoryReadError(t *testing.T)
 }
 
 func TestAntigravityCLIProviderHistoryRemovalInvalidatesAllSources(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "33333333-4444-5555-6666-777777777777"
 	otherID := "88888888-9999-aaaa-bbbb-cccccccccccc"
@@ -507,6 +532,7 @@ func TestAntigravityCLIProviderHistoryRemovalInvalidatesAllSources(t *testing.T)
 }
 
 func TestAntigravityCLIProviderHistoryTruncationInvalidatesAllSources(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "33333333-4444-5555-6666-777777777777"
 	otherID := "88888888-9999-aaaa-bbbb-cccccccccccc"
@@ -538,6 +564,7 @@ func TestAntigravityCLIProviderHistoryTruncationInvalidatesAllSources(t *testing
 }
 
 func TestAntigravityCLIProviderHistoryReadErrorInvalidatesAllSources(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "33333333-4444-5555-6666-777777777777"
 	otherID := "88888888-9999-aaaa-bbbb-cccccccccccc"
@@ -569,6 +596,7 @@ func TestAntigravityCLIProviderHistoryReadErrorInvalidatesAllSources(t *testing.
 }
 
 func TestAntigravityCLIProviderHistoryRetagInvalidatesAllSources(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "33333333-4444-5555-6666-777777777777"
 	otherID := "88888888-9999-aaaa-bbbb-cccccccccccc"
@@ -617,6 +645,7 @@ func TestAntigravityCLIProviderHistoryRetagInvalidatesAllSources(t *testing.T) {
 }
 
 func TestAntigravityCLIProviderUntaggedHistoryInvalidatesAllSources(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "33333333-4444-5555-6666-777777777777"
 	otherID := "88888888-9999-aaaa-bbbb-cccccccccccc"
@@ -649,6 +678,7 @@ func TestAntigravityCLIProviderUntaggedHistoryInvalidatesAllSources(t *testing.T
 }
 
 func TestAntigravityCLIProviderFingerprintParseAndRetry(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "44444444-5555-6666-7777-888888888888"
 	mustMkdir(t, filepath.Join(root, "conversations"))
@@ -697,6 +727,7 @@ func TestAntigravityCLIProviderFingerprintParseAndRetry(t *testing.T) {
 }
 
 func TestAntigravityProviderFingerprintTracksSideInputs(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	writeAntigravityIDEProviderFixture(t, root, id)
@@ -734,6 +765,7 @@ func TestAntigravityProviderFingerprintTracksSideInputs(t *testing.T) {
 }
 
 func TestAntigravityCLIProviderFindSourceCanonicalizesStoredConversationPath(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "55555555-6666-7777-8888-999999999999"
 	mustMkdir(t, filepath.Join(root, "conversations"))
@@ -772,6 +804,7 @@ func TestAntigravityCLIProviderFindSourceCanonicalizesStoredConversationPath(t *
 }
 
 func TestAntigravityCLIProviderStoredPathFreshness(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "33333333-4444-5555-6666-777777777777"
 	dbPath := filepath.Join(root, "conversations", id+".db")
@@ -811,6 +844,7 @@ func TestAntigravityCLIProviderStoredPathFreshness(t *testing.T) {
 }
 
 func TestAntigravityCLIProviderRejectsInvalidStoredPaths(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "33333333-4444-5555-6666-777777777777"
 	otherID := "88888888-9999-aaaa-bbbb-cccccccccccc"
@@ -845,6 +879,7 @@ func TestAntigravityCLIProviderRejectsInvalidStoredPaths(t *testing.T) {
 }
 
 func TestAntigravityCLIProviderFingerprintTracksSideInputs(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "33333333-4444-5555-6666-777777777777"
 	implicitPath := filepath.Join(root, "implicit", id+".pb")
@@ -999,6 +1034,7 @@ func TestAntigravityCLIDiscoverBuildsProjectMapOncePerRoot(t *testing.T) {
 // sidecar write back to its .db source, and that a sidecar change moves
 // the composite fingerprint so the session re-syncs.
 func TestAntigravityProviderRoutesTrajectorySidecar(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	dbPath := filepath.Join(root, "conversations", id+".db")
@@ -1043,6 +1079,7 @@ func TestAntigravityProviderRoutesTrajectorySidecar(t *testing.T) {
 // composite fingerprint changes when the agy-reader sidecar appears or
 // is updated, so a sidecar-only change triggers a re-sync.
 func TestAntigravityProviderFingerprintTracksTrajectorySidecar(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	id := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	writeAntigravityIDEProviderFixture(t, root, id)
@@ -1311,10 +1348,13 @@ func TestAntigravityProvidersReadOnlyCheckpointedWAL(t *testing.T) {
 			mustExec(t, db, "PRAGMA journal_mode=WAL; PRAGMA user_version=1;")
 			require.NoError(t, db.Close())
 
-			shmPath, convDir := dbPath+"-shm", filepath.Dir(dbPath)
-			require.NoError(t, os.Mkdir(shmPath, 0o555))
-			require.NoError(t, os.Chmod(convDir, 0o555))
-			t.Cleanup(func() { _ = os.Chmod(convDir, 0o755); _ = os.RemoveAll(shmPath) })
+			blockSQLiteSharedMemory(t, dbPath)
+			store := testjsonl.WriteAntigravitySummaries(t, root, map[string]testjsonl.AntigravitySummary{
+				id: {WorkspaceURIs: `["file:///tmp/ws-proj"]`},
+			})
+			app, err := sql.Open("sqlite3", store)
+			require.NoError(t, err)
+			mustExec(t, app, "PRAGMA journal_mode=WAL; PRAGMA user_version=1;")
 
 			provider, _ := NewProvider(tc.agent, ProviderConfig{Roots: []string{root}, Machine: "devbox"})
 			source, ok, err := provider.FindSource(t.Context(), FindSourceRequest{RawSessionID: id})
@@ -1325,6 +1365,17 @@ func TestAntigravityProvidersReadOnlyCheckpointedWAL(t *testing.T) {
 			require.Len(t, outcome.Results, 1)
 			assert.Equal(t, DataVersionCurrent, outcome.Results[0].DataVersion)
 			assert.NotEmpty(t, outcome.Results[0].Result.Messages)
+
+			// A fingerprint that changed when the app exits would reparse
+			// every session under the root.
+			running, err := provider.Fingerprint(t.Context(), source)
+			require.NoError(t, err)
+			require.NoError(t, app.Close())
+			blockSQLiteSharedMemory(t, store)
+			InvalidateAntigravitySummaries(root)
+			exited, err := provider.Fingerprint(t.Context(), source)
+			require.NoError(t, err)
+			assert.Equal(t, running, exited)
 		})
 	}
 }
@@ -1375,7 +1426,7 @@ The user changed setting Model Selection from None to Gemini 3.8 Flash (Low). No
 		{"legacy sidecar", antigravityCLIBrainFixture{pb: true, sidecar: sidecar}, sidecarMessages},
 		{"selected SQLite without history", antigravityCLIBrainFixture{setupDB: func(t *testing.T, db *sql.DB) {
 			t.Helper()
-			mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)`, antigravityTestStepPayload(1793357626, envelope))
+			mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)`, agTestUserStep(1793357626, envelope))
 		}}, userMessages},
 	}
 	for _, tc := range tests {
@@ -1432,6 +1483,7 @@ func TestAntigravityCLIProducerLiteralEnvelopeHistory(t *testing.T) {
 }
 
 func TestAntigravityCLISQLiteLiteralEnvelopeWhitespaceHistory(t *testing.T) {
+	t.Parallel()
 	const id = "99999999-aaaa-bbbb-cccc-dddddddddddd"
 	const literal = "<USER_REQUEST>Prompt</USER_REQUEST><ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>"
 	const raw = " \t" + literal + "\n\t "
@@ -1440,7 +1492,7 @@ func TestAntigravityCLISQLiteLiteralEnvelopeWhitespaceHistory(t *testing.T) {
 	path := antigravityCLIBrainFixture{
 		setupDB: func(t *testing.T, db *sql.DB) {
 			t.Helper()
-			mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)`, antigravityTestStepPayload(1793357626, raw))
+			mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)`, agTestUserStep(1793357626, raw))
 		},
 		history: string(history) + "\n" + `{"conversationId":"99999999-aaaa-bbbb-cccc-dddddddddddd","display":"Follow up","timestamp":1793357686000}` + "\n",
 	}.write(t, id)
@@ -1460,7 +1512,7 @@ func TestAntigravityCLIBrainTranscriptAndFailClosed(t *testing.T) {
 		corruptDB bool
 		wantErr   bool
 	}{
-		{"brain transcript wins and preserves gen_metadata usage", false, false},
+		{"covering brain transcript preserves gen_metadata usage", false, false},
 		{"unreadable db without fallback fails closed", true, true},
 	}
 	for _, tc := range tests {
@@ -1471,14 +1523,14 @@ func TestAntigravityCLIBrainTranscriptAndFailClosed(t *testing.T) {
 			if tc.corruptDB {
 				mustWrite(t, dbPath, []byte("not-a-sqlite-database"))
 			} else {
-				createAntigravityTestDB(t, dbPath)
+				createAntigravityUndecodableDB(t, dbPath, 2)
 				db, err := sql.Open("sqlite3", dbPath)
 				require.NoError(t, err)
 				mustExec(t, db, `CREATE TABLE gen_metadata (idx integer, data blob, size integer, PRIMARY KEY (idx))`)
 				genData := createAntigravityMockGenMetadata(t, 2400, 180, 0, "Test Gemini 3.5")
 				// The planner row is undecodable, so its usage event takes
 				// the brain transcript's timestamp for the same step.
-				mustExec(t, db, `UPDATE steps SET step_type = 15, step_payload = X'00' WHERE idx = 1`)
+				mustExec(t, db, `UPDATE steps SET step_type = 15 WHERE idx = 1`)
 				mustExec(t, db, `INSERT INTO gen_metadata (idx, data, size) VALUES (1, ?, ?)`, genData, len(genData))
 				require.NoError(t, db.Close())
 				tp := antigravityBrainTranscriptPath(root, id)
@@ -1508,8 +1560,32 @@ func TestAntigravityCLIBrainTranscriptAndFailClosed(t *testing.T) {
 			require.Len(t, res.UsageEvents, 1)
 			assert.Equal(t, 2400, res.UsageEvents[0].InputTokens)
 			assert.Equal(t, "2026-10-19T10:00:05Z", res.UsageEvents[0].OccurredAt)
+			require.NotNil(t, res.UsageEvents[0].MessageOrdinal)
+			assert.Equal(t, res.Messages[1].Ordinal, *res.UsageEvents[0].MessageOrdinal)
 		})
 	}
+
+	t.Run("pb with metadata-only sidecar resolves ordinal from brain transcript", func(t *testing.T) {
+		f := antigravityCLIBrainFixture{
+			pb:      true,
+			sidecar: `{"trajectoryId":"t","cascadeId":"` + id + `","steps":[],"generatorMetadata":[{"stepIndices":[1,2],"chatModel":{"model":"test-gemini-3.5","chatStartMetadata":{"createdAt":"2026-10-19T10:00:05Z"},"usage":{"inputTokens":"900","outputTokens":"45"}}}]}`,
+			transcript: `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-10-19T10:00:00Z","content":"Edit lib"}` + "\n" +
+				`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-10-19T10:00:05Z","content":"Done."}` + "\n",
+		}
+		pbPath := f.write(t, id)
+		root := filepath.Dir(filepath.Dir(pbPath))
+		provider, _ := NewProvider(AgentAntigravityCLI, ProviderConfig{Roots: []string{root}, Machine: "devbox"})
+		source, ok, err := provider.FindSource(t.Context(), FindSourceRequest{RawSessionID: id})
+		require.NoError(t, err)
+		require.True(t, ok)
+		outcome, err := provider.Parse(t.Context(), ParseRequest{Source: source})
+		require.NoError(t, err)
+		res := outcome.Results[0].Result
+		require.Len(t, res.Messages, 2)
+		require.Len(t, res.UsageEvents, 1)
+		require.NotNil(t, res.UsageEvents[0].MessageOrdinal)
+		assert.Equal(t, res.Messages[1].Ordinal, *res.UsageEvents[0].MessageOrdinal)
+	})
 }
 
 // antigravityCLIBrainFixture describes one CLI conversation. A nil setupDB
@@ -1556,14 +1632,6 @@ func (f antigravityCLIBrainFixture) write(t *testing.T, id string) string {
 	return path
 }
 
-func antigravityTestStepPayload(unix uint64, text string) []byte {
-	ts := encodePB([]pbField{{num: 1, wire: pbWireVarint, varint: unix}})
-	return encodePB([]pbField{
-		{num: 5, wire: pbWireBytes, bytes: ts},
-		{num: 17, wire: pbWireBytes, bytes: []byte(text)},
-	})
-}
-
 func TestAntigravityCLIBrainTranscriptSourceSelection(t *testing.T) {
 	const id = "99999999-aaaa-bbbb-cccc-dddddddddddd"
 	const coveringSidecar = `{"steps":[
@@ -1581,17 +1649,17 @@ func TestAntigravityCLIBrainTranscriptSourceSelection(t *testing.T) {
 	decodedSteps := func(t *testing.T, db *sql.DB) {
 		t.Helper()
 		mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)`,
-			antigravityTestStepPayload(1779000000, "user prompt text goes here"))
-		mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (1, 17, ?)`,
-			antigravityTestStepPayload(1779000100, "assistant reply content body"))
+			agTestUserStep(1779000000, "user prompt text goes here"))
+		mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (1, 15, ?)`,
+			agTestPlannerStep(1779000100, "assistant reply content body", ""))
 	}
 	decodedStepsAroundUndecodableTool := func(t *testing.T, db *sql.DB) {
 		t.Helper()
 		mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)`,
-			antigravityTestStepPayload(1779000000, "user prompt text goes here"))
+			agTestUserStep(1779000000, "user prompt text goes here"))
 		mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (1, 21, X'00')`)
-		mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (2, 17, ?)`,
-			antigravityTestStepPayload(1779000100, "assistant reply content body"))
+		mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (2, 15, ?)`,
+			agTestPlannerStep(1779000100, "assistant reply content body", ""))
 	}
 	replyLine := func(idx int) string {
 		return `{"step_index":` + strconv.Itoa(idx) + `,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-05-17T06:41:40Z","content":"assistant reply content body"}` + "\n"
@@ -1651,7 +1719,7 @@ func TestAntigravityCLIBrainTranscriptSourceSelection(t *testing.T) {
 		{
 			name: "empty brain line covers an undecodable middle step",
 			fixture: antigravityCLIBrainFixture{
-				setupDB: decodedStepsAroundUndecodableTool,
+				setupDB: undecodableSteps(14, 21, 15),
 				transcript: userLine +
 					`{"step_index":1,"source":"SYSTEM","type":"RUN_COMMAND","created_at":"2026-05-17T06:40:10Z"}` + "\n" +
 					replyLine(2),
@@ -1659,6 +1727,8 @@ func TestAntigravityCLIBrainTranscriptSourceSelection(t *testing.T) {
 			wantContents: []string{"Check deployment", "", "assistant reply content body"},
 		},
 		{
+			// This fork shows a brain transcript that covers every database
+			// step, where upstream prefers the database decode.
 			name: "system brain step covers a decoded db step of another role",
 			fixture: antigravityCLIBrainFixture{
 				setupDB: decodedSteps,
@@ -1720,11 +1790,12 @@ func TestAntigravityCLIBrainTranscriptSourceSelection(t *testing.T) {
 // A generation whose planner step has not been written yet must not attach
 // its tokens or model to the decoded user step it also lists.
 func TestAntigravityGenMetadataDoesNotAttachToNonPlannerStep(t *testing.T) {
+	t.Parallel()
 	const id = "99999999-aaaa-bbbb-cccc-dddddddddddd"
 	path := antigravityCLIBrainFixture{setupDB: func(t *testing.T, db *sql.DB) {
 		t.Helper()
 		mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)`,
-			antigravityTestStepPayload(1779000000, "user prompt text goes here"))
+			agTestUserStep(1779000000, "user prompt text goes here"))
 		mustExec(t, db, `CREATE TABLE gen_metadata (idx integer, data blob, size integer, PRIMARY KEY (idx))`)
 		genData := createAntigravityMockGenMetadataForSteps(
 			t, 2400, 180, 0, "Test Gemini 3.5", agChatModelMetadataModelDisplayNameField, 0, 1,
@@ -1772,8 +1843,7 @@ func TestAntigravityBrainTranscriptGenMetadataTargetsModelEntry(t *testing.T) {
 			name: "undecodable non-planner last step keeps usage as an event",
 			steps: func(t *testing.T, db *sql.DB) {
 				t.Helper()
-				mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)`,
-					antigravityTestStepPayload(1779000000, "user prompt text goes here"))
+				mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, X'00')`)
 				mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (1, 21, X'00')`)
 			},
 			wantModelIdx: -1,
@@ -1783,10 +1853,9 @@ func TestAntigravityBrainTranscriptGenMetadataTargetsModelEntry(t *testing.T) {
 			name: "known non-planner last step keeps usage as an event",
 			steps: func(t *testing.T, db *sql.DB) {
 				t.Helper()
-				mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)`,
-					antigravityTestStepPayload(1779000000, "user prompt text goes here"))
-				mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (1, 21, ?)`,
-					antigravityTestStepPayload(1779000020, "ran the deployment check command"))
+				mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, X'00')`)
+				mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (1, 132, ?)`,
+					agTestToolStep(1779000020, agTestToolCall{id: "call_check", name: "run_command", args: `{"CommandLine":"make check"}`}, "ran the deployment check command"))
 			},
 			wantModelIdx: -1,
 			wantOccurred: "",
@@ -1830,6 +1899,7 @@ func TestAntigravityBrainTranscriptGenMetadataTargetsModelEntry(t *testing.T) {
 }
 
 func TestAntigravityBrainTranscriptTransfersNormalizedModelAndReasoningEffort(t *testing.T) {
+	t.Parallel()
 	const id = "99999999-aaaa-bbbb-cccc-eeeeeeeeeeee"
 	transcript := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-11-23T10:00:00Z","content":"First turn"}` + "\n" +
 		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-23T10:00:05Z","content":"High reply"}` + "\n" +
@@ -1839,11 +1909,9 @@ func TestAntigravityBrainTranscriptTransfersNormalizedModelAndReasoningEffort(t 
 	path := antigravityCLIBrainFixture{
 		setupDB: func(t *testing.T, db *sql.DB) {
 			t.Helper()
-			mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)`,
-				antigravityTestStepPayload(1779000000, "First turn"))
+			mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, X'00')`)
 			mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (1, 15, X'00')`)
-			mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (2, 14, ?)`,
-				antigravityTestStepPayload(1779000060, "Second turn"))
+			mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (2, 14, X'00')`)
 			mustExec(t, db, `INSERT INTO steps (idx, step_type, step_payload) VALUES (3, 15, X'00')`)
 			mustExec(t, db, `CREATE TABLE gen_metadata (idx integer, data blob, size integer, PRIMARY KEY (idx))`)
 			genHigh := createAntigravityMockGenMetadataForSteps(

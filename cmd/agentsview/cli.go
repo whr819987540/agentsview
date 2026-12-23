@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/importer"
 	"go.kenn.io/agentsview/internal/server"
+	"go.kenn.io/agentsview/internal/timeutil"
 	"golang.org/x/term"
 )
 
@@ -28,6 +29,25 @@ const (
 	groupUsage = "usage"
 	groupMeta  = "meta"
 )
+
+// projectBranchFilter returns the git_branch filter for --branch. A
+// --project-key already selects one project, so the plain branch name narrows
+// that project to the branch; otherwise --branch needs --project.
+func projectBranchFilter(project, projectKey, branch string) (string, error) {
+	// The service trims the key, so a blank key selects no project.
+	if project == "" && strings.TrimSpace(projectKey) != "" {
+		return branch, nil
+	}
+	return branchFilterToken(project, branch)
+}
+
+func branchFilterToken(project, branch string) (string, error) {
+	tok, err := db.BranchFilterToken(project, branch)
+	if errors.Is(err, db.ErrBranchWithoutProject) {
+		return "", errors.New("--branch requires --project")
+	}
+	return tok, err
+}
 
 type cliExitError struct {
 	code   int
@@ -123,6 +143,7 @@ func newRootCommand() *cobra.Command {
 	root.AddCommand(newChromeCommand())
 	root.AddCommand(newChromeHostCommand())
 	root.AddCommand(newExportCommand())
+	root.AddCommand(newPushSessionCommand())
 	root.AddCommand(newProjectsCommand())
 	root.AddCommand(newHealthCommand())
 	root.AddCommand(newUsageCommand())
@@ -188,8 +209,10 @@ func newServeCommandWithDaemonDeps(deps daemonCommandDeps) *cobra.Command {
 		Long: "Start the web UI, API, and session sync in one server process.\n\n" +
 			"Runs in the foreground unless --background is set. `agentsview daemon\n" +
 			"start` starts this same server in the background using saved configuration.\n" +
-			"If a compatible server is already running, serve reports its URL and exits\n" +
-			"with status 1 so a service manager retries; --background exits with status 0.\n" +
+			"Foreground serve replaces a same-version temporary background server.\n" +
+			"If a compatible server from `daemon start` or another\n" +
+			"foreground serve is running, serve reports its URL and exits with\n" +
+			"status 1 so a service manager retries; --background exits with status 0.\n" +
 			"Stopping the server also stops its background sync and file watchers.",
 		Example: "  agentsview serve --no-browser\n" +
 			"  agentsview serve --background",
@@ -215,7 +238,6 @@ func newServeCommandWithDaemonDeps(deps daemonCommandDeps) *cobra.Command {
 			}
 			return runServeLoop(cmd.Context(), mustLoadConfig(cmd), serveOptions{
 				ReplaceDaemon:   replace,
-				NoSyncExplicit:  cmd.Flags().Changed("no-sync"),
 				SkipInitialSync: skipInitialSync,
 				BasePath:        basePath,
 				Pprof:           pprofEnabled,
@@ -482,11 +504,16 @@ func newPruneCommand() *cobra.Command {
 
 func newPruneCommandWithRunner(run func(context.Context, PruneConfig)) *cobra.Command {
 	var agent, project, before, firstMessage string
+	var ids []string
 	var maxMessages int
 	var dryRun, yes bool
 	cmd := &cobra.Command{
-		Use:          "prune",
-		Short:        "Delete sessions matching filters",
+		Use:   "prune",
+		Short: "Delete sessions matching filters",
+		Long: "Prune sessions from the local archive using the selected filters.\n" +
+			"Pruning also deletes the agents' original transcript files from disk. It keeps\n" +
+			"files still used by sessions you aren't pruning, and databases where an app\n" +
+			"stores many sessions. Use --dry-run to see how many files it would delete.",
 		GroupID:      groupCore,
 		SilenceUsage: true,
 		Args:         cobra.NoArgs,
@@ -494,12 +521,19 @@ func newPruneCommandWithRunner(run func(context.Context, PruneConfig)) *cobra.Co
 			if cmd.Flags().Changed("agent") && agent == "" {
 				return errors.New("--agent must not be empty")
 			}
+			if cmd.Flags().Changed("before") && !timeutil.IsValidDate(before) {
+				return cliValidationError(
+					fmt.Errorf("invalid --before %q", before),
+					"use a valid calendar date as YYYY-MM-DD",
+				)
+			}
 			var mm *int
 			if maxMessages != -1 {
 				mm = &maxMessages
 			}
 			run(cmd.Context(), PruneConfig{
 				Filter: db.PruneFilter{
+					IDs:          ids,
 					Agent:        agent,
 					Project:      project,
 					MaxMessages:  mm,
@@ -513,6 +547,7 @@ func newPruneCommandWithRunner(run func(context.Context, PruneConfig)) *cobra.Co
 		},
 	}
 	cmd.Flags().StringVar(&agent, "agent", "", "Exact agent name; includes matching trash")
+	cmd.Flags().StringArrayVar(&ids, "id", nil, "Exact session ID, including trash (repeatable)")
 	cmd.Flags().StringVar(&project, "project", "", "Sessions whose project contains this substring")
 	cmd.Flags().IntVar(&maxMessages, "max-messages", -1, "Sessions with at most N user messages")
 	cmd.Flags().StringVar(&before, "before", "", "Sessions that ended before this date (YYYY-MM-DD)")
@@ -556,6 +591,7 @@ func newTokenUseCommand() *cobra.Command {
 		SilenceUsage: true,
 		Args:         cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			noticeLocalArchive(cmd)
 			return runTokenUse(cmd, args)
 		},
 	}
@@ -610,15 +646,29 @@ func newProjectsCommand() *cobra.Command {
 		GroupID:      groupCore,
 		SilenceUsage: true,
 		Args:         cobra.NoArgs,
-		Run: func(cmd *cobra.Command, args []string) {
-			runProjects(cmd.Context(), outputFormat(cmd) == "json")
+		RunE: func(cmd *cobra.Command, args []string) error {
+			projects, err := readProjects(cmd)
+			if err != nil {
+				return fmt.Errorf("listing projects: %w", err)
+			}
+			writeProjects(projects, outputFormat(cmd) == "json")
+			return nil
 		},
 	}
 	registerFormatFlags(cmd.Flags())
+	registerRemoteReadFlags(cmd, cmd.Flags())
 	return cmd
 }
 
 func newHealthCommand() *cobra.Command {
+	return newHealthCommandWithFlags(true)
+}
+
+func newSessionHealthCommand() *cobra.Command {
+	return newHealthCommandWithFlags(false)
+}
+
+func newHealthCommandWithFlags(includeSharedFlags bool) *cobra.Command {
 	var cfg HealthConfig
 	cmd := &cobra.Command{
 		Use:   "health [session-id]",
@@ -637,10 +687,13 @@ func newHealthCommand() *cobra.Command {
 			return runHealth(cmd, args, cfg)
 		},
 	}
-	registerFormatFlags(cmd.Flags())
 	cmd.Flags().IntVar(&cfg.Limit, "limit",
 		defaultHealthLimit,
 		"Number of sessions to list (max 500)")
+	if includeSharedFlags {
+		registerFormatFlags(cmd.Flags())
+		registerRemoteReadFlags(cmd, cmd.Flags())
+	}
 	return cmd
 }
 
@@ -679,6 +732,7 @@ func newUsageDailyCommand() *cobra.Command {
 			cfg.JSON = outputFormat(cmd) == "json"
 			cfg.OutputWriter = cmd.OutOrStdout()
 			cfg.ErrorWriter = cmd.ErrOrStderr()
+			cfg.cmd = cmd
 			return runUsageDaily(cmd.Context(), cfg)
 		},
 	}
@@ -688,9 +742,10 @@ func newUsageDailyCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&cfg.All, "all", false, "Include all history (overrides default 30-day window)")
 	cmd.Flags().StringVar(&cfg.Agent, "agent", "", "Filter by agent name")
 	cmd.Flags().BoolVar(&cfg.Breakdown, "breakdown", false, "Show per-model breakdown rows")
-	cmd.Flags().BoolVar(&cfg.Offline, "offline", false, "Use fallback pricing only")
-	cmd.Flags().BoolVar(&cfg.NoSync, "no-sync", false, "Skip on-demand sync before querying")
+	cmd.Flags().BoolVar(&cfg.Offline, "offline", false, "Read the local archive with fallback pricing; bypasses a saved remote, not --server")
+	cmd.Flags().BoolVar(&cfg.NoSync, "no-sync", false, "Skip on-demand sync before querying (ignored for remote reads)")
 	cmd.Flags().StringVar(&cfg.Timezone, "timezone", "", "IANA timezone for date bucketing")
+	registerRemoteReadFlags(cmd, cmd.Flags())
 	return cmd
 }
 
@@ -751,6 +806,7 @@ func newActivityReportCommand() *cobra.Command {
 			cfg.JSON = outputFormat(cmd) == "json"
 			cfg.OutputWriter = cmd.OutOrStdout()
 			cfg.ErrorWriter = cmd.ErrOrStderr()
+			cfg.cmd = cmd
 			return runActivityReport(cmd.Context(), cfg)
 		},
 	}
@@ -761,8 +817,10 @@ func newActivityReportCommand() *cobra.Command {
 	cmd.Flags().StringVar(&cfg.Timezone, "timezone", "", "IANA timezone for range bucketing")
 	cmd.Flags().StringVar(&cfg.Bucket, "bucket", "", "Bucket size: 5m, 15m, 1h, 1d, 1w")
 	cmd.Flags().StringVar(&cfg.Project, "project", "", "Filter by project")
+	cmd.Flags().StringVar(&cfg.Branch, "branch", "", "Filter by git branch name (requires --project)")
 	cmd.Flags().StringVar(&cfg.Agent, "agent", "", "Filter by agent name")
 	cmd.Flags().StringVar(&cfg.Machine, "machine", "", machineFilterHelp)
+	registerRemoteReadFlags(cmd, cmd.Flags())
 	cmd.Flags().IntVar(&cfg.SessionsLimit, "sessions-limit", activity.DefaultSessionPageLimit,
 		"Session rows per page (maximum 500)")
 	cmd.Flags().StringVar(&cfg.SessionsReportID, "sessions-report-id", "",
@@ -779,15 +837,15 @@ func newActivityReportCommand() *cobra.Command {
 	cmd.Flags().StringVar(&cfg.SessionsBucketEnd, "sessions-bucket-end", "",
 		"Exclusive end of the zero-based session bucket range")
 	registerFormatFlags(cmd.Flags())
-	cmd.Flags().BoolVar(&cfg.NoSync, "no-sync", false, "Skip on-demand sync before querying")
-	cmd.Flags().BoolVar(&cfg.Offline, "offline", false, "Use fallback pricing only")
+	cmd.Flags().BoolVar(&cfg.NoSync, "no-sync", false, "Skip on-demand sync before querying (ignored for remote reads)")
+	cmd.Flags().BoolVar(&cfg.Offline, "offline", false, "Read the local archive with fallback pricing; bypasses a saved remote, not --server")
 	return cmd
 }
 
 func newPGCommand() *cobra.Command {
 	cmd := newReplicaCommand(
 		pgReplica{}, newPGVectorsCommand(), newPGServiceCommand(),
-		newPGHostedProvisionCommand(), newPGRawReparseCommand(), newPGToolSearchIndexCommand(),
+		newPGHostedProvisionCommand(), newPGRawReparseCommand(), newPGRawParityCommand(), newPGToolSearchIndexCommand(),
 	)
 	cmd.Long = "Mirror archived SQLite data to PostgreSQL and serve the mirror through a read-only API. " +
 		"Configure a PostgreSQL target before pushing or inspecting status. " +
@@ -905,7 +963,8 @@ func writeRootHelp(w io.Writer, root *cobra.Command) {
 	fmt.Fprintln(w, "  DSH_HOME                DeepSeek Harness home directory")
 	fmt.Fprintln(w, "  QCLAW_DIR               QClaw agents directory")
 	fmt.Fprintln(w, "  WORKBUDDY_PROJECTS_DIR  WorkBuddy projects directory")
-	fmt.Fprintln(w, "  CODEBUDDY_DIR           CodeBuddy data directory")
+	fmt.Fprintln(w, "  CODEBUDDY_DIR           CodeBuddy data directories")
+	fmt.Fprintln(w, "  CODEBUDDY_CONFIG_DIR    CodeBuddy CLI and IDE 5.x home")
 	fmt.Fprintln(w, "  PIEBALD_DIR             Piebald data directory")
 	fmt.Fprintln(w, "  AGENTSVIEW_DATA_DIR     Data directory (database, config)")
 	fmt.Fprintln(w, "  AGENTSVIEW_AUTH_TOKEN   Bearer token for the local daemon and its clients")

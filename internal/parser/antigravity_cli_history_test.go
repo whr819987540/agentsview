@@ -18,9 +18,8 @@ const (
 )
 
 // agyHistoryStep is one steps-table row. A user step records its prompt in
-// user_input.user_response, next to a configuration string long enough for
-// the old string heuristics to mistake for the prompt. A planner step keeps
-// the heuristic text shape.
+// user_input.user_response, next to a configuration string that is not part of
+// the prompt. A planner step records its reply in planner_response.response.
 type agyHistoryStep struct {
 	user   bool
 	text   string
@@ -56,7 +55,10 @@ func agyHistoryMetadata(step agyHistoryStep) []pbField {
 func agyHistoryPayload(step agyHistoryStep) []byte {
 	if !step.user {
 		return encodePB(append(agyHistoryMetadata(step), pbField{
-			num: 17, wire: pbWireBytes, bytes: []byte(step.text),
+			num: agCortexStepPlannerResponseField, wire: pbWireBytes,
+			bytes: encodePB([]pbField{{
+				num: agPlannerResponseTextField, wire: pbWireBytes, bytes: []byte(step.text),
+			}}),
 		}))
 	}
 	userConfig := encodePB([]pbField{{
@@ -153,7 +155,7 @@ func TestAntigravityCLIDecodesShortPromptExactly(t *testing.T) {
 	root := t.TempDir()
 	path := writeAgyHistoryTestDB(t, root, agyHistoryConvID, []agyHistoryStep{
 		agyHistoryUser("短问题", 0),
-		agyHistoryPlanner("an answer long enough for the heuristics", 10),
+		agyHistoryPlanner("an answer from the planner step", 10),
 	}, nil)
 	// The conversation's first prompt is logged before the conversation
 	// has an ID.

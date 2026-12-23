@@ -2,14 +2,15 @@
   import type { Session } from "../../api/types.js";
 import type { DbMessage as Message } from "../../api/generated/index.js";
   import type { DbCallTiming as CallTiming, DbTurnTiming as TurnTiming } from "../../api/generated/index.js";
-  import { parseContent, parseSkillInvocation, enrichSegments } from "../../utils/content-parser.js";
-  import { isSkillInvocationMessage } from "../../utils/messages.js";
+  import { parseMessageContent, parseSkillInvocation, enrichSegments } from "../../utils/content-parser.js";
+  import { IMAGE_UNAVAILABLE, isSkillInvocationMessage, splitUserImageLines } from "../../utils/messages.js";
   import { formatTimestamp, formatTokenUsage } from "../../utils/format.js";
   import { formatDuration } from "../../utils/duration.js";
   import { copyToClipboard } from "../../utils/clipboard.js";
   import { formatMessageForCopy } from "../../utils/copy-message.js";
   import { sessionAncestryMatches } from "../../utils/session-ancestry.js";
   import { messages as messagesStore } from "../../stores/messages.svelte.js";
+  import { modelAliases } from "../../stores/modelAliases.svelte.js";
   import { sessionTiming } from "../../stores/sessionTiming.svelte.js";
   import { liveTick } from "../../stores/liveTick.svelte.js";
   import { generatedErrorMessage, isRemoteConnection } from "../../api/runtime.js";
@@ -17,10 +18,12 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
   import ThinkingBlock from "./ThinkingBlock.svelte";
   import DocbankMatches from "./DocbankMatches.svelte";
   import ToolBlock from "./ToolBlock.svelte";
+  import ToolResultImages from "./ToolResultImages.svelte";
   import ParallelGroup from "./ParallelGroup.svelte";
   import CodeBlock from "./CodeBlock.svelte";
   import MermaidBlock from "./MermaidBlock.svelte";
   import SkillBlock from "./SkillBlock.svelte";
+  import XmlFoldBlock from "./XmlFoldBlock.svelte";
   import { Button, CopyButton } from "@kenn-io/kit-ui";
   import { ui, type BlockType } from "../../stores/ui.svelte.js";
   import { pins } from "../../stores/pins.svelte.js";
@@ -54,21 +57,45 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
     const segment = parseSkillInvocation(msg.content);
     return segment ? [segment] : null;
   }
+  let promptImages = $derived(message.role === "user" ? splitUserImageLines(message.content).groups : []);
   let copied = $state(false);
   let segments = $derived(enrichSegments(
-    skillSegments(message) ?? parseContent(message.content, message.has_tool_use, message.id, message.content_length),
+    skillSegments(message) ?? parseMessageContent(message),
     message.tool_calls,
   ));
   let attachedSkill = $derived(skillMessage ? parseSkillInvocation(skillMessage.content) : null);
+  /** Adjacent folded blocks, keyed by the index of the first, so a run of
+   * them reads as consecutive lines instead of spaced-out paragraphs. */
+  let foldRuns = $derived.by(() => {
+    const runs = new Map<number, typeof segments>();
+    let start = -1;
+    segments.forEach((segment, index) => {
+      if (segment.type !== "xml-fold") {
+        start = -1;
+        return;
+      }
+      if (start < 0) {
+        start = index;
+        runs.set(start, []);
+      }
+      runs.get(start)?.push(segment);
+    });
+    return runs;
+  });
   // Embedded subagents have their own ordinal namespace and are never searched here.
   let activeSearchOrdinal = $derived(isSubagentContext ? undefined : searchOrdinal);
   let hasSearchQuery = $derived(activeSearchOrdinal !== undefined && inSessionSearch.isActive);
   let isUser = $derived(message.role === "user");
+  // Text the agent program attached to a prompt, such as an @-mentioned file.
+  let isToolOutput = $derived(message.role === "tool");
   let mainModel = $derived(!isSubagentContext && messagesStore.sessionId === message.session_id
-    ? messagesStore.mainModel : "");
+    ? messagesStore.displayMainModel : "");
+  // Compare and show group names, so two gateway keys for one model do not
+  // mark each other's messages as from another model.
   let offMainModel = $derived.by((): string => {
     if (isUser || !message.model || !mainModel) return "";
-    return message.model !== mainModel ? message.model : "";
+    const model = modelAliases.name(message.model);
+    return model !== mainModel ? model : "";
   });
   let hasContextTokens = $derived(message.has_context_tokens ?? message.context_tokens > 0);
   let hasOutputTokens = $derived(message.has_output_tokens ?? message.output_tokens > 0);
@@ -93,6 +120,7 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
   // drops the user label, icon, and colors.
   let isSkillInvocation = $derived(isSkillInvocationMessage(message));
   let roleLabel = $derived.by(() => {
+    if (isToolOutput) return m.message_content_role_tool();
     if (!isUser) return m.message_content_role_assistant();
     if (isSubagentContext || sessionKind === "subagent") return m.message_content_role_agent();
     if (sessionKind === "teammate" || hasInlineTeammateMessage) return m.message_content_role_teammate();
@@ -100,6 +128,7 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
   });
   let roleIcon = $derived.by(() => {
     if (isSkillInvocation) return "S";
+    if (isToolOutput) return "T";
     if (!isUser) return "A";
     if (isSubagentContext || sessionKind === "subagent") return "S";
     if (sessionKind === "teammate" || hasInlineTeammateMessage) return "T";
@@ -131,13 +160,15 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
 
   // A message a ?msg= link opened shows every block the saved filters hide.
   function blockVisible(type: BlockType): boolean { return revealed || ui.isBlockVisible(type); }
-  let showText = $derived(blockVisible(isSkillInvocation ? "system" : isUser ? "user" : "assistant"));
+  let showText = $derived(blockVisible(
+    isSkillInvocation ? "system" : isUser ? "user" : isToolOutput ? "tool" : "assistant",
+  ));
 
   // Prompt/answer text folds to a one-line preview so the
   // breadcrumb's bulk controls can collapse a whole transcript,
   // including the message text, not only its thinking/tool blocks.
   let textBlockType = $derived.by(
-    (): BlockType => (isUser ? "user" : "assistant"),
+    (): BlockType => (isUser ? "user" : isToolOutput ? "tool" : "assistant"),
   );
   let textSegments = $derived(
     segments.filter(
@@ -341,7 +372,7 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
       <div class="text-preview">{textPreview}</div>
     {/if}
     {#each segments as segment, segmentIndex}
-      {@const searchKey = activeSearchOrdinal === undefined || segment.type === "tool"
+      {@const searchKey = activeSearchOrdinal === undefined || segment.type === "tool" || segment.type === "xml-fold"
         ? undefined : blockKey(activeSearchOrdinal, segment.type, segmentIndex)}
       {#if segment.type === "thinking"}
         {#if blockVisible("thinking")}
@@ -349,6 +380,15 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
         {/if}
       {:else if segment.type === "tool"}
         <!-- Structured and legacy tool calls are rendered after prose. -->
+      {:else if segment.type === "xml-fold"}
+        {@const run = foldRuns.get(segmentIndex)}
+        {#if run && blockVisible("system") && showText}
+          <div class="xml-fold-run">
+            {#each run as fold, foldIndex (foldIndex)}
+              <XmlFoldBlock tag={fold.label ?? ""} content={fold.content} />
+            {/each}
+          </div>
+        {/if}
       {:else if segment.type === "code"}
         {@const codeLabel = segment.label?.trim().toLowerCase()}
         {@const language = segment.label?.trim() ?? ""}
@@ -403,11 +443,23 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
         {#if showText && !textCollapsed}
           <div class="text-content markdown" {@attach searchBlock(searchKey)}
             use:highlightCodeFences={{ content: segment.content }} use:loadAssetImages={segment.content}>
-            {@html renderMarkdown(segment.content, { renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted })}
+            {@html renderMarkdown(segment.content, {
+              renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted,
+              fileLinksAsText: true,
+            })}
           </div>
         {/if}
       {/if}
     {/each}
+    {#if showText && (!textCollapsed || !hasTextSegments)}
+      {#each promptImages as group, index (index)}
+        {#if group}
+          <ToolResultImages sources={group} />
+        {:else}
+          <div class="text-content image-unavailable">{IMAGE_UNAVAILABLE}</div>
+        {/if}
+      {/each}
+    {/if}
     <DocbankMatches sessionId={message.session_id} ordinal={message.ordinal} />
     {#if blockVisible("tool")}
       {@const turn = sessionTiming.index.turnByMessage.get(message.id)}
@@ -516,6 +568,9 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
 
   .message-body { display: flex; flex-direction: column; gap: 8px; }
   .attached-skill { margin-bottom: 8px; }
+  /* The card already pads and separates pasted images, unlike a tool block. */
+  .message-body > :global(.tool-images) { padding: 0; border-top: none; }
+  .image-unavailable { font-size: 13px; color: var(--text-muted); }
   .markdown :global(p) { margin: 0.5em 0; }
   .markdown :global(p:first-child) { margin-top: 0; }
   .markdown :global(p:last-child) { margin-bottom: 0; }
@@ -531,6 +586,7 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
     font-family: var(--font-mono); font-size: 0.85em; background: var(--bg-inset);
     border: 1px solid var(--border-muted); border-radius: 4px; padding: 0.15em 0.4em;
   }
+  .markdown :global(code.file-link-target) { color: var(--text-muted); }
   .markdown :global(pre:not(.unknown-xml-block)) { background: var(--code-bg); color: var(--code-text); border-radius: var(--radius-md); padding: 12px 16px; overflow-x: auto; margin: 0.5em 0; }
   .markdown :global(pre code) { background: none; border: none; padding: 0; font-size: 13px; color: inherit; }
   .markdown :global(blockquote) { border-left: 3px solid var(--border-default); margin: 0.5em 0; padding: 0.3em 1em; color: var(--text-secondary); }

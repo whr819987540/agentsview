@@ -105,7 +105,7 @@ func TestCodexCheckpointAdoptionIsLazyForUpgradedArchive(t *testing.T) {
 	require.True(t, found)
 	collecting := parser.NewCodexCollectingSink(0)
 	_, msgs, _, _, _, _, err := parser.ParseCodexSessionStreaming(
-		t.Context(), cfg, source, collecting,
+		t.Context(), newCodexTestProvider(t, cfg), cfg.Machine, source, collecting,
 	)
 	require.NoError(t, err)
 	stored, err := database.GetAllMessages(t.Context(), sessionID)
@@ -120,11 +120,10 @@ func TestCodexCheckpointAdoptionIsLazyForUpgradedArchive(t *testing.T) {
 		require.Equal(t, new(fact.Repeat), call.ObservedRepeat)
 		require.Equal(t, fact.SequenceEnding, call.SequenceEnding)
 	}
+	clearGeneratedMessageIDs(stored)
 	for i := range stored {
-		stored[i].ID = 0
 		stored[i].SessionID = ""
 		for j := range stored[i].ToolCalls {
-			stored[i].ToolCalls[j].MessageID = 0
 			stored[i].ToolCalls[j].SessionID = ""
 			stored[i].ToolCalls[j].ObservedOutcome, stored[i].ToolCalls[j].ObservedRepeat, stored[i].ToolCalls[j].SequenceEnding = nil, nil, nil
 		}

@@ -11,6 +11,7 @@ import (
 )
 
 func TestProviderCapabilitiesS3DiscoveryMatchConsumers(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, CapabilityUnsupported, (SourceCapabilities{}).S3Discovery,
 		"new providers must opt in explicitly")
 
@@ -36,7 +37,19 @@ func TestProviderCapabilitiesS3DiscoveryMatchConsumers(t *testing.T) {
 	}
 }
 
+func TestDirectAPIDoesNotAdvertiseRawCapture(t *testing.T) {
+	t.Parallel()
+	for _, factory := range ProviderFactories() {
+		if factory.Definition().Type == AgentDirectAPI {
+			assert.Equal(t, RawCaptureCapabilities{}, factory.Capabilities().RawCapture)
+			return
+		}
+	}
+	require.Fail(t, "Direct API provider not registered")
+}
+
 func TestProviderCapabilitiesAppOwnedStorePaths(t *testing.T) {
+	t.Parallel()
 	for _, agent := range []AgentType{AgentHermes, AgentAugureDesktop, AgentPi, AgentClaude, AgentType("unknown")} {
 		for _, path := range []string{"state.db", "state.db#one", "profile#one/state.db#two", "sessions/one.jsonl", "session_one.json", ""} {
 			want := (agent == AgentHermes || agent == AgentAugureDesktop) && (path == "state.db" || path == "state.db#one" || path == "profile#one/state.db#two")
@@ -46,6 +59,7 @@ func TestProviderCapabilitiesAppOwnedStorePaths(t *testing.T) {
 }
 
 func TestProviderCapabilitiesActivityHintsMatchConsumers(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, CapabilityUnsupported, (SourceCapabilities{}).ActivityHints,
 		"new providers must opt in explicitly")
 
@@ -70,6 +84,7 @@ func TestProviderCapabilitiesActivityHintsMatchConsumers(t *testing.T) {
 }
 
 func TestProviderCapabilitiesChangedPathRelevanceMatchConsumers(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, CapabilityUnsupported, (SourceCapabilities{}).ChangedPathRelevance,
 		"new providers must opt in explicitly")
 
@@ -95,6 +110,7 @@ func TestProviderCapabilitiesChangedPathRelevanceMatchConsumers(t *testing.T) {
 }
 
 func TestProviderCapabilitiesStoredMemberFreshnessListingMatchConsumers(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, CapabilityUnsupported, (SourceCapabilities{}).StoredMemberFreshnessListing,
 		"new providers must opt in explicitly")
 
@@ -161,6 +177,7 @@ func TestWatchSourceProvidersDiscoverEachDirectly(t *testing.T) {
 }
 
 func TestSourceSetProviderDiscoverEachDoesNotCallCollectingDiscover(t *testing.T) {
+	t.Parallel()
 	sources := &streamingSourceSetTestDouble{}
 	provider := &SourceSetProvider{
 		Def:     AgentDef{Type: "stream-test"},
@@ -179,6 +196,7 @@ func TestSourceSetProviderDiscoverEachDoesNotCallCollectingDiscover(t *testing.T
 }
 
 func TestSourceSetFactoryDowngradesStreamingForCollectingSourceSet(t *testing.T) {
+	t.Parallel()
 	factory := NewSourceSetFactory(
 		AgentDef{Type: "non-streaming-source-set"},
 		Capabilities{},
@@ -192,6 +210,7 @@ func TestSourceSetFactoryDowngradesStreamingForCollectingSourceSet(t *testing.T)
 }
 
 func TestProviderMigrationRejectsSourceSetWrapperWithoutUnderlyingStreaming(t *testing.T) {
+	t.Parallel()
 	factory := NewSourceSetFactory(
 		AgentDef{Type: "invalid-source-set-streaming"},
 		Capabilities{Source: SourceCapabilities{
@@ -213,6 +232,7 @@ func TestProviderMigrationRejectsSourceSetWrapperWithoutUnderlyingStreaming(t *t
 }
 
 func TestProviderMigrationRejectsStreamingCapabilityWithoutInterface(t *testing.T) {
+	t.Parallel()
 	factory := testProviderFactory{
 		def: AgentDef{Type: "invalid-streaming-provider"},
 		caps: Capabilities{Source: SourceCapabilities{
@@ -234,6 +254,7 @@ func TestProviderMigrationRejectsStreamingCapabilityWithoutInterface(t *testing.
 }
 
 func TestProviderMigrationRejectsS3DiscoveryWithoutInterface(t *testing.T) {
+	t.Parallel()
 	factory := testProviderFactory{
 		def: AgentDef{Type: "invalid-s3-provider"},
 		caps: Capabilities{Source: SourceCapabilities{
@@ -255,6 +276,7 @@ func TestProviderMigrationRejectsS3DiscoveryWithoutInterface(t *testing.T) {
 }
 
 func TestProviderMigrationRejectsSharedContainerWithoutExactRehydration(t *testing.T) {
+	t.Parallel()
 	factory := streamingWithoutExactFactory{testProviderFactory{
 		def: AgentDef{Type: "invalid-shared-container-provider"}, caps: Capabilities{Source: SourceCapabilities{
 			DiscoverSources:       CapabilitySupported,
@@ -276,6 +298,7 @@ func TestProviderMigrationRejectsSharedContainerWithoutExactRehydration(t *testi
 }
 
 func TestSourceSetFactoryDowngradesAndRejectsMissingExactRehydration(t *testing.T) {
+	t.Parallel()
 	factory := NewSourceSetFactory(
 		AgentDef{Type: "invalid-shared-source-set"},
 		Capabilities{Source: SourceCapabilities{
@@ -301,6 +324,7 @@ func TestSourceSetFactoryDowngradesAndRejectsMissingExactRehydration(t *testing.
 }
 
 func TestProviderCapabilitiesRequireWatchRootPlanner(t *testing.T) {
+	t.Parallel()
 	provider := &watchRootCapabilityTestProvider{
 		Def: AgentDef{Type: "watch-root-test"},
 		Caps: Capabilities{Source: SourceCapabilities{
@@ -317,6 +341,7 @@ func TestProviderCapabilitiesRequireWatchRootPlanner(t *testing.T) {
 }
 
 func TestProviderCapabilitiesFallbackWatchPlanRetainsOnlyRootMetadata(t *testing.T) {
+	t.Parallel()
 	provider := &watchRootCapabilityTestProvider{
 		Def: AgentDef{Type: "legacy-watch-root-test"},
 		plan: WatchPlan{Roots: []WatchRoot{{
@@ -339,6 +364,7 @@ func TestProviderCapabilitiesFallbackWatchPlanRetainsOnlyRootMetadata(t *testing
 }
 
 func TestProviderCapabilitiesSourceSetAdapterImplementsWatchRootPlanner(t *testing.T) {
+	t.Parallel()
 	root := filepath.Clean("/sessions")
 	factory := NewSourceSetFactory(
 		AgentDef{Type: "source-set-watch-root-test"},
@@ -469,4 +495,44 @@ func (p *watchRootCapabilityTestProvider) Parse(
 	ParseRequest,
 ) (ParseOutcome, error) {
 	return ParseOutcome{}, nil
+}
+
+func TestProviderSupportsGitBranch(t *testing.T) {
+	t.Parallel()
+
+	for _, agent := range []AgentType{
+		AgentClaude,
+		AgentCodex,
+		AgentVibe,
+		AgentGrok,
+		AgentCodebuff,
+		AgentFreebuff,
+		AgentFreebuffDesktop,
+		AgentPiebald,
+	} {
+		assert.True(t, ProviderSupportsGitBranch(agent), "expected %s to support GitBranch", agent)
+	}
+
+	for _, agent := range []AgentType{
+		AgentAntigravityCLI,
+		AgentOpenCode,
+		AgentPi,
+		AgentGemini,
+		AgentType("unknown-agent"),
+	} {
+		assert.False(t, ProviderSupportsGitBranch(agent), "expected %s not to support GitBranch", agent)
+	}
+
+	supportedSet := make(map[AgentType]bool)
+	for _, agent := range GitBranchSupportingAgents() {
+		supportedSet[agent] = true
+		assert.True(t, ProviderSupportsGitBranch(agent), "listed agent %s should support GitBranch", agent)
+	}
+	assert.True(t, supportedSet[AgentGrok])
+	assert.True(t, supportedSet[AgentCodebuff])
+	assert.True(t, supportedSet[AgentFreebuff])
+	for _, factory := range ProviderFactories() {
+		agent := factory.Definition().Type
+		assert.Equal(t, ProviderSupportsGitBranch(agent), supportedSet[agent], "mismatch for %s", agent)
+	}
 }

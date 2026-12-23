@@ -3,6 +3,7 @@ package postgres
 // schemaColumnMigrations is shared by legacy setup and atomic hosted provisioning.
 func schemaColumnMigrations() []columnMigration {
 	return []columnMigration{
+		{"source_worktree_project_mappings", "pattern", `pattern TEXT NOT NULL DEFAULT ''`, "adding source_worktree_project_mappings.pattern"},
 		{"commit_links", "origin", `origin TEXT NOT NULL DEFAULT ''`, "adding commit_links.origin"},
 		{"retained_commit_links", "origin", `origin TEXT NOT NULL DEFAULT ''`, "adding retained_commit_links.origin"},
 		{"cursor_usage_events", "agent", `agent TEXT NOT NULL DEFAULT 'cursor'`, "adding cursor_usage_events.agent"},
@@ -79,6 +80,11 @@ func schemaColumnMigrations() []columnMigration {
 			"sessions", "spawn_linked",
 			`spawn_linked BOOLEAN NOT NULL DEFAULT FALSE`,
 			"adding sessions.spawn_linked",
+		},
+		{
+			"sessions", "received_by_push",
+			`received_by_push BOOLEAN NOT NULL DEFAULT FALSE`,
+			"adding sessions.received_by_push",
 		},
 		{
 			"sessions", "total_output_tokens",
@@ -326,6 +332,11 @@ func schemaColumnMigrations() []columnMigration {
 			"adding sessions.source_session_id",
 		},
 		{
+			"sessions", "forked_from_session_id",
+			`forked_from_session_id TEXT NOT NULL DEFAULT ''`,
+			"adding sessions.forked_from_session_id",
+		},
+		{
 			"sessions", "source_version",
 			`source_version TEXT NOT NULL DEFAULT ''`,
 			"adding sessions.source_version",
@@ -366,6 +377,11 @@ func schemaColumnMigrations() []columnMigration {
 			"adding messages.prompt_source",
 		},
 		{
+			"messages", "direct_skills",
+			`direct_skills TEXT NOT NULL DEFAULT ''`,
+			"adding messages.direct_skills",
+		},
+		{
 			"messages", "source_uuid",
 			`source_uuid TEXT NOT NULL DEFAULT ''`,
 			"adding messages.source_uuid",
@@ -396,6 +412,11 @@ func schemaColumnMigrations() []columnMigration {
 			"adding messages.dialogue_text",
 		},
 		{
+			"messages", "dialogue_is_content",
+			`dialogue_is_content BOOLEAN NOT NULL DEFAULT FALSE`,
+			"adding messages.dialogue_is_content",
+		},
+		{
 			"sessions", "termination_status",
 			`termination_status TEXT`,
 			"adding sessions.termination_status",
@@ -424,6 +445,11 @@ func schemaColumnMigrations() []columnMigration {
 			"sessions", "friction_hash",
 			`friction_hash TEXT NOT NULL DEFAULT ''`,
 			"adding sessions.friction_hash",
+		},
+		{
+			"friction_findings", "error_group_key",
+			`error_group_key TEXT`,
+			"adding friction_findings.error_group_key",
 		},
 		{
 			"sessions", "session_name",

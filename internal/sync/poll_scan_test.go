@@ -316,24 +316,24 @@ func TestScanPollRootsLimits(t *testing.T) {
 	plan := []parser.WatchRoot{{Path: root, Recursive: true, IncludeGlobs: []string{"*.jsonl"}}}
 	seed := maphash.MakeSeed()
 
-	full, err := scanPollRoots(t.Context(), seed, plan, nil, 3)
+	full, err := scanPollRoots(t.Context(), seed, plan, nil, 3, pollScanMaxChangedPaths)
 	require.NoError(t, err)
 	assert.Len(t, full.rows, 3, "only matching files are rows")
 	assert.Empty(t, full.changed, "a first scan reports no changes")
 
-	_, err = scanPollRoots(t.Context(), seed, plan, nil, 2)
+	_, err = scanPollRoots(t.Context(), seed, plan, nil, 2, pollScanMaxChangedPaths)
 	require.ErrorIs(t, err, errPollScanIneligible, "too many files to retain")
 
 	edited := slices.Clone(full.rows)
 	for i := range edited {
 		edited[i].signature++
 	}
-	changed, err := scanPollRoots(t.Context(), seed, plan, edited, 3)
+	changed, err := scanPollRoots(t.Context(), seed, plan, edited, 3, pollScanMaxChangedPaths)
 	require.NoError(t, err)
 	assert.Len(t, changed.changed, 3, "every file whose signature differs is changed")
 
 	missing, err := scanPollRoots(t.Context(), seed,
-		[]parser.WatchRoot{{Path: filepath.Join(root, "absent"), IncludeGlobs: []string{"*.jsonl"}}}, full.rows, 3)
+		[]parser.WatchRoot{{Path: filepath.Join(root, "absent"), IncludeGlobs: []string{"*.jsonl"}}}, full.rows, 3, pollScanMaxChangedPaths)
 	require.NoError(t, err)
 	assert.True(t, missing.vanished, "a missing root vanishes every previous row")
 }
@@ -342,19 +342,24 @@ func TestScanPollRootsReconcilesLargeChangeSets(t *testing.T) {
 	t.Parallel()
 	requirePollChangeTimes(t)
 	root := t.TempDir()
-	for i := range pollScanMaxChangedPaths + 1 {
+	const maxChanged = 3
+	for i := range maxChanged + 1 {
 		require.NoError(t, os.WriteFile(filepath.Join(root, fmt.Sprintf("%04d.jsonl", i)), []byte("{}\n"), 0o644))
 	}
 	plan := []parser.WatchRoot{{Path: root, IncludeGlobs: []string{"*.jsonl"}}}
 	seed := maphash.MakeSeed()
-	first, err := scanPollRoots(t.Context(), seed, plan, nil, pollScanMaxRows)
+	first, err := scanPollRoots(t.Context(), seed, plan, nil, pollScanMaxRows, maxChanged)
 	require.NoError(t, err)
 	edited := slices.Clone(first.rows)
 	for i := range edited {
 		edited[i].signature++
 	}
 
-	_, err = scanPollRoots(t.Context(), seed, plan, edited, pollScanMaxRows)
+	atLimit, err := scanPollRoots(t.Context(), seed, plan, edited, pollScanMaxRows, maxChanged+1)
+	require.NoError(t, err)
+	assert.Len(t, atLimit.changed, maxChanged+1, "a change set at the limit is compared")
+
+	_, err = scanPollRoots(t.Context(), seed, plan, edited, pollScanMaxRows, maxChanged)
 
 	require.ErrorIs(t, err, errPollScanIneligible)
 }
@@ -416,7 +421,7 @@ func TestPollProviderRootsGroupedReconcilesUnreadableFolders(t *testing.T) {
 	group := ProviderRootsGroup{Agent: parser.AgentClaude, Roots: []string{root}}
 
 	plan := []parser.WatchRoot{{Path: root, Recursive: true, IncludeGlobs: []string{"*.jsonl"}}}
-	_, err := scanPollRoots(t.Context(), maphash.MakeSeed(), plan, nil, pollScanMaxRows)
+	_, err := scanPollRoots(t.Context(), maphash.MakeSeed(), plan, nil, pollScanMaxRows, pollScanMaxChangedPaths)
 	require.ErrorIs(t, err, errPollScanIneligible, "a folder the scan cannot read is left to reconciliation")
 
 	_ = f.engine.PollProviderRootsGrouped(t.Context(), []ProviderRootsGroup{group}, false)
@@ -562,6 +567,100 @@ func TestPollProviderRootsGroupedReconcilesLinkedSessionFiles(t *testing.T) {
 
 	assert.EqualValues(t, 2, f.reconciled.Load(),
 		"a linked session file changes without changing the link, so the root cannot be compared")
+}
+
+func TestPollProviderRootsGroupedComparesPiSessionLinks(t *testing.T) {
+	t.Parallel()
+	requirePollChangeTimes(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows reparse points require reconciliation")
+	}
+	const header = `{"type":"session","version":3,"id":%q,"timestamp":"2025-01-01T10:00:00Z","cwd":"/project"}` + "\n"
+	const first = `{"type":"message","id":"one","parentId":null,"timestamp":"2025-01-01T10:00:01Z","message":{"role":"user","content":[{"type":"text","text":%q}]}}` + "\n"
+	const second = `{"type":"message","id":"two","parentId":"one","timestamp":"2025-01-01T10:00:02Z","message":{"role":"user","content":[{"type":"text","text":"second"}]}}` + "\n"
+	for _, siblings := range []int{0, 3, 128} {
+		t.Run(fmt.Sprintf("siblings=%d", siblings), func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			for i := range siblings {
+				id := fmt.Sprintf("sibling-%d", i)
+				data := fmt.Sprintf(header+first, id, "unchanged")
+				require.NoError(t, os.WriteFile(filepath.Join(root, id+".jsonl"), []byte(data), 0o644))
+			}
+			target := filepath.Join(t.TempDir(), "external.jsonl")
+			link := filepath.Join(root, "linked.jsonl")
+			data := fmt.Sprintf(header+first, "linked", "before")
+			require.NoError(t, os.WriteFile(target, []byte(data), 0o644))
+			require.NoError(t, os.Symlink(target, link))
+			f := newPollScanFixture(t, map[parser.AgentType][]string{parser.AgentPi: {root}})
+			group := ProviderRootsGroup{Agent: parser.AgentPi, Roots: []string{root}}
+			f.poll(t, group)
+			require.EqualValues(t, 1, f.reconciled.Load())
+			require.Equal(t, 1, f.session(t, "pi:linked").UserMessageCount)
+
+			synced := f.engine.LastSync()
+			for range 2 {
+				f.poll(t, group)
+				assert.EqualValues(t, 1, f.reconciled.Load())
+				assert.Equal(t, synced, f.engine.LastSync())
+			}
+
+			file, err := os.OpenFile(target, os.O_WRONLY|os.O_APPEND, 0)
+			require.NoError(t, err)
+			_, err = file.WriteString(second)
+			require.NoError(t, file.Close())
+			require.NoError(t, err)
+			f.poll(t, group)
+			session := f.session(t, "pi:linked")
+			assert.Equal(t, 2, session.UserMessageCount)
+			assert.Equal(t, &link, session.FilePath)
+			assert.EqualValues(t, 1, f.reconciled.Load())
+
+			info, err := os.Stat(target)
+			require.NoError(t, err)
+			replacement := target + ".new"
+			data = fmt.Sprintf(header+first, "linked", "after!") + second
+			require.Equal(t, info.Size(), int64(len(data)))
+			require.NoError(t, os.WriteFile(replacement, []byte(data), 0o644))
+			// Pi freshness compares size and mtime, so the replacement keeps the
+			// size and moves the mtime; the link itself does not change.
+			replaced := info.ModTime().Add(time.Second)
+			require.NoError(t, os.Chtimes(replacement, replaced, replaced))
+			require.NoError(t, os.Rename(replacement, target))
+			f.poll(t, group)
+			session = f.session(t, "pi:linked")
+			require.NotNil(t, session.FirstMessage)
+			assert.Equal(t, "after!", *session.FirstMessage)
+			assert.EqualValues(t, 1, f.reconciled.Load())
+
+			require.NoError(t, os.Remove(link))
+			f.poll(t, group)
+			assert.EqualValues(t, 2, f.reconciled.Load(), "the link vanished")
+		})
+	}
+}
+
+func TestPollProviderRootsGroupedRejectsUncomparablePiLinks(t *testing.T) {
+	t.Parallel()
+	requirePollChangeTimes(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symbolic links needs extra privileges on Windows")
+	}
+	for _, name := range []string{"dangling.jsonl", "directory.jsonl", "directory"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root, target := t.TempDir(), t.TempDir()
+			if name == "dangling.jsonl" {
+				target = filepath.Join(target, "missing")
+			}
+			require.NoError(t, os.Symlink(target, filepath.Join(root, name)))
+			f := newPollScanFixture(t, map[parser.AgentType][]string{parser.AgentPi: {root}})
+			plan, ok := f.engine.pollScanPlan(t.Context(), parser.AgentPi, root)
+			require.True(t, ok)
+			_, err := scanPollRoots(t.Context(), maphash.MakeSeed(), plan, nil, pollScanMaxRows, pollScanMaxChangedPaths)
+			require.ErrorIs(t, err, errPollScanIneligible)
+		})
+	}
 }
 
 // A provider that declares PollMetadataScan must give the scan a plan it can

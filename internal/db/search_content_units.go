@@ -8,7 +8,8 @@ import (
 )
 
 // contentAnchorMeta is one match's anchor metadata: session lineage plus the
-// anchor message row's classification columns (role, sidechain, embeddable).
+// anchor message row's classification columns (role, sidechain, system,
+// embeddable).
 // fillAnchorMeta resolves all of it post-truncation with one batched lookup —
 // deliberately NOT in the search SQL, where extra columns would be evaluated
 // for every candidate row before the LIMIT and carried through the sort.
@@ -21,6 +22,7 @@ type contentAnchorMeta struct {
 	parentSessionID string
 	role            sql.NullString
 	sidechain       sql.NullBool
+	system          sql.NullBool
 	embeddable      sql.NullBool
 	missing         bool
 }
@@ -55,6 +57,7 @@ func (db *DB) deriveLexicalUnits(
 		matches[i].Relationship = metas[i].relationship
 		matches[i].ParentSessionID = metas[i].parentSessionID
 		matches[i].Sidechain = anchors[i].Sidechain
+		matches[i].System = metas[i].system.Valid && metas[i].system.Bool
 		matches[i].Subordinate = anchors[i].Sidechain ||
 			SubordinateSession(metas[i].relationship, metas[i].parentSessionID)
 	}
@@ -157,7 +160,7 @@ func (db *DB) lookupAnchorMetaChunk(
 		strings.Join(values, ", ") + ") " +
 		"SELECT r.session_id, r.ordinal, " +
 		"s.relationship_type, COALESCE(s.parent_session_id,''), s.machine, COALESCE(s.display_name, s.session_name), s.deleted_at, " +
-		"m.role, m.is_sidechain, " +
+		"m.role, m.is_sidechain, m.is_system, " +
 		"CASE WHEN m.is_system = 0 AND " +
 		SystemPrefixSQL("m.content", "m.role") + " THEN 1 ELSE 0 END " +
 		"FROM refs r " +
@@ -176,12 +179,10 @@ func (db *DB) lookupAnchorMetaChunk(
 		if err := rows.Scan(&key.sessionID, &key.ordinal,
 			&meta.relationship, &meta.parentSessionID,
 			&meta.machine, &meta.displayName, &deletedAt,
-			&meta.role, &meta.sidechain, &meta.embeddable); err != nil {
+			&meta.role, &meta.sidechain, &meta.system, &meta.embeddable); err != nil {
 			return fmt.Errorf("scanning match anchor: %w", err)
 		}
-		if deletedAt.Valid && deletedAt.String != "" {
-			meta.deletedAt = &deletedAt.String
-		}
+		meta.deletedAt = nonEmptyNullStringPtr(deletedAt)
 		out[key] = meta
 	}
 	if err := rows.Err(); err != nil {

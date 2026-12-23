@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { placeholderColor, renderedContrast, useTheme } from "./helpers/contrast";
+import { hoverSettled, settle } from "./helpers/settle";
 import { SessionsPage } from "./pages/sessions-page";
 import { KNOWN_AGENTS, agentColor, agentLabel } from "../src/lib/utils/agents";
 
@@ -276,6 +277,7 @@ for (const [mode, highContrast] of THEMES) {
         const sp = new SessionsPage(page);
         await sp.goto();
         await withoutTransitions(page);
+        await settle(page);
         const count = await sp.sessionItems.count();
         for (let i = 0; i < count; i++) {
           const row = sp.sessionItems.nth(i);
@@ -345,8 +347,8 @@ for (const [mode, highContrast] of THEMES) {
         await sp.selectFirstSession();
         const badge = page.locator(".session-breadcrumb .grade-badge");
         await expect(badge).toHaveText(grade);
-        // Usage adds controls before the grade and moves it horizontally.
-        // Wait for that render so the pointer stays on the badge after hover.
+        // Usage adds controls before the grade and moves it horizontally. It
+        // loads without a loading marker, so wait for it before hovering.
         await expect(
           page.locator(".session-breadcrumb .usage-breakdown-trigger").first(),
         ).toBeVisible();
@@ -354,7 +356,7 @@ for (const [mode, highContrast] of THEMES) {
         expect(resting.ratio, JSON.stringify(resting)).toBeGreaterThanOrEqual(4.5);
         // The fork's badge dims as a whole on hover instead of changing its
         // fill, so blend both its ink and its fill over the header behind it.
-        await badge.hover();
+        await hoverSettled(badge);
         await expect(badge).toHaveCSS("opacity", "0.85");
         const header = (await renderedContrast(badge.locator(".."))).background;
         const hovered = await renderedContrast(badge.locator(".."), {

@@ -67,7 +67,11 @@ describe("TrashPage restoring the open session", () => {
     await sessions.navigateToSession("s1");
     expect(sessions.activeSession?.deleted_at).toBe("2026-06-24T12:00:00Z");
 
-    api.getApiV1Trash.mockResolvedValue({ sessions: [trashed] });
+    // The page reads the trash again after a restore, and the server no longer
+    // lists the session then.
+    api.getApiV1Trash
+      .mockResolvedValueOnce({ sessions: [trashed] })
+      .mockResolvedValue({ sessions: [] });
     api.postApiV1SessionsByIdRestore.mockResolvedValue(undefined);
     api.getApiV1SessionsSidebarIndex.mockResolvedValue({
       sessions: [live],

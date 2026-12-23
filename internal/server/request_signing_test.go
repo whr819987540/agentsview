@@ -3,6 +3,7 @@ package server
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -11,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/requestsign"
 	"go.kenn.io/agentsview/internal/testutil"
@@ -28,6 +29,7 @@ func TestRestrictedIngressGrantsRequireNativeAuth(t *testing.T) {
 	fixture := newSyncRouteFixture(t, withStaleDB())
 	require.True(t, fixture.db.NeedsResync())
 	srv := fixture.srv
+	srv.restartDaemon = func(context.Context, config.Config) error { return nil }
 	srv.cfg.AuthToken = "test-bearer"
 	// Main stays unsigned; the machine listener must independently require auth.
 	srv.cfg.RequireAuth = false
@@ -40,14 +42,14 @@ func TestRestrictedIngressGrantsRequireNativeAuth(t *testing.T) {
 	require.NoError(t, err)
 	dir := testutil.PrivateTempDir(t)
 	keyFile := filepath.Join(dir, "key")
-	require.NoError(t, os.WriteFile(keyFile, []byte(base64.StdEncoding.EncodeToString(key)), 0o600))
+	testutil.WritePrivateFile(t, keyFile, base64.StdEncoding.EncodeToString(key))
 	replayPath := filepath.Join(dir, "replay.db")
 	require.NoError(t, requestsign.InitReplay(t.Context(), replayPath))
 	policyPath := filepath.Join(dir, "policy.json")
 	policy := requestsign.Policy{ExternalURL: ts.URL + externalPrefix, ReplayDB: replayPath, Keys: []requestsign.PolicyKey{{ID: "reader-key", File: keyFile, Grant: "reader"}}}
 	data, err := json.Marshal(policy)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(policyPath, data, 0o600))
+	testutil.WritePrivateFile(t, policyPath, string(data))
 	handler, closeState, err := srv.RestrictedHandler(t.Context(), policyPath)
 	require.NoError(t, err)
 	defer closeState()
@@ -94,6 +96,7 @@ func TestRestrictedIngressGrantsRequireNativeAuth(t *testing.T) {
 		{"POST", "/api/v1/shutdown", "test-bearer", "{}", 403},
 		{"POST", "/api/v1/sessions/sync", "test-bearer", "{}", 403},
 		{"GET", "/api/v1/sessions/session/directory", "test-bearer", "", 403},
+		{"GET", "/api/v1/friction/groups", "test-bearer", "", 403},
 		{"GET", "/debug/pprof/", "test-bearer", "", 403},
 		{"OPTIONS", "/api/v1/version", "test-bearer", "", 403},
 		{"GET", "/api/v1/search/content?pattern=test&reveal=true", "test-bearer", "", 403},
@@ -111,6 +114,7 @@ func TestRestrictedIngressGrantsRequireNativeAuth(t *testing.T) {
 			assert.Equal(t, tc.status, resp.StatusCode, string(body))
 			if tc.path == "/api/v1/version" && tc.status == 200 {
 				assert.Contains(t, string(body), `"read_only":true`)
+				assert.Contains(t, string(body), `"friction_can_enable":false`)
 				assert.NotContains(t, string(body), `"friction_readable":true`,
 					"the restricted allowlist serves no friction routes")
 				assert.Empty(t, resp.Header.Get("X-Agentsview-Archive-Stale"))
@@ -120,6 +124,22 @@ func TestRestrictedIngressGrantsRequireNativeAuth(t *testing.T) {
 			}
 		})
 	}
+	srv.cfg.AcceptSessionPush, srv.cfg.RequireAuth = true, true
+	mainRequest := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/sessions/ingest", strings.NewReader("{}"))
+	mainRequest.Header.Set("Authorization", "Bearer test-bearer")
+	mainRequest.Header.Set("Content-Type", "application/json")
+	mainResponse := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(mainResponse, mainRequest)
+	require.Equal(t, http.StatusBadRequest, mainResponse.Code)
+	signedRequest, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+externalPrefix+"/api/v1/sessions/ingest", strings.NewReader("{}"))
+	require.NoError(t, err)
+	signedRequest.Header.Set("Authorization", "Bearer test-bearer")
+	signedRequest.Header.Set("Content-Type", "application/json")
+	denied, err := client.Do(signedRequest)
+	require.NoError(t, err)
+	require.NoError(t, denied.Body.Close())
+	assert.Equal(t, http.StatusForbidden, denied.StatusCode)
+	srv.cfg.AcceptSessionPush, srv.cfg.RequireAuth = false, false
 	var eventCount int
 	require.NoError(t, srv.db.(*db.DB).Reader().QueryRow(t.Context(), "SELECT count(*) FROM recall_query_events").Scan(&eventCount))
 	assert.Zero(t, eventCount, "restricted recall requests must never write the query ledger")
@@ -183,7 +203,7 @@ func TestRestrictedIngressGrantsRequireNativeAuth(t *testing.T) {
 	require.NoError(t, unsigned.Body.Close())
 	assert.Equal(t, http.StatusUnauthorized, unsigned.StatusCode)
 	assert.Empty(t, requestLog.String())
-	signedRequest, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+externalPrefix+"/api/v1/version", nil)
+	signedRequest, err = http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+externalPrefix+"/api/v1/version", nil)
 	require.NoError(t, err)
 	signedRequest.Header.Set("Authorization", "Bearer rotated-bearer")
 	signed, err := client.Do(signedRequest)
@@ -198,6 +218,7 @@ func TestRestrictedIngressGrantsRequireNativeAuth(t *testing.T) {
 }
 
 func TestContributorGrantWithoutAuthTokenForbidsReaderRequest(t *testing.T) {
+	t.Parallel()
 	srv := testServer(t, 30*time.Second)
 	srv.cfg.RequireAuth = false
 	srv.cfg.AuthToken = ""
@@ -221,7 +242,7 @@ func TestContributorGrantWithoutAuthTokenForbidsReaderRequest(t *testing.T) {
 	}
 	data, err := json.Marshal(policy)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(policyPath, data, 0o600))
+	testutil.WritePrivateFile(t, policyPath, string(data))
 
 	var closeState func() error
 	handler, closeState, err = srv.RestrictedHandler(t.Context(), policyPath)

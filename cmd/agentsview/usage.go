@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
+	"github.com/spf13/cobra"
 	"go.kenn.io/agentsview/internal/apiclient"
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
@@ -63,6 +64,7 @@ func defaultUsageDateRange(
 }
 
 type UsageDailyConfig struct {
+	cmd          *cobra.Command
 	JSON         bool
 	Since        string
 	Until        string
@@ -134,7 +136,7 @@ func resolveUsageWindow(
 func resolveUsageWindowPoint(
 	raw string, anchor time.Time, loc *time.Location,
 ) (time.Time, string, error) {
-	if t, err := time.ParseInLocation("2006-01-02", raw, loc); err == nil {
+	if t, _, err := timeutil.DateBounds(raw, loc); err == nil {
 		return t, raw, nil
 	}
 	t, err := db.ParseWindowPoint(raw, anchor)
@@ -184,6 +186,7 @@ func runUsageDailyResult(ctx context.Context, cfg UsageDailyConfig) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	backend, cleanup, err := resolveArchiveQueryBackend(ctx, archiveQueryPolicy{
+		Command:              cfg.cmd,
 		Offline:              cfg.Offline,
 		NoSync:               cfg.NoSync,
 		AutoStart:            true,
@@ -346,6 +349,7 @@ func runUsageStatuslineResult(ctx context.Context, cfg UsageStatuslineConfig) er
 		Offline:              cfg.Offline,
 		NoSync:               cfg.NoSync,
 		AutoStart:            true,
+		SkipInitialSync:      true,
 		ReadOnlyDaemon:       archiveQuerySkipReadOnlyDaemon,
 		DirectReadOnlyAction: "refresh usage directly",
 	})
@@ -444,12 +448,14 @@ func ensureFreshData(
 		engine := sync.NewEngine(ctx, database, sync.EngineConfig{
 			AgentDirs:          appCfg.AgentDirs,
 			SourceMachines:     appCfg.SourceMachines,
+			SourceIdentities:   appCfg.SourceIdentities,
 			ProviderMetadata:   appCfg.ProviderMetadata,
 			DisabledAgents:     appCfg.DisabledAgents,
 			IncludeCwdPrefixes: appCfg.SyncIncludeCwdPrefixes,
 			ScanProtectedPaths: appCfg.ScanProtectedPaths,
-			Machine:            appCfg.InstallationID,
+			Machine:            appCfg.LocalSessionMachine(),
 			ArchiveContent:     appCfg.ArchiveContent,
+			NoTrailerScan:      appCfg.NoTrailerScan,
 		})
 		defer engine.Close()
 		fmt.Fprintln(os.Stderr,
@@ -483,12 +489,14 @@ func ensureFreshData(
 	engine := sync.NewEngine(ctx, database, sync.EngineConfig{
 		AgentDirs:          appCfg.AgentDirs,
 		SourceMachines:     appCfg.SourceMachines,
+		SourceIdentities:   appCfg.SourceIdentities,
 		ProviderMetadata:   appCfg.ProviderMetadata,
 		DisabledAgents:     appCfg.DisabledAgents,
 		IncludeCwdPrefixes: appCfg.SyncIncludeCwdPrefixes,
 		ScanProtectedPaths: appCfg.ScanProtectedPaths,
-		Machine:            appCfg.InstallationID,
+		Machine:            appCfg.LocalSessionMachine(),
 		ArchiveContent:     appCfg.ArchiveContent,
+		NoTrailerScan:      appCfg.NoTrailerScan,
 	})
 	defer engine.Close()
 
@@ -618,6 +626,17 @@ func fallbackPricingRates(
 	return rates
 }
 
+func bufferedUsageSummaryQuery(q apiclient.GetAPIV1UsageSummaryStreamQuery) apiclient.GetAPIV1UsageSummaryQuery {
+	return apiclient.GetAPIV1UsageSummaryQuery{
+		NoDefaultRange: q.NoDefaultRange, Breakdowns: q.Breakdowns, SessionCounts: q.SessionCounts, GroupModels: q.GroupModels,
+		IncludeOneShot: q.IncludeOneShot, IncludeAutomated: q.IncludeAutomated,
+		Timezone: q.Timezone, Agent: q.Agent, Project: q.Project, ProjectKey: q.ProjectKey, Machine: q.Machine, GitBranch: q.GitBranch,
+		ExcludeProject: q.ExcludeProject, ExcludeProjectKey: q.ExcludeProjectKey, ExcludeAgent: q.ExcludeAgent, ExcludeModel: q.ExcludeModel,
+		Model: q.Model, Termination: q.Termination, From: q.From, To: q.To,
+		ActiveSince: q.ActiveSince, MinUserMessages: q.MinUserMessages,
+	}
+}
+
 func fetchHTTPDailyUsage(
 	ctx context.Context,
 	tr transport,
@@ -695,7 +714,7 @@ func fetchHTTPDailyUsage(
 		}
 		resp, payload, stream = response.HTTPResponse, response.Body, response.Stream200
 	} else {
-		bufferedQuery := apiclient.GetAPIV1UsageSummaryQuery(q)
+		bufferedQuery := bufferedUsageSummaryQuery(q)
 		response, requestErr := api.GetAPIV1UsageSummaryWithResponse(ctx, &apiclient.GetAPIV1UsageSummaryRequestOptions{Query: &bufferedQuery})
 		if response == nil {
 			return dailyUsageReport{}, requestErr

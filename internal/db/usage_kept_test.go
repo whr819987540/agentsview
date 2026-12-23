@@ -20,6 +20,7 @@ import (
 )
 
 func TestDailyUsageKept(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "reported", "project", "2026-08-10T09:00:00Z", 0, 10)
 	var prepares atomic.Int32
@@ -52,6 +53,7 @@ func TestDailyUsageKept(t *testing.T) {
 }
 
 func TestDailyUsageKeptPricing(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "reported", "project", "2026-08-10T09:00:00Z", 0, 1000000)
 	var prepares atomic.Int32
@@ -77,6 +79,7 @@ func TestDailyUsageKeptPricing(t *testing.T) {
 }
 
 func TestDailyUsageKeptWriteDuringRead(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "reported", "project", "2026-08-10T09:00:00Z", 0, 10)
 	var prepares, reads atomic.Int32
@@ -110,6 +113,7 @@ func TestDailyUsageKeptWriteDuringRead(t *testing.T) {
 }
 
 func TestDailyUsageKeptSharedWindowAfterWrite(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "reported", "project", "2026-08-10T09:00:00Z", 0, 10)
 	var prepares atomic.Int32
@@ -133,6 +137,7 @@ func TestDailyUsageKeptSharedWindowAfterWrite(t *testing.T) {
 }
 
 func TestDailyUsageKeptMovingClockBypass(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	var prepares atomic.Int32
 	database.SetUsageWindowPrepareForTest(func(context.Context) { prepares.Add(1) })
@@ -144,6 +149,7 @@ func TestDailyUsageKeptMovingClockBypass(t *testing.T) {
 }
 
 func TestDailyUsageKeptCountsAfterOmission(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "reported", "project", "2026-08-10T09:00:00Z", 0, 10)
 	var prepares atomic.Int32
@@ -164,6 +170,7 @@ func TestDailyUsageKeptCountsAfterOmission(t *testing.T) {
 }
 
 func TestDailyUsageKeptPairwiseAfterSummary(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "one", "project,one", "2026-08-10T09:00:00Z", 0, 10)
 	var prepares atomic.Int32
@@ -188,6 +195,7 @@ func TestDailyUsageKeptPairwiseAfterSummary(t *testing.T) {
 }
 
 func TestDailyUsageKeptSummaryAfterPairwise(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "one", "project", "2026-08-10T09:00:00Z", 0, 10)
 	var prepares atomic.Int32
@@ -203,6 +211,7 @@ func TestDailyUsageKeptSummaryAfterPairwise(t *testing.T) {
 }
 
 func TestDailyUsageKeptReopen(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "reported", "project", "2026-08-10T09:00:00Z", 0, 10)
 	filter := UsageFilter{From: "2026-08-10", To: "2026-08-10", Timezone: "UTC"}
@@ -221,6 +230,7 @@ func TestDailyUsageKeptReopen(t *testing.T) {
 }
 
 func TestDailyUsageKeptProjectIdentityChange(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "reported", "project", "2026-08-10T09:00:00Z", 0, 10)
 	var prepares atomic.Int32
@@ -275,6 +285,7 @@ func waitFor(t *testing.T, ch <-chan struct{}, message string) {
 }
 
 func TestDailyUsageKeptConcurrentMissesShareBuild(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "one", "project", "2026-08-10T09:00:00Z", 0, 10)
 	filter := UsageFilter{From: "2026-08-10", To: "2026-08-10", Timezone: "UTC", Breakdowns: true}
@@ -307,6 +318,7 @@ func TestDailyUsageKeptConcurrentMissesShareBuild(t *testing.T) {
 }
 
 func TestDailyUsageKeptFailedBuildIsNotReused(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "one", "project", "2026-08-10T09:00:00Z", 0, 10)
 	var prepares atomic.Int32
@@ -371,6 +383,7 @@ func (ctx *retryFlightContext) Err() error {
 }
 
 func TestDailyUsageKeptJoinerSurvivesRepeatedCancel(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	seedLiveWriteSession(t, database, "one", "project", "2026-08-10T09:00:00Z", 0, 10)
 	left := UsageFilter{From: "2026-08-10", To: "2026-08-10", Timezone: "UTC"}
@@ -434,4 +447,78 @@ func TestDailyUsageKeptJoinerSurvivesRepeatedCancel(t *testing.T) {
 		}
 	}
 	assert.EqualValues(t, 3, prepares.Load())
+}
+
+func TestDailyUsageKeptPartialDoesNotShareExactFlight(t *testing.T) {
+	t.Parallel()
+	database := testDB(t)
+	seedJournaledUsage(t, database, "session")
+	filter := UsageFilter{From: "2026-08-10", To: "2026-08-10", Timezone: "UTC", Partial: true}
+	warmFilter := filter
+	warmFilter.Partial = false
+	warmJournaledUsage(t, database, warmFilter)
+	require.NoError(t, database.ReplaceSessionMessages(t.Context(), "session", replacementUsageMessages900Tokens()))
+	deadline, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	started, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	var first atomic.Bool
+	database.usageCache.usageWindowObserver.afterRead = func(bool) {
+		if first.CompareAndSwap(false, true) {
+			close(started)
+			<-resume
+		}
+	}
+	type result struct {
+		value DailyUsageResult
+		err   error
+	}
+	partialDone := make(chan result, 1)
+	go func() {
+		value, err := database.GetDailyUsage(deadline, filter)
+		partialDone <- result{value, err}
+	}()
+	select {
+	case <-started:
+	case <-deadline.Done():
+		require.FailNow(t, "partial read did not start")
+	}
+	exactStarted := make(chan struct{}, 1)
+	database.SetUsageWindowPrepareForTest(func(context.Context) { exactStarted <- struct{}{} })
+	exactFilter := filter
+	exactFilter.Partial = false
+	exactDone := make(chan result, 1)
+	go func() {
+		value, err := database.GetDailyUsage(deadline, exactFilter)
+		exactDone <- result{value, err}
+	}()
+	select {
+	case <-exactStarted:
+	case <-deadline.Done():
+		require.FailNow(t, "exact read joined the partial flight")
+	}
+	release()
+	var exact result
+	select {
+	case exact = <-exactDone:
+	case <-deadline.Done():
+		require.FailNow(t, "exact read did not return")
+	}
+	require.NoError(t, exact.err)
+	assert.False(t, exact.value.CatchingUp)
+	assert.Equal(t, 900, exact.value.Totals.InputTokens)
+	var partial result
+	select {
+	case partial = <-partialDone:
+	case <-deadline.Done():
+		require.FailNow(t, "partial read did not return")
+	}
+	require.NoError(t, partial.err)
+	assert.True(t, partial.value.CatchingUp)
+	assert.Equal(t, 100, partial.value.Totals.InputTokens)
+	current, err := database.GetDailyUsage(t.Context(), exactFilter)
+	require.NoError(t, err)
+	assert.False(t, current.CatchingUp)
+	assert.Equal(t, 900, current.Totals.InputTokens)
 }

@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/stringutil"
+	"go.kenn.io/kit/consolewindow"
 )
 
 // geminiInsightModel is the model passed to the gemini CLI
@@ -217,7 +218,7 @@ func collectStreamLines(
 func generateClaude(
 	ctx context.Context, path, prompt string, onLog LogFunc,
 ) (Result, error) {
-	cmd := exec.CommandContext(
+	cmd := consolewindow.CommandContext(
 		ctx, path,
 		"-p", "--output-format", "json",
 		"--no-session-persistence",
@@ -279,7 +280,10 @@ func generateClaude(
 	// with type="result" and extract its result field.
 	// Also accept the legacy single-object format as a
 	// fallback for older Claude CLI versions.
-	content, model := parseCLIResult(stdoutBytes)
+	content, model, isError := parseCLIResult(stdoutBytes)
+	if isError && strings.TrimSpace(content) != "" {
+		return Result{}, fmt.Errorf("claude CLI failed: %s", content)
+	}
 	if strings.TrimSpace(content) != "" {
 		return Result{
 			Content: content,
@@ -294,7 +298,9 @@ func generateClaude(
 			runErr, stderrText,
 		)
 	}
-
+	if isError {
+		return Result{}, fmt.Errorf("claude CLI failed with empty result\nstderr: %s", stderrText)
+	}
 	return Result{}, fmt.Errorf(
 		"claude returned empty result\nraw: %s",
 		string(stdoutBytes),
@@ -306,7 +312,7 @@ func generateClaude(
 // of events; we find type="result" and read its result field.
 // Falls back to the legacy single-object format for older
 // versions: {"result":"...","model":"..."}.
-func parseCLIResult(data []byte) (result, model string) {
+func parseCLIResult(data []byte) (result, model string, isError bool) {
 	// Try JSON array format (Claude Code v2+).
 	var events []jsontext.Value
 	if json.Unmarshal(data, &events) == nil {
@@ -314,13 +320,14 @@ func parseCLIResult(data []byte) (result, model string) {
 			var ev struct {
 				Type       string                    `json:"type"`
 				Result     string                    `json:"result"`
+				IsError    bool                      `json:"is_error"`
 				ModelUsage map[string]jsontext.Value `json:"modelUsage"`
 			}
 			if json.Unmarshal(raw, &ev) != nil {
 				continue
 			}
 			if ev.Type == "result" &&
-				strings.TrimSpace(ev.Result) != "" {
+				(strings.TrimSpace(ev.Result) != "" || ev.IsError) {
 				if len(ev.ModelUsage) > 0 {
 					keys := make([]string, 0, len(ev.ModelUsage))
 					for k := range ev.ModelUsage {
@@ -329,19 +336,20 @@ func parseCLIResult(data []byte) (result, model string) {
 					sort.Strings(keys)
 					model = keys[0]
 				}
-				return ev.Result, model
+				return ev.Result, model, ev.IsError
 			}
 		}
 	}
 	// Fall back to legacy single-object format.
 	var resp struct {
-		Result string `json:"result"`
-		Model  string `json:"model"`
+		Result  string `json:"result"`
+		Model   string `json:"model"`
+		IsError bool   `json:"is_error"`
 	}
 	if json.Unmarshal(data, &resp) == nil {
-		return resp.Result, resp.Model
+		return resp.Result, resp.Model, resp.IsError
 	}
-	return "", ""
+	return "", "", false
 }
 
 // generateCodex invokes `codex exec` in read-only sandbox
@@ -349,7 +357,7 @@ func parseCLIResult(data []byte) (result, model string) {
 func generateCodex(
 	ctx context.Context, path, prompt string, onLog LogFunc,
 ) (Result, error) {
-	cmd := exec.CommandContext(
+	cmd := consolewindow.CommandContext(
 		ctx, path,
 		"exec", "--json",
 		"--sandbox", "read-only",
@@ -558,7 +566,7 @@ func windowsArgLength(s string) int {
 func generateCopilot(
 	ctx context.Context, path, prompt string, onLog LogFunc,
 ) (Result, error) {
-	cmd := exec.CommandContext(
+	cmd := consolewindow.CommandContext(
 		ctx, path,
 		"-p", prompt,
 		"--silent",
@@ -636,7 +644,7 @@ func generateGemini(
 	if strings.TrimSpace(cfg.Sandbox) == "" && !cfg.AllowUnsafe {
 		return Result{}, errors.New("gemini insights require an explicit sandbox or unsafe opt-in; set [agent.gemini].sandbox to a Gemini sandbox provider or [agent.gemini].allow_unsafe = true")
 	}
-	cmd := exec.CommandContext(
+	cmd := consolewindow.CommandContext(
 		ctx, path,
 		"--model", geminiInsightModel,
 		"--output-format", "stream-json",
@@ -809,7 +817,7 @@ var ansiRE = regexp.MustCompile(`\x1b\[[0-9;?]*[a-zA-Z]`)
 func generateKiro(
 	ctx context.Context, path, prompt string, onLog LogFunc,
 ) (Result, error) {
-	cmd := exec.CommandContext(
+	cmd := consolewindow.CommandContext(
 		ctx, path,
 		"chat",
 		"--no-interactive",

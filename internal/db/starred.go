@@ -55,12 +55,19 @@ func (db *DB) UnstarSession(ctx context.Context, sessionID string) error {
 	return nil
 }
 
-// ListStarredSessionIDs returns all starred session IDs.
+// ListStarredSessionIDs omits sessions in Trash without removing their stars.
 func (db *DB) ListStarredSessionIDs(
 	ctx context.Context,
 ) ([]string, error) {
 	rows, err := db.getReader().QueryContext(ctx,
-		"SELECT session_id FROM starred_sessions ORDER BY created_at DESC",
+		// EXISTS keeps the few stars driving the lookup. Without row statistics,
+		// SQLite can plan a join as a scan of every session.
+		`SELECT ss.session_id FROM starred_sessions ss
+		 WHERE EXISTS (
+			SELECT 1 FROM sessions s
+			WHERE s.id = ss.session_id AND s.deleted_at IS NULL
+		 )
+		 ORDER BY ss.created_at DESC`,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("listing starred sessions: %w", err)
@@ -117,6 +124,15 @@ func (db *DB) ListStarredSessionIDsForScope(
 // which both join a curation table to sessions under the same alias
 // convention to compute a project-scoped curation fingerprint.
 func curationScopeWhere(alias string, projects, excludeProjects []string) (string, []any) {
+	clause, args := projectScopeSQL(alias+".project", projects, excludeProjects)
+	if clause == "" {
+		return "", nil
+	}
+	return " WHERE " + clause, args
+}
+
+// projectScopeSQL matches exact stored project names, as in replica push.
+func projectScopeSQL(column string, projects, excludeProjects []string) (string, []any) {
 	var args []any
 	var where []string
 	if len(projects) > 0 {
@@ -125,7 +141,7 @@ func curationScopeWhere(alias string, projects, excludeProjects []string) (strin
 			placeholders[i] = "?"
 			args = append(args, p)
 		}
-		where = append(where, alias+".project IN ("+strings.Join(placeholders, ", ")+")")
+		where = append(where, column+" IN ("+strings.Join(placeholders, ", ")+")")
 	}
 	if len(excludeProjects) > 0 {
 		placeholders := make([]string, len(excludeProjects))
@@ -133,12 +149,9 @@ func curationScopeWhere(alias string, projects, excludeProjects []string) (strin
 			placeholders[i] = "?"
 			args = append(args, p)
 		}
-		where = append(where, alias+".project NOT IN ("+strings.Join(placeholders, ", ")+")")
+		where = append(where, column+" NOT IN ("+strings.Join(placeholders, ", ")+")")
 	}
-	if len(where) == 0 {
-		return "", nil
-	}
-	return " WHERE " + strings.Join(where, " AND "), args
+	return strings.Join(where, " AND "), args
 }
 
 // BulkStarSessions stars multiple sessions in a single transaction.

@@ -5,15 +5,23 @@ import (
 	"fmt"
 )
 
-// Builds of this fork before the 2026-12 upstream merge numbered their own
-// parser bumps 127-136 on top of upstream data version 126, the last version
-// both lines shared. Upstream later used 127-197 for unrelated changes, and
-// some of its rebuild steps run only when the previous archive is older than
-// a version in that range: the Codex page and thread ID mappings, whole-thread
+// Builds of this fork before the first 2026-12 upstream merge numbered their
+// own parser bumps 127-136 on top of upstream data version 126, the last
+// version both lines shared. Upstream later used those numbers for unrelated
+// changes, and some of its rebuild steps run only when the previous archive is
+// older than one of them: the Codex page and thread ID mappings, whole-thread
 // exclusions, and thread trash scope below 131, 134, and 137 (see orphaned.go).
 // A fork archive at 134 would look as if it had passed those steps. Its rows
 // are in fact shaped like upstream 126 rows, so rebuild steps read its version
 // as forkBaseDataVersion instead. Nothing rewrites the stored user_version.
+//
+// Builds between that merge and the next one stamped 198-205 on top of
+// upstream 197, and upstream reused those numbers too. Their archives passed
+// every step above, and upstream's later steps start above 205: the session
+// push guard at 208, the Pi message IDs at 238, and the Aider pins at 246. The
+// one check inside the range, codexUsageClassificationDataVersion (204), reads
+// only sessions already at the current version. So these archives keep reading
+// as stored. A new step gated at 198-205 must translate them as well.
 const forkBaseDataVersion = 126
 
 // forkOriginStatsKey marks an archive found to be written by such a fork
@@ -22,9 +30,11 @@ const forkBaseDataVersion = 126
 const forkOriginStatsKey = "fork_origin_data_version"
 
 // isForkNumberedDataVersion reports whether a stored version may carry the
-// fork's numbering. Fork builds stamped 127-136 only; the range ends below the
-// first merged version so an archive written by an upstream build at any
-// version upstream reused is checked too.
+// fork's numbering from before the first merge. Those builds stamped 127-136
+// only; the range ends below the latest merged version so an archive written
+// by an upstream build at any version upstream reused is checked too. The
+// schema check below decides: an archive a merged build wrote, at 198-205 or
+// lowered by agentsview switch, holds upstream's tables and does not match.
 func isForkNumberedDataVersion(version int) bool {
 	return version > forkBaseDataVersion && version < ForkRebuildDataVersion
 }

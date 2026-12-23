@@ -35,6 +35,7 @@ const (
 type antigravityHistoryRow struct {
 	content   string
 	timestamp time.Time
+	workspace string
 	// slash marks a slash command, which runs in the client and never
 	// becomes a step.
 	slash bool
@@ -77,9 +78,29 @@ func collectAntigravityHistoryRows(
 		out = append(out, antigravityHistoryRow{
 			content:   display,
 			timestamp: ts,
+			workspace: gjson.GetBytes(line, "workspace").Str,
 			slash:     gjson.GetBytes(line, "type").Str == "slash_command",
 			untagged:  cid == "",
 		})
+	}
+	return out
+}
+
+// antigravityUntaggedNudgeRows returns the dated rows without a
+// conversationId, as CLI 1.4.7 wrote them, whose text is the runner's
+// no-tool-call nudge. They show that a person typed it, once the session's
+// workspace is known to match.
+func antigravityUntaggedNudgeRows(
+	rows []antigravityHistoryRow,
+) []antigravityUntaggedNudgeRow {
+	var out []antigravityUntaggedNudgeRow
+	for _, row := range rows {
+		if row.untagged && !row.timestamp.IsZero() &&
+			normalizedAntigravityPrompt(row.content) == antigravityCLINoToolCallNudge {
+			out = append(out, antigravityUntaggedNudgeRow{
+				timestamp: row.timestamp, workspace: row.workspace,
+			})
+		}
 	}
 	return out
 }
@@ -88,6 +109,7 @@ func (r antigravityHistoryRow) message() ParsedMessage {
 	return ParsedMessage{
 		Role:                    RoleUser,
 		Content:                 r.content,
+		DialogueText:            antigravityDialogueText(r.content),
 		ContentLength:           len(r.content),
 		Timestamp:               r.timestamp,
 		antigravitySlashCommand: r.slash,
@@ -129,7 +151,7 @@ func reconcileAntigravityCLIHistory(
 	}
 	var prompts []int
 	for i, m := range msgs {
-		if m.Role == RoleUser && !m.IsSystem && !isAntigravityToolResultCarrier(m) {
+		if isAntigravityUserTurn(m) {
 			prompts = append(prompts, i)
 		}
 	}
@@ -144,6 +166,7 @@ func reconcileAntigravityCLIHistory(
 		row := rows[r]
 		if rewrite && !exactSteps[stepOf(i)] {
 			msgs[i].Content = row.content
+			msgs[i].DialogueText = antigravityDialogueText(row.content)
 			msgs[i].ContentLength = len(row.content)
 		}
 		if msgs[i].Timestamp.IsZero() && !row.timestamp.IsZero() {

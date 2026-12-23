@@ -16,8 +16,8 @@ The ClickHouse UI includes the session browser, search, analytics, usage,
 activity, recent edits, and project inventory. Rename, trash, insights, stars,
 pins, and session end marks stay on the SQLite archive, and the ClickHouse UI
 does not write them. Semantic search works when you enable `[vector]` locally
-and include vectors in your push. See [Vector push](#vector-push). Hosted raw
-sync is not part of this path.
+and include vectors in your push. See [Vector push](#vector-push).
+[Hosted raw sync](/docs/hosted-raw-sync/) is not part of this path.
 
 In substring and regex modes, content search matches dialogue when you pass
 `--in messages` and reasoning when you pass `--in thinking`. Both modes include
@@ -57,9 +57,16 @@ When you enable [`[image_text]`](configuration.md#image-text) locally, search
 matches text extracted from tool-result images. After you upgrade, the first
 push is a full push that copies existing image text.
 
+Content search uses text indexes, which need ClickHouse 26.2 or later and disk
+space of about 14% of the uncompressed text. After you upgrade, the first push
+or `serve` builds them in the background; see
+[ClickHouse notes](#clickhouse-notes).
+
 ## Quick start
 
 ### 1. Configure ClickHouse
+
+The mirror needs ClickHouse 26.2 or later.
 
 Add a `[clickhouse]` section to `~/.agentsview/config.toml`:
 
@@ -78,6 +85,12 @@ empty, the mirror uses `agentsview`.
 Add `compress=lz4` to compress native-protocol transfers. This setting is
 independent of the codecs ClickHouse uses to compress columns on disk.
 
+To save disk space, AgentsView sets `ZSTD(3)` on `messages.content`,
+`tool_calls.input_json`, and `tool_result_events.content`. On existing mirrors,
+the next push or writable serve keeps any explicit column codecs and sets
+`ZSTD(3)` where none was set. ClickHouse uses the new codec for new writes and
+as it merges older parts. The upgrade does not force a rewrite.
+
 The ClickHouse user needs grants on the mirror database and on three system
 tables. See [Required grants](#required-grants) before the first push.
 
@@ -91,7 +104,9 @@ If you push to multiple ClickHouse destinations, configure named
 `[clickhouse]` block. Target names are normalized case-insensitively. You cannot
 use `all`, `local`, or the legacy `[clickhouse]` field names `url`, `database`,
 `machine_name`, `allow_insecure`, `projects`, `exclude_projects`,
-`push_vectors`, and `push_batch_size` as `[clickhouse.NAME]` names.
+`push_vectors`, `push_batch_size`, `max_open_conns`, `max_threads`,
+`activity_pairing_max_slices`, `activity_pairing_slice_sessions`, and
+`activity_session_memo_mib` as `[clickhouse.NAME]` names.
 
 ### 2. Push sessions
 
@@ -160,6 +175,9 @@ across every configured target. Combining `--all` with `--watch` is rejected.
 
 During a push, AgentsView performs these steps:
 
+1. Connects to ClickHouse. If the server is unreachable or rejects the
+   credentials, the push stops here, before it scans any local session files.
+   A mirror database that does not exist yet is created in a later step.
 1. Runs a local sync to pick up any new or modified session files.
 1. Compares local sessions against the ClickHouse fingerprint to find what
    changed since the last push.
@@ -245,16 +263,19 @@ interval acts as a floor: even if filesystem events are missed, the next
 interval push catches up. When a push triggered by file changes finds no new
 local changes, it skips session work, though it can still bring search vectors
 up to date. Model prices, machine labels, and the removal of mirror sessions the
-archive no longer holds then wait for the next push that runs, at most one interval
-later.
+archive no longer holds then wait for the next push that runs, at most one
+interval later.
 
 Operational details:
 
 - Only one ClickHouse watcher can run per AgentsView data directory. A runtime
   lock named `clickhouse-watch` prevents competing pushes from racing cursors.
-- The watcher opens ClickHouse connections lazily and resets them after errors,
-  so if the database is temporarily unavailable, it retries on the next trigger
-  instead of crashing.
+- The watcher resets ClickHouse connections after errors, so a temporarily
+  unavailable database does not crash it. After a failed push, the watcher
+  waits before it tries again. The first wait is the debounce window, and each
+  further failure doubles it, up to `--interval`. New changes do not cut a
+  wait short. The first successful push returns the watcher to its normal
+  debounce.
 - On shutdown with `Ctrl+C` or `SIGTERM`, the watcher attempts one bounded final
   flush.
 - The watcher writes logs to `clickhouse-watch.log` under the AgentsView data
@@ -336,12 +357,13 @@ matches a pushed generation.
 
 #### Enabling semantic search
 
-On the machine that owns the sessions, go to
-**Settings → Embeddings → Turn on** to approve the download and build the local
-index without restarting. To set it up from the CLI instead, follow these steps:
+On the machine that owns the sessions, go to **Settings → Search by meaning →
+Turn on** to approve the download and build the local index without restarting.
+To set it up from the CLI instead, follow these steps:
 
-1. Build the local index. AgentsView discovers Ollama with Nomic or uses Kit's
-   shared local server. For other providers, see
+1. Build the local index. AgentsView uses Kit's shared local server with Granite
+   30M by default; an explicit Nomic recipe can also use a running Ollama
+   server. For other providers, see
    [Enabling `[vector]`](/docs/semantic-search/#enabling-vector). The CLI asks
    before the first download, and declining stops the download and build.
    Passing `--yes` skips rebuild confirmation but does not approve this
@@ -372,8 +394,8 @@ index without restarting. To set it up from the CLI instead, follow these steps:
 
 1. Start the server and confirm the searcher attached. Run this command on the
    serving machine. Its `[vector]` and `[vector.embeddings]` config must match
-   the pushing machine's, and its embeddings endpoint must be reachable because
-   `serve` embeds queries at search time.
+   the pushing machine's, and its embeddings endpoint must be reachable
+   because `serve` embeds queries at search time.
 
     ```bash
     agentsview replica clickhouse serve --no-browser
@@ -384,7 +406,8 @@ index without restarting. To set it up from the CLI instead, follow these steps:
     If you see a line starting with
     `clickhouse serve: semantic search: ClickHouse has no embedding generation matching fingerprint`,
     your serving config differs from the pushed one. The same line lists the
-    fingerprints ClickHouse holds, and `serve` still starts with lexical search only.
+    fingerprints ClickHouse holds, and `serve` still starts with lexical search
+    only.
 
 1. Run a semantic search against the server:
 
@@ -440,13 +463,14 @@ agentsview replica clickhouse status --max-stale 10m
 The command exits non-zero and names the cause in any of these cases:
 
 - Every push has failed for longer than the limit, for any reason. A watcher
-  that exits during a push, or exits with an error before its first push, counts
-  as a failed push, so a crash loop or restart loop fails the check too.
+  that exits during a push, or exits with an error before its first push,
+  counts as a failed push, so a crash loop or restart loop fails the check
+  too.
 - A push started more than the limit ago and has not finished.
 - No push has finished for longer than the `--interval` floor plus the limit.
   The watcher pushes at least once per interval even when nothing changed, so
-  this catches a watcher that stopped, or one whose pushes wait on a local sync
-  that never finishes.
+  this catches a watcher that stopped, or one whose pushes wait on a local
+  sync that never finishes.
 
 The check reads only what the watcher recorded about its own pushes and does not
 inspect the archive to guess what a push would send. A failure or a push that is
@@ -495,7 +519,11 @@ Supported service managers:
 The generated unit runs `agentsview replica clickhouse push --watch`, pins
 `AGENTSVIEW_DATA_DIR` to the data directory used at install time, and writes
 logs to `~/.agentsview/clickhouse-watch.log` unless you changed the data
-directory.
+directory. On Homebrew installations, `install` records the stable Homebrew
+symlink path (`<prefix>/bin/agentsview` or
+`<prefix>/opt/<formula>/bin/agentsview`) instead of a versioned Cellar path so
+the service keeps running across `brew upgrade` and cleanup. Reinstall services
+created before this change to update their unit file.
 
 If you run your own collector service, install with
 `agentsview replica clickhouse service install --no-start-daemon`. The push
@@ -539,14 +567,17 @@ to the schema compatibility check. Serve also treats a role that lacks a
 system-table grant the schema step reads as read-only, so it skips the upgrade
 without saying why; see [Required grants](#required-grants).
 
-The first push or serve after upgrading to this schema also fills two derived
-tables before serving: `usage_messages` and `terminal_event_snapshots`. The
-Activity report reads these tables instead of parsing usage JSON and scanning
+The first push or writable serve after upgrading to this schema also fills two
+derived tables: `usage_messages` and `terminal_event_snapshots`. Usage and the
+Activity report read these tables instead of parsing usage JSON and scanning
 tool events on every request. The fill runs once per mirror, keeps the source
-tables unchanged, and resumes from the start if interrupted. Until it completes,
-a read-only serve role fails the compatibility check with a message naming the
-missing fill; run `agentsview replica clickhouse push` with a role that can
-create tables to finish it.
+tables unchanged, and resumes from the start if interrupted. `push` finishes the
+fill before exiting; a writable `serve` binds HTTP first, fills both tables in
+the background, and returns retryable HTTP 503 responses for usage and Activity
+requests until the fill completes. Until it completes, a read-only serve role
+fails the compatibility check with a message naming the missing fill; run
+`agentsview replica clickhouse push` with a role that can create tables to
+finish it.
 
 If `clickhouse serve` runs with a read-only role, upgrade the machine that
 pushes first, run `agentsview replica clickhouse push` once, and then upgrade
@@ -576,10 +607,10 @@ its own. If `serve` cannot create the directory, it logs a warning and keeps
 reports in memory only.
 
 Usage also caches fully prepared selections under `agentsview/clickhouse-usage`
-in the same cache directory. Each selection can use up to 128 MiB, with a
-256 MiB limit per mirror. The next read rebuilds a selection after a push, a
-pricing change, a new binary, or deletion of the cache directory. If the cache
-is unavailable, Usage reads the mirror instead.
+in the same cache directory. Each selection can use up to 128 MiB, with a 256
+MiB limit per mirror. The next read rebuilds a selection after a push, a pricing
+change, a new binary, or deletion of the cache directory. If the cache is
+unavailable, Usage reads the mirror instead.
 
 Term-trend reads, through the `get_term_trends` MCP tool or
 `GET /api/v1/trends/terms`, keep per-session counts in the same cache. The first
@@ -599,25 +630,35 @@ ______________________________________________________________________
 
 ## Configuration
 
-| Key                  | Description                                                           |
-| -------------------- | --------------------------------------------------------------------- |
-| `url`                | ClickHouse DSN (`clickhouse://`, `http://`, or `https://`)            |
-| `database`           | Database name; overrides the DSN path; default `agentsview`           |
-| `machine_name`       | Optional machine key for this pusher                                  |
-| `allow_insecure`     | Allow plaintext or unverified TLS to a non-loopback host              |
-| `projects`           | Inclusive project filter                                              |
-| `exclude_projects`   | Exclusive project filter                                              |
-| `push_vectors`       | Run the vector phase on push; default `true`                          |
-| `push_batch_size`    | Sessions per push batch; default `100`                                |
-| `default_clickhouse` | Named target used when more than one `[clickhouse.NAME]` block exists |
+| Key                               | Description                                                                                                      |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `url`                             | ClickHouse DSN (`clickhouse://`, `http://`, or `https://`)                                                       |
+| `database`                        | Database name; overrides the DSN path; default `agentsview`                                                      |
+| `machine_name`                    | Optional machine key for this pusher                                                                             |
+| `allow_insecure`                  | Allow plaintext or unverified TLS to a non-loopback host                                                         |
+| `projects`                        | Inclusive project filter                                                                                         |
+| `exclude_projects`                | Exclusive project filter                                                                                         |
+| `push_vectors`                    | Run the vector phase on push; default `true`                                                                     |
+| `push_batch_size`                 | Sessions per push batch; default `100`                                                                           |
+| `max_open_conns`                  | Main and bulk connection pool size; overrides the URL's `max_open_conns`; default `12`                           |
+| `max_threads`                     | Per-query ClickHouse `max_threads` cap (`0` uses server default); overrides the URL's `max_threads`; default `8` |
+| `activity_pairing_max_slices`     | Maximum concurrent range slices for cold Activity pairing reads; default `8`                                     |
+| `activity_pairing_slice_sessions` | Minimum uncached sessions per Activity pairing slice; default `1024`                                             |
+| `activity_session_memo_mib`       | In-process memory cap (MiB) for cached Activity derived sessions; default `256`                                  |
+| `default_clickhouse`              | Named target used when more than one `[clickhouse.NAME]` block exists                                            |
 
 Environment overrides for the effective default target:
 
-| Variable                         | Maps to        |
-| -------------------------------- | -------------- |
-| `AGENTSVIEW_CLICKHOUSE_URL`      | `url`          |
-| `AGENTSVIEW_CLICKHOUSE_DATABASE` | `database`     |
-| `AGENTSVIEW_CLICKHOUSE_MACHINE`  | `machine_name` |
+| Variable                                                | Maps to                           |
+| ------------------------------------------------------- | --------------------------------- |
+| `AGENTSVIEW_CLICKHOUSE_URL`                             | `url`                             |
+| `AGENTSVIEW_CLICKHOUSE_DATABASE`                        | `database`                        |
+| `AGENTSVIEW_CLICKHOUSE_MACHINE`                         | `machine_name`                    |
+| `AGENTSVIEW_CLICKHOUSE_MAX_OPEN_CONNS`                  | `max_open_conns`                  |
+| `AGENTSVIEW_CLICKHOUSE_MAX_THREADS`                     | `max_threads`                     |
+| `AGENTSVIEW_CLICKHOUSE_ACTIVITY_PAIRING_MAX_SLICES`     | `activity_pairing_max_slices`     |
+| `AGENTSVIEW_CLICKHOUSE_ACTIVITY_PAIRING_SLICE_SESSIONS` | `activity_pairing_slice_sessions` |
+| `AGENTSVIEW_CLICKHOUSE_ACTIVITY_SESSION_MEMO_MIB`       | `activity_session_memo_mib`       |
 
 Because `config.toml` holds credentials, restrict its permissions:
 
@@ -657,13 +698,13 @@ Both roles also read ClickHouse system tables. With the server's default
 `<database>.*` can read `system.tables` and `system.columns` but no other system
 table. Each table below needs its own `GRANT SELECT`.
 
-| Grant                                    | Push role | Serve role                   | Used for                                                                 |
-| ---------------------------------------- | --------- | ---------------------------- | ------------------------------------------------------------------------ |
-| `ALL ON <database>.*`                    | Required  | Only to upgrade the schema   | Schema setup and writes; includes `OPTIMIZE` for compaction              |
-| `SELECT ON <database>.*`                 | Via `ALL` | Required                     | Reading the mirror                                                       |
-| `SELECT ON system.parts`                 | Required  | Required                     | Push: pricing Cursor usage and compaction. Serve: Activity report checks |
-| `SELECT ON system.projections`           | Required  | Only if it can create tables | Schema setup: checking the prepared usage projections                    |
-| `SELECT ON system.data_skipping_indices` | Required  | Only if it can create tables | Schema setup: checking skipping indexes, since 0.48.0                    |
+| Grant                                    | Push role | Serve role                   | Used for                                                                                    |
+| ---------------------------------------- | --------- | ---------------------------- | ------------------------------------------------------------------------------------------- |
+| `ALL ON <database>.*`                    | Required  | Only to upgrade the schema   | Schema setup and writes; includes `OPTIMIZE` for compaction                                 |
+| `SELECT ON <database>.*`                 | Via `ALL` | Required                     | Reading the mirror                                                                          |
+| `SELECT ON system.parts`                 | Required  | Required                     | Push: pricing Cursor usage and compaction. Serve: Activity report checks and content search |
+| `SELECT ON system.projections`           | Required  | Only if it can create tables | Schema setup: checking the prepared usage projections                                       |
+| `SELECT ON system.data_skipping_indices` | Required  | Only if it can create tables | Schema setup: checking skipping indexes, since 0.48.0                                       |
 
 For a SQL-managed push user, run each grant on its own line:
 
@@ -705,9 +746,9 @@ A missing grant shows up as a `Not enough privileges` error that names it:
   role as read-only and skips the upgrade without logging the error. If the
   mirror's schema is behind, `serve` then fails the compatibility check with a
   message such as
-  `clickhouse model_pricing comes from an older agentsview version`, which asks
-  you to run a push. If pushes also fail, fix the push role's grants first. The
-  serve message does not mention them.
+  `clickhouse model_pricing comes from an older agentsview version`, which
+  asks you to run a push. If pushes also fail, fix the push role's grants
+  first. The serve message does not mention them.
 
 ### Transport security
 
@@ -726,16 +767,31 @@ each claiming one thread per core. `clickhouse serve` opens 4 more connections
 for the session list, sidebar filters, and single-session views, so page
 navigation never waits behind dashboard or Usage queries.
 
-To adjust either limit, add a URL parameter:
+To adjust connection, thread, or Activity pairing limits without editing the
+URL, set the corresponding keys in `[clickhouse]` (or `[clickhouse.NAME]`), or
+override the default target via `AGENTSVIEW_CLICKHOUSE_*` environment variables:
 
 ```toml
 [clickhouse]
-url = "clickhouse://user:pass@host:9440/agentsview?secure=true&max_open_conns=16&max_threads=4"
+url = "clickhouse://user:pass@host:9440/agentsview?secure=true"
+max_open_conns = 16
+max_threads = 4
+activity_pairing_max_slices = 8
+activity_pairing_slice_sessions = 1024
+activity_session_memo_mib = 512
 ```
 
-- `max_open_conns` sets the main pool size. The 4 page connections stay fixed.
-- `max_threads` sets the per-query thread cap. Setting `max_threads=0` restores
-  the ClickHouse server default of one thread per core.
+- `max_open_conns` sets the main and bulk pool sizes (also accepted as a URL
+  parameter; config/env takes precedence). The 4 page connections stay fixed.
+- `max_threads` sets the per-query thread cap (also accepted as a URL parameter;
+  config/env takes precedence). Setting `max_threads = 0` restores the
+  ClickHouse server default of one thread per core.
+- `activity_pairing_max_slices` and `activity_pairing_slice_sessions` control
+  how cold Activity pairing reads partition uncached sessions into parallel
+  contiguous `session_id` range scans.
+- `activity_session_memo_mib` bounds the in-process cache of derived Activity
+  sessions so large mirrors avoid re-reading unchanged sessions on cold
+  ranges.
 
 The best values depend on your server. A query thread costs more CPU when the
 data directory sits on network storage, so a host with slow storage or few cores
@@ -752,13 +808,14 @@ ______________________________________________________________________
   rather than per-generation pgvector tables, and search runs an exact cosine
   scan. There is no hosted raw-sync control plane.
 - `clickhouse serve` does not run PostgreSQL-style migrations beyond
-  `CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, the one-time fill of
-  derived usage and terminal-event tables described earlier, and changing string
-  columns with few distinct values, such as message roles, models, and agents,
-  to `LowCardinality(String)`. That change keeps every value. The `ALTER`
-  returns at once, and ClickHouse rewrites existing data in a background
-  mutation, which takes time and needs temporary disk space on a large mirror.
-  Older AgentsView versions can keep pushing to the converted mirror.
+  `CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`, the one-time fill
+  of derived usage and terminal-event tables described earlier, and changing
+  string columns with few distinct values, such as message roles, models, and
+  agents, to `LowCardinality(String)`. That change keeps every value. The
+  `ALTER` returns at once, and ClickHouse rewrites existing data in a
+  background mutation, which takes time and needs temporary disk space on a
+  large mirror. Older AgentsView versions can keep pushing to the converted
+  mirror.
 - Deletes are version-bounded `DELETE` statements that ClickHouse applies at
   merge time. Readers always open connections with `final=1`, so they see one
   row per key without writing `FINAL` in query text.
@@ -772,65 +829,74 @@ ______________________________________________________________________
 The mirror is designed for MergeTree rather than copied from PostgreSQL SQL.
 
 - **ReplacingMergeTree.** Each table is ordered by its natural key and versioned
-  with `push_version`. A later push of the same key supersedes the earlier row.
+  with `push_version`. A later push of the same key supersedes the earlier
+  row.
 - **Deletes.** A push inserts the current dependent rows, runs
   `DELETE ... WHERE session_id IN (...) AND push_version < v`, and then writes
   session rows. Until a merge runs, both versions can exist on disk, and
   `final=1` hides the stale rows from readers.
 - **No `FINAL` in queries.** The connection setting covers every statement.
   Putting `FINAL` in query text is rejected by this design.
-- **Lightweight deletes.** These need ClickHouse 23.3+; the integration suite
-  pins `clickhouse/clickhouse-server:26.8`.
+- **Text indexes.** Content search uses `text` indexes on `messages`,
+  `tool_calls`, `tool_result_events`, and `image_text`. Until their first
+  background build finishes, searches read all stored text, and a push that
+  deletes rows can wait for the build or fail with a read timeout; the next
+  push completes the work.
+- **Server version.** Text indexes set the minimum, ClickHouse 26.2. The
+  integration suite pins `clickhouse/clickhouse-server:26.8`.
 - **Data directory on NFS.** ClickHouse cannot swap tables with
   `EXCHANGE TABLES` when its data directory is on a filesystem without atomic
   rename exchange, such as NFS. The `prepare_usage` view needs that swap for
   every scheduled refresh. The schema step detects this, logs
   `this database cannot swap tables (EXCHANGE TABLES)`, drops the view, and
   creates a `prepared_usage_rebuild_lock_<n>` table. To detect it, the schema
-  step tries one swap of two empty tables, and the server logs that failed swap
-  as an `UNSUPPORTED_METHOD` error. It runs this check once after each server
-  start and reuses the answer until the next restart. While that lock table
-  exists, a push rebuilds the prepared usage table itself before returning once
-  a rebuild is due, and logs why and how long it took. The next item explains
-  when a rebuild is due. If a push finds another push already rebuilding, it
-  skips its rebuild and logs which lock the other push holds. The running
-  rebuild checks once more after publishing and rebuilds again if data that
-  arrived meanwhile makes a rebuild due. A skipped or failed rebuild does not
-  fail the push: usage reads stay correct but slower until a later rebuild
-  succeeds, and the next push tries again. The mirror database keeps one small
-  lock table between pushes.
+  step tries one swap of two empty tables, and the server logs that failed
+  swap as an `UNSUPPORTED_METHOD` error. It runs this check once after each
+  server start and reuses the answer until the next restart. While that lock
+  table exists, a push rebuilds the prepared usage table itself before
+  returning once a rebuild is due, and logs why and how long it took. The next
+  item explains when a rebuild is due. If a push finds another push already
+  rebuilding, it skips its rebuild and logs which lock the other push holds.
+  The running rebuild checks once more after publishing and rebuilds again if
+  data that arrived meanwhile makes a rebuild due. A skipped or failed rebuild
+  does not fail the push: usage reads stay correct but slower until a later
+  rebuild succeeds, and the next push tries again. The mirror database keeps
+  one small lock table between pushes.
 - **Prepared usage rebuilds.** Usage reads stay exact while the prepared usage
   table is behind: they compute the rows of sessions pushed since the last
-  rebuild themselves. A rebuild rewrites the whole table, so a push rebuilds it,
-  or starts the `prepare_usage` view's refresh, only when the table is empty,
-  prices changed, or the rows reads compute themselves reach one-fiftieth of the
-  stored rows. Other pushes write nothing to the table. Where the view exists,
-  it also refreshes the table once a day, at midnight in the ClickHouse server's
-  time zone, for a push that ended with errors or whose refresh request failed.
-  Rows of deleted sessions stay in the table until the next rebuild, and reads
-  skip them.
+  rebuild themselves. A rebuild rewrites the whole table, so a push rebuilds
+  it, or starts the `prepare_usage` view's refresh, only when the table is
+  empty, prices changed, or the rows reads compute themselves reach
+  one-fiftieth of the stored rows and the last rebuild or refresh is at least
+  an hour old. Other pushes write nothing to the table. Where the view exists,
+  it also refreshes the table once a day, at midnight in the ClickHouse
+  server's time zone, for a push that ended with errors or whose refresh
+  request failed. Rows of deleted sessions stay in the table until the next
+  rebuild, and reads skip them.
 - **Lock of a stopped push.** A lock expires an hour after its push last renewed
   it, so a push stopped mid-rebuild makes later pushes skip their rebuilds for
   up to an hour. If the skip message names a held lock and you know no push is
   running, end that wait by marking that lock released. Run this in the mirror
   database:
   `ALTER TABLE prepared_usage_rebuild_lock_<n> MODIFY COMMENT '{"status":"released"}'`.
-  A lock comment is JSON whose `status` is `held`, `released`, or `retired`. If
-  an edit leaves a comment that is not one of these, each push logs an error and
-  skips its rebuild, and the schema step fails. The error names the lock and
-  gives the statement above to repair it. Do not drop the lock table; the next
-  push would reuse its number. Leave a lock whose status is `retired` alone.
+  A lock comment is JSON whose `status` is `held`, `released`, or `retired`.
+  If an edit leaves a comment that is not one of these, each push logs an
+  error and skips its rebuild, and the schema step fails. The error names the
+  lock and gives the statement above to repair it. Do not drop the lock table;
+  the next push would reuse its number. Leave a lock whose status is `retired`
+  alone.
 - **Moving off NFS.** The first schema step after the server restarts on the new
   data directory checks again. Restarting the server is how you force a new
-  check. When it finds that the database can swap tables again, it creates a new
-  lock table with status `retired`, drops the older lock tables, and then
+  check. When it finds that the database can swap tables again, it creates a
+  new lock table with status `retired`, drops the older lock tables, and then
   creates the `prepare_usage` view. Do not drop the retired lock: it stops a
   push that started before the switch from overwriting the view's rows. If the
   database later loses table swapping again, the schema step marks the retired
   lock released, and pushes rebuild again.
 - **Half-finished switch.** If the schema step stops between retiring the lock
-  and creating the view, the next push creates the view. If the database can no
-  longer swap tables by then, the push releases the lock and rebuilds instead.
+  and creating the view, the next push creates the view. If the database can
+  no longer swap tables by then, the push releases the lock and rebuilds
+  instead.
 - **Missing view.** If a push logs that the `prepare_usage` view is missing,
   usage reads stay correct but slower until it exists. Another client may be
   recreating it. If the message repeats, restart `agentsview`; its schema step

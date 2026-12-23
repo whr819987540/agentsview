@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { Modal } from "@kenn-io/kit-ui";
+  import { MEDIA, Modal, SearchInput } from "@kenn-io/kit-ui";
+  import { MediaQuery } from "svelte/reactivity";
   import { m } from "../../i18n/index.js";
   import { ui } from "../../stores/ui.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
@@ -9,6 +10,8 @@
   const escapeKey = isMac ? "⎋" : "Esc";
   const deleteKey = isMac ? "⌫" : "Del";
 
+  // The fork keeps one flat list in its own layout instead of upstream's
+  // grouped two-column kit-ui ShortcutSheet; the search box is upstream's.
   const baseShortcuts = $derived([
     { key: `${mod} K`, action: m.shortcuts_open_command_palette() },
     { key: `${mod} F / /`, action: m.shortcuts_find_in_session() },
@@ -18,7 +21,6 @@
     { key: "k / \u2191", action: m.shortcuts_prev_message() },
     { key: "Shift J", action: m.shortcuts_next_user_prompt() },
     { key: "Shift K", action: m.shortcuts_prev_user_prompt() },
-    // Upstream's prompt picker shortcut, kept in the fork's flat list.
     { key: "t", action: m.shortcuts_toggle_session_toc() },
     { key: "]", action: m.shortcuts_next_session() },
     { key: "[", action: m.shortcuts_prev_session() },
@@ -42,6 +44,32 @@
   const shortcuts = $derived(sync.isDesktop
     ? [...baseShortcuts, ...zoomShortcuts]
     : baseShortcuts);
+
+  // Names people type for a key that shows as a glyph or a short form.
+  const KEY_NAMES: Record<string, string> = {
+    "⌘": "cmd command",
+    Ctrl: "control",
+    "⎋": "esc escape",
+    Esc: "escape",
+    "⌫": "del delete backspace",
+    Del: "delete",
+    "\u2193": "down",
+    "\u2191": "up",
+  };
+
+  function searchText(shortcut: { key: string; action: string }): string {
+    const names = shortcut.key.split(" ").map((key) => KEY_NAMES[key] ?? "");
+    return `${shortcut.action}\n${shortcut.key}\n${names.join(" ")}`.toLowerCase();
+  }
+
+  let query = $state("");
+  const shown = $derived.by(() => {
+    // "ctrl+k" finds the keys shown as "Ctrl K".
+    const needle = query.trim().toLowerCase().replace(/(\S)\s*\+\s*(?=\S)/g, "$1 ");
+    return needle ? shortcuts.filter((shortcut) => searchText(shortcut).includes(needle)) : shortcuts;
+  });
+  // On touch devices the on-screen keyboard would cover the shortcuts.
+  const touch = new MediaQuery(MEDIA.touch);
 </script>
 
 <Modal
@@ -50,20 +78,43 @@
   width="360px"
   onclose={() => (ui.activeModal = null)}
 >
+  <div class="shortcuts-search">
+    <SearchInput
+      bind:value={query}
+      block
+      autofocus={!touch.current}
+      placeholder={m.shortcuts_search()}
+      ariaLabel={m.shortcuts_search()}
+      clearLabel={m.settings_search_clear()}
+    />
+  </div>
+  <!-- kit-ui-check-ignore: the fork keeps its flat one-column list; ShortcutSheet draws grouped two-column cards -->
   <div class="shortcuts-list">
-    {#each shortcuts as shortcut}
+    {#each shown as shortcut (shortcut.key)}
       <div class="shortcut-row">
         <!-- kit-ui-check-ignore: reference list enumerates compound alternatives ("j / ↓") and must stay visible on touch, where KbdBadge hides itself -->
         <kbd class="shortcut-key">{shortcut.key}</kbd>
         <span class="shortcut-action">{shortcut.action}</span>
       </div>
+    {:else}
+      <p class="shortcuts-empty" role="status">{m.shortcuts_no_match()}</p>
     {/each}
   </div>
 </Modal>
 
 <style>
+  .shortcuts-search {
+    margin-bottom: 8px;
+  }
+
   .shortcuts-list {
     padding: 0;
+  }
+
+  .shortcuts-empty {
+    padding: 5px 0;
+    font-size: 12px;
+    color: var(--text-muted);
   }
 
   .shortcut-row {

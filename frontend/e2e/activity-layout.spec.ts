@@ -127,3 +127,41 @@ test("shows the whole Sessions breakdown in narrow summary cards", async ({ page
   expect(line.length).toBeGreaterThan(1);
   expect(new Set(line.map((box) => box.height)).size).toBe(1);
 });
+
+// The fork keeps its labelled selectors here instead of upstream's filter
+// chips, so upstream's chip-width tests (#3771, #3799) do not apply. Picking a
+// value must still name it on the selector, and the first item must clear it.
+for (const [route, toolbar] of [
+  ["/activity", ".activity-toolbar"],
+  ["/quality", ".filter-group"],
+] as const) {
+  test(`names the picked value on each ${route} selector`, async ({ page }) => {
+    await page.goto(route);
+    const triggers = page.locator(`${toolbar} .kit-typeahead__trigger`);
+    await expect(triggers.first()).toBeVisible();
+    const count = await triggers.count();
+    expect(count).toBeGreaterThan(1);
+    const panel = page.locator(".kit-typeahead__panel");
+    const options = panel.locator(".kit-typeahead__option:not(.kit-typeahead__option--group)");
+
+    for (let i = 0; i < count; i++) {
+      const trigger = triggers.nth(i);
+      const label = trigger.locator(".kit-typeahead__value-label");
+      const name = (await label.textContent())!.trim();
+      await trigger.click();
+      await expect(panel).toBeVisible();
+      const picks = (await options.locator(".kit-typeahead__option-label").allTextContents()).map(
+        (row) => row.trim().replace(/ \([\d.,]+[kKM]?\)$/, ""),
+      );
+      expect(picks.length).toBeGreaterThan(1);
+      await options.nth(1).click();
+      await expect(panel).toBeHidden();
+      await expect(label).toHaveText(picks[1]!);
+
+      await trigger.click();
+      await options.first().click();
+      await expect(panel).toBeHidden();
+      await expect(label).toHaveText(name);
+    }
+  });
+}

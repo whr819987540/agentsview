@@ -59,7 +59,9 @@
   } from "../../stores/sessionEndMarks.svelte.js";
   import { isBranchChild } from "../sidebar/session-list-utils.js";
   import { showFlash, Table, TableHeaderCell } from "@kenn-io/kit-ui";
-  import { router } from "../../stores/router.svelte.js";
+  import { getBasePath, router } from "../../stores/router.svelte.js";
+  import { isRemoteConnection } from "../../api/runtime.js";
+  import { modelAliases } from "../../stores/modelAliases.svelte.js";
   import { insights } from "../../stores/insights.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
 
@@ -169,7 +171,7 @@
 
   let mainModelInfo = $derived(
     messagesStore.sessionId === session?.id
-      ? messagesStore.mainModelInfo
+      ? messagesStore.displayMainModelInfo
       : { model: "", reasoningEffort: "" },
   );
   let mainModel = $derived(formatModelEffort(mainModelInfo));
@@ -192,7 +194,7 @@
 
   function formatBreakdownTitle(entry: SessionUsageBreakdownEntry): string {
     const parts = [
-      entry.model || entry.source,
+      entry.model ? modelAliases.name(entry.model) : entry.source,
       `${formatBreakdownContext(entry)} ctx`,
       `${formatTokenCount(entry.output_tokens)} out`,
     ];
@@ -217,11 +219,22 @@
   let copiedLinkId = $state("");
   let copiedLinkTimer: ReturnType<typeof setTimeout> | undefined;
 
+  // A host app that embeds this page may set
+  // `window.__KIT_UI_HOST_APP_LINK_BASE__` to a URL prefix ending in `/`, such
+  // as `myapp://agentsview/`, for the archive on this computer only. Copy link
+  // to session then copies that prefix plus the session route and filters.
+  function hostSessionLink(href: string): string | null {
+    const base = (window as { __KIT_UI_HOST_APP_LINK_BASE__?: unknown })
+      .__KIT_UI_HOST_APP_LINK_BASE__;
+    if (typeof base !== "string" || isRemoteConnection()) return null;
+    return base + href.slice(getBasePath().length + 1);
+  }
+
   async function copySessionLink() {
     if (!session) return;
     const id = session.id;
     const href = router.buildSessionHref(id);
-    const url = window.location.origin + href;
+    const url = hostSessionLink(href) ?? window.location.origin + href;
     const ok = await copyToClipboard(url);
     if (!ok) return;
     copiedLinkId = id;
@@ -402,7 +415,7 @@
   onclick={handleClickOutside}
 />
 
-<div class="session-breadcrumb">
+<div class="session-breadcrumb" data-usage-loaded={usageStats.loaded}>
   {#if !ui.isMobileViewport && !ui.sidebarOpen}
     <div
       class="sidebar-controls"
@@ -610,7 +623,11 @@
                     onclick={() => void openers.openIn(opener)}
                   >
                     <span class="open-menu-num">
-                      <CodeIcon size="10" strokeWidth="2" aria-hidden="true" />
+                      {#if opener.id === "windows-terminal"}
+                        <SquareTerminalIcon size="10" strokeWidth="2" aria-hidden="true" />
+                      {:else}
+                        <CodeIcon size="10" strokeWidth="2" aria-hidden="true" />
+                      {/if}
                     </span>
                     <span class="open-menu-name">{opener.name}</span>
                   </button>
@@ -696,7 +713,7 @@
                     {row.label}
                   </span>
                   <span class="usage-breakdown-model">
-                    {row.model || row.source}
+                    {row.model ? modelAliases.name(row.model) : row.source}
                   </span>
                   <span class="usage-breakdown-tokens">
                     {formatBreakdownContext(row)} ctx
@@ -776,7 +793,7 @@
                 <Table unsorted
                   class="plan-usage-groups"
                   stickyHeader={false}
-                  ariaLabel={m.plan_usage_title()}
+                  aria-label={m.plan_usage_title()}
                 >
                   {#snippet header()}
                     <TableHeaderCell label={m.plan_usage_col_split()} />

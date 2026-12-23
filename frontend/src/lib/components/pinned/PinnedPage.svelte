@@ -17,7 +17,7 @@
   import { loadAssetImages, renderMarkdown } from "../../utils/markdown.js";
   import { highlightCodeFences } from "../../utils/highlight-fences.js";
   import { copyToClipboard } from "../../utils/clipboard.js";
-  import { normalizeMessagePreview } from "../../utils/messages.js";
+  import { normalizeMessagePreview, previewMessage, splitUserImageLines } from "../../utils/messages.js";
   $effect(() => {
     pins.loadAll(sessions.filters.project || undefined);
   });
@@ -101,10 +101,10 @@
     }
   }
 
-  function previewContent(content: string | null | undefined): string {
+  function previewContent(content: string | null | undefined, isUser: boolean): string {
     if (!content) return "";
     // Strip thinking tags and tool use markers for preview
-    const cleaned = content
+    const cleaned = (isUser ? previewMessage(content).text : content)
       .replace(/<antThinking>[\s\S]*?<\/antThinking>/g, "")
       .replace(/\[tool_use:.*?\]/g, "")
       .trim();
@@ -144,8 +144,10 @@
       {#each pins.pins as pin (`${pin.session_id}:${pin.message_key ?? pin.id}`)}
         {@const info = getSessionInfo(pin)}
         {@const isExpanded = expanded.has(pin.id)}
-        {@const preview = previewContent(pin.content)}
-        {@const hasMore = (pin.content?.length ?? 0) > 300}
+        {@const isUser = pin.role === "user"}
+        {@const preview = previewContent(pin.content, isUser)}
+        {@const hasImages = isUser && splitUserImageLines(pin.content ?? "").groups.length > 0}
+        {@const hasMore = hasImages || (pin.content?.length ?? 0) > 300}
         <div class="pin-card" class:expanded={isExpanded}>
           {#if pinError && failedPinId === pin.id}<p role="alert">{pinError}</p>{/if}
           <div class="pin-card-header">
@@ -153,8 +155,9 @@
               class="role-badge"
               class:user={pin.role === "user"}
               class:assistant={pin.role === "assistant"}
+              class:tool={pin.role === "tool"}
             >
-              {pin.role === "user" ? "U" : "A"}
+              {pin.role === "user" ? "U" : pin.role === "tool" ? "T" : "A"}
             </span>
             <span class="pin-agent">{info.agent}</span>
             <span class="pin-session-name">{truncate(info.name, 60)}</span>
@@ -165,7 +168,7 @@
           {#if pin.unresolved}
             <div class="pin-content-preview">{m.pinned_unresolved()}</div>
           {/if}
-          {#if preview}
+          {#if preview || hasImages}
             <div class="pin-content-wrap">
               {#if isExpanded && pin.content}
                 <div
@@ -175,6 +178,7 @@
                 >
                   {@html renderMarkdown(pin.content, {
                     renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted,
+                    fileLinksAsText: true,
                   })}
                 </div>
               {:else}
@@ -310,6 +314,11 @@
     color: var(--accent-blue-foreground);
   }
 
+  .role-badge.tool {
+    background: var(--text-muted);
+    color: var(--bg-surface);
+  }
+
   .pin-agent {
     font-size: 9px;
     font-weight: 600;
@@ -380,6 +389,9 @@
     border: 1px solid var(--border-muted);
     border-radius: 4px;
     padding: 0.15em 0.4em;
+  }
+  .pin-content-full :global(code.file-link-target) {
+    color: var(--text-muted);
   }
   .pin-content-full :global(pre:not(.unknown-xml-block)) {
     background: var(--code-bg);

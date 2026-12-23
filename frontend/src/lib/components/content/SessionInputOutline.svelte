@@ -1,8 +1,6 @@
 <script lang="ts">
-  import {
-    SplitResizeHandle,
-    type SplitResizeEvent,
-  } from "@kenn-io/kit-ui";
+  import type { SplitResizeEvent } from "@kenn-io/kit-ui";
+  import PaneDivider from "../shared/PaneDivider.svelte";
   import { tick, untrack } from "svelte";
   import { fetchSessionInputOutline } from "../../api/inputOutline.js";
   import type { ServiceInputOutlineItem as InputOutlineItem } from "../../api/generated/index.js";
@@ -270,7 +268,7 @@
 </section>
 {#if items.length > 0}
   <div class="outline-resize">
-    <SplitResizeHandle
+    <PaneDivider
       orientation="vertical"
       ariaLabel={m.session_input_outline_resize()}
       ariaValueMin={SESSION_INPUT_OUTLINE_HEIGHT_MIN}

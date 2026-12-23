@@ -18,6 +18,14 @@ interface FolderRow {
   updated_at: string;
 }
 
+/** The fields the folder API's request bodies carry, across its routes. */
+interface FolderBody {
+  project: string;
+  name: string;
+  parent_id?: number;
+  session_ids: string[];
+}
+
 /**
  * In-memory stand-in for the session folder API. Specs share one fixture
  * archive, so folders written there would hide sessions from other specs.
@@ -36,7 +44,7 @@ async function mockFolderApi(page: Page): Promise<FolderRow[]> {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace(/^\/api\/v1\/session-folders/, "");
     const method = request.method();
-    const body = request.postData() ? request.postDataJSON() : {};
+    const body = (request.postData() ? request.postDataJSON() : {}) as FolderBody;
     const byId = path.match(/^\/(\d+)(\/sessions|\/parent)?$/);
     const folder = byId ? folders.find((f) => f.id === Number(byId[1])) : undefined;
 

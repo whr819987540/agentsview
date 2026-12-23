@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -15,11 +16,13 @@ import (
 	"go.kenn.io/agentsview/internal/apiclient"
 	"go.kenn.io/agentsview/internal/archivepush"
 	"go.kenn.io/agentsview/internal/config"
+	"go.kenn.io/agentsview/internal/dbtest"
 	"go.kenn.io/agentsview/internal/storage"
 	syncpkg "go.kenn.io/agentsview/internal/sync"
 )
 
 func TestResolvePushProjects(t *testing.T) {
+	t.Parallel()
 	tests := []projectResolutionCase[ReplicaPushConfig]{
 		{
 			name:        "config include used when no flags",
@@ -70,6 +73,7 @@ func TestResolvePushProjects(t *testing.T) {
 }
 
 func TestArchiveWriteBackendPGPushPostsToDaemon(t *testing.T) {
+	t.Parallel()
 	var gotAuth string
 	ts := pushRuntimeServer(t, "/api/v1/push/pg", func(
 		w http.ResponseWriter,
@@ -383,6 +387,7 @@ func testReplicaPusher(session archivepush.ReplicaSession) *replicaPusher {
 // stay generation-wide, and a deferring vector phase forces the next push
 // back to generation-wide before scoping resumes.
 func TestPGPusherScopesChangeVectorPushes(t *testing.T) {
+	t.Parallel()
 	target := &fakeTarget{pushResult: storage.PushResult{
 		Vectors: storage.VectorPushResult{GenerationID: 1},
 	}}
@@ -415,6 +420,7 @@ func TestPGPusherScopesChangeVectorPushes(t *testing.T) {
 // Only a change push may skip when the archive holds nothing new. Startup,
 // interval, shutdown, and full pushes keep the upkeep a skipped push leaves.
 func TestReplicaPusherSkipsOnlyChangePushes(t *testing.T) {
+	t.Parallel()
 	target := &fakeTarget{}
 	pusher, _ := newTestReplicaPusher(target)
 	ctx := t.Context()
@@ -439,6 +445,7 @@ func TestReplicaPusherSkipsOnlyChangePushes(t *testing.T) {
 // generation was recreated meanwhile. Scoping resumes with the first
 // response that carries an id.
 func TestPGPusherZeroGenerationKeepsReconcile(t *testing.T) {
+	t.Parallel()
 	target := &fakeTarget{}
 	pusher, _ := newTestReplicaPusher(target)
 	pusher.vectors.needed = true
@@ -487,6 +494,7 @@ func TestPGPusherPushErrorForcesReconcile(t *testing.T) {
 // whenever a push reconciles a different generation, so a later scoped push
 // always carries the current id for the vector phase to compare against.
 func TestPGPusherThreadsGenerationID(t *testing.T) {
+	t.Parallel()
 	target := &fakeTarget{}
 	pusher, _ := newTestReplicaPusher(target)
 	pusher.vectors.needed = true
@@ -528,6 +536,7 @@ func TestPGPusherThreadsGenerationID(t *testing.T) {
 }
 
 func TestPGPusherEnsuresPricingBeforeConnect(t *testing.T) {
+	t.Parallel()
 	var events []string
 	target := &fakeTarget{
 		onPush: func() { events = append(events, "push") },
@@ -567,6 +576,7 @@ func TestPGPusherPricingFailureWarnsAndContinues(t *testing.T) {
 }
 
 func TestPGPusherCanceledPricingStopsBeforeConnect(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	connectCalled := false
 	pusher := testReplicaPusher(archivepush.ReplicaSession{
@@ -627,6 +637,7 @@ func TestPgPusherErrorsNameTheFailedStep(t *testing.T) {
 // The watch records the push stage with its own progress hook. A hook the
 // caller set must keep firing.
 func TestPgPusherKeepsTheCallerStageHook(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestReplicaPusher(&fakeTarget{})
 	var stages []archivepush.Stage
 	p.session.OnStage = func(s archivepush.Stage) func() {
@@ -640,6 +651,7 @@ func TestPgPusherKeepsTheCallerStageHook(t *testing.T) {
 }
 
 func TestPgPusher_ConnectsOnceAndReuses(t *testing.T) {
+	t.Parallel()
 	target := &fakeTarget{}
 	p, rec := newTestReplicaPusher(target)
 	require.NoError(t, p.push(t.Context(), reasonChange, false))
@@ -706,6 +718,7 @@ func TestResolveWatchTargets_ErrorsOnEmptyURL(t *testing.T) {
 }
 
 func TestResolveWatchTargets_ResolvesProjects(t *testing.T) {
+	t.Parallel()
 	appCfg := config.Config{
 		PG: config.PGConfig{
 			URL:         "postgres://u:p@localhost:5432/db?sslmode=disable",
@@ -745,6 +758,7 @@ func TestResolveWatchTargets_IgnoresBrokenUnselectedTarget(t *testing.T) {
 }
 
 func TestResolvePGTargetSelections_DefaultAndAll(t *testing.T) {
+	t.Parallel()
 	appCfg := config.Config{
 		DefaultPG: "work",
 		PGTargets: map[string]config.PGConfig{
@@ -851,6 +865,7 @@ func TestNewPGPushCommandRejectsAllWatch(t *testing.T) {
 // the generation, each session it deferred keeps a per-session repair until
 // its vectors push, and later deferrals of other sessions owe no repair.
 func TestPGPusherFullVectorRepairNarrowsToDeferredSessions(t *testing.T) {
+	t.Parallel()
 	deferred := func(ids ...string) storage.PushResult {
 		return storage.PushResult{Errors: len(ids), Vectors: storage.VectorPushResult{
 			GenerationID: 1, SessionsDeferred: len(ids), DeferredSessionIDs: ids,
@@ -896,6 +911,7 @@ func TestPGPusherFullVectorRepairNarrowsToDeferredSessions(t *testing.T) {
 // carry the request, a full push that never started keeps it, and once a
 // full push starts, later full pushes rewrite only what changed.
 func TestPusherKeepsRewriteRequestUntilAFullPushStarts(t *testing.T) {
+	t.Parallel()
 	steps := []struct {
 		full bool
 		err  error
@@ -919,4 +935,85 @@ func TestPusherKeepsRewriteRequestUntilAFullPushStarts(t *testing.T) {
 		rewrite = append(rewrite, opts.RewriteUnchanged)
 	}
 	assert.Equal(t, []bool{false, true, true, false}, rewrite)
+}
+
+func TestArchiveWriteBackendPGWatchBacksOffAndResets(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		dataDir := t.TempDir()
+		dbPath := filepath.Join(dataDir, "sessions.db")
+		dbtest.OpenTestDBAt(t, dbPath)
+
+		start := time.Now()
+		var attempts []time.Duration
+		calls := 0
+		var loopRef *pushLoop
+
+		backend := newDaemonArchiveWriteBackendForTest(
+			config.Config{DataDir: dataDir, DBPath: dbPath},
+			"http://127.0.0.1:0",
+		)
+		backend.watchHooks = &archivePushWatchHooks{
+			startArchiveNotifications: func(context.Context, func()) (func(), func()) {
+				return func() {}, func() {}
+			},
+			newLoop: func(
+				label string, debounce, interval time.Duration,
+				push func(context.Context, pushReason, *syncpkg.WatchBatch) error,
+			) (*pushLoop, func()) {
+				loop, ticker := newPushLoopWithLabel(label, debounce, interval, push)
+				loopRef = loop
+				return loop, ticker.Stop
+			},
+			replicaPush: func(_ context.Context, reason pushReason, _ ReplicaPushConfig) (storage.PushResult, error) {
+				if reason == reasonShutdown {
+					return storage.PushResult{}, nil
+				}
+				calls++
+				attempts = append(attempts, time.Since(start))
+				if calls <= 4 {
+					return storage.PushResult{}, storage.PushNotStartedError{
+						Err: errors.New("pg ping: connection refused"),
+					}
+				}
+				return storage.PushResult{SessionsPushed: 1}, nil
+			},
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			done <- backend.ReplicaPushWatch(
+				ctx, pgReplica{},
+				storage.ConfiguredReplica{Target: storage.ReplicaTarget{
+					URL: "postgres://user:pass@host/db",
+				}},
+				ReplicaPushConfig{}, nil, nil,
+				10*time.Second, 35*time.Second,
+			)
+		}()
+
+		// Wait for startup failure at t=0 + 3 backed-off retries (10s, 30s, 65s) + recovery (100s).
+		time.Sleep(105 * time.Second)
+		synctest.Wait()
+
+		// After recovery, an archive notification uses normal 10s debounce (105s+10s=115s).
+		loopRef.NotifyArchiveChanged()
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+
+		cancel()
+		require.NoError(t, receiveArchiveTest(t, done))
+
+		assert.Equal(t, []time.Duration{
+			0,
+			10 * time.Second,
+			30 * time.Second,
+			65 * time.Second,
+			100 * time.Second,
+			115 * time.Second,
+		}, attempts)
+	})
 }

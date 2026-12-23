@@ -7,13 +7,11 @@ import (
 	"log"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 	"go.kenn.io/agentsview/internal/parser"
-	"go.kenn.io/kit/atomicfile"
 )
 
 // AgentDirectoryConfig is the shared [agents.<id>] configuration. A nil
@@ -78,6 +76,12 @@ func (c *Config) applyAgentDirectories(value any) error {
 			}
 			c.agentHomes[def.Type] = dedupeTrimmedStrings(entry.Homes)
 		}
+		if entry.Dirs != nil {
+			if c.fileAgentDirs == nil {
+				c.fileAgentDirs = make(map[parser.AgentType][]string)
+			}
+			c.fileAgentDirs[def.Type] = slices.Clone(entry.Dirs)
+		}
 		if entry.Dirs != nil && c.agentDirSource[def.Type] != dirEnv {
 			c.AgentDirs[def.Type] = entry.Dirs
 			c.agentDirSource[def.Type] = dirFile
@@ -105,16 +109,11 @@ func agentDirectoryArray(key string, value any) []string {
 	return values
 }
 
-func setAgentHomes(config map[string]any, homes map[parser.AgentType][]string) error {
-	return setAgentDirectoryLists(config, "homes", homes)
-}
-
-// setAgentDirectoryLists writes one list field of each listed [agents.<id>]
-// table, removing the field when its list is empty and the table when
-// nothing else remains in it.
-func setAgentDirectoryLists(
-	config map[string]any, field string, lists map[parser.AgentType][]string,
-) error {
+// setAgentList writes one list field of each listed [agents.<id>] table and
+// drops the table when nothing else remains in it. A nil list removes the
+// field. An empty list also removes homes and hidden_dirs, but an empty dirs
+// is written as is, because it clears the default scan folders.
+func setAgentList(config map[string]any, key string, lists map[parser.AgentType][]string) error {
 	if len(lists) == 0 {
 		return nil
 	}
@@ -127,10 +126,10 @@ func setAgentDirectoryLists(
 		if err != nil {
 			return err
 		}
-		if len(dirs) == 0 {
-			delete(entry, field)
+		if dirs == nil || (key != "dirs" && len(dirs) == 0) {
+			delete(entry, key)
 		} else {
-			entry[field] = dirs
+			entry[key] = dirs
 		}
 		if len(entry) == 0 {
 			delete(agents, string(agent))
@@ -155,7 +154,7 @@ func (c Config) HiddenSessionDirs(agent parser.AgentType) []string {
 		keys[raw] = struct{}{}
 		// Hand-written entries may use ~ or a symbolic link; resolve them
 		// the way configured roots were resolved.
-		if dir, _, err := normalizeRuntimeSessionRoot(agent, raw); err == nil {
+		if dir, _, err := normalizeRuntimeSessionRoot(c.env, agent, raw); err == nil {
 			if key, err := sessionSourceComparisonKey(dir); err == nil {
 				keys[key] = struct{}{}
 			}
@@ -275,7 +274,7 @@ func convertAgentTableMap(raw map[string]any) (bool, error) {
 
 func (c *Config) migrateAgentTables() error {
 	return c.withConfigLock(func() error {
-		data, err := os.ReadFile(c.configPath())
+		data, err := readSharedFile(c.configPath())
 		if os.IsNotExist(err) {
 			return nil
 		}
@@ -286,36 +285,9 @@ func (c *Config) migrateAgentTables() error {
 		if err != nil || !changed {
 			return err
 		}
-		path := c.configPath()
-		temp, err := os.CreateTemp(filepath.Dir(path), ".config.toml.*")
-		if err != nil {
-			return fmt.Errorf("creating temporary agent configuration: %w", err)
+		if err := writeConfigFileAtomically(c.configPath(), []byte(converted)); err != nil {
+			return fmt.Errorf("writing agent configuration: %w", err)
 		}
-		tempPath := temp.Name()
-		defer func() {
-			if tempPath != "" {
-				_ = os.Remove(tempPath)
-			}
-		}()
-		if err := temp.Chmod(0o600); err != nil {
-			_ = temp.Close()
-			return fmt.Errorf("setting temporary agent configuration permissions: %w", err)
-		}
-		if _, err := temp.WriteString(converted); err != nil {
-			_ = temp.Close()
-			return fmt.Errorf("writing temporary agent configuration: %w", err)
-		}
-		if err := temp.Sync(); err != nil {
-			_ = temp.Close()
-			return fmt.Errorf("syncing temporary agent configuration: %w", err)
-		}
-		if err := temp.Close(); err != nil {
-			return fmt.Errorf("closing temporary agent configuration: %w", err)
-		}
-		if err := atomicfile.Replace(tempPath, path); err != nil {
-			return fmt.Errorf("replacing agent configuration: %w", err)
-		}
-		tempPath = ""
 		return nil
 	})
 }
@@ -326,11 +298,18 @@ func (c *Config) migrateAgentTables() error {
 func (c *Config) AdoptSessionSources(src Config) {
 	c.DisabledAgents = slices.Clone(src.DisabledAgents)
 	c.AgentDirs = cloneAgentMap(src.AgentDirs, slices.Clone)
+	c.LocalOrcaDirs = slices.Clone(src.LocalOrcaDirs)
 	c.agentHomes = cloneAgentMap(src.agentHomes, slices.Clone)
 	c.agentHiddenDirs = cloneAgentMap(src.agentHiddenDirs, slices.Clone)
+	c.fileAgentDirs = cloneAgentMap(src.fileAgentDirs, slices.Clone)
+	c.defaultAgentDirs = cloneAgentMap(src.defaultAgentDirs, slices.Clone)
+	c.envAgentDirs = cloneAgentMap(src.envAgentDirs, slices.Clone)
+	c.SyncInterval = src.SyncInterval
+	c.BackgroundSyncInterval = src.BackgroundSyncInterval
 	c.agentDirSource = maps.Clone(src.agentDirSource)
 	c.SessionSources = slices.Clone(src.SessionSources)
 	c.SourceMachines = cloneAgentMap(src.SourceMachines, maps.Clone)
+	c.SourceIdentities = maps.Clone(src.SourceIdentities)
 	c.ProviderMetadata = cloneAgentMap(src.ProviderMetadata,
 		func(dirs map[string][]string) map[string][]string {
 			return cloneAgentMap(dirs, slices.Clone)

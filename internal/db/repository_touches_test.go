@@ -3,6 +3,7 @@ package db
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/v2"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -14,6 +15,22 @@ import (
 	"go.kenn.io/agentsview/internal/export"
 )
 
+func TestArtifactRepositoryTouchesWithholdExactPath(t *testing.T) {
+	t.Parallel()
+	d := testDB(t)
+	require.NoError(t, d.ConfigureArtifactLocalMachine(t.Context(), testLocalInstallation))
+	refs := repositoryTouchRefs(t, d, export.ProjectIdentityObservation{Project: "app", Machine: "local", RootPath: "/workspace/app", RepositoryPath: "/workspace/app"})
+	refs[0].PathExact = true
+	raw, err := json.Marshal(refs)
+	require.NoError(t, err)
+	shared, err := decodeArtifactRepositoryTouches(string(raw))
+	require.NoError(t, err)
+	require.Len(t, shared, 1)
+	assert.False(t, shared[0].PathExact)
+	assert.Nil(t, shared[0].Identity)
+	assert.Equal(t, export.ProjectResolutionUnknown, shared[0].Resolution)
+}
+
 // testTouch returns a valid catalog-safe reference for a remote repository.
 func testTouch(name string) []export.ProjectReference {
 	digest := sha256.Sum256([]byte(name))
@@ -22,6 +39,7 @@ func testTouch(name string) []export.ProjectReference {
 }
 
 func TestMergeRepositoryTouchEvidencePreservesFreshOrderAndAmbiguity(t *testing.T) {
+	t.Parallel()
 	a, b := testTouch("a")[0], testTouch("b")[0]
 	a.Identity.RootKey, b.Identity.RootKey = "root-a", "root-b"
 	ambiguous := a
@@ -130,6 +148,7 @@ func TestRepositoryTouchesFollowUniqueCalls(t *testing.T) {
 }
 
 func TestRepositoryTouchesUnchangedTranscriptQueuesArtifact(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		run  func(*testing.T)
@@ -186,6 +205,7 @@ func TestRepositoryTouchesUnchangedTranscriptQueuesArtifact(t *testing.T) {
 }
 
 func TestCopyRepositoryTouchesPromotesSameCheckout(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "source.db")
@@ -225,6 +245,7 @@ func TestCopyRepositoryTouchesPromotesSameCheckout(t *testing.T) {
 }
 
 func TestCopyRepositoryTouchesMatchesRepeatedAndMissingIDs(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	sourcePath := filepath.Join(t.TempDir(), "source.db")
 	source := testDBAtPath(t, sourcePath, "source")
@@ -327,6 +348,7 @@ func TestSavedTouchSurvivesLooseningUsagePolicy(t *testing.T) {
 }
 
 func TestUsageOnlyRebuildMatchesMovedCallsByOpaqueID(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	sourcePath := filepath.Join(t.TempDir(), "source.db")
 	source := testDBAtPath(t, sourcePath, "source")
@@ -363,4 +385,53 @@ func TestUsageOnlyRebuildMatchesMovedCallsByOpaqueID(t *testing.T) {
 	require.NoError(t, dest.ReplaceSessionMessages(ctx, "s", messages))
 	require.NoError(t, dest.CopySessionMetadataFrom(ctx, sourcePath))
 	assert.Equal(t, want, savedTouchLabels(t, dest, "s"))
+}
+
+func TestReplacementCheckoutTouchRemainsUnknown(t *testing.T) {
+	old, replacement := testTouch("original")[0], testTouch("replacement")[0]
+	old.Identity.RootKey, replacement.Identity.RootKey = "same-checkout-path", "same-checkout-path"
+	merged := MergeRepositoryTouchEvidence([]export.ProjectReference{old}, []export.ProjectReference{replacement})
+	require.Len(t, merged, 1)
+	require.Equal(t, "example.com/replacement", merged[0].Identity.NormalizedRemote)
+	assert.Equal(t, export.ProjectResolutionUnknown, merged[0].Resolution)
+	merged = MergeRepositoryTouchEvidence(merged, []export.ProjectReference{replacement})
+	require.Len(t, merged, 1)
+	assert.Equal(t, export.ProjectResolutionUnknown, merged[0].Resolution)
+	t.Run("remote removed then replaced", func(t *testing.T) {
+		local := old
+		identity := *old.Identity
+		identity.Kind, identity.Key, identity.NormalizedRemote = export.ProjectKindMachineRoot, "local-key", ""
+		local.Identity = &identity
+		merged := MergeRepositoryTouchEvidence([]export.ProjectReference{old}, []export.ProjectReference{local})
+		require.Len(t, merged, 1)
+		require.Equal(t, export.ProjectResolutionUnknown, merged[0].Resolution)
+		merged = MergeRepositoryTouchEvidence(merged, []export.ProjectReference{replacement})
+		require.Len(t, merged, 1)
+		assert.Equal(t, export.ProjectResolutionUnknown, merged[0].Resolution)
+	})
+	t.Run("unknown parent replaced by nested checkout", func(t *testing.T) {
+		parent := old
+		parent.Resolution = export.ProjectResolutionUnknown
+		nested := replacement
+		identity := *replacement.Identity
+		identity.RootKey = "nested-checkout-path"
+		nested.Identity = &identity
+		nested.LocalAncestorRootKeys = []string{parent.Identity.RootKey}
+		merged := MergeRepositoryTouchEvidence([]export.ProjectReference{parent}, []export.ProjectReference{nested})
+		require.Len(t, merged, 1)
+		assert.Equal(t, export.ProjectResolutionUnknown, merged[0].Resolution)
+	})
+	t.Run("changed legacy root key", func(t *testing.T) {
+		fresh := replacement
+		identity := *replacement.Identity
+		identity.RootKey = "corrected-checkout-path"
+		fresh.Identity = &identity
+		merged := MergeRepositoryTouchEvidence([]export.ProjectReference{old}, []export.ProjectReference{fresh})
+		require.Len(t, merged, 2)
+		assert.Equal(t, export.ProjectResolutionUnknown, merged[1].Resolution)
+		identity.Kind, identity.Key, identity.NormalizedRemote = export.ProjectKindMachineRoot, "local-key", ""
+		merged = MergeRepositoryTouchEvidence([]export.ProjectReference{old}, []export.ProjectReference{fresh})
+		require.Len(t, merged, 2)
+		assert.Equal(t, export.ProjectResolutionResolved, merged[1].Resolution)
+	})
 }

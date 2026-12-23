@@ -37,8 +37,8 @@ var (
 	ErrInvalidCommitOrigin    = errors.New("commit origin must be a valid Git remote URL or host/path")
 	ErrCommitLinksUnavailable = errors.New("commit links are unavailable from this backend")
 	commitSHARE               = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
-	commitCommandRE           = regexp.MustCompile(`["']?(?:cmd|command)["']?\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60)`)
-	commitToolCallRE          = regexp.MustCompile(`\btools\.\w+\s*\(`)
+	commitCommandRE           = parser.CodeModeCommandRE
+	commitToolCallRE          = parser.CodeModeToolCallRE
 	commitPollRE              = regexp.MustCompile(`\btools\.write_stdin\s*\(\s*\{[^{}]*["']?session_id["']?\s*:\s*([0-9]+)`)
 	commitRunningRE           = regexp.MustCompile(`(?m)^Process running with session ID ([0-9]+)\r?$`)
 	commitCellRE              = regexp.MustCompile(`(?m)^Script running with cell ID (\S+)\r?$`)
@@ -124,37 +124,11 @@ func commitCommandText(input string) string {
 	if len(commitToolCallRE.FindAllStringIndex(input, -1)) != 1 || len(commitCommandRE.FindAllStringIndex(input, -1)) != 1 {
 		return ""
 	}
-	commands := literalCommands(input)
+	commands := parser.LiteralCommands(input)
 	if len(commands) != 1 {
 		return ""
 	}
 	return commands[0]
-}
-
-func literalCommands(input string) []string {
-	var commands []string
-	for _, match := range commitCommandRE.FindAllStringSubmatchIndex(input, -1) {
-		after := strings.TrimLeft(input[match[1]:], " \t\r\n")
-		literal := input[match[2]:match[3]]
-		if len(after) == 0 || (after[0] != ',' && after[0] != '}') || strings.Contains(literal, "${") {
-			continue
-		}
-		var decoded strings.Builder
-		valid := true
-		for rest := literal[1 : len(literal)-1]; rest != ""; {
-			r, _, tail, err := strconv.UnquoteChar(rest, literal[0])
-			if err != nil {
-				valid = false
-				break
-			}
-			decoded.WriteRune(r)
-			rest = tail
-		}
-		if valid {
-			commands = append(commands, decoded.String())
-		}
-	}
-	return commands
 }
 
 type commitCall struct {
@@ -951,8 +925,8 @@ func (d *DB) CommitSessionLinks(ctx context.Context, shas []string, origin strin
 
 // NormalizeCommitSHAs validates and lowercases lookup queries.
 func NormalizeCommitSHAs(shas []string) ([]string, error) {
-	if len(shas) > MaxCommitSHAs {
-		return nil, fmt.Errorf("provide at most %d commit SHAs: %w", MaxCommitSHAs, ErrInvalidCommitSHA)
+	if len(shas) == 0 || len(shas) > MaxCommitSHAs {
+		return nil, fmt.Errorf("provide 1 to %d commit SHAs: %w", MaxCommitSHAs, ErrInvalidCommitSHA)
 	}
 	queries := make([]string, len(shas))
 	for i, sha := range shas {
@@ -1032,6 +1006,36 @@ func (d *DB) SessionCommitLinkRowsBySession(ctx context.Context, ids []string) (
 	return out, tx.Commit()
 }
 
+// ListScopedCommitLinkRows returns live commit links for all sessions matching
+// the project filter scope, keyed by session ID.
+func (d *DB) ListScopedCommitLinkRows(
+	ctx context.Context, projects, excludeProjects []string,
+) (map[string][]CommitLinkRow, error) {
+	tx, err := d.getReader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	owners, err := resolveTrailerOwners(ctx, tx, "1=1")
+	if err != nil {
+		return nil, err
+	}
+	where := "s.id IS NOT NULL"
+	projWhere, args := projectScopeWhere("s.project", projects, excludeProjects)
+	if projWhere != "" {
+		where += " AND " + projWhere
+	}
+	rows, err := sessionCommitLinkRows(ctx, tx, owners, where, args...)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]CommitLinkRow)
+	for _, row := range rows {
+		out[row.SessionID] = append(out[row.SessionID], row)
+	}
+	return out, tx.Commit()
+}
+
 // RetainedCommitLinkRows returns links whose sessions were permanently deleted.
 func (d *DB) RetainedCommitLinkRows(ctx context.Context) ([]CommitLinkRow, error) {
 	tx, err := d.getReader().BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -1067,7 +1071,8 @@ func sessionCommitLinkRows(ctx context.Context, q messageRowsQuerier, owners, wh
 		}
 		if ordinal.Valid {
 			r.TurnOrdinal = new(int(ordinal.Int64))
-			r.TurnText = stringutil.SafeTruncate(text.String, 2000)
+			prompt, _ := parser.SplitUserImageLines(text.String)
+			r.TurnText = stringutil.SafeTruncate(prompt, 2000)
 		}
 		out = append(out, r)
 	}

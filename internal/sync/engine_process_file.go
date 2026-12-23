@@ -37,13 +37,15 @@ type sourceMissingMember struct {
 }
 
 type processResult struct {
-	// sourceBytes is the physical source size used to acquire the retention
-	// lease and to account this result against the pending write batch byte
-	// cap. Zero on lease-free skips.
-	sourceBytes               int64
-	sqliteContainerResultPath string
-	results                   []parser.ParseResult
-	excludedSessionIDs        []string
+	fullParseReason string
+	// sourceBytes is the byte estimate used for the retention lease and pending
+	// write batch cap. Appends use bytes parsed; full parses and split reparses
+	// use the source estimate. Skips use zero.
+	sourceBytes                int64
+	sqliteContainerResultPath  string
+	results                    []parser.ParseResult
+	excludedSessionIDs         []string
+	emptyPlaceholderSessionIDs []string
 	// preservedSessionIDs are higher-ranked members omitted by a shared source;
 	// they remain present while lower-ranked source ownership is reconciled.
 	preservedSessionIDs []string
@@ -108,6 +110,8 @@ type processResult struct {
 	// messages can reuse existing ordinals, so the default
 	// append-only writeMessages would silently drop the rewrite.
 	forceReplace bool
+	// ordinalDrift requires an atomic replacement so a failed recovery retries.
+	ordinalDrift bool
 	cacheKey     string
 	// retrySessionIDs carries provider per-result data-version state.
 	// Legacy parsers use needsRetry as a source-wide fallback.
@@ -290,14 +294,20 @@ func (e *Engine) processFile(
 	// fingerprint are unchanged.
 	if cacheSkip && !e.forceParseBypassesCache(file) {
 		if e.shouldUseCachedSkip(file, mtime, sourceFingerprint) {
-			if e.pathNeedsCachedSkipBypass(ctx, file.Agent, file.Path) {
+			indexChanged, indexErr := e.s3CodexCachedSkipIndexChanged(ctx, file)
+			if indexErr != nil {
+				return processResult{err: indexErr, noCacheSkip: true}
+			}
+			if indexChanged ||
+				e.pathNeedsCachedSkipBypass(ctx, file.Agent, file.Path) {
 				e.clearSkip(ctx, file.Path)
 			} else {
 				return processResult{
-					skip:       true,
-					mtime:      mtime,
-					cacheSkip:  true,
-					cachedSkip: true,
+					skip:              true,
+					mtime:             mtime,
+					cacheSkip:         true,
+					cachedSkip:        true,
+					sourceFingerprint: sourceFingerprint,
 				}
 			}
 		}
@@ -621,10 +631,12 @@ func (e *Engine) processProviderFile(
 	// per-file stat signature matches the last verified pass, its parse
 	// inputs are unchanged, so skip before re-reading the whole message
 	// and part tree (see opencode_storage_gate.go). The captured state
-	// also feeds the post-parse promotion below.
+	// also feeds the post-parse promotion below. Check archive repair state
+	// on each pass: project and data-version changes need no file change.
 	storageState, storageSnap, storageStateOK := e.openCodeStorageSessionGateState(file)
 	if storageStateOK &&
-		e.openCodeStorageSessionFresh(file.Path, storageState) {
+		e.openCodeStorageSessionFresh(file.Path, storageState) &&
+		e.providerFreshDigestSourceCurrentInDB(ctx, file.Agent, e.effectiveSourcePath(file.Path)) {
 		return processResult{skip: true}, true
 	}
 
@@ -1134,11 +1146,11 @@ func (e *Engine) processProviderFile(
 	var incRes processResult
 	var incOK bool
 	if codexForceFullParse {
-		incRes = processResult{forceReplace: true}
+		incRes = processResult{forceReplace: true, fullParseReason: "invalid checkpoint"}
 	} else if codexAuditDeepVerify {
 		// The audit content-hashes the full source below and repairs only
 		// on mismatch; never tail-apply against a prefix it cannot prove.
-		incRes = processResult{}
+		incRes = processResult{fullParseReason: "checkpoint audit"}
 	} else if !forceSourceCwdParse {
 		incRes, incOK = e.tryProviderIncrementalAppend(
 			ctx, provider, source, file, fingerprint,
@@ -1265,9 +1277,12 @@ func (e *Engine) processProviderFile(
 	memberForceParseRequested := e.forceParse || e.forceFullParse || file.ForceParse ||
 		fileForceFullParse
 	if !forceSourceCwdParse && !incForceReplace && !memberForceParseRequested &&
-		e.providerSourceUnchangedInDB(
+		(e.providerDBBackedWorkerSourceFresh(ctx, file.Agent, source, fingerprint) || e.providerSourceUnchangedInDB(
 			ctx, source, fingerprint, providerSemantics, preParseStatHash,
-		) {
+		)) {
+		if storageStateOK {
+			e.promoteOpenCodeStorageSession(file.Path, storageState, fingerprint.Hash, storageSnap)
+		}
 		return processResult{
 			skip:      true,
 			mtime:     fingerprint.MTimeNS,
@@ -1374,6 +1389,7 @@ func (e *Engine) processProviderFile(
 		stagedSink.database = e.db
 		stagedSink.idPrefix = e.idPrefix
 		stagedSink.disableSignals = e.disableSignalRecompute
+		stagedSink.afterStageEvent = e.codexStagedEventHook
 		stagedGCRelease = beginStagedColdSync()
 	}
 	admission := &providerResultAdmission{
@@ -1382,6 +1398,32 @@ func (e *Engine) processProviderFile(
 		policy:          providerSemantics.UnchangedResults,
 		codexIdentities: isCodexFormatAgent(file.Agent) && stagedSink == nil,
 	}
+	if !e.forceParse && (file.Agent == parser.AgentClaude || isCodexFormatAgent(file.Agent)) {
+		reason := incRes.fullParseReason
+		if reason == "" {
+			switch {
+			case e.forceFullParse:
+				reason = "forced full sync"
+			case file.ForceFullParse:
+				reason = "source refresh"
+			case forceSourceCwdParse:
+				reason = "cwd filter changed"
+			case sourceForceReplace:
+				reason = "subagent title changed"
+			}
+		}
+		if e.archiveRebuildIndex != nil && reason == "no single stored session for source" {
+			reason = "archive rebuild"
+		}
+		if reason != "" {
+			logPath := file.Path
+			if e.pathRewriter != nil {
+				logPath = "remote source"
+			}
+			log.Printf("full parse %s %s: %s", file.Agent, logPath, reason)
+		}
+	}
+
 	var outcome parser.ParseOutcome
 	if stagedSink != nil {
 		if e.forceParseRequested(file) {
@@ -1389,10 +1431,8 @@ func (e *Engine) processProviderFile(
 				providerDiscoveredPath(source),
 			)
 		}
-		stagedConfig := providerConfig
-		stagedConfig.Machine = machine
 		outcome, err = stagedCodexParseOutcome(
-			ctx, stagedConfig, source, fingerprint, stagedSink,
+			ctx, provider, machine, source, stagedSink,
 		)
 		if err == nil {
 			outcome, err = admission.admitAll(outcome)
@@ -1486,6 +1526,7 @@ func (e *Engine) processProviderFile(
 			e.anomalies.recordUnsupportedSourceLayout(string(file.Agent), file.Path)
 		}
 		excludedSessionIDs := append([]string(nil), outcome.ExcludedSessionIDs...)
+		emptyPlaceholderSessionIDs := append([]string(nil), outcome.EmptyPlaceholderSessionIDs...)
 		preservedSessionIDs := providerPreservedSessionIDs(provider, source)
 		var missingMembers []sourceMissingMember
 		if file.Agent == parser.AgentKiro &&
@@ -1552,17 +1593,18 @@ func (e *Engine) processProviderFile(
 		skipRes := processResult{
 			// A complete Kiro source can report no current rows while still
 			// owning stored members that need source-missing reconciliation.
-			skip:                 !outcome.ForceReplace && len(missingMembers) == 0,
-			excludedSessionIDs:   excludedSessionIDs,
-			preservedSessionIDs:  preservedSessionIDs,
-			sourceMissingMembers: missingMembers,
-			sourceBytes:          sourceBytes,
-			mtime:                fingerprint.MTimeNS,
-			cacheSkip:            cacheSkip,
-			cacheKey:             cacheKey,
-			noCacheSkip:          !cleanCache,
-			forceReplace:         outcome.ForceReplace,
-			suppressPresenceSweep: outcome.SkipReason == parser.SkipUnsupportedSource ||
+			skip:                       !outcome.ForceReplace && len(missingMembers) == 0 && len(emptyPlaceholderSessionIDs) == 0,
+			excludedSessionIDs:         excludedSessionIDs,
+			emptyPlaceholderSessionIDs: emptyPlaceholderSessionIDs,
+			preservedSessionIDs:        preservedSessionIDs,
+			sourceMissingMembers:       missingMembers,
+			sourceBytes:                sourceBytes,
+			mtime:                      fingerprint.MTimeNS,
+			cacheSkip:                  cacheSkip,
+			cacheKey:                   cacheKey,
+			noCacheSkip:                !cleanCache,
+			forceReplace:               outcome.ForceReplace,
+			suppressPresenceSweep: skipSuppressesPresenceSweep(outcome.SkipReason) ||
 				!outcome.ResultSetComplete,
 			providerFailureCount:     providerFailureCount,
 			providerWideFailureCount: providerWideFailureCount,
@@ -1656,6 +1698,17 @@ func (e *Engine) processProviderFile(
 		stagedGCRelease()
 		stagedGCRelease = nil
 	}
+	// Aider changed prompt boundaries in data version 246.
+	aiderUpgrade := false
+	if file.Agent == parser.AgentAider {
+		for _, r := range parsedResults {
+			id := applyIDPrefixToID(e.idPrefix, r.Session.ID)
+			if version := e.db.GetSessionDataVersion(ctx, id); version > 0 && version < 246 {
+				aiderUpgrade = true
+				break
+			}
+		}
+	}
 	res := processResult{
 		results:              filteredResults,
 		excludedSessionIDs:   excludedSessionIDs,
@@ -1667,7 +1720,10 @@ func (e *Engine) processProviderFile(
 		cacheKey:             cacheKey,
 		noCacheSkip:          !cleanCache || truncationVerifyFailed,
 		forceReplace:         outcome.ForceReplace || incForceReplace,
-		suppressPresenceSweep: outcome.SkipReason == parser.SkipUnsupportedSource ||
+		// Splitting a previously flat Copilot transcript can move a pinned
+		// message out of the parent. Use the existing pin-loss recovery path.
+		ordinalDrift: incRes.ordinalDrift || aiderUpgrade || (file.Agent == parser.AgentCopilot && len(parsedResults) > 1),
+		suppressPresenceSweep: skipSuppressesPresenceSweep(outcome.SkipReason) ||
 			!outcome.ResultSetComplete,
 		providerFailureCount:     providerFailureCount,
 		providerWideFailureCount: providerWideFailureCount,
@@ -1731,11 +1787,23 @@ func (e *Engine) processProviderFile(
 	}
 	if storageStateOK {
 		e.stageOpenCodeStorageTrust(
-			&res, file.Path, storageState, storageSnap,
+			&res, file.Path, storageState, fingerprint.Hash, storageSnap,
 			parsedCount, outcome.ResultSetComplete,
 		)
 	}
 	return res, true
+}
+
+// DB-backed sources use their provider's mtime and hash freshness contract;
+// their fingerprints need not carry the size stored in the session row.
+func (e *Engine) providerDBBackedWorkerSourceFresh(ctx context.Context, agent parser.AgentType, source parser.SourceRef, fingerprint parser.SourceFingerprint) bool {
+	switch agent {
+	case parser.AgentWarp, parser.AgentForge, parser.AgentPiebald, parser.AgentZCode, parser.AgentGoose, parser.AgentCrush,
+		parser.AgentFreebuffDesktop:
+		return e.providerDBBackedSourceFresh(ctx, agent, source, fingerprint)
+	default:
+		return false
+	}
 }
 
 // dropUnchangedSharedSQLiteResults reproduces the legacy per-session skip the

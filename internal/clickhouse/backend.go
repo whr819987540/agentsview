@@ -72,12 +72,13 @@ func (Backend) ResolveTarget(
 // role. ClickHouse has no vector phase.
 func ReplicaTarget(ch config.ClickHouseConfig) storage.ReplicaTarget {
 	return storage.ReplicaTarget{
-		URL:           ch.URL,
-		Schema:        ch.Database,
-		MachineName:   ch.MachineName,
-		AllowInsecure: ch.AllowInsecure,
-		PushVectors:   ch.PushVectorsEnabled(),
-		PushBatchSize: pushBatchSize(ch),
+		URL:              ch.URL,
+		Schema:           ch.Database,
+		MachineName:      ch.MachineName,
+		AllowInsecure:    ch.AllowInsecure,
+		PushVectors:      ch.PushVectorsEnabled(),
+		PushBatchSize:    pushBatchSize(ch),
+		ClickHouseTuning: ch.ClickHouseTuning,
 	}
 }
 
@@ -89,7 +90,7 @@ func pushBatchSize(ch config.ClickHouseConfig) int {
 }
 
 func target(t storage.ReplicaTarget) Target {
-	return Target{URL: t.URL, Database: t.Schema}
+	return Target{URL: t.URL, Database: t.Schema, ClickHouseTuning: t.ClickHouseTuning}
 }
 
 // ValidateTarget rejects a plaintext or unverified-TLS remote connection
@@ -99,7 +100,8 @@ func (Backend) ValidateTarget(t storage.ReplicaTarget) error {
 }
 
 // NewPusher rejects a plaintext remote connection unless the target allows
-// it, then prepares a push. The pusher connects on EnsureSchema.
+// it, then connects to the mirror database (or verifies server reachability
+// when the mirror database does not exist yet).
 func (Backend) NewPusher(
 	ctx context.Context, t storage.ReplicaTarget, local *db.DB,
 	opts storage.PusherOptions,
@@ -133,22 +135,29 @@ func (Backend) OpenStore(
 	return store, nil
 }
 
-// OpenServeStore creates the mirror schema when the role may, then connects
-// with the schema and data-version checks NewStore performs.
+// OpenServeStore creates the minimal mirror base schema when the role may,
+// connects with the schema and data-version checks NewStore performs, and
+// schedules heavy schema maintenance for StartBackground after HTTP readiness.
 func (Backend) OpenServeStore(
 	ctx context.Context, t storage.ReplicaTarget,
 ) (storage.ReplicaStore, error) {
 	if err := CheckTransportSecurity(t.URL, t.AllowInsecure); err != nil {
 		return nil, err
 	}
-	if err := EnsureSchema(ctx, target(t)); err != nil {
+	writableSchema := true
+	base, err := EnsureServeBaseSchema(ctx, target(t))
+	if err != nil {
 		if !IsPermissionError(err) {
 			return nil, fmt.Errorf("schema migration failed: %w", err)
 		}
+		writableSchema = false
 	}
-	store, err := NewStore(ctx, target(t))
+	store, err := newStoreWithOptions(ctx, target(t), writableSchema)
 	if err != nil {
 		return nil, err
+	}
+	if writableSchema {
+		store.scheduleServeMaintenance(base)
 	}
 	// The kept reports only save work; without them every report is built
 	// on request, so serve starts anyway.

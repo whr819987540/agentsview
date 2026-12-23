@@ -190,8 +190,8 @@ func (p *codexProvider) ReconciliationSourceRank(source SourceRef) Reconciliatio
 	return CodexSourceRank(source)
 }
 
-// SourceForReconciliation allows a rollout restored after discovery to use
-// its plain sibling while retaining the discovered session identity.
+// SourceForReconciliation follows in-place compression and restoration
+// while retaining the discovered session identity.
 // Only existing files qualify, including when checking for deleted sources.
 func (p *codexProvider) SourceForReconciliation(
 	ctx context.Context, path, _ string,
@@ -199,11 +199,7 @@ func (p *codexProvider) SourceForReconciliation(
 	if err := ctx.Err(); err != nil {
 		return SourceRef{}, false, err
 	}
-	// Reconciliation already ranked this path. Only check its plain sibling;
-	// searching by UUID here repeats discovery for every compressed rollout.
-	if isCompressedCodexRolloutPath(path) && IsRegularFile(codexPlainRolloutPath(path)) {
-		path = codexPlainRolloutPath(path)
-	}
+	path = codexCurrentRolloutPath(path)
 	for _, root := range p.sources.roots {
 		source, ok := p.sources.sourceRef(root, path, true)
 		if !ok {
@@ -273,12 +269,7 @@ func (p *codexProvider) RawCaptureSourcesForChangedPath(
 		filepath.Base(req.Path) == CodexSessionIndexFilename {
 		return nil, nil
 	}
-	if isCompressedCodexRolloutPath(req.Path) {
-		plain := codexPlainRolloutPath(req.Path)
-		if IsRegularFile(plain) {
-			req.Path = plain
-		}
-	}
+	req.Path = codexCurrentRolloutPath(req.Path)
 	roots := p.sources.roots
 	if req.WatchRoot != "" {
 		roots = nil
@@ -715,9 +706,6 @@ func (p *codexProvider) Parse(
 	if p.spec.relabel != nil {
 		p.spec.relabel(sess, msgs, nil)
 	}
-	if req.Fingerprint.Hash != "" {
-		sess.File.Hash = req.Fingerprint.Hash
-	}
 	var checkpoint []byte
 	if safe {
 		checkpoint, err = cursor.MarshalBinary()
@@ -762,9 +750,15 @@ func (p *codexProvider) Parse(
 // digest covering the snapshot, and a retry reason when an explicit fork
 // parent could not be resolved. The cursor, hash state, and anchor digest
 // are empty when the snapshot does not end at a safe resume boundary.
+//
+// Pass the caller's long-lived Codex provider. Fork parses list the Codex
+// thread directories into its factory's cache, and the sync batch keeps every
+// cache it sees until the batch ends, so a new provider per parse would keep
+// one inventory of the whole archive per fork.
 func ParseCodexSessionStreaming(
 	ctx context.Context,
-	cfg ProviderConfig,
+	provider Provider,
+	machine string,
 	source SourceRef,
 	sink CodexSessionSink,
 ) (*ParsedSession, []ParsedMessage, []byte, []byte, string, string, error) {
@@ -772,13 +766,8 @@ func ParseCodexSessionStreaming(
 	if _, materialized := source.Opaque.(MaterializedFileSource); materialized {
 		ctx = context.WithValue(ctx, codexThreadInventoryContextKey{}, (*codexThreadInventoryBatch)(nil))
 	}
-	provider, ok := NewProvider(AgentCodex, cfg)
-	if !ok {
-		return nil, nil, nil, nil, "", "",
-			errors.New("constructing codex provider")
-	}
 	cp, ok := provider.(*codexProvider)
-	if !ok {
+	if !ok || cp.spec.agent != AgentCodex {
 		return nil, nil, nil, nil, "", "",
 			fmt.Errorf("unexpected codex provider type %T", provider)
 	}
@@ -794,7 +783,7 @@ func ParseCodexSessionStreaming(
 	defer snapshot.Close()
 	sess, msgs, cursor, safe, hashState, anchorDigest, retryReason, err := cp.parseCodexSessionSnapshotStreaming(
 		ctx, path,
-		firstNonEmptyJSONLString("", cfg.Machine),
+		firstNonEmptyJSONLString(machine, cp.Config.Machine),
 		false, *snapshot, sink,
 	)
 	if err != nil {
@@ -831,13 +820,13 @@ func (p *codexProvider) ParseIncremental(
 			errors.New("codex source path unavailable")
 	}
 	if req.Offset < 0 || req.Fingerprint.Size < req.Offset {
-		return IncrementalOutcome{ForceReplace: true},
+		return IncrementalOutcome{ForceReplace: true, FullParseReason: "file truncated"},
 			IncrementalNeedsFullParse, nil
 	}
 	if isCompressedCodexRolloutPath(path) {
 		// A compressed rollout has no byte offsets the stored session could
 		// resume from: it is parsed in full and replaces the stored rows.
-		return IncrementalOutcome{ForceReplace: true},
+		return IncrementalOutcome{ForceReplace: true, FullParseReason: "compressed transcript"},
 			IncrementalNeedsFullParse, nil
 	}
 	f, err := os.Open(path)
@@ -853,7 +842,7 @@ func (p *codexProvider) ParseIncremental(
 	if (req.Fingerprint.Inode != 0 && req.Fingerprint.Inode != inode) ||
 		(req.Fingerprint.Device != 0 && req.Fingerprint.Device != device) ||
 		info.Size() < req.Fingerprint.Size {
-		return IncrementalOutcome{ForceReplace: true},
+		return IncrementalOutcome{ForceReplace: true, FullParseReason: "file replaced or shrank"},
 			IncrementalNeedsFullParse, nil
 	}
 	safe, err := codexSafeResumeOffsetFile(f, req.Offset)
@@ -861,20 +850,25 @@ func (p *codexProvider) ParseIncremental(
 		return IncrementalOutcome{}, IncrementalNeedsFullParse, err
 	}
 	if !safe {
-		return IncrementalOutcome{ForceReplace: true},
+		return IncrementalOutcome{ForceReplace: true, FullParseReason: "unsafe resume offset"},
 			IncrementalNeedsFullParse, nil
 	}
 	if req.Fingerprint.Size == req.Offset {
 		return IncrementalOutcome{}, IncrementalNoNewData, nil
 	}
 
+	targets := codexStoredUsageTargets{
+		pending:   req.StoredPendingUsageOrdinal,
+		reasoning: req.StoredReasoningOrdinal,
+		exact:     req.StoredUsageTargetsExact,
+	}
 	var result codexIncrementalParseResult
 	if len(req.Seed) > 0 {
 		var seed codexCursorState
 		if err := seed.UnmarshalBinary(req.Seed); err != nil {
 			// A persisted cursor the current binary cannot decode must not
 			// resume; rebuild the transcript authoritatively.
-			return IncrementalOutcome{ForceReplace: true},
+			return IncrementalOutcome{ForceReplace: true, FullParseReason: "unreadable checkpoint"},
 				IncrementalNeedsFullParse, nil
 		}
 		result, err = p.parseSessionFromCheckpoint(ctx,
@@ -886,7 +880,7 @@ func (p *codexProvider) ParseIncremental(
 			info,
 			req.Fingerprint.Size,
 			seed,
-			req.StoredPendingUsageOrdinal,
+			targets,
 		)
 	} else {
 		result, err = p.parseSessionFromSnapshot(ctx,
@@ -897,22 +891,16 @@ func (p *codexProvider) ParseIncremental(
 			f,
 			info,
 			req.Fingerprint.Size,
-			req.StoredPendingUsageOrdinal,
+			!req.ForbidPrefixRescan,
+			targets,
 		)
 	}
 	if err != nil {
 		if IsIncrementalFullParseFallback(err) {
-			return IncrementalOutcome{ForceReplace: true},
+			return IncrementalOutcome{ForceReplace: true, FullParseReason: FullParseReason(err)},
 				IncrementalNeedsFullParse, nil
 		}
 		return IncrementalOutcome{}, IncrementalNeedsFullParse, err
-	}
-	if !result.initialCursor.firstUserSeen && result.cursor.firstUserSeen {
-		// The stored session has no genuine first prompt yet, so appending this
-		// tail would leave its persisted FirstMessage preview stale. A full parse
-		// can rebuild both the messages and the session summary atomically.
-		return IncrementalOutcome{ForceReplace: true},
-			IncrementalNeedsFullParse, nil
 	}
 	p.cursorCache.Put(
 		path,
@@ -1390,15 +1378,7 @@ func (s codexSourceSet) SourcesForChangedPath(
 		return s.sourcesForIndexPath(ctx, req.Path)
 	}
 	compressed := isCompressedCodexRolloutPath(req.Path)
-	if compressed {
-		// Codex restores this same rollout path before appending. Prefer its
-		// plain sibling, following the producer lifecycle documented in
-		// docs/internal/session-format-sources.md under Codex.
-		plain := codexPlainRolloutPath(req.Path)
-		if IsRegularFile(plain) {
-			req.Path = plain
-		}
-	}
+	req.Path = codexCurrentRolloutPath(req.Path)
 	for _, root := range s.roots {
 		source, ok := s.sourceRef(root, req.Path, true)
 		if !ok {
@@ -1411,7 +1391,7 @@ func (s codexSourceSet) SourcesForChangedPath(
 			}
 		}
 		if ok {
-			if compressed {
+			if compressed || isCompressedCodexRolloutPath(req.Path) {
 				preferred, err := s.preferredKnownRolloutSource(ctx, source)
 				if err != nil {
 					return nil, err
@@ -1435,6 +1415,7 @@ func (s codexSourceSet) FindSource(
 		if path == "" {
 			continue
 		}
+		path = codexCurrentRolloutPath(path)
 		for _, root := range s.roots {
 			if source, ok := s.sourceRef(root, path, true); ok {
 				if !req.RequireFreshSource || req.PreferStoredSource {
@@ -1498,10 +1479,10 @@ func (s codexSourceSet) Fingerprint(
 func (s codexSourceSet) pathFromSource(source SourceRef) (string, bool) {
 	switch src := source.Opaque.(type) {
 	case codexSource:
-		return src.Path, src.Path != ""
+		return codexCurrentRolloutPath(src.Path), src.Path != ""
 	case *codexSource:
 		if src != nil && src.Path != "" {
-			return src.Path, true
+			return codexCurrentRolloutPath(src.Path), true
 		}
 	case MaterializedFileSource:
 		return src.Path, src.Path != ""
@@ -1511,6 +1492,7 @@ func (s codexSourceSet) pathFromSource(source SourceRef) (string, bool) {
 		source.FingerprintKey,
 		source.Key,
 	} {
+		candidate = codexCurrentRolloutPath(candidate)
 		for _, root := range s.roots {
 			if ref, ok := s.sourceRef(root, candidate, true); ok {
 				src := ref.Opaque.(codexSource)
@@ -1779,7 +1761,7 @@ func preferCodexRolloutPath(candidate, current string) bool {
 func codexProviderUserMessageCount(messages []ParsedMessage) int {
 	count := 0
 	for _, message := range messages {
-		if message.Role == RoleUser && message.SourceSubtype != SourceSubtypeToolResult && message.Content != "" {
+		if message.Role == RoleUser && !message.IsSystem && message.SourceSubtype != SourceSubtypeToolResult && message.Content != "" {
 			count++
 		}
 	}

@@ -126,14 +126,14 @@ export function lastActivity(sessions: EndMarkSession[]): string {
 class SessionEndMarksStore {
   /** The mark on each marked session: the server's marks with this
    *  client's unfinished changes applied. */
-  marks: Map<string, EndMark> = $state(new Map());
+  marks: Map<string, EndMark> = $state(new Map<string, EndMark>());
   /** False on read-only servers: marks cannot change. */
   editable: boolean = $state(false);
   /** Rows toggled from their sidebar button, by shown session, with
    *  whether each sorted as ended before. The sidebar keeps their place
    *  until the pointer and focus leave it, so another row's button does
    *  not slide under the pointer. */
-  sortHolds: Map<string, boolean> = $state(new Map());
+  sortHolds: Map<string, boolean> = $state(new Map<string, boolean>());
   /** The server's marks as last read or written. */
   private confirmed = new Map<string, EndMark>();
   /** Each session's latest change whose request has not finished: the

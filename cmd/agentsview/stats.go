@@ -6,10 +6,10 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,6 +20,8 @@ import (
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/service"
+	"go.kenn.io/agentsview/internal/servicehttp"
+	"go.kenn.io/kit/consolewindow"
 )
 
 func newStatsCommand() *cobra.Command {
@@ -61,7 +63,11 @@ func newStatsCommand() *cobra.Command {
 				includeGitOutcomes = true
 			}
 			var ghToken string
-			if includeGHOutcomes {
+			server, _ := cmd.Flags().GetString("server")
+			if server != "" && timezone == "" {
+				timezone = localTimezone()
+			}
+			if includeGHOutcomes && server == "" {
 				ghToken = resolveGitHubToken(cmd.Context())
 			}
 			stats, err := svc.Stats(cmd.Context(), service.StatsFilter{
@@ -95,6 +101,7 @@ func newStatsCommand() *cobra.Command {
 		&includeProjects, &excludeProjects,
 		&includeGitOutcomes, &includeGHOutcomes,
 	)
+	registerRemoteReadFlags(cmd, cmd.Flags())
 	return cmd
 }
 
@@ -121,7 +128,7 @@ func resolveGitHubTokenForHost(ctx context.Context, host string) string {
 	if host != "" {
 		args = append(args, "--hostname", host)
 	}
-	cmd := exec.CommandContext(cctx, "gh", args...)
+	cmd := consolewindow.CommandContext(cctx, "gh", args...)
 	cmd.Stderr = io.Discard
 	out, err := cmd.Output()
 	if err != nil {
@@ -144,11 +151,11 @@ func registerStatsFlags(
 	f.StringVar(since, "since", "28d",
 		"Start of window (duration like 28d, or YYYY-MM-DD)")
 	f.StringVar(until, "until", "",
-		"End of window (YYYY-MM-DD; default: now)")
+		"End of window (YYYY-MM-DD includes the full UTC day; default: now)")
 	f.StringVar(agent, "agent", "all",
 		"Filter by agent (claude, codex, cursor, ... or 'all')")
 	f.BoolVar(includeOneShot, "include-one-shot", false,
-		"Include one-shot sessions (excluded by default)")
+		"Include one-shot sessions (excluded by default except subagents)")
 	f.BoolVar(includeAutomated, "include-automated", false,
 		"Include automated sessions (excluded by default)")
 	f.StringArrayVar(includeProjects, "include-project", nil,
@@ -166,6 +173,24 @@ func registerStatsFlags(
 func openStatsService(
 	cmd *cobra.Command,
 ) (service.SessionService, func(), error) {
+	if err := applySavedRemote(cmd); err != nil {
+		return nil, nil, err
+	}
+	server, token, err := selectedServer(cmd)
+	if err != nil {
+		return nil, nil, err
+	}
+	if server != "" {
+		caps, err := servicehttp.ProbeHTTPServerCapabilities(cmd.Context(), server, token)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !caps.SessionStatsAvailable {
+			return nil, nil, errors.New("stats not available from this server; try --local")
+		}
+		return servicehttp.NewHTTPBackendForServer(server, token, caps), func() {}, nil
+	}
+
 	cfg, err := config.LoadPFlagsFor(cmd.Flags(), config.ScopeLocal)
 	if err != nil {
 		return nil, nil, fmt.Errorf("loading config: %w", err)
@@ -403,7 +428,7 @@ func printAgentPortfolio(w io.Writer, s *service.SessionStats) {
 }
 
 func printCacheEconomics(w io.Writer, c *db.StatsCacheEconomics) {
-	fmt.Fprintln(w, "Cache economics (claude-only)")
+	fmt.Fprintln(w, "Cache economics")
 	fmt.Fprintf(w, "  Overall hit ratio:   %.2f\n",
 		c.CacheHitRatio.Overall)
 	fmt.Fprintf(w, "  $ spent:             %s\n", fmtCost(c.DollarsSpent))

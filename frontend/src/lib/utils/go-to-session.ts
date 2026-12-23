@@ -62,3 +62,23 @@ export function sessionIdsParam(ids: readonly string[]): string {
   if (!sendable.some((id) => /[,\r\n]/.test(id))) return sendable.join(",");
   return sendable.map((id) => `"${id.replaceAll('"', '""')}"`).join(",");
 }
+
+/**
+ * Whether the raw-suffix fallback applies to the input: a UUID, a T3 link, or
+ * an opaque T3 thread ID. Other text stays an unknown ID rather than matching
+ * a session by its tail.
+ */
+export function isRawLookupInput(input: string): boolean {
+  const value = input.trim();
+  return UUID_PATTERN.test(value) || value.includes("://") || value.startsWith("thread:");
+}
+
+/**
+ * Resolves a raw-suffix lookup of at most two IDs. The server matches by raw ID
+ * suffix or through T3's thread-to-session mapping, so a unique result is the
+ * answer even when it doesn't end in the input.
+ */
+export function resolveRawLookup(ids: readonly string[]): SessionIdResolution {
+  if (ids.length === 1) return { kind: "resolved", id: ids[0]! };
+  return { kind: ids.length > 1 ? "ambiguous" : "unknown" };
+}

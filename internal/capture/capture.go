@@ -46,9 +46,13 @@ type captureHooks struct {
 }
 
 type ReportOptions struct {
-	CaptureDir        string
-	ResultPath        string
-	Stdout            ioWriter
+	CaptureDir string
+	ResultPath string
+	Stdout     ioWriter
+	// BeforeFinalize, when set, runs after sealed or terminal result replay and
+	// before loading pricing or parsing unfinished capture state. Returning an
+	// error aborts reporting without sealing a failure result.
+	BeforeFinalize    func() error
 	CustomPricing     map[string]config.CustomModelRate
 	LoadCustomPricing func() (map[string]config.CustomModelRate, error)
 	AgentsViewVersion string
@@ -135,7 +139,7 @@ func prepareRun(opts RunOptions) (preparedRun, error) {
 		return preparedRun{}, errors.New(
 			"a Claude wrapper requires --claude-work-dir with its actual Claude working directory")
 	}
-	root, err := producerRoot(opts.Provider, opts.ProviderRoot)
+	root, err := ProducerRoot(opts.Provider, opts.ProviderRoot)
 	if err != nil {
 		return preparedRun{}, fmt.Errorf("resolving provider session root: %w", err)
 	}
@@ -376,6 +380,11 @@ func Report(ctx context.Context, opts ReportOptions) (ReportingOutcome, error) {
 			state.manifest, opts.AgentsViewVersion,
 		)
 		return storeReportResult(state, resultPath, stdout, result, terminalErr)
+	}
+	if opts.BeforeFinalize != nil {
+		if err := opts.BeforeFinalize(); err != nil {
+			return ReportingOutcome{}, err
+		}
 	}
 	customPricing := opts.CustomPricing
 	if opts.LoadCustomPricing != nil {

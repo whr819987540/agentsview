@@ -4,30 +4,22 @@
   import { m } from "../../i18n/index.js";
   import { copyToClipboard } from "../../utils/clipboard.js";
   import { settings } from "../../stores/settings.svelte.js";
-  import {
-    ApiError,
-    getServerUrl,
-    setServerUrl,
-    getAuthToken,
-    setAuthToken,
-    isRemoteConnection,
-  } from "../../api/runtime.js";
+  import { ApiError, getServerUrl, isRemoteConnection } from "../../api/runtime.js";
+  import { remoteChange } from "../../stores/remoteChange.svelte.js";
   import { MetadataService } from "../../api/generated/index.js";
   import { LIVE_SESSION_API_VERSION, supportsLiveSessionUpdates } from "../../api/remoteVersion.js";
   import { LatestRead } from "../../utils/latest-read.js";
-  import RestartAction from "./RestartAction.svelte";
 
   let serverUrl: string = $state(getServerUrl());
-  let tokenInput: string = $state(getAuthToken());
+  let tokenInput = $state("");
   let testing: boolean = $state(false);
-  let saving: boolean = $state(false);
   let testResults: { tone: "success" | "warning" | "error"; message: string }[] = $state([]);
-  let saveMsg: string | null = $state(null);
+  let authError: string | null = $state(null);
   let remoteToggling: boolean = $state(false);
   let pendingRequireAuth: boolean = $state(settings.requireAuth);
 
   let isRemote: boolean = $derived(isRemoteConnection());
-  let copied: boolean = $state(false);
+  let copyResult: "copied" | "failed" | null = $state(null);
   const versionRead = new LatestRead();
 
   $effect(() => {
@@ -40,7 +32,7 @@
     const signal = versionRead.begin();
     testResults = [];
     try {
-      const base = serverUrl.replace(/\/+$/, "");
+      const base = serverUrl.trim().replace(/\/+$/, "");
       const headers: Record<string, string> = {};
       if (tokenInput.trim()) {
         headers["Authorization"] = `Bearer ${tokenInput.trim()}`;
@@ -76,42 +68,30 @@
   onDestroy(() => versionRead.cancel());
 
   function handleConnect() {
-    if (!serverUrl.trim()) return;
-    const url = serverUrl.replace(/\/+$/, "");
-    setServerUrl(url);
-    setAuthToken(tokenInput.trim());
-    saveMsg = m.settings_remote_connected_reloading();
-    setTimeout(() => window.location.reload(), 500);
-  }
-
-  function handleDisconnect() {
-    // Clear the remote token before clearing the URL, so the
-    // scoped key resolves to the remote server's token.
-    setAuthToken("");
-    setServerUrl("");
-    saveMsg = m.settings_remote_disconnected_reloading();
-    setTimeout(() => window.location.reload(), 500);
+    const url = serverUrl.trim().replace(/\/+$/, "");
+    if (url) void remoteChange.connect(url, tokenInput.trim());
   }
 
   async function handleToggleRemote(requireAuth: boolean) {
     if (settings.saving || settings.readOnly) return;
     pendingRequireAuth = requireAuth;
     remoteToggling = true;
+    authError = null;
     try {
-      await settings.save({ require_auth: requireAuth });
+      const saved = await settings.save({ require_auth: requireAuth });
+      if (!saved) {
+        authError = settings.saveError ?? m.settings_save_failed();
+      }
     } finally {
       pendingRequireAuth = settings.requireAuth;
       remoteToggling = false;
     }
   }
 
-  function handleCopyToken() {
+  async function handleCopyToken() {
     if (!settings.authToken) return;
-    // Fire-and-forget like the previous navigator.clipboard call: the
-    // copied indicator flips immediately regardless of the async result.
-    void copyToClipboard(settings.authToken);
-    copied = true;
-    setTimeout(() => (copied = false), 2000);
+    copyResult = (await copyToClipboard(settings.authToken)) ? "copied" : "failed";
+    setTimeout(() => (copyResult = null), 2000);
   }
 </script>
 
@@ -130,9 +110,11 @@
         </Toggle>
       </div>
 
-      <!-- Auth applies on save, so a server that can't restart itself
-           needs no restart steps here. -->
-      <RestartAction notice={m.settings_remote_restart_note()} manual={false} />
+      {#if authError}
+        <p class="msg error" role="alert">{authError}</p>
+      {/if}
+
+      <p class="restart-note">{m.settings_remote_restart_note()}</p>
 
       {#if settings.requireAuth && settings.authToken}
         <div class="security-warning">
@@ -143,8 +125,18 @@
           <span class="field-label">{m.settings_remote_auth_token()}</span>
           <div class="token-row">
             <code class="token-value">{settings.authToken}</code>
-            <Button size="sm" onclick={handleCopyToken}>
-              {copied ? m.settings_remote_copied() : m.settings_remote_copy()}
+            <Button
+              size="sm"
+              ariaLabel={copyResult === null
+                ? m.settings_remote_copy_token({ token: settings.authToken })
+                : undefined}
+              onclick={() => void handleCopyToken()}
+            >
+              {copyResult === "copied"
+                ? m.settings_remote_copied()
+                : copyResult === "failed"
+                  ? m.common_copy_failed()
+                  : m.settings_remote_copy()}
             </Button>
           </div>
         </div>
@@ -177,7 +169,11 @@
         <span class="field-label">{m.settings_remote_connected_to()}</span>
         <code class="info-value">{getServerUrl()}</code>
       </div>
-      <button class="disconnect-btn" onclick={handleDisconnect}>
+      <button
+        class="disconnect-btn"
+        disabled={remoteChange.pending}
+        onclick={remoteChange.reset}
+      >
         {m.settings_remote_disconnect()}
       </button>
     {:else}
@@ -217,7 +213,7 @@
         </button>
         <button
           class="connect-btn"
-          disabled={saving || !serverUrl.trim()}
+          disabled={remoteChange.pending || !serverUrl.trim()}
           onclick={handleConnect}
         >
           {m.settings_remote_connect()}
@@ -229,10 +225,6 @@
           {result.message}
         </p>
       {/each}
-
-      {#if saveMsg}
-        <p class="msg success">{saveMsg}</p>
-      {/if}
     {/if}
   </div>
 </div>
@@ -319,7 +311,7 @@
     gap: 4px;
   }
 
-  :global(.setting-input.kit-text-input) {
+  .field :global(.setting-input.kit-text-input) {
     font-family: var(--font-mono, monospace);
   }
 
@@ -365,9 +357,17 @@
   }
 
   .test-btn:disabled,
-  .connect-btn:disabled {
+  .connect-btn:disabled,
+  .disconnect-btn:disabled {
     opacity: var(--opacity-disabled);
     cursor: default;
+  }
+
+  .restart-note {
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--text-muted);
+    margin: 0;
   }
 
   .msg {

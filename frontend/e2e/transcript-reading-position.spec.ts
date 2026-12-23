@@ -17,6 +17,7 @@ import {
   wheel,
   type ReadingPosition,
 } from "./helpers/transcript-fixture";
+import { serveTranscript, transcriptMessage } from "./helpers/mock-transcript";
 
 // Each test pairs an event that changes the transcript with a way of reading
 // it, per docs/agents/testing.md.
@@ -95,6 +96,51 @@ test.describe("older history", () => {
     await expect.poll(() => laidOutHeight(scroller)).toBeGreaterThan(heightBefore + 50_000);
     await frames(page, 10);
     await expectSamePosition(scroller, before);
+  });
+
+  test("keeps an opened call open and in place when older calls join its group", async ({
+    page,
+  }) => {
+    // The page boundary at 90 cuts the run of calls 80-100 in two, so each
+    // older page joins calls to the front of the group being read.
+    const isCall = (ordinal: number) => ordinal >= 80 && ordinal <= 100;
+    const messages = Array.from({ length: 120 }, (_, ordinal) =>
+      transcriptMessage(
+        PROGRESSIVE_SESSION,
+        ordinal,
+        isCall(ordinal)
+          ? {
+              has_tool_use: true,
+              tool_calls: [
+                {
+                  call_index: 0,
+                  tool_name: "Bash",
+                  category: "Bash",
+                  tool_use_id: `call-${ordinal}`,
+                  input_json: JSON.stringify({ command: `echo ${ordinal}` }),
+                },
+              ],
+            }
+          : { content: `Message ${ordinal}` },
+      ),
+    );
+    await serveTranscript(page, PROGRESSIVE_SESSION, messages, 30);
+    const scroller = await openTranscript(page, `/sessions/${PROGRESSIVE_SESSION}`);
+    const group = scroller.locator(".group-label");
+    await expect(group).toHaveText("11 tool calls");
+    const call = scroller.locator('[data-message-ordinal="92"] .tool-header');
+    await call.click();
+    await expect(call).toHaveAttribute("aria-expanded", "true");
+    const top = () => call.evaluate((el) => el.getBoundingClientRect().top);
+    const before = await top();
+
+    // At the top a wheel moves nothing, but it still asks for older messages.
+    await scroller.hover();
+    await page.mouse.wheel(0, -200);
+    await expect(group).toHaveText("21 tool calls");
+    await frames(page, 20);
+    await expect(call).toHaveAttribute("aria-expanded", "true");
+    expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(2);
   });
 });
 

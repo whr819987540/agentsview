@@ -14,6 +14,9 @@
   在 fork 的值。
 - 会话详情不能有任何外观变化，包括会话头部、消息块、工具/思考/代码块、消息头按钮
   和右侧分析面板。合并前后用同一份数据截图，逐张对比，有差别就修到一致。
+- 例外：粘贴到提示词里的截图显示在会话详情里，用 upstream 的样式（2026-12-23 的
+  决定）。图片在提示词文字下面，点击看原图；图片取不到时显示
+  `[image unavailable]`。
 - upstream 给 fork 已有界面加的新按钮，默认不加进 fork 的布局，对应的快捷键可以
   保留。下文"逐项决定"里的例外照做。
 - 顶栏保留 fork 的版本，包括会话相关的按钮和"趋势"标签。
@@ -111,3 +114,28 @@ upstream `bb35a2d0a`（v0.49.1 之后 8 个提交）合入 `fad28ec82` 时的决
 | V11 | 仪表盘 | fork |
 | V12 | 命令面板 | upstream 的样式；新增"包含子 agent"按钮，默认关闭。子 agent 指 Claude Task 子 agent 和挂到启动会话下的无人值守运行，不含分叉和 continuation |
 | V13 | 设置页 | 两边的设置项合并 |
+
+## 2026-12-23 合并的逐项决定
+
+upstream `76a440a84`（v0.53.0 之后 83 个提交）合入 `ce9c5560a` 时的决定。维护者
+的总原则是：功能有冲突时用 fork 的版本，没有冲突的 upstream 功能、修复和提速都
+合进来；粘贴的截图显示在会话详情里。其余各项按本文已有的规则定。
+
+| 编号 | 冲突 | 决定 |
+| ---- | ---- | ---- |
+| C1 | dataVersion | 取 257，不声明 scope；fork 的 198–205 由它取代 |
+| C2 | 接口版本和 ClickHouse 结构版本 | `server.APIVersion` 取 89，ClickHouse `SchemaVersion` 取 17 |
+| C3 | Claude rewind 主线和谱系 | fork 的模型；移植 upstream 对 `forkedFrom` 标记、启动会话和截断重写的修复。由别的 agent 启动的分叉，父会话是启动者，分叉来源记在 `forked_from_session_id` |
+| C4 | Antigravity 解码 | fork 的解码器和来源顺序（sidecar、brain transcript、数据库），移植 upstream 的修复；猜字符串的旧解码删掉。IDE 会话只取一个来源，不再把数据库和 brain transcript 相加 |
+| C5 | `/api/v1/usage/hourly` 两边各做了一遍 | fork 的返回内容、小时划分和图表；底层改读 upstream 的用量缓存，并补上 upstream 的字段和参数 |
+| C6 | 全局搜索和内容搜索 | upstream 的新结构和快速路径；fork 的回收站、隐藏目录、排除子 agent 条件由共用函数提供 |
+| C7 | 文件监听 | upstream 的结构；fork 给 Antigravity CLI 的单独节奏保留 |
+| C8 | 回收站连同子 agent（#4477） | 取 upstream；逻辑上接续的会话不跟着进回收站 |
+| S1 | 侧边栏行改成 agent 图标和 Markdown 标题（#3734） | 不要；侧边栏行用 fork 的 |
+| S2 | 侧边栏筛选 | 加入 upstream 的 Git 分支筛选 |
+| S3 | 会话详情里的彩色 diff 代码块（#4020）、工具组分页（#3723）、复制按钮改版（#3719） | 不要 |
+| S4 | 会话详情里的行为修复 | 要：滚到顶部加载更早消息、切换分支后重读置顶、复制完整内容、失效的文件链接显示为代码、Codex code-mode 命令、Antigravity 会话间消息、T3 Code 指令折叠 |
+| S5 | 设置页 | 两边合并，分组用 upstream 的，外观用 fork 的。fork 的"归档内容"并入"隐私与存储"；agent 目录只有一个面板 |
+| S6 | 用量页按分支分组 | 要；按小时查看没有分支数据，分组选"分支"时只能按天看。点击分支聚焦不要 |
+| S7 | 筛选按钮按最宽选项定宽、只显示选中值（#3771、#3799） | 不要 |
+| S8 | 包管理和 lint | 跟随 upstream：npm 换成 Bun，`golangci-lint custom` 换成 fastgcl |

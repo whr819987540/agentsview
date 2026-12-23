@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/agentsview/internal/activity"
+	"go.kenn.io/agentsview/internal/apiclient"
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/dbtest"
@@ -34,9 +36,6 @@ func TestNewActivityCommand_RegistersReport(t *testing.T) {
 
 func TestResolveCLIActivitySelection(t *testing.T) {
 	t.Setenv("TZ", "America/New_York")
-	oldLocal := time.Local                                         //nolint:forbidigo // Exercise report formatting and date buckets in the local calendar timezone.
-	time.Local = time.FixedZone("Eastern Standard Time", -5*60*60) //nolint:forbidigo // Exercise report formatting and date buckets in the local calendar timezone.
-	t.Cleanup(func() { time.Local = oldLocal })                    //nolint:forbidigo // Exercise report formatting and date buckets in the local calendar timezone.
 	oldNow := activityReportNow
 	activityReportNow = func() time.Time {
 		return time.Date(2026, 3, 9, 2, 30, 0, 0, time.UTC)
@@ -173,6 +172,7 @@ func TestResolveActivityReport_BadBucket(t *testing.T) {
 }
 
 func TestResolveActivityReportRejectsSessionRangePastBucketCount(t *testing.T) {
+	t.Parallel()
 	d := newTestDB(t)
 	_, err := resolveActivityReport(t.Context(), ActivityReportConfig{
 		Preset: "day", Date: "2026-06-16", Timezone: "UTC",
@@ -182,6 +182,7 @@ func TestResolveActivityReportRejectsSessionRangePastBucketCount(t *testing.T) {
 }
 
 func TestResolveActivityReport_JSONShape(t *testing.T) {
+	t.Parallel()
 	d := newTestDB(t)
 	r, err := resolveActivityReport(t.Context(), ActivityReportConfig{
 		Preset: "day", Date: "2026-06-16", Timezone: "UTC",
@@ -238,6 +239,7 @@ func TestActivityReport_UsesDiscoveredDaemon(t *testing.T) {
 }
 
 func TestFetchHTTPActivityReportContinuesRequestedGeneration(t *testing.T) {
+	t.Parallel()
 	reportRequests := 0
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/v1/activity/report", func(w http.ResponseWriter, _ *http.Request) {
@@ -374,6 +376,7 @@ func mustLocation(t *testing.T, name string) *time.Location {
 }
 
 func TestFmtRangeBound_RendersInTimezone(t *testing.T) {
+	t.Parallel()
 	chicago := mustLocation(t, "America/Chicago")
 	// 05:00Z is local midnight in Chicago (CDT, UTC-5) in June.
 	assert.Equal(t, "2026-06-16", fmtRangeBound("2026-06-16T05:00:00Z", chicago))
@@ -384,6 +387,7 @@ func TestFmtRangeBound_RendersInTimezone(t *testing.T) {
 }
 
 func TestFmtInstant_NilAndTimezone(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, "—", fmtInstant(nil, time.UTC))
 	chicago := mustLocation(t, "America/Chicago")
 	ts := "2026-06-16T05:30:00Z" // 00:30 CDT
@@ -441,6 +445,7 @@ func fallbackPricedModel(t *testing.T) string {
 // seeds the fallback rates before resolving, exactly as runActivityReport does,
 // so the report's cost is non-zero.
 func TestResolveActivityReport_PricesFreshDBUsage(t *testing.T) {
+	t.Parallel()
 	d := newTestDB(t)
 	model := fallbackPricedModel(t)
 
@@ -548,23 +553,31 @@ func TestActivityReportJSONMatchesHTTPExportMetadata(t *testing.T) {
 }
 
 func TestRunActivityReportOfflineUsesReadOnlyDBWhenWriteLockHeld(t *testing.T) {
-	dataDir := setupGoldenStatsDataDir(t)
-
-	lock, err := acquireWriteOwnerLock(t.Context(), dataDir)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, lock.Close()) }()
-
-	out := captureStdout(t, func() {
-		runActivityReport(t.Context(), ActivityReportConfig{
-			Preset:   "day",
-			Date:     "2026-04-04",
-			Timezone: "UTC",
-			Offline:  true,
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%v", pending), func(t *testing.T) {
+			dataDir := setupGoldenStatsDataDir(t)
+			if pending {
+				promoteScopedUpgradeForTest(t, sessionsDBPath(dataDir))
+			} else {
+				lock, err := acquireWriteOwnerLock(t.Context(), dataDir)
+				require.NoError(t, err)
+				defer func() { require.NoError(t, lock.Close()) }()
+			}
+			var out string
+			stderr := captureStderr(t, func() {
+				out = captureStdout(t, func() {
+					runActivityReport(t.Context(), ActivityReportConfig{Preset: "day", Date: "2026-04-04", Timezone: "UTC", Offline: true})
+				})
+			})
+			assert.Contains(t, out, "Activity 2026-04-04 to 2026-04-05")
+			assert.Contains(t, out, "Sessions")
+			if pending {
+				assert.Contains(t, stderr, apiclient.ArchiveStaleWarning)
+			} else {
+				assert.NotContains(t, stderr, apiclient.ArchiveStaleWarning)
+			}
 		})
-	})
-
-	assert.Contains(t, out, "Activity 2026-04-04 to 2026-04-05")
-	assert.Contains(t, out, "Sessions")
+	}
 }
 
 func TestActivityReportGolden(t *testing.T) {

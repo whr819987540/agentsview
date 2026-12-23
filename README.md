@@ -4,23 +4,24 @@ Browse, search, and track costs across your AI coding agents. Your session
 archive stays on your machine unless you choose a feature that shares it.
 
 This README and the [documentation](https://agentsview.io/docs/) follow `main`.
-The latest release is **v0.48.0**. Check the
+The latest release is **v0.52.0**. Check the
 [changelog](https://agentsview.io/docs/changelog/) for what it includes.
 
-Version 0.48.0 adds Chrome Sync for
-[ChatGPT, Gemini Apps, and Grok web](https://agentsview.io/docs/chat-import/), a
-[`t` prompt picker](https://agentsview.io/docs/usage/#jump-to-a-prompt),
-word-order full-text search across SQLite and mirrors, optional
-[OCR search for tool-result images](https://agentsview.io/docs/configuration/#image-text),
-and
-[Factory Droid](https://agentsview.io/docs/configuration/#session-discovery),
-[Muse Personal](https://agentsview.io/docs/configuration/#muse-personal), and
-[Direct API](https://agentsview.io/docs/token-usage/#direct-api-sessions)
-support. It also adds
-[`agentsview agent setup`](https://agentsview.io/docs/commands/#agentsview-agent-setup)
-and the Claude Code plugin marketplace, default secret masking in exports,
-Reading width and Match device theme settings, faster startup and reporting,
-and x86-64-v2 CPU compatibility.
+Version 0.52 adds Git branch filtering and grouping across sessions,
+[Activity](https://agentsview.io/docs/activity/), and
+[Usage](https://agentsview.io/docs/token-usage/#usage-dashboard), Granite 30M as
+the built-in [semantic search](https://agentsview.io/docs/semantic-search/)
+model,
+[daemon-managed hosted raw capture and upload](https://agentsview.io/docs/hosted-raw-sync/#laptop-raw-watch-daemon),
+[saved default remote hub routing](https://agentsview.io/docs/configuration/#default-remote-reads),
+Codex and retained-archive
+[`agentsview session materialize`](https://agentsview.io/docs/commands/#agentsview-session),
+in-app setup for
+[Recall extraction](https://agentsview.io/docs/recall/#turn-on-extraction-in-settings)
+and [Chrome Sync](https://agentsview.io/docs/chat-import/), Usage hidden-spend
+callouts, model filtering on session lists, selective
+[`--fields` and `--start-folder` session exports](https://agentsview.io/docs/session-export/),
+and major search and sidebar speedups.
 
 <p align="center">
   <img src="https://agentsview.io/assets/generated/screenshots/dashboard.png" alt="Analytics dashboard" width="720">
@@ -147,6 +148,12 @@ docker run --rm -p 127.0.0.1:8080:8080 \
   ghcr.io/kenn-io/agentsview:latest
 ```
 
+Or install the CLI from [PyPI](https://pypi.org/project/agentsview/):
+
+```bash
+uv tool install agentsview   # or: pip install agentsview
+```
+
 ## Quick Start
 
 ```bash
@@ -166,10 +173,11 @@ machine, syncs them into a local SQLite database, and serves a web UI at
 
 The daemon is the server: the web UI, API, session sync, and file watchers share
 one process. Choose `serve` for a foreground process or `daemon start` for a
-background process. Running `serve` when a compatible daemon is already running
-reports its URL and exits with an error (status 1) in the foreground.
-`daemon stop` and `serve stop` both stop that writable server, including sync;
-`serve stop` also stops read-only replica servers for the same data directory.
+background process. Foreground `serve` replaces a same-version nonpersistent
+background daemon. If a persistent compatible daemon is running, `serve` reports
+its URL and exits with an error (status 1). `daemon stop` and `serve stop` both
+stop that writable server, including sync; `serve stop` also stops read-only
+replica servers for the same data directory.
 
 For custom directories, additional agent homes, and supported S3 sources, see
 [Session discovery](https://agentsview.io/docs/configuration/#session-discovery).
@@ -357,11 +365,11 @@ cache economics, tool/model/agent mix, and a temporal hourly breakdown. The
 `--format json` output follows a versioned v1 schema (`schema_version: 1`)
 suitable for downstream consumers.
 
-By default, `stats` only reads the local SQLite archive. Git-derived outcome
-metrics are opt-in because they can be slow or brittle on large/missing repos:
-use `--include-git-outcomes` for commits/LOC/files changed, and
-`--include-github-outcomes` for GitHub PR counts via `gh` (this also enables git
-outcomes).
+`stats` reads the configured default remote, or the local SQLite archive when no
+remote is configured. Git-derived outcome metrics are opt-in because they can be
+slow or brittle on large/missing repos: use `--include-git-outcomes` for
+commits/LOC/files changed, and `--include-github-outcomes` for GitHub PR counts
+via `gh` (this also enables git outcomes).
 
 ```bash
 # Human-readable summary over the last 28 days
@@ -392,7 +400,7 @@ agentsview report stats --include-git-outcomes
   for Chinese, Japanese, and Korean text in SQLite, including Chinese word
   segmentation through `simple`/cppjieba
 - **Semantic search** (opt-in) -- search by meaning using local embeddings by
-  default. Choose Settings → Embeddings → Turn on or run
+  default. Choose Settings → Search by meaning → Turn on or run
   `agentsview index embeddings build` to set it up. Agents use keyword search
   until indexing is ready; content-search matches cite the conversation unit
   they came from. Configure other providers in
@@ -416,7 +424,7 @@ agentsview report stats --include-git-outcomes
   knowledge and jump from entries to their supporting transcript evidence
 - **Conversation memory** -- Claude Code and Codex setup lets agents search past
   decisions and cite source messages; see
-  [MCP memory setup](https://agentsview.io/docs/mcp/#focused-memory-profile)
+  [MCP memory setup](https://agentsview.io/docs/mcp/#choose-an-installation-route)
 - **Eight interface languages** -- Azerbaijani, English, French, Japanese,
   Korean, Spanish, Simplified Chinese, and Traditional Chinese
 - **Live updates** via SSE as active sessions receive new messages
@@ -455,11 +463,12 @@ local Amp thread JSON files.
 | DeepSeek Harness      | `~/.dsh/sessions/` (or `$DSH_HOME/sessions/`)                                                                                                                                                                                                        |
 | Factory Droid         | `~/.factory/sessions/`                                                                                                                                                                                                                               |
 | Forge                 | `~/.forge/`                                                                                                                                                                                                                                          |
+| Freebuff Desktop      | `~/.config/freebuff-desktop/projects/<project>/desktop-v2.db` (one SQLite store per project)                                                                                                                                                         |
 | Gemini CLI            | `~/.gemini/`                                                                                                                                                                                                                                         |
 | Goose                 | `~/.local/share/goose/sessions/` (macOS and Linux), `%APPDATA%\\Block\\goose\\data\\sessions\\` (Windows)                                                                                                                                            |
 | Crush                 | `~/.local/share/crush/projects.json` registry pointing at per-project `~/<project>/.crush/crush.db` stores (macOS and Linux), `%LOCALAPPDATA%\\crush\\projects.json` (Windows)                                                                       |
 | gptme                 | `~/.local/share/gptme/logs/`                                                                                                                                                                                                                         |
-| Grok                  | `~/.grok/sessions/`                                                                                                                                                                                                                                  |
+| Grok                  | `~/.grok/agent-host/sessions/`, `~/.grok/sessions/`                                                                                                                                                                                                  |
 | Hermes Agent          | `~/.hermes/sessions/` (macOS and Linux), `~/AppData/Local/hermes/sessions/` (Windows)                                                                                                                                                                |
 | iFlow                 | `~/.iflow/projects/`                                                                                                                                                                                                                                 |
 | Junie                 | `~/.junie/sessions/` (CLI `SessionStore`; IDE-only conversations are not exposed by current JetBrains artifacts)                                                                                                                                     |
@@ -504,19 +513,15 @@ local Amp thread JSON files.
 | TraeX (TRAE CLI)      | `~/.trae/cli/sessions/`, `~/.trae/cli/archived_sessions/`                                                                                                                                                                                            |
 | Warp                  | `~/.warp/` (platform-dependent)                                                                                                                                                                                                                      |
 | WorkBuddy             | `~/.workbuddy/projects/`                                                                                                                                                                                                                             |
-| CodeBuddy CN          | `%LOCALAPPDATA%\\CodeBuddyExtension\\Data\\` (Windows), `~/Library/Application Support/CodeBuddyExtension/Data/` (macOS), `~/.config/CodeBuddyExtension/Data/` (Linux)                                                                               |
+| CodeBuddy CN          | `~/.codebuddy/projects/` (CLI/5.x), `CodeBuddyExtension/Data/` (4.x, platform-dependent)                                                                                                                                                             |
 | ZCode                 | `~/.zcode/cli/db/`, `~/.zcode/cli/`                                                                                                                                                                                                                  |
 | Zed                   | `~/Library/Application Support/Zed/` (macOS)                                                                                                                                                                                                         |
 | Zencoder              | `~/.zencoder/sessions/`                                                                                                                                                                                                                              |
 
-Grok sessions are read from `summary.json` (title, timestamps, project),
-optional `signals.json` (token counters), and `chat_history.jsonl` when present
-for the full transcript (user turns, assistant replies, thinking, and tool
-calls). Grok trims `chat_history.jsonl` each time it compacts a session, so
-AgentsView rebuilds the turns before each compaction from `updates.jsonl` and
-marks each compaction in the transcript. If `chat_history.jsonl` is missing,
-AgentsView falls back to summary-only mode. Set `GROK_DIR` or `agents.grok.dirs`
-to override the default directory.
+AgentsView imports Grok CLI 2.x transcripts and usage alongside legacy 1.x
+sessions. Keep both directories configured to import usage from before a
+migration. Set `GROK_HOME` to relocate both defaults, or `GROK_DIR` /
+`agents.grok.dirs` to select session directories.
 
 Goose sessions are read from its shared SQLite `sessions.db`, including
 transcript content, thinking, tool calls and results, session relationships,
@@ -532,6 +537,13 @@ not available. The project registry lives at
 `%LOCALAPPDATA%\crush\projects.json` (Windows). Set `CRUSH_DIR` or
 `agents.crush.dirs` to one or more Crush data directories, `.crush` directories,
 or `crush.db` files.
+
+Freebuff Desktop sessions are read from each project's SQLite `desktop-v2.db`,
+including transcript content, thinking, tool calls, and per-turn token counters.
+Tool results are retained only for each thread's recent window, so older tool
+calls can appear without output. Set `FREEBUFF_DESKTOP_DIR` or
+`agents.freebuff-desktop.dirs` to the projects directory, one project directory,
+or a `desktop-v2.db` file.
 
 Cline support covers the CLI, not the VS Code extension. Augure Code is tracked
 separately from Codex and resumes through the Augure CLI; its proprietary models
@@ -601,17 +613,20 @@ to pick up fresh conversations from that source.
 ### Antigravity CLI: high-resolution transcripts
 
 Antigravity CLI sessions appear in two on-disk formats: newer releases store
-conversation trajectories as SQLite `.db` files, older releases used
-AES-GCM-encrypted `.pb` files. For either format, the full transcript --
-structured tool calls, results, reasoning, and diffs -- comes from a
-`<uuid>.trajectory.json` sidecar. Without a covering sidecar, agentsview falls
-back to **summary mode**: a heuristic decode of the raw `.db` steps (prompts and
-tool-call names only), or for `.pb` sessions your prompts from `history.jsonl`
+conversations as SQLite `.db` files, older releases used AES-GCM-encrypted `.pb`
+files. AgentsView reads a current `.db` conversation in full by itself: prompts,
+replies, reasoning, tool calls, and results come from the database and the
+plaintext logs under `brain/`.
+
+A `.pb` conversation without a transcript log under `brain/` needs a
+`<uuid>.trajectory.json` sidecar for its full transcript. Without one,
+agentsview falls back to **summary mode**: your prompts from `history.jsonl`
 plus any plain-text artifacts under `brain/` (plans, walkthroughs, checkpoints).
+A `.db` conversation with an incomplete step also shows in summary mode.
 Summary-mode sessions show a "Summary mode" badge in the detail header that
 links here.
 
-To unlock full transcripts for `.db` and `.pb` sessions alike, run
+To unlock full transcripts for these sessions, run
 [agy-reader](https://github.com/mjacobs/agy-reader) alongside agentsview.
 agy-reader talks to the local Antigravity daemon, decrypts each conversation,
 and writes a `<uuid>.trajectory.json` sidecar next to the source file.
@@ -853,17 +868,20 @@ ______________________________________________________________________
 
 ## Development
 
-Requires Go 1.27.4+ (CGO), Node.js 24.22.1+.
+Building requires Go 1.27.5+ (CGO) and Bun 1.4.5. Frontend unit and end-to-end
+tests also require Node.js (26.12.1 in CI).
 
 ```bash
 make dev            # Go server (dev mode)
 make frontend-dev   # Vite+ dev server (run alongside make dev)
 make build          # build binary with embedded frontend
+make build-go       # build Go binary without rebuilding frontend
 make install        # install to ~/.local/bin
 ```
 
 ```bash
 make test           # Go tests (CGO_ENABLED=1 -tags "fts5")
+make test-frontend  # Vitest through Vite+ on Node.js
 make bench-backends # compare SQLite and PostgreSQL store reads
 make lint           # golangci-lint + NilAway
 make nilaway        # NilAway through custom golangci-lint
@@ -879,8 +897,8 @@ non-default socket, export `DOCKER_HOST` for that socket before running the
 benchmark.
 
 Pre-commit and pre-push hooks via [prek](https://github.com/j178/prek): run
-`make lint-tools` and `make install-hooks` after cloning (requires `prek` 0.5.7
-or newer and `uv`).
+`make install-hooks` after cloning (requires `uv` and a `prek` version that
+meets the minimum in [prek.toml](prek.toml)).
 
 ### Shared Go build cache
 

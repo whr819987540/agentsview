@@ -11,6 +11,8 @@ export interface DbHourlyUsageEntry {
   agentBreakdowns: DbAgentBreakdown[];
   cacheCreationTokens: number;
   cacheReadTokens: number;
+  date?: string;
+  end?: string;
   hour: string;
   inputTokens: number;
   machineBreakdowns: DbMachineBreakdown[];
@@ -18,5 +20,6 @@ export interface DbHourlyUsageEntry {
   modelsUsed: string[];
   outputTokens: number;
   projectBreakdowns: DbProjectBreakdown[];
+  start?: string;
   totalCost: MoneyMoney;
 }

@@ -173,7 +173,9 @@ describe("SessionList expand all and collapse all", () => {
     sessions.selectedIds = new Set();
     sessions.filters = { ...sessions.filters, project: "" };
     sessions.sidebarIndexVersion++;
-    sessions.hydratedSessionsByVersion = new Map([[sessions.sidebarIndexVersion, new Map()]]);
+    sessions.hydratedSessionsByVersion = new Map([
+      [sessions.sidebarIndexVersion, new Map<string, Session>()],
+    ]);
 
     const initial = { folders: [] as SessionFolder[], editable: true };
     folderService.getApiV1SessionFolders.mockResolvedValue(initial);

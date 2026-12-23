@@ -2,10 +2,10 @@ package db
 
 import (
 	"fmt"
-	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -242,6 +242,7 @@ func TestPartlyCapturedCount(t *testing.T) {
 }
 
 func TestExportPlanOnlyEmptyCost(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	seedPlanUsageCountSessions(t, d)
 	started := "2026-09-10T10:00:00Z"
@@ -296,6 +297,7 @@ func TestExportPlanOnlyEmptyCost(t *testing.T) {
 // The plan usage count scans message and usage rows for every report, so it
 // waits for a bulk-read slot and leaves a reader for quick reads.
 func TestPlanUsageCountsWaitForBulkReadSlot(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		d := testDB(t)
 		var releases []func()
@@ -327,6 +329,7 @@ func TestPlanUsageCountsWaitForBulkReadSlot(t *testing.T) {
 }
 
 func TestPlanUsageCountTallyCountsFor(t *testing.T) {
+	t.Parallel()
 	aliases := map[string]string{"model-a": "group", "model-b": "group"}
 	tally := NewPlanUsageCountTally(UsageFilter{ModelAliases: aliases})
 	for _, row := range [][3]string{
@@ -378,23 +381,47 @@ func TestPlanUsageCountSummaryModelSets(t *testing.T) {
 	}
 }
 
-func TestPlanUsageCountSummaryRetainedMemory(t *testing.T) {
-	runtime.GC()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	compact := func() *PlanUsageCountSummary {
-		tally := NewPlanUsageCountTally(UsageFilter{})
-		model := ("model-a" + strings.Repeat("x", 8<<20))[:len("model-a")]
-		for i := range 350_000 {
-			require.NoError(t, tally.Add(PlanUsageCountKindPlanOnly, fmt.Sprintf("session-%036d", i), model, ""))
-		}
-		return tally.Compact()
-	}()
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	runtime.KeepAlive(compact)
-	// Repeated model sets must release the per-session maps, IDs, and model backing buffer.
-	require.Less(t, int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(1<<20))
+func TestPlanUsageCountSummaryCompactDeduplicatesModelSets(t *testing.T) {
+	t.Parallel()
+	tally := NewPlanUsageCountTally(UsageFilter{})
+	backing := "model-a" + strings.Repeat("x", 1024)
+	model := backing[:len("model-a")]
+	const sessions = 500
+	for i := range sessions {
+		require.NoError(t, tally.Add(PlanUsageCountKindPlanOnly, fmt.Sprintf("session-%036d", i), model, ""))
+	}
+	compact := tally.Compact()
+	require.Len(t, compact.sets, 1)
+	require.Len(t, compact.sets[0].models, 1)
+	assert.NotEqual(t,
+		uintptr(unsafe.Pointer(unsafe.StringData(backing))),
+		uintptr(unsafe.Pointer(unsafe.StringData(compact.sets[0].models[0]))),
+		"compacted model names must not pin a larger backing buffer")
 	require.Less(t, compact.Bytes(), int64(1024))
-	require.Equal(t, PlanUsageSessionCounts{PlanOnly: 350_000, PlanOnlyByModel: map[string]int{"model-a": 350_000}}, compact.CountsFor(nil))
+	require.Equal(t, PlanUsageSessionCounts{
+		PlanOnly:        sessions,
+		PlanOnlyByModel: map[string]int{"model-a": sessions},
+	}, compact.CountsFor(nil))
+}
+
+func BenchmarkPlanUsageCountSummaryCompact(b *testing.B) {
+	tally := NewPlanUsageCountTally(UsageFilter{})
+	model := ("model-a" + strings.Repeat("x", 8<<20))[:len("model-a")]
+	const sessions = 10_000
+	for i := range sessions {
+		require.NoError(b, tally.Add(PlanUsageCountKindPlanOnly, fmt.Sprintf("session-%036d", i), model, ""))
+	}
+	var compact *PlanUsageCountSummary
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		compact = tally.Compact()
+	}
+	b.StopTimer()
+	require.Less(b, compact.Bytes(), int64(1024))
+	require.Equal(b, PlanUsageSessionCounts{
+		PlanOnly:        sessions,
+		PlanOnlyByModel: map[string]int{"model-a": sessions},
+	}, compact.CountsFor(nil))
+	b.ReportMetric(float64(compact.Bytes()), "summary-B/op")
 }

@@ -6,11 +6,12 @@ import (
 	"go.kenn.io/agentsview/internal/parser"
 )
 
-// ForkRebuildDataVersion is the first data version this fork leaves without
-// a scope declaration, so that upgrading to it rebuilds the whole archive
-// (see dataVersion in db.go). The fork's own later versions are unscoped
-// too.
-const ForkRebuildDataVersion = 198
+// ForkRebuildDataVersion is the first data version of the fork's latest
+// upstream merge. It has no scope declaration, so upgrading to it rebuilds the
+// whole archive (see dataVersion in db.go). Upstream owns every number below
+// it, including 198-205, which this fork's earlier builds stamped for their
+// own parser changes. The fork's own later versions are unscoped too.
+const ForkRebuildDataVersion = 257
 
 // DeclareForkRebuildScopedForTest declares every unscoped version from
 // ForkRebuildDataVersion through the current data version scoped, with

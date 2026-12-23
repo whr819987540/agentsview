@@ -37,6 +37,8 @@ use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tauri_plugin_updater::UpdaterExt;
 
+mod auto_update;
+mod desktop_settings;
 #[cfg(all(test, windows))]
 mod update_archive_tests;
 #[cfg(test)]
@@ -359,6 +361,21 @@ enum BackendRecoveryAction {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Chrome native messaging calls the AppImage with `chrome-host`; hand
+    // off to the sibling Go binary so Tauri never opens a window.
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("chrome-host")) {
+        use std::os::unix::process::CommandExt;
+        let err = std::env::current_exe()
+            .map(|exe| {
+                std::process::Command::new(exe.with_file_name("agentsview"))
+                    .args(std::env::args_os().skip(1))
+                    .exec()
+            })
+            .unwrap_or_else(|err| err);
+        eprintln!("[agentsview] chrome-host exec failed: {err}");
+        std::process::exit(1);
+    }
     // WebKitGTK 2.40+ DMABUF renderer aborts on some Linux EGL
     // setups (NVIDIA, headless, certain Wayland sessions); fall
     // back to the legacy compositing path unless the user opted
@@ -387,7 +404,11 @@ pub fn run() {
             claude_auth_connect,
             claude_auth_fetch,
             claude_auth_close,
-            claude_auth_fetch_result
+            claude_auth_fetch_result,
+            desktop_settings::read_remote_selection,
+            desktop_settings::persist_remote_selection,
+            desktop_settings::read_desktop_preferences,
+            desktop_settings::persist_desktop_preferences
         ]);
 
     #[cfg(target_os = "macos")]
@@ -423,16 +444,19 @@ pub fn run() {
                 Err(DataVersionPreflightError::TooNew(message)) => {
                     eprintln!("[agentsview] data version preflight rejected archive: {message}");
                     let window = main_window(app)?;
+                    let auto_update = auto_update_enabled();
                     spawn_preflight_error_render(
                         window,
                         "AgentsView needs an update",
                         too_new_archive_status_message(message.as_str()).as_str(),
-                        too_new_archive_footer_message(),
+                        too_new_archive_footer_message(auto_update),
                     );
-                    let handle = app.handle().clone();
-                    tauri::async_runtime::spawn(async move {
-                        check_for_updates(&handle, false).await;
-                    });
+                    if auto_update {
+                        let handle = app.handle().clone();
+                        tauri::async_runtime::spawn(async move {
+                            check_for_updates(&handle, false).await;
+                        });
+                    }
                 }
                 Err(DataVersionPreflightError::Failed(message)) => {
                     let window = main_window(app)?;
@@ -1065,6 +1089,11 @@ fn combined_preflight_output(stdout: &str, stderr: &str) -> Option<String> {
 
 fn init_navigation_guard_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     PluginBuilder::new("navigation-guard")
+        // An older desktop can load a newer daemon's UI. Advertise the settings
+        // commands before any of that page's scripts run, only on the local UI.
+        .js_init_script(
+            "if (location.protocol === 'http:') window.__AGENTSVIEW_DESKTOP_SETTINGS__ = true;",
+        )
         .on_navigation(|webview, url| {
             if webview.label() == CLAUDE_AUTH_WINDOW_LABEL {
                 return url.scheme() == "https";
@@ -2130,7 +2159,10 @@ fn too_new_archive_status_message(_detail: &str) -> String {
         .to_string()
 }
 
-fn too_new_archive_footer_message() -> &'static str {
+fn too_new_archive_footer_message(auto_update: bool) -> &'static str {
+    if !auto_update {
+        return "Automatic update checks are off. Use Check for Updates from the AgentsView menu or install the latest release manually.";
+    }
     "AgentsView is checking for updates now. If no update appears, use Check for Updates from the AgentsView menu or install the latest release manually."
 }
 
@@ -3679,17 +3711,17 @@ impl Drop for UpdateGuard {
     }
 }
 
-fn schedule_auto_update_check(handle: AppHandle) {
-    let disabled = std::env::var("AGENTSVIEW_DESKTOP_AUTOUPDATE")
-        .map(|v| v == "0")
-        .unwrap_or(false);
-    if disabled {
-        return;
-    }
+fn auto_update_enabled() -> bool {
+    let desktop_override = std::env::var("AGENTSVIEW_DESKTOP_AUTOUPDATE").ok();
+    auto_update::enabled(desktop_override.as_deref(), sidecar_env())
+}
 
+fn schedule_auto_update_check(handle: AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
-        check_for_updates(&handle, true).await;
+        if auto_update_enabled() {
+            check_for_updates(&handle, true).await;
+        }
     });
 }
 
@@ -4913,13 +4945,16 @@ mod tests {
         let message = too_new_archive_status_message(
             "fatal: database data version 59 is newer than this agentsview binary's data version 49",
         );
-        let footer = too_new_archive_footer_message();
+        let footer = too_new_archive_footer_message(true);
+        let opted_out = too_new_archive_footer_message(false);
 
         assert!(message.contains("updated by a newer version of AgentsView"));
         assert!(!message.contains("database data version"));
         assert!(!message.contains("bundled backend"));
         assert!(footer.contains("checking for updates now"));
         assert!(footer.contains("Check for Updates"));
+        assert!(!opted_out.contains("checking for updates now"));
+        assert!(opted_out.contains("Check for Updates"));
     }
 
     #[test]
@@ -7043,7 +7078,19 @@ agentsview running at http://127.0.0.1:18082
             "agentsview-login-shell-timeout-{stamp}-{}.sh",
             std::process::id()
         ));
-        fs::write(&script_path, "#!/bin/sh\n(sleep 2) &\nsleep 10\n").expect("write shell script");
+        let marker_path = std::env::temp_dir().join(format!(
+            "agentsview-login-shell-timeout-marker-{stamp}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&marker_path);
+        fs::write(
+            &script_path,
+            format!(
+                "#!/bin/sh\n(sleep 2; touch '{}') &\nsleep 10\n",
+                marker_path.display()
+            ),
+        )
+        .expect("write shell script");
         let mut perms = fs::metadata(&script_path)
             .expect("read shell script metadata")
             .permissions();
@@ -7055,34 +7102,34 @@ agentsview running at http://127.0.0.1:18082
         // for the script we just wrote. Retry a few times on that
         // race so cargo test -j N doesn't flake.
         let mut attempts_left = 5;
-        let (result, elapsed) = loop {
-            let started = Instant::now();
+        let result = loop {
             let result = try_run_login_shell_env(
                 script_path.to_str().expect("script path utf-8"),
                 Duration::from_millis(120),
             );
-            let elapsed = started.elapsed();
             match &result {
                 Err(LoginShellEnvError::Spawn(e)) if e.raw_os_error() == Some(26) => {
                     attempts_left -= 1;
                     if attempts_left == 0 {
-                        break (result, elapsed);
+                        break result;
                     }
                     thread::sleep(Duration::from_millis(50));
                     continue;
                 }
-                _ => break (result, elapsed),
+                _ => break result,
             }
         };
+        let marker_existed = marker_path.exists();
         let _ = fs::remove_file(&script_path);
+        let _ = fs::remove_file(&marker_path);
 
         match result {
             Err(LoginShellEnvError::Timeout { .. }) => {}
             other => panic!("expected Timeout error; got {other:?}"),
         }
         assert!(
-            elapsed < Duration::from_secs(1),
-            "timeout path took too long: {elapsed:?}"
+            !marker_existed,
+            "timeout path waited for backgrounded child instead of returning promptly"
         );
     }
 

@@ -8,6 +8,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSessionDateRangePredicatesSkippedMidnight(t *testing.T) {
+	t.Parallel()
+	b := NewQueryBuilder(SQLiteQueryDialect(), 0)
+	b.SessionDateRangePredicates("2018-11-04", "2018-11-04", "America/Sao_Paulo", func(col string) string { return col })
+	assert.Equal(t, []any{"2018-11-04T03:00:00Z", "2018-11-05T02:00:00Z"}, b.Args())
+
+	b = NewQueryBuilder(SQLiteQueryDialect(), 0)
+	b.SessionDateRangePredicates("2018-11-03", "2018-11-03", "America/Sao_Paulo", func(col string) string { return col })
+	assert.Equal(t, []any{"2018-11-03T03:00:00Z", "2018-11-04T03:00:00Z"}, b.Args())
+}
+
 func encodeBranchFilterTokensForTest(branches ...BranchInfo) string {
 	tokens := make([]string, 0, len(branches))
 	for _, branch := range branches {
@@ -60,11 +71,11 @@ func TestBuildSessionFilterSQLRendersEquivalentDialectFilters(t *testing.T) {
 				"project != ?",
 				"machine IN (?,?)",
 				"agent IN (?,?)",
-				"julianday(COALESCE(NULLIF(ended_at, ''), (SELECT m.timestamp FROM messages m WHERE m.session_id = sessions.id AND m.timestamp != '' ORDER BY julianday(m.timestamp) DESC, m.timestamp DESC LIMIT 1), NULLIF(started_at, ''), created_at)) >= julianday(?)",
+				"rtrim(COALESCE(NULLIF(ended_at, ''), (SELECT m.timestamp FROM messages m WHERE m.session_id = sessions.id AND m.timestamp != '' ORDER BY rtrim(m.timestamp, 'Z0.') DESC, m.timestamp DESC LIMIT 1), NULLIF(started_at, ''), created_at), 'Z0.') >= rtrim(?, 'Z0.')",
 				"julianday(COALESCE(NULLIF(started_at, ''), created_at)) < julianday(?)",
-				"julianday(COALESCE(NULLIF(ended_at, ''), (SELECT m.timestamp FROM messages m WHERE m.session_id = sessions.id AND m.timestamp != '' ORDER BY julianday(m.timestamp) DESC, m.timestamp DESC LIMIT 1), NULLIF(started_at, ''), created_at)) >= julianday(?)",
+				"rtrim(COALESCE(NULLIF(ended_at, ''), (SELECT m.timestamp FROM messages m WHERE m.session_id = sessions.id AND m.timestamp != '' ORDER BY rtrim(m.timestamp, 'Z0.') DESC, m.timestamp DESC LIMIT 1), NULLIF(started_at, ''), created_at), 'Z0.') >= rtrim(?, 'Z0.')",
 				"julianday(COALESCE(NULLIF(started_at, ''), created_at)) < julianday(?)",
-				"julianday(COALESCE(NULLIF(ended_at, ''), (SELECT m.timestamp FROM messages m WHERE m.session_id = sessions.id AND m.timestamp != '' ORDER BY julianday(m.timestamp) DESC, m.timestamp DESC LIMIT 1), NULLIF(started_at, ''), created_at)) >= julianday(?)",
+				"rtrim(COALESCE(NULLIF(ended_at, ''), (SELECT m.timestamp FROM messages m WHERE m.session_id = sessions.id AND m.timestamp != '' ORDER BY rtrim(m.timestamp, 'Z0.') DESC, m.timestamp DESC LIMIT 1), NULLIF(started_at, ''), created_at), 'Z0.') >= rtrim(?, 'Z0.')",
 				"message_count >= ?",
 				"message_count <= ?",
 				"user_message_count >= ?",
@@ -196,6 +207,7 @@ func TestBuildSessionFilterSQLRendersIncludeChildrenCTE(t *testing.T) {
 }
 
 func TestBuildSessionFilterSQLHandlesEmptyCSVFilters(t *testing.T) {
+	t.Parallel()
 	got, args := BuildSessionFilterSQL(SessionFilter{
 		Machine: ",,",
 		Agent:   "  ",
@@ -251,6 +263,70 @@ func TestBuildSessionFilterSQLRendersBranchPairs(t *testing.T) {
 			assert.Equal(t, []any{"laptop", "alpha", "", "alpha", "unknown", "claude"}, args)
 		})
 	}
+}
+
+// branchPairClauseArgsForTest renders BranchPairPredicate with "?"
+// placeholders, appending bound values to args.
+func branchPairClauseArgsForTest(
+	projectCol, branchCol, tokens string, args []any,
+) (string, []any) {
+	clause := BranchPairPredicate(
+		projectCol, branchCol, tokens,
+		func(v string) string {
+			args = append(args, v)
+			return "?"
+		})
+	return clause, args
+}
+
+func TestBranchPairClauseArgsAcceptsBranchNamesAndLegacyPairs(t *testing.T) {
+	t.Parallel()
+	tokens := "main" + branchListSep +
+		EncodeBranchFilterToken("alpha", "legacy") + branchListSep +
+		NoBranchFilterToken
+
+	got, args := branchPairClauseArgsForTest("project", "git_branch", tokens, nil)
+
+	assert.Equal(t,
+		"(git_branch = ? OR ((project = ? AND git_branch = ?) OR git_branch = ?))",
+		normalizeSQL(got))
+	assert.Equal(t, []any{"main", "alpha", "legacy", ""}, args)
+}
+
+func TestBranchPairClauseArgsTreatsLegacyPrintableSentinelsAsBranchNames(t *testing.T) {
+	t.Parallel()
+	got, args := branchPairClauseArgsForTest(
+		"project", "git_branch",
+		"__agentsview_no_branch__"+branchListSep+
+			"__agentsview_no_branch_match__",
+		nil,
+	)
+
+	assert.Equal(t, "(git_branch = ? OR git_branch = ?)", normalizeSQL(got))
+	assert.Equal(t, []any{
+		"__agentsview_no_branch__", "__agentsview_no_branch_match__",
+	}, args)
+}
+
+func TestBranchPairClauseArgsMalformedTokenFailsClosed(t *testing.T) {
+	t.Parallel()
+	got, args := branchPairClauseArgsForTest(
+		"project", "git_branch", NoBranchMatchToken, nil,
+	)
+
+	assert.Equal(t, "1 = 0", normalizeSQL(got))
+	assert.Empty(t, args)
+}
+
+func TestBranchPairClauseArgsNoMatchDiscardsEarlierBindings(t *testing.T) {
+	t.Parallel()
+	got, args := branchPairClauseArgsForTest(
+		"project", "git_branch", "main"+branchListSep+NoBranchMatchToken,
+		[]any{"existing"},
+	)
+
+	assert.Equal(t, "1 = 0", normalizeSQL(got))
+	assert.Equal(t, []any{"existing"}, args)
 }
 
 func TestSessionCursorFragmentsAreParameterized(t *testing.T) {
@@ -339,6 +415,7 @@ func TestQueryDialectPredicatesKeepUserValuesParameterized(t *testing.T) {
 }
 
 func TestQueryDialectQualifyIdentifier(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, `"catalog"."schema"."sessions"`,
 		PostgresQueryDialect().Qualify("catalog", "schema", "sessions"))
 	assert.Equal(t, `"safe_name"`,
@@ -359,7 +436,7 @@ func TestBuildSessionFilterSQLPRHost(t *testing.T) {
 			where, args := BuildSessionFilterSQL(SessionFilter{PR: PRFilter{Number: 12}}, dialect)
 			assert.Equal(t, []any{12}, args)
 			numberPredicate := map[string]string{
-				"sqlite":     "EXISTS (SELECT 1 FROM json_each(NULLIF(pr_links, '')) pl WHERE 1=1 AND json_extract(pl.value, '$.number') = ?)",
+				"sqlite":     "id IN (SELECT session_id FROM session_pr_links WHERE 1=1 AND number = ?)",
 				"postgres":   "EXISTS (SELECT 1 FROM jsonb_array_elements(NULLIF(pr_links, '')::jsonb) pl WHERE TRUE AND (pl->>'number')::bigint = $1)",
 				"clickhouse": "arrayExists(pl -> true AND JSONExtractInt(pl, 'number') = ?, JSONExtractArrayRaw(pr_links))",
 			}
@@ -377,9 +454,51 @@ func TestBuildSessionFilterSQLPRHost(t *testing.T) {
 }
 
 func TestQueryDialectPosition(t *testing.T) {
+	t.Parallel()
 	assert.Equal(t, "position('needle' in content)", PostgresQueryDialect().Position("content", "'needle'"))
 	assert.Equal(t, "position(content, 'needle')", ClickHouseQueryDialect().Position("content", "'needle'"))
 	assert.PanicsWithValue(t, "SQL position is unsupported for dialect missing", func() {
 		QueryDialect{name: "missing"}.Position("content", "'needle'")
 	})
+}
+
+func TestSessionDateBoundaryCivilMidnights(t *testing.T) {
+	for _, tc := range []struct{ zone, date, start, end string }{
+		{"America/Santiago", "2026-09-06", "2026-09-06T04:00:00Z", "2026-09-07T03:00:00Z"},
+		{"America/Havana", "2026-03-08", "2026-03-08T05:00:00Z", "2026-03-09T04:00:00Z"},
+		{"Asia/Jerusalem", "2000-10-06", "2000-10-05T21:00:00Z", "2000-10-06T22:00:00Z"},
+		{"Pacific/Apia", "2011-12-30", "2011-12-30T10:00:00Z", "2011-12-30T10:00:00Z"},
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			for _, dialect := range []QueryDialect{SQLiteQueryDialect(), PostgresQueryDialect(), ClickHouseQueryDialect()} {
+				where, args := BuildSessionFilterSQL(SessionFilter{DateFrom: tc.date, DateTo: tc.date, Timezone: tc.zone}, dialect)
+				if tc.start == tc.end {
+					assert.Empty(t, args)
+					assert.Contains(t, where, " AND "+dialect.FalseLiteral())
+				} else {
+					assert.Equal(t, []any{tc.start, tc.end}, args)
+				}
+			}
+		})
+	}
+}
+
+func TestSessionDateBoundarySkippedDateExcludesSpanningSessions(t *testing.T) {
+	d := testDB(t)
+	require.NoError(t, d.UpsertSession(t.Context(), Session{
+		ID: "span", Project: "p", Machine: "test", Agent: "claude", RelationshipType: "root", MessageCount: 2, UserMessageCount: 2,
+		StartedAt: new("2011-12-29T12:00:00Z"), EndedAt: new("2011-12-31T12:00:00Z"),
+	}))
+	for _, filter := range []SessionFilter{
+		{Date: "2011-12-30", Timezone: "Pacific/Apia"},
+		{DateFrom: "2011-12-30", DateTo: "2011-12-30", Timezone: "Pacific/Apia"},
+	} {
+		rows, err := d.ListSessions(t.Context(), filter)
+		require.NoError(t, err)
+		assert.Empty(t, rows.Sessions)
+	}
+	rows, err := d.ListSessions(t.Context(), SessionFilter{Date: "2011-12-31", Timezone: "Pacific/Apia"})
+	require.NoError(t, err)
+	require.Len(t, rows.Sessions, 1)
+	assert.Equal(t, "span", rows.Sessions[0].ID)
 }

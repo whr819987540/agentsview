@@ -1,10 +1,16 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.kenn.io/agentsview/internal/parser"
@@ -86,6 +92,217 @@ var dataVersionScopes = map[int][]parser.AgentType{
 	195:                         {},
 	196:                         {parser.AgentClaude},
 	197:                         {parser.AgentClaude, parser.AgentCodex}, // Observe touched repositories while checkouts exist.
+	198:                         {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate, parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
+	199:                         {parser.AgentAntigravity, parser.AgentAntigravityCLI},
+	// Every provider whose parser infers a skill name from a SKILL.md read.
+	200:                    {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate, parser.AgentOpenClaude, parser.AgentAmp, parser.AgentCursor, parser.AgentFactory, parser.AgentIflow, parser.AgentOpenClaw, parser.AgentQClaw, parser.AgentDevin, parser.AgentOpenHands, parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter, parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentPi, parser.AgentOMP, parser.AgentOMO, parser.AgentStepCode, parser.AgentDirectAPI, parser.AgentPrimeAgent, parser.AgentKimi, parser.AgentKimiWork, parser.AgentCline, parser.AgentCrush, parser.AgentGoose, parser.AgentGrok, parser.AgentKiloLegacy, parser.AgentPoolside, parser.AgentRooCode, parser.AgentZCode},
+	201:                    {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
+	202:                    {parser.AgentClaude, parser.AgentCodex},
+	203:                    {parser.AgentAntigravity, parser.AgentAntigravityCLI},
+	204:                    {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
+	205:                    {}, // Stored usage keys need no source reparse.
+	206:                    {parser.AgentAntigravity, parser.AgentAntigravityCLI},
+	207:                    {}, // Older binaries export Cursor conversation keys whole; nothing to reparse.
+	SessionPushDataVersion: {}, // Older binaries cannot preserve pushed receipts; nothing to reparse.
+	209:                    {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
+	210:                    {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
+	211:                    {}, // The PR link index uses stored data; no source reparse.
+	212:                    {parser.AgentAntigravityCLI},
+	213:                    {parser.AgentCodex, parser.AgentAntigravityCLI}, // Observe touched repositories for Antigravity CLI and Codex code-mode calls.
+	214:                    {parser.AgentAntigravityCLI},
+	215:                    {parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate},
+	216:                    {parser.AgentVSCodeCopilot, parser.AgentPositron, parser.AgentWindsurf, parser.AgentTrae},
+	217:                    {parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate},
+	218:                    {parser.AgentPi, parser.AgentOMP, parser.AgentOMO, parser.AgentStepCode, parser.AgentPrimeAgent},
+	219:                    {parser.AgentClaude},
+	220:                    {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate, parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
+	221:                    {parser.AgentClaude},
+	222:                    {parser.AgentFx}, // Preserve complete local file-result evidence.
+	223:                    {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate},
+	224:                    {parser.AgentClaude},
+	225:                    {parser.AgentClaude, parser.AgentCodex, parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate, parser.AgentCrush, parser.AgentDevin, parser.AgentAntigravityCLI, parser.AgentGrok}, // Recover exact project paths.
+	226:                    {parser.AgentGrok},                                                                                                                                                                                               // Verify Grok worktree repositories.
+	227:                    {parser.AgentClaude, parser.AgentCodex, parser.AgentGrok},                                                                                                                                                        // Verify checkout roots recorded through symlinks.
+	228:                    {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
+	229:                    {parser.AgentClaude, parser.AgentCodex, parser.AgentAntigravityCLI},                                                     // Mark local repository touches and subfolder sessions.
+	230:                    {parser.AgentPi, parser.AgentOMP, parser.AgentOMO, parser.AgentStepCode, parser.AgentDirectAPI, parser.AgentPrimeAgent}, // Count usage entries.
+	231:                    {parser.AgentCopilot},                                                                                                   // Separate Copilot CLI subagent transcripts and usage.
+
+	232: {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate, parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter}, // Store images from user prompts.
+	233: {parser.AgentAntigravityCLI, parser.AgentClaude, parser.AgentCodex},                                                                                                       // Capture T3 Code prompt screenshots.
+	234: {},                                                                                                                                                                        // Older builds cannot maintain prompt-image text.
+	235: {parser.AgentAntigravity, parser.AgentAntigravityCLI},                                                                                                                     // Adopt versioned response_model for versionless display names.
+	236: {parser.AgentCopilot},                                                                                                                                                     // Cover replies that follow their usage receipts.
+
+	237: {parser.AgentCopilot, parser.AgentPi, parser.AgentOMP, parser.AgentOMO, parser.AgentStepCode, parser.AgentDirectAPI, parser.AgentPrimeAgent, parser.AgentHermes, parser.AgentAugureDesktop, parser.AgentZencoder},
+	238: {parser.AgentPi},
+	239: {parser.AgentWorkBuddy},
+	240: {parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter},
+	241: {parser.AgentPi, parser.AgentOMP, parser.AgentOMO, parser.AgentStepCode, parser.AgentDirectAPI, parser.AgentPrimeAgent},
+	242: {parser.AgentKimi, parser.AgentKimiWork},
+	243: {parser.AgentOpenHands},
+	244: {parser.AgentQwen, parser.AgentPi, parser.AgentOMP, parser.AgentOMO, parser.AgentStepCode, parser.AgentDirectAPI, parser.AgentPrimeAgent, parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter, parser.AgentGemini, parser.AgentGptme, parser.AgentKiro, parser.AgentOpenHands},
+	245: {parser.AgentGemini, parser.AgentQwen},
+	246: {parser.AgentAider},
+	247: {parser.AgentGptme},
+	248: {
+		parser.AgentOpenClaude, parser.AgentAmp, parser.AgentCursor, parser.AgentFactory, parser.AgentIflow,
+		parser.AgentOpenClaw, parser.AgentQClaw, parser.AgentDevin, parser.AgentOpenHands,
+		parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate,
+		parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter,
+		parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentCline, parser.AgentGoose,
+	},
+	249: {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate, parser.AgentCodex, parser.AgentTraeX, parser.AgentAugureCode, parser.AgentInterpreter, parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentGemini, parser.AgentQwen, parser.AgentVSCodeCopilot, parser.AgentPositron, parser.AgentWindsurf},
+	250: {parser.AgentWorkBuddy},
+	251: {parser.AgentReasonix},
+	252: {parser.AgentCommandCode, parser.AgentPi},
+	253: {parser.AgentClaude, parser.AgentCowork, parser.AgentQoder, parser.AgentIcodemate},
+	254: {}, // Reply analytics use existing archive rows.
+	255: {parser.AgentOpenCode, parser.AgentKilo, parser.AgentMiMoCode, parser.AgentIcodemate, parser.AgentCopilot, parser.AgentVSCodeCopilot, parser.AgentPositron, parser.AgentWindsurf},
+	256: {}, // older builds cannot maintain inherited project assignments
+}
+
+// dataVersionSessionScopes optionally narrows a scoped version to sessions
+// matching a SQL condition. A regression test must prove that sessions outside
+// the condition cannot change. transcriptContains only narrows supported
+// single-file sources; sources with other parser inputs stay eligible to reparse.
+var dataVersionSessionScopes = map[int]string{
+	209: transcriptContains("token_usage_record"),
+	212: "(id LIKE 'antigravity-cli:implicit-%' OR id LIKE '%~antigravity-cli:implicit-%') AND message_count = 0",
+	223: "is_automated = 1 AND user_message_count <= 1 AND " + transcriptContains("planContent"),
+	224: transcriptContains("<synthetic>"),
+	// A split tool name can still produce either completed patch event.
+	228: "(" + transcriptContains("apply_patch") + " OR " + transcriptContains("FileChange") + " OR " + transcriptContains("patch_apply_end") + ")",
+	// Pi writes entries with JSON.stringify, so the type key has no spaces.
+	230: transcriptContains(`"type":"usage"`),
+	244: "agent NOT IN ('pi', 'omp', 'omo', 'stepcode', 'direct-api', 'prime-agent') OR " + transcriptContains("bashExecution"),
+	253: "(" + transcriptContains("<command-name>") + " OR " + transcriptContains("<bash-input>") + ")",
+}
+
+// dataVersionUsageOnlyScopes limits projection upgrades to usage-only archives.
+var dataVersionUsageOnlyScopes = map[int]bool{codexUsageClassificationDataVersion: true}
+
+// dataVersionUsageOnlyProviders adds providers that need reparsing on a version
+// only when the archive strips tool metadata under archive_content="usage".
+var dataVersionUsageOnlyProviders = map[int][]parser.AgentType{
+	213: {parser.AgentClaude},
+}
+
+func versionScopedProviders(version int, usageOnly bool) []parser.AgentType {
+	if dataVersionUsageOnlyScopes[version] && !usageOnly {
+		return nil
+	}
+	if usageOnly {
+		return slices.Concat(dataVersionScopes[version], dataVersionUsageOnlyProviders[version])
+	}
+	return dataVersionScopes[version]
+}
+
+// transcriptContains matches transcript bytes after decoding JSON's ASCII
+// Unicode escapes. Use plain ASCII without JSON escape characters, and test any
+// other encoded forms a provider may write.
+func transcriptContains(text string) string {
+	return "agentsview_transcript_may_contain(COALESCE(agent, ''), COALESCE(file_path, ''), CAST(x'" + hex.EncodeToString([]byte(text)) + "' AS TEXT))"
+}
+
+// transcriptMayContain returns false only after reading a plain file to EOF.
+func transcriptMayContain(agent, path, text string) bool {
+	agentType := parser.AgentType(agent)
+	if exts, ok := plainTranscripts[agentType]; !ok || !slices.Contains(exts, filepath.Ext(path)) {
+		return true
+	}
+	// Codex titles and run labels can come from sidecars outside the transcript.
+	// Keep the session eligible whenever those path-derived inputs are present.
+	if agentType == parser.AgentCodex && !codexSupplementaryInputsAbsent(path) {
+		return true
+	}
+	// Pi subagent runs and Claude subagents may draw from other transcripts.
+	if agentType == parser.AgentPi && filepath.Base(path) == "session.jsonl" ||
+		agentType == parser.AgentClaude && strings.HasPrefix(filepath.Base(path), "agent-") {
+		return true
+	}
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	needle := []byte(text)
+	maxNeedleLen := len(needle)
+	for _, marker := range transcriptDependencyMarkers[agentType] {
+		maxNeedleLen = max(maxNeedleLen, len(marker))
+	}
+	readSize := 32*1024 + maxNeedleLen
+	overlap := max(0, 6*maxNeedleLen-1)
+	buf := make([]byte, readSize+overlap)
+	kept := 0
+	for {
+		n, err := f.Read(buf[kept : kept+readSize])
+		data := buf[:kept+n]
+		decoded := decodeASCIIUnicodeEscapes(data)
+		if bytes.Contains(decoded, needle) {
+			return true
+		}
+		for _, marker := range transcriptDependencyMarkers[agentType] {
+			if bytes.Contains(decoded, marker) {
+				return true
+			}
+		}
+		if err != nil {
+			return err != io.EOF
+		}
+		kept = min(len(data), overlap)
+		copy(buf, data[len(data)-kept:])
+	}
+}
+
+func codexSupplementaryInputsAbsent(path string) bool {
+	for _, inputPath := range parser.CodexSupplementaryInputPaths(path) {
+		if _, err := os.Stat(inputPath); err == nil || !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
+}
+
+// decodeASCIIUnicodeEscapes exposes keys hidden by JSON's ASCII Unicode
+// escapes. Other bytes remain unchanged for the needle and marker search.
+func decodeASCIIUnicodeEscapes(data []byte) []byte {
+	if !bytes.Contains(data, []byte(`\u`)) {
+		return data
+	}
+	decoded := make([]byte, 0, len(data))
+	for i := 0; i < len(data); i++ {
+		if i+6 <= len(data) && data[i] == '\\' && data[i+1] == 'u' {
+			value, err := strconv.ParseUint(string(data[i+2:i+6]), 16, 8)
+			if err == nil && value < 128 {
+				decoded = append(decoded, byte(value))
+				i += 5
+				continue
+			}
+		}
+		decoded = append(decoded, data[i])
+	}
+	return decoded
+}
+
+var transcriptDependencyMarkers = map[parser.AgentType][][]byte{
+	parser.AgentCodex:  {[]byte(`"forked_from_id"`), []byte(`"parent_thread_id"`)},
+	parser.AgentPi:     {[]byte(`"parentSession"`), []byte(`"branchedFrom"`)},
+	parser.AgentClaude: {[]byte(`"sessionKind"`), []byte(`"derived-from"`), []byte(`persisted-output`), []byte(`persistedOutputPath`)},
+}
+
+var plainTranscripts = map[parser.AgentType][]string{
+	parser.AgentCodex:       {".jsonl"},
+	parser.AgentPi:          {".jsonl"},
+	parser.AgentClaude:      {".jsonl"},
+	parser.AgentPoolside:    {".ndjson"},
+	parser.AgentGemini:      {".json", ".jsonl"},
+	parser.AgentAmp:         {".json"},
+	parser.AgentDeepSeekTUI: {".json"},
+	parser.AgentQwenPaw:     {".json"},
 }
 
 // firstScopedDataVersion is the oldest version that may be declared. Released
@@ -138,14 +355,39 @@ func ScopedDataVersionProviders(from, to int) []parser.AgentType {
 	return slices.Compact(affected)
 }
 
-// AgentDataVersion returns the newest parser version that changed the stored
-// output of a session agent. Cache keys use it so a scoped upgrade does not
-// invalidate unaffected agents.
-func AgentDataVersion(agent parser.AgentType) int {
+// ScopedDataVersionProvidersForArchive returns the providers to reparse for a
+// full or usage-only archive moving between parser versions. It returns nil
+// when any version in the range requires a full rebuild.
+func ScopedDataVersionProvidersForArchive(from, to int, usageOnly bool) []parser.AgentType {
+	if from <= 0 || from >= to {
+		return nil
+	}
+	affected := []parser.AgentType{}
+	for version := from + 1; version <= to; version++ {
+		if _, ok := dataVersionScopes[version]; !ok {
+			return nil
+		}
+		affected = append(affected, versionScopedProviders(version, usageOnly)...)
+	}
+	slices.Sort(affected)
+	return slices.Compact(affected)
+}
+
+// AgentDataVersion returns the newest parser version that changed an agent.
+func AgentDataVersion(agent parser.AgentType) int { return agentDataVersion(agent, false) }
+
+// AgentCacheDataVersion skips versions whose affected sessions have their
+// cache entries invalidated individually.
+func AgentCacheDataVersion(agent parser.AgentType) int { return agentDataVersion(agent, true) }
+
+func agentDataVersion(agent parser.AgentType, skipConditioned bool) int {
 	for version := dataVersion; version > 0; version-- {
 		providers, ok := dataVersionScopes[version]
 		if !ok {
 			return version
+		}
+		if _, conditioned := dataVersionSessionScopes[version]; skipConditioned && conditioned {
+			continue
 		}
 		for _, provider := range providers {
 			if slices.Contains(parser.ProviderStoredAgents(provider), agent) {
@@ -208,7 +450,10 @@ func (db *DB) CompleteScopedUpgrade(ctx context.Context) error {
 		return err
 	}
 	if pending {
-		db.toolSubstringRepairPending.Store(true)
+		db.queueToolIndexRepair()
+		if db.deferToolIndex {
+			return nil
+		}
 		db.scopedRepairOwed.Store(true)
 	}
 	if !db.scopedRepairOwed.Load() {
@@ -222,133 +467,121 @@ func (db *DB) CompleteScopedUpgrade(ctx context.Context) error {
 }
 
 func advanceDataVersion(ctx context.Context, tx *sql.Tx, target int) error {
+	return advanceDataVersionForArchive(ctx, tx, target, false)
+}
+
+func advanceDataVersionForArchive(ctx context.Context, tx *sql.Tx, target int, usageOnly bool) error {
 	current, _, err := readUserVersion(ctx, tx)
 	if err != nil {
 		return fmt.Errorf("reading data version: %w", err)
 	}
 	providers := ScopedDataVersionProviders(current, target)
-	var agents []parser.AgentType
-	if len(providers) > 0 {
-		for _, provider := range providers {
-			agents = append(agents, parser.ProviderStoredAgents(provider)...)
-		}
-		if err := invalidateAgentParseCaches(ctx, tx, agents); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO stats(key, value) VALUES (?, ?)
-			 ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)`,
-			scopedUpgradePendingKey, target,
-		); err != nil {
-			return fmt.Errorf("recording pending scoped upgrade: %w", err)
-		}
-		if err := dropPendingToolSubstringIndex(ctx, tx); err != nil {
-			return err
-		}
-	}
+	conditioned := false
 	if providers != nil {
-		if err := promoteUnaffectedSessions(ctx, tx, current, target, agents); err != nil {
+		var allAgents, cacheAgents []parser.AgentType
+		for version := current + 1; version <= target; version++ {
+			versionProviders := versionScopedProviders(version, usageOnly)
+			if len(versionProviders) == 0 {
+				continue
+			}
+			_, hasCondition := dataVersionSessionScopes[version]
+			conditioned = conditioned || hasCondition
+			for _, provider := range versionProviders {
+				agents := parser.ProviderStoredAgents(provider)
+				allAgents = append(allAgents, agents...)
+				if !hasCondition {
+					cacheAgents = append(cacheAgents, agents...)
+				}
+			}
+		}
+		if len(allAgents) > 0 {
+			if err := invalidateAgentParseCaches(ctx, tx, "source_failures", "cache_key", allAgents); err != nil {
+				return err
+			}
+			if len(cacheAgents) > 0 {
+				if err := invalidateAgentParseCaches(ctx, tx, "skipped_files", "file_path", cacheAgents); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO stats(key, value) VALUES (?, ?)
+				 ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)`,
+				scopedUpgradePendingKey, target,
+			); err != nil {
+				return fmt.Errorf("recording pending scoped upgrade: %w", err)
+			}
+		}
+		if err := promoteUnaffectedSessions(ctx, tx, current, target, usageOnly); err != nil {
 			return err
+		}
+		if conditioned {
+			if err := invalidateStaleSkippedFiles(ctx, tx, target); err != nil {
+				return err
+			}
 		}
 	}
 	return writeUserVersion(ctx, tx, max(current, target))
 }
 
-// invalidateAgentParseCaches deletes skip and failure entries that belong to
-// the affected agents. Entries without an agent qualifier could belong to any
-// provider, so they are deleted too.
-func invalidateAgentParseCaches(
-	ctx context.Context, tx *sql.Tx, agents []parser.AgentType,
-) error {
-	caches := []struct{ table, key string }{
-		{"skipped_files", "file_path"},
-		{"source_failures", "cache_key"},
+// invalidateAgentParseCaches deletes entries for affected agents and
+// unqualified entries, which could belong to any provider.
+func invalidateAgentParseCaches(ctx context.Context, tx *sql.Tx, table, key string, agents []parser.AgentType) error {
+	where := []string{"instr(" + key + ", ?) = 0"}
+	args := []any{ProviderAgentSkipMarker}
+	for _, agent := range agents {
+		qualifier := ProviderAgentSkipMarker + string(agent)
+		where = append(where, "instr("+key+" || '?', ?) > 0", "instr("+key+", ?) > 0")
+		args = append(args, qualifier+"?", qualifier+"&")
 	}
-	for _, cache := range caches {
-		where := []string{"instr(" + cache.key + ", ?) = 0"}
-		args := []any{ProviderAgentSkipMarker}
-		for _, agent := range agents {
-			qualifier := ProviderAgentSkipMarker + string(agent)
-			where = append(where,
-				"instr("+cache.key+" || '?', ?) > 0",
-				"instr("+cache.key+", ?) > 0",
-			)
-			args = append(args, qualifier+"?", qualifier+"&")
-		}
-		query := "DELETE FROM " + cache.table + " WHERE " + strings.Join(where, " OR ")
-		if _, err := tx.ExecContext(ctx, query, args...); err != nil {
-			return fmt.Errorf("invalidating %s parser cache: %w", cache.table, err)
-		}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE "+strings.Join(where, " OR "), args...); err != nil {
+		return fmt.Errorf("invalidating %s parser cache: %w", table, err)
 	}
 	return nil
 }
 
-// promoteUnaffectedSessions stamps complete rows of unaffected agents with the
+// invalidateStaleSkippedFiles removes cache entries whose source contains a
+// stale session. One physical source can have several virtual member paths.
+func invalidateStaleSkippedFiles(ctx context.Context, tx *sql.Tx, target int) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM skipped_files WHERE instr(file_path, ?) > 0 AND EXISTS (
+		SELECT 1 FROM (SELECT substr(skipped_files.file_path, 1, instr(skipped_files.file_path, ?) - 1) AS p) k
+		JOIN sessions s ON s.file_path >= k.p AND s.file_path < k.p || '$'
+		WHERE (s.file_path = k.p OR substr(s.file_path, length(k.p) + 1, 1) = '#')
+		AND s.data_version < ? AND s.source_missing_at IS NULL)`, ProviderAgentSkipMarker, ProviderAgentSkipMarker, target)
+	if err != nil {
+		return fmt.Errorf("invalidating stale source skip cache: %w", err)
+	}
+	return nil
+}
+
+// promoteUnaffectedSessions stamps complete unaffected session rows with the
 // target version. Rows below the archive version are retry markers and stay
 // stale.
-func promoteUnaffectedSessions(
-	ctx context.Context, tx *sql.Tx, current, target int,
-	agents []parser.AgentType,
-) error {
+func promoteUnaffectedSessions(ctx context.Context, tx *sql.Tx, current, target int, usageOnly bool) error {
 	args := []any{target, current, target}
-	for _, agent := range agents {
-		args = append(args, string(agent))
+	var affected []string
+	for version := current + 1; version <= target; version++ {
+		var agents []parser.AgentType
+		for _, provider := range versionScopedProviders(version, usageOnly) {
+			agents = append(agents, parser.ProviderStoredAgents(provider)...)
+		}
+		if len(agents) == 0 {
+			continue
+		}
+		for _, agent := range agents {
+			args = append(args, string(agent))
+		}
+		clause := "agent IN (" + strings.TrimSuffix(strings.Repeat("?,", len(agents)), ",") + ")"
+		if condition, ok := dataVersionSessionScopes[version]; ok {
+			clause += " AND COALESCE((" + condition + "), 0)"
+		}
+		affected = append(affected, "("+clause+")")
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(agents)), ",")
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE sessions SET data_version = ?
-		 WHERE data_version >= ? AND data_version < ?
-		   AND agent NOT IN (`+placeholders+`)`,
-		args...,
-	); err != nil {
+	query := `UPDATE sessions SET data_version = ? WHERE data_version >= ? AND data_version < ?`
+	if len(affected) > 0 {
+		query += " AND NOT (" + strings.Join(affected, " OR ") + ")"
+	}
+	if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 		return fmt.Errorf("advancing unaffected parser versions: %w", err)
 	}
 	return nil
-}
-
-// dropPendingToolSubstringIndex removes write triggers only if stored sessions
-// still need a reparse for a scoped version.
-func dropPendingToolSubstringIndex(ctx context.Context, tx *sql.Tx) error {
-	var target int
-	if err := tx.QueryRowContext(ctx, "SELECT value FROM stats WHERE key=?", scopedUpgradePendingKey).Scan(&target); err != nil {
-		return err
-	}
-	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT agent, data_version FROM sessions WHERE data_version < ?", target)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var affected bool
-	for rows.Next() {
-		var agent string
-		var version int
-		if err := rows.Scan(&agent, &version); err != nil {
-			return err
-		}
-		for v := max(version+1, firstScopedDataVersion); v <= target && !affected; v++ {
-			for _, provider := range dataVersionScopes[v] {
-				if slices.Contains(parser.ProviderStoredAgents(provider), parser.AgentType(agent)) {
-					affected = true
-					break
-				}
-			}
-		}
-		if affected {
-			break
-		}
-	}
-	err = rows.Err()
-	if closeErr := rows.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil || !affected {
-		return err
-	}
-	for _, stmt := range dropToolSubstringSQL() {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return err
-		}
-	}
-	_, err = tx.ExecContext(ctx, "DELETE FROM stats WHERE key=?", toolSubstringStateKey)
-	return err
 }

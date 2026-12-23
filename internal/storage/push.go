@@ -2,11 +2,22 @@ package storage
 
 import (
 	"encoding/json/jsontext"
-	"errors"
+	"strconv"
+	"strings"
 	"time"
 
+	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/jsonutil"
 )
+
+// ParseUsagePosition returns zero when a position belongs to another archive generation.
+func ParseUsagePosition(stored, databaseID string) (int64, error) {
+	id, generation, ok := strings.Cut(stored, ":")
+	if !ok || generation != databaseID {
+		return 0, nil
+	}
+	return strconv.ParseInt(id, 10, 64)
+}
 
 // PushOptions controls a single replica push. The zero value is an
 // incremental push with generation-wide vector reconciliation.
@@ -171,10 +182,7 @@ type VectorPushResult struct {
 
 // ValidateProjectFilters rejects ambiguous include/exclude project filters.
 func ValidateProjectFilters(projects, excludeProjects []string) error {
-	if len(projects) > 0 && len(excludeProjects) > 0 {
-		return errors.New("projects and exclude_projects are mutually exclusive")
-	}
-	return nil
+	return config.ValidateProjectFilters(projects, excludeProjects)
 }
 
 // DeferSession records that sessionID's vector reconciliation was deferred.

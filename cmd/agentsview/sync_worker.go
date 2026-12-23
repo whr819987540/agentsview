@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	gosync "sync"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/agentsview/internal/archivesource"
@@ -23,6 +24,16 @@ import (
 // guard.
 const syncWorkerChildEnvVar = "AGENTSVIEW_SYNC_WORKER"
 
+const syncWorkerPrivacyEnvVar = "AGENTSVIEW_SYNC_WORKER_PRIVACY"
+
+type syncWorkerPrivacy struct {
+	ArchiveContent   config.ArchiveContent
+	Folders          []string
+	Blocked          []string
+	ToolResultImages config.ToolResultImages
+	NoTrailerScan    bool
+}
+
 // runningAsSyncWorker reports whether this process is a sync-worker child
 // spawned by a daemon that has yielded write ownership for the pass.
 func runningAsSyncWorker() bool {
@@ -32,26 +43,30 @@ func runningAsSyncWorker() bool {
 // workerLine is one NDJSON record on the sync-worker's stdout. Every stdout
 // line unmarshals to a workerLine; log diagnostics are redirected to debug.log
 // (setupLogFile) and anything else lands on inherited stderr, so the parent can
-// parse stdout strictly. A run streams zero or more Progress lines followed by
+// parse stdout strictly. A run streams progress and session changes followed by
 // exactly one Result line.
 type workerLine struct {
-	Progress *sync.Progress `json:"progress,omitempty"`
-	Result   *workerResult  `json:"result,omitempty"`
+	Progress        *sync.Progress `json:"progress,omitempty"`
+	SessionsChanged bool           `json:"sessionsChanged,omitempty"`
+	Result          *workerResult  `json:"result,omitempty"`
 }
 
 // workerResult is the single terminal record a sync-worker run emits. Status is
 // "ok" only when the pass completed and discovery was authoritative; the parent
 // treats anything else, or a missing/duplicate result, as a failed run.
 type workerResult struct {
-	Status            string          `json:"status"` // "ok" | "aborted" | "failed"
-	Synced            int             `json:"synced"`
-	Skipped           int             `json:"skipped"`
-	Failed            int             `json:"failed"`
-	Tombstoned        int             `json:"tombstoned,omitempty"`
-	DiscoveryComplete bool            `json:"discoveryComplete"`
-	Error             string          `json:"error,omitempty"`
-	Deferred          int             `json:"deferred,omitempty"`
-	DeferredRetry     sync.WatchBatch `json:"deferredRetry,omitempty"`
+	Status              string          `json:"status"` // "ok" | "aborted" | "failed"
+	Synced              int             `json:"synced"`
+	Skipped             int             `json:"skipped"`
+	Failed              int             `json:"failed"`
+	Tombstoned          int             `json:"tombstoned,omitempty"`
+	PlaceholdersDeleted int             `json:"placeholdersDeleted,omitempty"`
+	DiscoveryComplete   bool            `json:"discoveryComplete"`
+	OnlyFileFailures    bool            `json:"onlyFileFailures,omitempty"`
+	Error               string          `json:"error,omitempty"`
+	Deferred            int             `json:"deferred,omitempty"`
+	FileRetry           sync.WatchBatch `json:"fileRetry,omitempty"`
+	DeferredRetry       sync.WatchBatch `json:"deferredRetry,omitempty"`
 	// Stats carries the complete public SyncStats payload so the daemon's
 	// /sync and /resync responses keep result parity with in-process passes
 	// (total sessions, orphan counts, warnings, anomalies). The summary
@@ -67,6 +82,7 @@ type workerResult struct {
 type syncWorkerRequest struct {
 	Mode         string
 	LinksPending bool
+	Startup      bool
 }
 
 // newSyncWorkerCommand registers the hidden self-exec'd worker. The daemon runs
@@ -88,6 +104,17 @@ func newSyncWorkerCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("sync-worker: loading config: %w", err)
 			}
+			if raw := os.Getenv(syncWorkerPrivacyEnvVar); raw != "" {
+				var privacy syncWorkerPrivacy
+				if err := json.Unmarshal([]byte(raw), &privacy, json.RejectUnknownMembers(true)); err != nil {
+					return fmt.Errorf("sync-worker: loading running privacy policy: %w", err)
+				}
+				cfg.ArchiveContent = privacy.ArchiveContent
+				cfg.SyncIncludeCwdPrefixes = privacy.Folders
+				cfg.ResultContentBlockedCategories = privacy.Blocked
+				cfg.ToolResultImages = privacy.ToolResultImages
+				cfg.NoTrailerScan = privacy.NoTrailerScan
+			}
 			// Route log output to debug.log like every other subcommand.
 			// The daemon passes its own stderr to this child, so engine
 			// log.Printf diagnostics would otherwise flood the serve
@@ -102,6 +129,7 @@ func newSyncWorkerCommand() *cobra.Command {
 	)
 	cmd.Flags().BoolVar(&request.LinksPending, "links-pending", false,
 		"finish parent linking retained by the daemon")
+	cmd.Flags().BoolVar(&request.Startup, "startup", false, "run as startup work")
 	if err := cmd.MarkFlagRequired("mode"); err != nil {
 		panic(err)
 	}
@@ -127,7 +155,10 @@ func runSyncWorkerContext(
 	// protocol failure, but the worker's own exit contract must not lie.
 	var encErr error
 	var emittedResult bool
+	var emitMu gosync.Mutex
 	emit := func(line workerLine) {
+		emitMu.Lock()
+		defer emitMu.Unlock()
 		if line.Result != nil {
 			emittedResult = true
 		}
@@ -136,7 +167,13 @@ func runSyncWorkerContext(
 		}
 	}
 	onProgress := func(p sync.Progress) { emit(workerLine{Progress: &p}) }
-	archiveOnly, err := db.ArchiveOnlyAt(ctx, cfg.DBPath)
+	var archiveOnly bool
+	var err error
+	if cfg.HostedRawMode() {
+		err = config.ErrHostedRawMode
+	} else {
+		archiveOnly, err = db.ArchiveOnlyAt(ctx, cfg.DBPath)
+	}
 	if archiveOnly && mode != "resync-build" {
 		err = db.ErrArchiveOnly
 	}
@@ -152,6 +189,9 @@ func runSyncWorkerContext(
 			// which swaps and resets caches daemon-side.
 			err = runSyncWorkerStartup(ctx, cfg, request, emit, onProgress)
 		case "resync-build":
+			if request.Startup {
+				ctx = sync.WithStartupReconciliation(ctx)
+			}
 			err = runSyncWorkerResyncBuild(ctx, cfg, mode, emit, onProgress)
 		default:
 			return fmt.Errorf("unknown sync-worker mode %q", mode)
@@ -168,6 +208,31 @@ func runSyncWorkerContext(
 		return fmt.Errorf("sync worker %s: writing terminal result: %w", mode, encErr)
 	}
 	return nil
+}
+
+// prepareScopedConversationExport initializes the index before a scoped reparse.
+func prepareScopedConversationExport(ctx context.Context, database *db.DB) error {
+	if database.NeedsResync() {
+		return nil
+	}
+	pending, err := database.ScopedUpgradePending(ctx)
+	if err != nil {
+		return fmt.Errorf("checking scoped upgrade: %w", err)
+	}
+	if pending {
+		if _, err := database.EnsureConversationExportInitialized(ctx); err != nil {
+			return fmt.Errorf("initializing conversation export: %w", err)
+		}
+	}
+	return nil
+}
+
+type workerSessionEmitter func()
+
+func (emit workerSessionEmitter) Emit(scope string) {
+	if scope == "sessions" {
+		emit()
+	}
 }
 
 // runSyncWorkerStartup performs a full sync (or full resync when the data
@@ -200,7 +265,10 @@ func runSyncWorkerStartup(
 	// stages a fresh one, matching runServe's startup cleanup.
 	cleanResyncTemp(cfg.DBPath)
 
-	engine := sync.NewEngine(ctx, database, workerEngineConfig(cfg))
+	engineConfig := workerEngineConfig(cfg)
+	engineConfig.WorkerRetryHandoff = true
+	engineConfig.Emitter = workerSessionEmitter(func() { emit(workerLine{SessionsChanged: true}) })
+	engine := sync.NewEngine(ctx, database, engineConfig)
 	defer engine.Close()
 	engine.RetainSubagentLinkRetry(request.LinksPending)
 	engine.SetSoleArchiveWriter(mode == "startup")
@@ -248,19 +316,15 @@ func runSyncWorkerStartup(
 		}
 		result = workerResultFromStats(ctx, stats)
 		result.Tombstoned = tombstoned
-		if auditErr != nil {
-			if result.Status == "ok" {
-				result.Status = "failed"
-			}
-			// The reconciliation error names the cause more precisely than
-			// the stats summary.
-			result.Error = auditErr.Error()
-		}
+		applyAuditError(&result, auditErr)
 	default:
+		if mode == "startup" || request.Startup {
+			ctx = sync.WithStartupReconciliation(ctx)
+		}
 		stats := engine.SyncAll(ctx, onProgress)
 		result = workerResultFromStats(ctx, stats)
 	}
-	if mode == "startup" && result.Deferred > 0 && result.Failed == 0 && result.DiscoveryComplete && ctx.Err() == nil {
+	if (mode == "startup" || request.Startup) && result.Deferred > 0 && result.Failed == 0 && result.DiscoveryComplete && ctx.Err() == nil {
 		result.Status = "ok"
 		result.Error = ""
 	}
@@ -272,6 +336,24 @@ func runSyncWorkerStartup(
 		return fmt.Errorf("sync worker %s: %s", mode, workerResultDetail(result))
 	}
 	return nil
+}
+
+func applyAuditError(result *workerResult, auditErr error) {
+	if auditErr == nil {
+		return
+	}
+	// Only a direct, file-only or deferred-only reconciliation error proves
+	// that the worker's retry batches cover the whole unfinished audit.
+	retry, ok := auditErr.(interface {
+		ReconciliationRetryFileOnly() bool
+		ReconciliationRetryDeferOnly() bool
+	})
+	if !ok || (!retry.ReconciliationRetryFileOnly() && !retry.ReconciliationRetryDeferOnly()) {
+		result.Status = "aborted"
+	} else if result.Status == "ok" {
+		result.Status = "failed"
+	}
+	result.Error = auditErr.Error()
 }
 
 // runSyncWorkerResyncBuild builds a replacement archive at the resync temp path
@@ -302,6 +384,9 @@ func runSyncWorkerResyncBuild(
 		return fmt.Errorf("resync-build: open read-only archive: %w", err)
 	}
 	defer origRO.Close()
+	if err := origRO.BindConfiguredWorktreeMappings(ctx, cfg.WorktreeMappings); err != nil {
+		return fmt.Errorf("resync-build: %w", err)
+	}
 
 	engine := sync.NewEngine(ctx, origRO, workerEngineConfig(cfg))
 	defer engine.Close()
@@ -334,14 +419,15 @@ func resyncBuildResultFromStats(
 ) workerResult {
 	statsCopy := stats
 	result := workerResult{
-		Synced:            stats.Synced,
-		Skipped:           stats.Skipped,
-		Failed:            stats.Failed,
-		Tombstoned:        stats.Tombstoned,
-		DiscoveryComplete: stats.AuthoritativeDiscoveryComplete(),
-		Stats:             &statsCopy,
-		Deferred:          stats.Deferred,
-		DeferredRetry:     stats.DeferredRetryBatch(),
+		Synced:              stats.Synced,
+		Skipped:             stats.Skipped,
+		Failed:              stats.Failed,
+		Tombstoned:          stats.Tombstoned,
+		PlaceholdersDeleted: stats.PlaceholdersDeleted(),
+		DiscoveryComplete:   stats.AuthoritativeDiscoveryComplete(),
+		Stats:               &statsCopy,
+		Deferred:            stats.Deferred,
+		DeferredRetry:       stats.DeferredRetryBatch(),
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -386,14 +472,17 @@ func workerResultFromStats(
 ) workerResult {
 	statsCopy := stats
 	result := workerResult{
-		Synced:            stats.Synced,
-		Skipped:           stats.Skipped,
-		Failed:            stats.Failed,
-		Tombstoned:        stats.Tombstoned,
-		DiscoveryComplete: stats.AuthoritativeDiscoveryComplete(),
-		Stats:             &statsCopy,
-		Deferred:          stats.Deferred,
-		DeferredRetry:     stats.DeferredRetryBatch(),
+		Synced:              stats.Synced,
+		Skipped:             stats.Skipped,
+		Failed:              stats.Failed,
+		Tombstoned:          stats.Tombstoned,
+		PlaceholdersDeleted: stats.PlaceholdersDeleted(),
+		DiscoveryComplete:   stats.AuthoritativeDiscoveryComplete(),
+		OnlyFileFailures:    stats.OnlyFileFailures(),
+		FileRetry:           stats.FileRetryBatch(),
+		Stats:               &statsCopy,
+		Deferred:            stats.Deferred,
+		DeferredRetry:       stats.DeferredRetryBatch(),
 	}
 	switch {
 	case ctx.Err() != nil || stats.Aborted:
@@ -426,7 +515,10 @@ func openWorkerWriteDB(ctx context.Context, cfg config.Config, deferSearchRepair
 		if deferSearchRepair {
 			open = db.OpenDaemonWithProgress
 		}
-		return openDBWithOpener(ctx, cfg, open, progress)
+		return openDBWithOpener(ctx, cfg, open, progress,
+			db.WithDeferredToolIndex(),
+			db.WithEagerRepositoryProjectRepair(),
+		)
 	})
 }
 
@@ -439,14 +531,16 @@ func workerEngineConfig(cfg config.Config) sync.EngineConfig {
 			return archivesource.RebuildContributors(ctx, cfg)
 		},
 		SourceMachines:          cfg.SourceMachines,
+		SourceIdentities:        cfg.SourceIdentities,
 		ProviderMetadata:        cfg.ProviderMetadata,
 		DisabledAgents:          cfg.DisabledAgents,
 		IncludeCwdPrefixes:      cfg.SyncIncludeCwdPrefixes,
 		ScanProtectedPaths:      cfg.ScanProtectedPaths,
-		Machine:                 cfg.InstallationID,
+		Machine:                 cfg.LocalSessionMachine(),
 		BlockedResultCategories: cfg.ResultContentBlockedCategories,
 		ToolResultImages:        cfg.ToolResultImages,
 		AssetsDir:               filepath.Join(cfg.DataDir, "assets"),
 		ArchiveContent:          cfg.ArchiveContent,
+		NoTrailerScan:           cfg.NoTrailerScan,
 	}
 }

@@ -1692,6 +1692,24 @@ func TestPricingResolverResolvesGeminiDisplayNames(t *testing.T) {
 				Source:           PricingRowSourceFetched,
 			},
 		},
+		{
+			ModelPattern: "gemini/gemini-helium",
+			Rates: ModelRates{
+				InputPerMTok:     money.MustParseDollars("1.5"),
+				OutputPerMTok:    money.MustParseDollars("7.5"),
+				CacheReadPerMTok: money.MustParseDollars("0.075"),
+				Source:           PricingRowSourceFetched,
+			},
+		},
+		{
+			ModelPattern: "vertex_ai/gemini-helium",
+			Rates: ModelRates{
+				InputPerMTok:     money.MustParseDollars("1.5"),
+				OutputPerMTok:    money.MustParseDollars("7.5"),
+				CacheReadPerMTok: money.MustParseDollars("0.075"),
+				Source:           PricingRowSourceFetched,
+			},
+		},
 	}
 
 	resolver := NewPricingResolver(append(slices.Clone(flatRows), EffectivePricingRow{
@@ -1712,9 +1730,15 @@ func TestPricingResolverResolvesGeminiDisplayNames(t *testing.T) {
 		}{
 			{"Gemini 4 Neon (High)", nov, "google/gemini-4-neon", "3", "15", "0.15"},
 			{"Gemini 4 Neon", nov, "google/gemini-4-neon", "3", "15", "0.15"},
+			{"Gemini Neon (High)", nov, "google/gemini-4-neon", "3", "15", "0.15"},
+			{"gemini-neon", nov, "google/gemini-4-neon", "3", "15", "0.15"},
 			{"Gemini 4 Argon (High)", nov, "google/gemini-4-argon", "2", "10", "0.1"},
 			{"Gemini 4 Argon (High)", dec, "google/gemini-4-argon", "4", "20", "0.2"},
+			{"Gemini Argon (High)", dec, "google/gemini-4-argon", "4", "20", "0.2"},
+			{"gemini-argon", dec, "google/gemini-4-argon", "4", "20", "0.2"},
 			{"Gemini 3.5 Flash (High)", nov, "google/gemini-3.5-flash", "1.5", "6", "0.15"},
+			{"Gemini Helium (High)", dec, "gemini/gemini-helium", "1.5", "7.5", "0.075"},
+			{"gemini-helium", dec, "gemini/gemini-helium", "1.5", "7.5", "0.075"},
 		}
 		for _, tt := range tests {
 			priced, lookup := resolver.ResolveAt(tt.model, tt.model, tt.at)
@@ -1728,7 +1752,7 @@ func TestPricingResolverResolvesGeminiDisplayNames(t *testing.T) {
 	})
 
 	t.Run("untimestamped display name resolves via fixed Gemini 4 flat fallback", func(t *testing.T) {
-		for _, model := range []string{"Gemini 4 Neon (High)", "gemini-4-neon"} {
+		for _, model := range []string{"Gemini 4 Neon (High)", "gemini-4-neon", "Gemini Neon (High)", "gemini-neon"} {
 			priced, lookup := resolver.ResolveAt(model, model, time.Time{})
 			require.True(t, lookup.OK, "%s should resolve", model)
 			assert.Equal(t, model, priced)
@@ -1736,6 +1760,15 @@ func TestPricingResolverResolvesGeminiDisplayNames(t *testing.T) {
 			assert.Equal(t, money.MustParseDollars("3"), lookup.Rates.InputPerMTok)
 			assert.Equal(t, money.MustParseDollars("15"), lookup.Rates.OutputPerMTok)
 			assert.Equal(t, money.MustParseDollars("0.15"), lookup.Rates.CacheReadPerMTok)
+		}
+		for _, model := range []string{"Gemini Helium (High)", "gemini-helium"} {
+			priced, lookup := resolver.ResolveAt(model, model, time.Time{})
+			require.True(t, lookup.OK, "%s should resolve", model)
+			assert.Equal(t, model, priced)
+			assert.Equal(t, "gemini/gemini-helium", lookup.Pattern)
+			assert.Equal(t, money.MustParseDollars("1.5"), lookup.Rates.InputPerMTok)
+			assert.Equal(t, money.MustParseDollars("7.5"), lookup.Rates.OutputPerMTok)
+			assert.Equal(t, money.MustParseDollars("0.075"), lookup.Rates.CacheReadPerMTok)
 		}
 	})
 
@@ -1791,5 +1824,146 @@ func TestPricingResolverResolvesGeminiDisplayNames(t *testing.T) {
 		after, err := afterResolver.DependencyFingerprint("", "Gemini 4 Neon (High)", "Gemini 4 Neon (High)")
 		require.NoError(t, err)
 		assert.NotEqual(t, before, after)
+	})
+}
+
+func TestPricingResolverResolvesGemini31Pro(t *testing.T) {
+	genAI, err := pricingpkg.ParseGenAIPrices([]byte(`[
+		{
+			"id": "google",
+			"name": "Google",
+			"api_pattern": "https://example.invalid",
+			"model_match": {"contains": "gemini"},
+			"provider_match": {"or": [{"contains": "google"}, {"contains": "gemini"}]},
+			"models": [
+				{
+					"id": "gemini-3.1-pro-preview",
+					"match": {"starts_with": "gemini-3.1-pro-preview"},
+					"prices": {
+						"input_mtok": {"base": 2, "tiers": [{"start": 200000, "price": 4}]},
+						"cache_read_mtok": {"base": 0.2, "tiers": [{"start": 200000, "price": 0.4}]},
+						"output_mtok": {"base": 12, "tiers": [{"start": 200000, "price": 18}]}
+					}
+				}
+			]
+		}
+	]`))
+	require.NoError(t, err)
+
+	flatRows := []EffectivePricingRow{
+		{
+			ModelPattern: "gemini-3.1-pro-preview",
+			Rates: ModelRates{
+				InputPerMTok:     money.MustParseDollars("2"),
+				OutputPerMTok:    money.MustParseDollars("12"),
+				CacheReadPerMTok: money.MustParseDollars("0.2"),
+				Source:           PricingRowSourceFetched,
+				Bands: []PricingBand{{
+					AboveInputTokens: 200_000,
+					InputPerMTok:     money.MustParseDollars("4"),
+					OutputPerMTok:    money.MustParseDollars("18"),
+					CacheReadPerMTok: money.MustParseDollars("0.4"),
+				}},
+			},
+		},
+		{
+			ModelPattern: "deepinfra/google/gemini-3.1-pro",
+			Rates: ModelRates{
+				InputPerMTok:  money.MustParseDollars("2"),
+				OutputPerMTok: money.MustParseDollars("12"),
+				Source:        PricingRowSourceFetched,
+			},
+		},
+	}
+
+	resolver := NewPricingResolver(append(slices.Clone(flatRows), EffectivePricingRow{
+		GenAI: genAI, GenAISource: PricingRowSourceFetched,
+	}))
+	nov := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
+
+	t.Run("timestamped bare id and display name match GenAI Prices with tiers", func(t *testing.T) {
+		for _, model := range []string{"gemini-3.1-pro", "Gemini 3.1 Pro (High)"} {
+			priced, lookup := resolver.ResolveAt(model, model, nov)
+			require.True(t, lookup.OK, "%s should resolve", model)
+			assert.Equal(t, model, priced)
+			assert.Equal(t, "google/gemini-3.1-pro-preview", lookup.Pattern)
+			assert.Equal(t, money.MustParseDollars("2"), lookup.Rates.InputPerMTok)
+			assert.Equal(t, money.MustParseDollars("12"), lookup.Rates.OutputPerMTok)
+			assert.Equal(t, money.MustParseDollars("0.2"), lookup.Rates.CacheReadPerMTok)
+			require.Len(t, lookup.Rates.Bands, 1)
+			assert.Equal(t, 200_000, lookup.Rates.Bands[0].AboveInputTokens)
+			assert.Equal(t, money.MustParseDollars("4"), lookup.Rates.Bands[0].InputPerMTok)
+			assert.Equal(t, money.MustParseDollars("18"), lookup.Rates.Bands[0].OutputPerMTok)
+			assert.Equal(t, money.MustParseDollars("0.4"), lookup.Rates.Bands[0].CacheReadPerMTok)
+		}
+	})
+
+	t.Run("flat fallback resolves to gemini-3.1-pro-preview instead of third-party suffix row", func(t *testing.T) {
+		flatOnly := NewPricingResolver(flatRows)
+		for _, model := range []string{"gemini-3.1-pro", "Gemini 3.1 Pro (High)"} {
+			priced, lookup := flatOnly.ResolveAt(model, model, nov)
+			require.True(t, lookup.OK, "%s should resolve", model)
+			assert.Equal(t, model, priced)
+			assert.Equal(t, "gemini-3.1-pro-preview", lookup.Pattern)
+			assert.Equal(t, money.MustParseDollars("2"), lookup.Rates.InputPerMTok)
+			assert.Equal(t, money.MustParseDollars("12"), lookup.Rates.OutputPerMTok)
+			assert.Equal(t, money.MustParseDollars("0.2"), lookup.Rates.CacheReadPerMTok)
+			require.Len(t, lookup.Rates.Bands, 1)
+		}
+		_, deepinfra := flatOnly.ResolveAt("deepinfra/google/gemini-3.1-pro", "deepinfra/google/gemini-3.1-pro", nov)
+		require.True(t, deepinfra.OK)
+		assert.Equal(t, "deepinfra/google/gemini-3.1-pro", deepinfra.Pattern)
+		assert.Zero(t, deepinfra.Rates.CacheReadPerMTok.Microdollars)
+	})
+
+	t.Run("custom override wins for bare gemini-3.1-pro", func(t *testing.T) {
+		customResolver := NewPricingResolver([]EffectivePricingRow{
+			{
+				ModelPattern: "gemini-3.1-pro",
+				Rates: ModelRates{
+					InputPerMTok: money.MustParseDollars("9"),
+					Source:       PricingRowSourceCustom,
+				},
+			},
+			flatRows[0],
+			{GenAI: genAI, GenAISource: PricingRowSourceFetched},
+		})
+		_, lookup := customResolver.ResolveAt("gemini-3.1-pro", "gemini-3.1-pro", nov)
+		require.True(t, lookup.OK)
+		assert.Equal(t, PricingRowSourceCustom, lookup.Rates.Source)
+		assert.Equal(t, money.MustParseDollars("9"), lookup.Rates.InputPerMTok)
+	})
+
+	t.Run("dependency fingerprint tracks preview rate changes for uncanonicalized gemini-3.1-pro", func(t *testing.T) {
+		updatedGenAI, parseErr := pricingpkg.ParseGenAIPrices([]byte(`[
+			{
+				"id": "google",
+				"name": "Google",
+				"api_pattern": "https://example.invalid",
+				"model_match": {"contains": "gemini"},
+				"models": [{
+					"id": "gemini-3.1-pro-preview",
+					"match": {"starts_with": "gemini-3.1-pro-preview"},
+					"prices": {"input_mtok": 3, "cache_read_mtok": 0.3, "output_mtok": 15}
+				}]
+			}
+		]`))
+		require.NoError(t, parseErr)
+		before, err := resolver.DependencyFingerprint("", "gemini-3.1-pro", "gemini-3.1-pro")
+		require.NoError(t, err)
+		afterResolver := NewPricingResolver(append(slices.Clone(flatRows), EffectivePricingRow{
+			GenAI: updatedGenAI, GenAISource: PricingRowSourceFetched,
+		}))
+		after, err := afterResolver.DependencyFingerprint("", "gemini-3.1-pro", "gemini-3.1-pro")
+		require.NoError(t, err)
+		assert.NotEqual(t, before, after)
+
+		flatBefore, err := NewPricingResolver(flatRows).DependencyFingerprint("", "gemini-3.1-pro", "gemini-3.1-pro")
+		require.NoError(t, err)
+		repricedFlat := slices.Clone(flatRows)
+		repricedFlat[0].Rates.InputPerMTok = money.MustParseDollars("3")
+		flatAfter, err := NewPricingResolver(repricedFlat).DependencyFingerprint("", "gemini-3.1-pro", "gemini-3.1-pro")
+		require.NoError(t, err)
+		assert.NotEqual(t, flatBefore, flatAfter)
 	})
 }

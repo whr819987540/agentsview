@@ -20,7 +20,7 @@ test.describe("dashboard memory", () => {
   async function firstSessionId(page: Page): Promise<string> {
     const response = await page.request.get("/api/v1/sessions?project=project-alpha");
     expect(response.ok()).toBe(true);
-    const body = await response.json();
+    const body = (await response.json()) as { sessions?: { id?: unknown }[] };
     const id = body.sessions?.[0]?.id;
     expect(typeof id).toBe("string");
     return id as string;

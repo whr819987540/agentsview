@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { DbMessage as Message } from "../api/generated/index.js";
-const api = vi.hoisted(() => ({ getSession: vi.fn(), getMessages: vi.fn() }));
+const api = vi.hoisted(() => ({
+  getSession: vi.fn<(id: string) => Promise<unknown>>(),
+  getMessages:
+    vi.fn<
+      (id: string, params?: PageParams, options?: { signal?: AbortSignal }) => Promise<unknown>
+    >(),
+}));
 vi.mock("../api/generated/index", () => ({
   SessionsService: {
     getApiV1SessionsById: vi.fn(({ id }: { id: string }) => api.getSession(id)),

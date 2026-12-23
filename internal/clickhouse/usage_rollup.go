@@ -145,7 +145,7 @@ func chUsageRollupExceptionsSQL(build, format string) string {
 				GROUP BY dedup_group
 				HAVING length(units) > 1 OR uniqExact(rollup_ts_null) > 1
 					OR (NOT any(rollup_claude) AND uniqExact(model) > 1)
-					OR dedup_group IN (SELECT concat('usage:', dedup_key) FROM cursor_usage_events WHERE dedup_key != '')
+					OR dedup_group IN (SELECT concat('usage:', dedup_key) FROM cursor_usage_events WHERE dedup_key != '' UNION ALL SELECT concat('usage:', dedup_key) FROM cursor_usage_conversations WHERE dedup_key != '')
 			) ARRAY JOIN units AS unit
 		)
 		SETTINGS ` + chPreparedUsageRefreshSettings
@@ -186,8 +186,8 @@ func chUsageRollupAggregatesSQL(build, format string) (string, []any) {
 		FROM prepared_usage p
 		WHERE (p.session_id, ` + chUsageRollupBucketSQL("p."+chPreparedUsageKeyColumn) + `) NOT IN (` +
 		chUsageRollupOpenUnitsSQL(build) + `)`
-	cte, args := chUsageCTEFromRawSource(db.UsageFilter{}, rawSQL, nil, true, chPreparedUsageNormSource(), "")
-	pricedSQL, pricedArgs := chUsagePricedCTE(chUsageSource{storedPricesDigest: chUsageRollupStoredDigest}, chUsageRollupStoredDigest)
+	cte, args := chUsageCTEFromRawSource(db.UsageFilter{}, rawSQL, nil, chUsageCTEDeduplicated, chPreparedUsageNormSource(false), "")
+	pricedSQL, pricedArgs := chUsagePricedCTE(chUsageSource{storedPricesDigest: chUsageRollupStoredDigest, deferSessions: true}, chUsageRollupStoredDigest)
 	args = append(args, pricedArgs...)
 	bucket := chUsageRollupBucketSQL("ifNull(ts, toDateTime64(0, 6, 'UTC'))")
 	return `INSERT INTO ` + build + ` (rollup_key, row_kind, sort_key, bucket_key, ts_null,

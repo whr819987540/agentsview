@@ -35,7 +35,7 @@ func (s *codexSeedSink) AppendMessage(m ParsedMessage) int {
 	switch {
 	case m.Role == RoleUser:
 		s.turnAssistants = s.turnAssistants[:0]
-	case m.Role == RoleAssistant && !m.IsSystem:
+	case m.Role == RoleAssistant && !m.IsSystem && m.SourceSubtype != SourceSubtypeCodexPatchEvent:
 		s.turnAssistants = append(s.turnAssistants, codexSeedAssistant{
 			ordinal:       ordinal,
 			hasUsage:      m.TokenUsage != nil,
@@ -74,17 +74,17 @@ func (*codexSeedSink) SetCallSubagentSessionID(string, *ParsedToolCallPosition, 
 // ApplyTokenUsageToLastAssistant applies CodexCollectingSink's attach rule
 // to the recorded messages: the newest message without usage takes it, but a
 // reasoning row only while no newer response has passed it.
-func (s *codexSeedSink) ApplyTokenUsageToLastAssistant(string) bool {
+func (s *codexSeedSink) ApplyTokenUsageToLastAssistant(string) (bool, bool) {
 	newerResponse := false
 	for i := len(s.turnAssistants) - 1; i >= 0; i-- {
 		a := &s.turnAssistants[i]
 		if !a.hasUsage && (!newerResponse || !a.reasoningOnly) {
 			a.hasUsage = true
-			return true
+			return true, true
 		}
 		newerResponse = true
 	}
-	return false
+	return false, newerResponse
 }
 
 func (s *codexSeedSink) InsertOrphanMessage(_ string, m ParsedMessage) bool {

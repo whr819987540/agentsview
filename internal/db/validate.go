@@ -187,6 +187,9 @@ func SanitizeMessage(m *Message) ValidationStats {
 		&m.Content, &m.ContentLength, &stats,
 	)
 	sanitizeStringPtrField(m.DialogueText, &stats)
+	// Match the sanitization used for archived text without counting this
+	// transient field in the stored row's validation stats.
+	m.PriorContent = SanitizeUTF8(m.PriorContent)
 	origThinkingLen := len(m.ThinkingText)
 	sanitizeStringField(&m.ThinkingText, &stats)
 	if removed := origThinkingLen - len(m.ThinkingText); removed > 0 {
@@ -210,6 +213,9 @@ func SanitizeMessage(m *Message) ValidationStats {
 	sanitizeStringField(&m.SourceType, &stats)
 	sanitizeStringField(&m.SourceSubtype, &stats)
 	sanitizeStringField(&m.PromptSource, &stats)
+	for i := range m.DirectSkills {
+		sanitizeStringField(&m.DirectSkills[i].SkillName, &stats)
+	}
 	sanitizeStringField(&m.SourceUUID, &stats)
 	sanitizeStringField(&m.SourceParentUUID, &stats)
 
@@ -355,6 +361,7 @@ func SanitizeSession(s *Session) ValidationStats {
 		sanitizeStringField(&s.PRLinks[i].Repository, &stats)
 	}
 	sanitizeStringField(&s.SourceSessionID, &stats)
+	sanitizeStringField(&s.ForkedFromSessionID, &stats)
 	sanitizeStringField(&s.SourceVersion, &stats)
 	sanitizeStringField(&s.TranscriptFidelity, &stats)
 	sanitizeStringPtrField(s.FirstMessage, &stats)

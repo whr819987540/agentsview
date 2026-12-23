@@ -5,6 +5,7 @@ import {
   subtreeIds,
   type SessionLinkNode,
 } from "../../stores/sessionContinuations.svelte.js";
+import { recencyKey } from "../../stores/sessionStatus.svelte.js";
 
 export type ContinuationPickerMode = "set-previous" | "add-next";
 export type ContinuationPickerScope = "project" | "all";
@@ -26,12 +27,6 @@ export interface ContinuationCandidate<T extends ContinuationCandidateInput> {
   session: T;
   title: string;
   isCurrent: boolean;
-}
-
-function recencyKey(
-  s: Pick<ContinuationCandidateInput, "ended_at" | "started_at" | "created_at">,
-): string {
-  return s.ended_at ?? s.started_at ?? s.created_at ?? "";
 }
 
 /**

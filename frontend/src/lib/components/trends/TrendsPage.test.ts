@@ -4,7 +4,10 @@ import { mount, tick, unmount } from "svelte";
 import { trends } from "../../stores/trends.svelte.js";
 import { settings } from "../../stores/settings.svelte.js";
 import { yokedDates } from "../../stores/yokedDates.svelte.js";
-import type { DbTrendsTermsResponse as TrendsTermsResponse } from "../../api/generated/index.js";
+import type {
+  DbTrendsTermsResponse as TrendsTermsResponse,
+  GetApiV1TrendsTermsParams,
+} from "../../api/generated/index.js";
 import source from "./TrendsPage.svelte?raw";
 
 const mocks = vi.hoisted(() => ({
@@ -57,7 +60,7 @@ describe("TrendsPage", () => {
         disconnect() {}
       },
     );
-    mocks.getApiV1TrendsTerms.mockImplementation((params) =>
+    mocks.getApiV1TrendsTerms.mockImplementation((params: GetApiV1TrendsTermsParams) =>
       Promise.resolve(makeResponse(params.from, params.to)),
     );
     trends.from = "2024-01-01";

@@ -17,22 +17,46 @@ type legacyLineage string
 const (
 	forkLineage     legacyLineage = "fork"
 	upstreamLineage legacyLineage = "upstream"
+	// mergedForkLineage is a fork build from between the two 2026-12 merges,
+	// which stamped 198-205 on top of upstream 197.
+	mergedForkLineage legacyLineage = "merged_fork"
 )
 
 // shapeLegacyArchive gives the closed archive at path the schema its lineage
 // had at version: a pre-merge fork build had the sidebar tables and none of
-// the tables upstream added after 126; an upstream build had the reverse.
+// the tables upstream added after 126; an upstream build had the reverse; a
+// fork build after the first merge had both, up to upstream 197.
 func shapeLegacyArchive(t *testing.T, path string, lineage legacyLineage, version int) {
 	t.Helper()
-	drop := []string{"session_labels", "codex_fork_state", "commit_trailers"}
-	if lineage == upstreamLineage {
-		drop = []string{"session_folder_members", "session_folders", "session_end_marks"}
+	var drop []string
+	switch lineage {
+	case forkLineage:
+		drop = []string{
+			"TABLE IF EXISTS session_labels", "TABLE IF EXISTS codex_fork_state",
+			"TABLE IF EXISTS commit_trailers",
+		}
+	case upstreamLineage:
+		drop = []string{
+			"TABLE IF EXISTS session_folder_members", "TABLE IF EXISTS session_folders",
+			"TABLE IF EXISTS session_end_marks",
+		}
+	case mergedForkLineage:
+		drop = []string{
+			"TRIGGER IF EXISTS session_pr_links_insert", "TRIGGER IF EXISTS session_pr_links_update",
+			"TRIGGER IF EXISTS session_pr_links_delete", "TRIGGER IF EXISTS codex_retry_session_excluded",
+			"TABLE IF EXISTS session_pr_links", "TABLE IF EXISTS session_push_receipts",
+			"TABLE IF EXISTS codex_retry_events", "TABLE IF EXISTS codex_retry_cursors",
+		}
 	}
 	conn, err := sql.Open(sqliteArchiveDriverName, makeDSN(path, false))
 	require.NoError(t, err)
 	defer conn.Close()
-	for _, table := range drop {
-		_, err := conn.ExecContext(t.Context(), "DROP TABLE IF EXISTS "+table)
+	for _, object := range drop {
+		_, err := conn.ExecContext(t.Context(), "DROP "+object)
+		require.NoError(t, err)
+	}
+	if lineage == mergedForkLineage {
+		_, err := conn.ExecContext(t.Context(), "ALTER TABLE session_project_assignments DROP COLUMN inherited")
 		require.NoError(t, err)
 	}
 	_, err = conn.ExecContext(t.Context(), fmt.Sprintf("PRAGMA user_version = %d", version))
@@ -112,6 +136,12 @@ func TestForkOriginArchiveReadsAsSharedBaseVersion(t *testing.T) {
 		{name: "upstream_134_reopened", lineage: upstreamLineage, version: 134, opens: 2, want: 134},
 		{name: "upstream_131", lineage: upstreamLineage, version: 131, opens: 2, want: 131},
 		{name: "merged_archive_lowered_to_134", version: 134, opens: 2, merged: true, want: 134},
+		// Fork builds after the first merge ran every upstream step through
+		// 197, so their versions read as stored.
+		{name: "merged_fork_198", lineage: mergedForkLineage, version: 198, opens: 1, want: 198},
+		{name: "merged_fork_205", lineage: mergedForkLineage, version: 205, opens: 2, want: 205},
+		{name: "merged_fork_205_never_opened", lineage: mergedForkLineage, version: 205, want: 205},
+		{name: "upstream_205", lineage: upstreamLineage, version: 205, opens: 1, want: 205},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "old.db")
@@ -268,4 +298,137 @@ func TestForkOriginArchiveRunsUpstreamCodexRebuildSteps(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Upstream declares every version from 198 through 256 scoped, and this fork
+// stamped 198-205 for parser changes of its own. An archive at any of these
+// versions must rebuild in full, or sessions of providers outside upstream's
+// scopes would keep the output of an older parser.
+func TestForkMergeVersionRebuildsArchivesInFull(t *testing.T) {
+	for _, tc := range []struct {
+		lineage legacyLineage
+		version int
+	}{
+		{forkLineage, 136},
+		{mergedForkLineage, 198},
+		{mergedForkLineage, 205},
+		{upstreamLineage, 205},
+		{upstreamLineage, ForkRebuildDataVersion - 1},
+	} {
+		t.Run(fmt.Sprintf("%s_%d", tc.lineage, tc.version), func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "old.db")
+			src := testDBAtPath(t, path, "src")
+			insertSession(t, src, "kept", "project")
+			require.NoError(t, src.Close())
+			shapeLegacyArchive(t, path, tc.lineage, tc.version)
+
+			needsResync, fullRebuild, schemaRepair, err := ArchiveResyncState(ctx, path)
+			require.NoError(t, err)
+			assert.True(t, needsResync)
+			assert.True(t, fullRebuild)
+			assert.False(t, schemaRepair)
+			assert.Nil(t, ScopedDataVersionProviders(tc.version, CurrentDataVersion()))
+
+			opened, err := Open(ctx, path)
+			require.NoError(t, err)
+			assert.True(t, opened.NeedsResync(), "a writable open keeps asking for the rebuild")
+			require.NoError(t, opened.Close())
+			assert.Equal(t, tc.version, storedUserVersion(t, path),
+				"only the rebuild's replacement archive takes the new version")
+		})
+	}
+}
+
+// A rebuild from the fork's last version before the merge carries the fork's
+// own curation and session columns, for a session parsed again and for one
+// whose source is gone, and fills upstream's tables the old archive lacked.
+func TestRebuildFromForkVersion205KeepsForkState(t *testing.T) {
+	ctx := t.Context()
+	var folderID, nestedID int64
+	path := legacyArchive(t, mergedForkLineage, 205, func(src *DB) {
+		insertSession(t, src, "plan", "alpha", func(s *Session) { s.EndedAt = new("2026-05-01T10:00:00Z") })
+		insertSession(t, src, "exec", "alpha", func(s *Session) { s.EndedAt = new("2026-05-02T10:00:00Z") })
+		insertSession(t, src, "gone", "alpha", func(s *Session) {
+			s.EndedAt = new("2026-05-03T10:00:00Z")
+			s.RewoundInputs = []RewoundInput{{Content: "abandoned prompt"}}
+			s.ForkPointUUID = new("parent-message")
+			s.PRLinks = []PRLink{{Host: "github.com", Repository: "example/app", Number: 7}}
+		})
+		folder, err := src.CreateSessionFolder(ctx, "alpha", "Release", nil)
+		require.NoError(t, err)
+		nested, err := src.CreateSessionFolder(ctx, "alpha", "Docs", &folder.ID)
+		require.NoError(t, err)
+		folderID, nestedID = folder.ID, nested.ID
+		require.NoError(t, src.MoveSessionsToFolder(ctx, nested.ID, []string{"exec", "gone"}))
+		_, err = src.SetSessionContinuation(ctx, "exec", "plan")
+		require.NoError(t, err)
+		_, marked, err := src.MarkSessionEnded(ctx, "gone", EndMarkBranch, EndMarkDone)
+		require.NoError(t, err)
+		require.True(t, marked)
+		_, marked, err = src.MarkSessionEnded(ctx, "exec", EndMarkRow, EndMarkLater)
+		require.NoError(t, err)
+		require.True(t, marked)
+		_, err = src.AssignSessionProject(ctx, "plan", "beta")
+		require.NoError(t, err)
+	})
+
+	dst := testDB(t)
+	for _, id := range []string{"plan", "exec"} {
+		insertSession(t, dst, id, "alpha")
+	}
+	require.NoError(t, dst.CopyArchiveIdentityFrom(ctx, path))
+	require.NoError(t, dst.CopyExcludedSessionsFrom(ctx, path))
+	require.NoError(t, dst.CopySyncStateFrom(ctx, path))
+	copied, err := dst.CopyOrphanedDataFromExcluding(ctx, path, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gone"}, copied)
+	require.NoError(t, dst.CopySessionMetadataFrom(ctx, path))
+
+	folders, err := dst.ListSessionFolders(ctx)
+	require.NoError(t, err)
+	require.Len(t, folders, 2)
+	assert.Equal(t, nestedID, folders[0].ID)
+	assert.Equal(t, &folderID, folders[0].ParentID)
+	assert.Equal(t, []string{"exec", "gone"}, folders[0].SessionIDs)
+	assert.Equal(t, folderID, folders[1].ID)
+
+	links, err := dst.ListSessionContinuations(ctx)
+	require.NoError(t, err)
+	require.Len(t, links, 1)
+	assert.Equal(t, "exec", links[0].SessionID)
+	assert.Equal(t, "plan", links[0].PreviousSessionID)
+
+	var marks []SessionEndMark
+	rows, err := dst.getReader().Query(ctx,
+		`SELECT session_id, activity_at, kind, state FROM session_end_marks ORDER BY session_id`)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var mark SessionEndMark
+		require.NoError(t, rows.Scan(&mark.SessionID, &mark.ActivityAt, &mark.Kind, &mark.State))
+		marks = append(marks, mark)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []SessionEndMark{
+		{SessionID: "exec", ActivityAt: "2026-05-02T10:00:00Z", Kind: EndMarkRow, State: EndMarkLater},
+		{SessionID: "gone", ActivityAt: "2026-05-03T10:00:00Z", Kind: EndMarkBranch, State: EndMarkDone},
+	}, marks)
+
+	inputs, err := dst.GetSessionRewoundInputs(ctx, "gone")
+	require.NoError(t, err)
+	require.Len(t, inputs, 1)
+	assert.Equal(t, "abandoned prompt", inputs[0].Content)
+	forkPoint, err := dst.GetSessionForkPoint(ctx, "gone")
+	require.NoError(t, err)
+	assert.Equal(t, "parent-message", forkPoint)
+
+	moved, err := dst.GetSession(ctx, "plan")
+	require.NoError(t, err)
+	assert.Equal(t, "beta", moved.Project)
+	assert.True(t, moved.ProjectAssigned, "an assignment from before inherited moves stays the user's own")
+	var repository string
+	require.NoError(t, dst.getReader().QueryRow(ctx,
+		`SELECT repository FROM session_pr_links WHERE session_id = 'gone'`).Scan(&repository))
+	assert.Equal(t, "example/app", repository)
 }

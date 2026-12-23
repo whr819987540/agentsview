@@ -100,6 +100,32 @@ func TestSupplementalPricing_StepFunStep5Preview(t *testing.T) {
 	assert.Equal(t, unrelated, got)
 }
 
+// TestSupplementalPricing_AmazonErgo pins the curated Amazon Ergo 1.0
+// row. OpenCode reports amazon/ergo-1.0 through Vercel AI Gateway, while
+// the pinned LiteLLM snapshot lists only provider-qualified Bedrock ids.
+// Rates are Amazon Bedrock's Global cross-Region Standard list prices,
+// read 2026-12-16 from
+// <https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html>.
+func TestSupplementalPricing_AmazonErgo(t *testing.T) {
+	fallback := requireEmbeddedFallbackPricing(t)
+	byPattern := make(map[string]ModelPricing, len(fallback))
+	for _, p := range fallback {
+		byPattern[p.ModelPattern] = p
+	}
+
+	want := ModelPricing{
+		ModelPattern:         "amazon/ergo-1.0",
+		InputPerMTok:         money.MustParseDollars("1.00"),
+		OutputPerMTok:        money.MustParseDollars("3.00"),
+		CacheCreationPerMTok: money.MustParseDollars("1.25"),
+		CacheReadPerMTok:     money.MustParseDollars("0.03"),
+	}
+	match := ResolveMatch("amazon/ergo-1.0", byPattern)
+	require.True(t, match.OK, "ResolveMatch(amazon/ergo-1.0) found no pricing")
+	assert.Equal(t, want.ModelPattern, match.Pattern)
+	assertFlatPricing(t, want, match.Value)
+}
+
 // TestPricingMuseModels pins how Muse Code's reported model ids price.
 // Bare Muse Spark ids match both meta/ and openrouter/meta/ catalog rows,
 // so fixed aliases send them to Meta's rows. Muse Wonder is absent from
@@ -201,6 +227,24 @@ func TestPricingGemini4Models(t *testing.T) {
 			OutputPerMTok:    money.MustParseDollars("15"),
 			CacheReadPerMTok: money.MustParseDollars("0.15"),
 		},
+		"gemini/gemini-helium": {
+			ModelPattern:     "gemini/gemini-helium",
+			InputPerMTok:     money.MustParseDollars("1.5"),
+			OutputPerMTok:    money.MustParseDollars("7.5"),
+			CacheReadPerMTok: money.MustParseDollars("0.075"),
+		},
+		"vertex_ai/gemini-helium": {
+			ModelPattern:     "vertex_ai/gemini-helium",
+			InputPerMTok:     money.MustParseDollars("1.5"),
+			OutputPerMTok:    money.MustParseDollars("7.5"),
+			CacheReadPerMTok: money.MustParseDollars("0.075"),
+		},
+		"github_copilot/gemini-helium": {
+			ModelPattern:     "github_copilot/gemini-helium",
+			InputPerMTok:     money.MustParseDollars("1.5"),
+			OutputPerMTok:    money.MustParseDollars("7.5"),
+			CacheReadPerMTok: money.MustParseDollars("0.075"),
+		},
 	}
 
 	tests := []struct {
@@ -214,7 +258,13 @@ func TestPricingGemini4Models(t *testing.T) {
 		{"gemini-4-carbon", "gemini/gemini-4-carbon", "2", "10", "0.1"},
 		{"gemini-4-hydrogen", "gemini/gemini-4-hydrogen", "1.5", "7.5", "0.075"},
 		{"gemini-4-neon", "gemini/gemini-4-neon", "3", "15", "0.15"},
+		{"gemini-argon", "gemini/gemini-4-argon", "2", "10", "0.1"},
+		{"gemini-carbon", "gemini/gemini-4-carbon", "2", "10", "0.1"},
+		{"gemini-helium", "gemini/gemini-helium", "1.5", "7.5", "0.075"},
+		{"gemini-hydrogen", "gemini/gemini-4-hydrogen", "1.5", "7.5", "0.075"},
+		{"gemini-neon", "gemini/gemini-4-neon", "3", "15", "0.15"},
 		{"vertex_ai/gemini-4-neon", "vertex_ai/gemini-4-neon", "3", "15", "0.15"},
+		{"vertex_ai/gemini-helium", "vertex_ai/gemini-helium", "1.5", "7.5", "0.075"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.model, func(t *testing.T) {
@@ -230,6 +280,36 @@ func TestPricingGemini4Models(t *testing.T) {
 			assert.Equal(t, money.MustParseDollars(tt.wantRead), match.Value.CacheReadPerMTok)
 		})
 	}
+}
+
+// TestPricingGemini31Pro verifies that bare gemini-3.1-pro resolves to
+// Google's gemini-3.1-pro-preview catalog row (including its >200k band),
+// while provider-qualified spellings pass through untouched.
+func TestPricingGemini31Pro(t *testing.T) {
+	assert.Equal(t, "gemini-3.1-pro-preview",
+		CanonicalModelForDate("gemini-3.1-pro", time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)))
+	assert.Equal(t, "gemini-3.1-pro-preview",
+		CanonicalModelForDate("gemini-3.1-pro", time.Time{}))
+	assert.Empty(t, CanonicalModelForDate("deepinfra/google/gemini-3.1-pro", time.Time{}))
+	assert.Empty(t, CanonicalModelForDate("vertex_ai/gemini-3.1-pro", time.Time{}))
+
+	fallback := requireEmbeddedFallbackPricing(t)
+	byPattern := make(map[string]ModelPricing, len(fallback))
+	for _, p := range fallback {
+		byPattern[p.ModelPattern] = p
+	}
+	model := CanonicalModelForDate("gemini-3.1-pro", time.Time{})
+	match := ResolveMatch(model, byPattern)
+	require.True(t, match.OK, "gemini-3.1-pro should resolve via %q", model)
+	assert.Equal(t, "gemini-3.1-pro-preview", match.Pattern)
+	assert.Equal(t, money.MustParseDollars("2"), match.Value.InputPerMTok)
+	assert.Equal(t, money.MustParseDollars("12"), match.Value.OutputPerMTok)
+	assert.Equal(t, money.MustParseDollars("0.2"), match.Value.CacheReadPerMTok)
+	require.Len(t, match.Value.Bands, 1)
+	assert.Equal(t, 200_000, match.Value.Bands[0].AboveInputTokens)
+	assert.Equal(t, money.MustParseDollars("4"), match.Value.Bands[0].InputPerMTok)
+	assert.Equal(t, money.MustParseDollars("18"), match.Value.Bands[0].OutputPerMTok)
+	assert.Equal(t, money.MustParseDollars("0.4"), match.Value.Bands[0].CacheReadPerMTok)
 }
 
 func TestKimiK26Aliases(t *testing.T) {
@@ -354,6 +434,7 @@ func TestFallbackPricing_AliasTargetsResolvable(t *testing.T) {
 		BedrockGPT56LunaCanonical,
 		BedrockGPT56TerraCanonical,
 		GPT6AstraCanonical,
+		"gemini-3.1-pro-preview",
 	} {
 		_, ok := byPattern[model]
 		require.True(t, ok,

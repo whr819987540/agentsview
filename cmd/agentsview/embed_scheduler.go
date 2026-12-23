@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"log"
 	"os"
+	stdsync "sync"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
 
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/embedmodel"
 	kitvec "go.kenn.io/kit/vector"
 
@@ -68,9 +70,8 @@ func acquireVectorsWriteLockWithRetry(
 	return nil, false, nil
 }
 
-// embedDebounceInterval is the fixed quiet period the after-sync scheduler
-// waits, after the last sync-completion signal, before running a build.
-const embedDebounceInterval = 30 * time.Second
+// embedDebounceInterval bounds the wait from the first sync-completion signal.
+var embedDebounceInterval = 30 * time.Second
 
 // embedBuildErrorRetryLimit bounds retries for one scheduled work item. A
 // fresh notification, backstop tick, or daemon restart gets a fresh attempt;
@@ -83,11 +84,12 @@ const embedBuildErrorRetryLimit = 1
 // driving a real build.
 type embedManager interface {
 	TryBuild(ctx context.Context, req vector.BuildRequest) (bool, error)
+	BuildState() (done <-chan struct{}, paused bool)
 }
 
 // embedScheduler debounces sync-completion signals into background
 // embedding builds: a burst of Notify calls collapses into one TryBuild
-// after debounce has elapsed with no further signal, and a backstop ticker
+// after debounce has elapsed from the first signal, and a backstop ticker
 // periodically forces a full mirror reconciliation regardless of sync
 // activity.
 type embedScheduler struct {
@@ -106,8 +108,11 @@ type embedScheduler struct {
 	batteryDeferredPath string
 
 	dirty chan func()
-	stop  chan struct{}
-	done  chan struct{}
+	// dirtyMu keeps a notification's build state and queued lease together.
+	dirtyMu     stdsync.Mutex
+	duringBuild bool
+	stop        chan struct{}
+	done        chan struct{}
 }
 
 // newEmbedScheduler builds a scheduler over mgr. backstop <= 0 disables the
@@ -139,6 +144,10 @@ func (s *embedScheduler) Notify() {
 	if !ok {
 		return
 	}
+	s.dirtyMu.Lock()
+	defer s.dirtyMu.Unlock()
+	done, _ := s.mgr.BuildState()
+	s.duringBuild = s.duringBuild || done != nil
 	select {
 	case s.dirty <- release:
 	default:
@@ -190,6 +199,53 @@ func (s *embedScheduler) run(
 	}
 	var pendingRelease func()
 	var buildErrorRetries int
+	// approvalLogged keeps an unapproved local model download to one log
+	// line until a build succeeds.
+	var approvalLogged bool
+	// awaitApproval reports whether err is an unapproved local model
+	// download. Only an interactive build can approve it, so retrying cannot
+	// help; the next notification or backstop checks again before scanning.
+	awaitApproval := func(err error) bool {
+		if !errors.Is(err, errLocalDownloadNotApproved) {
+			return false
+		}
+		if !approvalLogged {
+			log.Printf("embed scheduler: build skipped: %v", err)
+			approvalLogged = true
+		}
+		return true
+	}
+	var armed bool
+	var waitC <-chan struct{}
+	arm := func(delay time.Duration) {
+		armed = true
+		resetTimer(debounceTimer, delay)
+	}
+	retryCollision := func() {
+		var paused bool
+		waitC, paused = s.mgr.BuildState()
+		if waitC == nil {
+			if paused {
+				arm(s.debounce)
+			} else {
+				arm(0)
+			}
+		}
+	}
+	followUp := func() {
+		stopTimer(debounceTimer)
+		armed = false
+		waitC = nil
+		s.dirtyMu.Lock()
+		defer s.dirtyMu.Unlock()
+		s.duringBuild = false
+		select {
+		case release := <-s.dirty:
+			pendingRelease = release
+			arm(0)
+		default:
+		}
+	}
 	defer func() {
 		if pendingRelease != nil {
 			pendingRelease()
@@ -211,9 +267,6 @@ func (s *embedScheduler) run(
 		case <-s.stop:
 			return
 		case release := <-s.dirty:
-			// A new mutation is a new work item, even if an earlier attempt is
-			// still waiting to retry.
-			buildErrorRetries = 0
 			if pendingRelease == nil {
 				pendingRelease = release
 			} else {
@@ -223,8 +276,20 @@ func (s *embedScheduler) run(
 				// coalesced work.
 				release()
 			}
-			resetTimer(debounceTimer, s.debounce)
+			s.dirtyMu.Lock()
+			duringBuild := s.duringBuild
+			s.duringBuild = false
+			s.dirtyMu.Unlock()
+			if duringBuild && waitC == nil {
+				retryCollision()
+			} else if !armed && waitC == nil {
+				arm(s.debounce)
+			}
+		case <-waitC:
+			waitC = nil
+			arm(0)
 		case <-debounceTimer.C:
+			armed = false
 			if s.onBattery != nil && s.onBattery() {
 				if pendingRelease != nil {
 					s.setBatteryDeferred(true)
@@ -243,6 +308,14 @@ func (s *embedScheduler) run(
 			}
 			req := vector.BuildRequest{Backstop: pendingBackstop, IncludeAutomated: s.includeAutomated}
 			started, err := s.mgr.TryBuild(ctx, req)
+			if awaitApproval(err) {
+				if pendingRelease != nil {
+					pendingRelease()
+					pendingRelease = nil
+				}
+				buildErrorRetries = 0
+				continue
+			}
 			if err != nil {
 				log.Printf("embed scheduler: build failed: %v", err)
 				if buildErrorRetries >= embedBuildErrorRetryLimit {
@@ -258,14 +331,14 @@ func (s *embedScheduler) run(
 					continue
 				}
 				buildErrorRetries++
-				resetTimer(debounceTimer, s.debounce)
+				arm(s.debounce)
 				continue
 			}
 			if !started {
 				// A collision leaves the scheduled work pending. Keep its
 				// idle lease and retry without requiring another external
 				// notification.
-				resetTimer(debounceTimer, s.debounce)
+				retryCollision()
 				continue
 			}
 			s.setBatteryDeferred(false)
@@ -275,6 +348,8 @@ func (s *embedScheduler) run(
 			}
 			pendingBackstop = false
 			buildErrorRetries = 0
+			approvalLogged = false
+			followUp()
 		case <-backstopC:
 			if buildErrorRetries > 0 {
 				// A failed work item already owns the retained lease and
@@ -293,6 +368,7 @@ func (s *embedScheduler) run(
 					pendingRelease = nil
 				}
 				pendingBackstop = true
+				armed = false
 				resetTimer(debounceTimer, batteryRecheckInterval)
 				continue
 			}
@@ -305,6 +381,11 @@ func (s *embedScheduler) run(
 			}
 			started, err := s.mgr.TryBuild(ctx,
 				vector.BuildRequest{Backstop: true, IncludeAutomated: s.includeAutomated})
+			if awaitApproval(err) {
+				release()
+				pendingBackstop = true
+				continue
+			}
 			if err != nil {
 				log.Printf("embed scheduler: backstop build failed: %v", err)
 				buildErrorRetries++
@@ -318,13 +399,18 @@ func (s *embedScheduler) run(
 				} else {
 					release()
 				}
-				resetTimer(debounceTimer, s.debounce)
+				if err != nil {
+					arm(s.debounce)
+				} else {
+					retryCollision()
+				}
 				continue
 			}
 
 			s.setBatteryDeferred(false)
 			release()
 			pendingBackstop = false
+			approvalLogged = false
 			if pendingRelease != nil {
 				// This successful full reconciliation also satisfies work
 				// that was already pending before the backstop began. A
@@ -333,7 +419,7 @@ func (s *embedScheduler) run(
 				pendingRelease()
 				pendingRelease = nil
 			}
-			stopTimer(debounceTimer)
+			followUp()
 		}
 	}
 }
@@ -371,23 +457,11 @@ func resetTimer(t *time.Timer, d time.Duration) {
 	t.Reset(d)
 }
 
-// notifyTeeEmitter fans a successful sync event out to another bounded
-// background consumer after preserving the primary emitter's delivery.
-type notifyTeeEmitter struct {
-	primary sync.Emitter
-	notify  func()
-}
-
-func (t notifyTeeEmitter) Emit(scope string) {
-	t.primary.Emit(scope)
-	t.notify()
-}
-
 // wrapEmbeddingSyncEmitter connects successful sync and resync events to both
 // embedding stores. Recall refreshes cannot depend on extraction being enabled:
 // a resync can journal removed Recall entries while copying the durable corpus.
 func wrapEmbeddingSyncEmitter(primary sync.Emitter, notify func(bool)) sync.Emitter {
-	return notifyTeeEmitter{primary: primary, notify: func() { notify(false); notify(true) }}
+	return sync.NotifyTeeEmitter{Primary: primary, Notify: func() { notify(false); notify(true) }}
 }
 
 // searcherAdapter implements db.VectorSearcher over a vector.Index,
@@ -438,10 +512,8 @@ func (a recallSearcherAdapter) SearchRecall(
 		return nil, false, db.RecallVectorSnapshot{}, translateRecallSearchError(err)
 	}
 	if stale {
-		return nil, false, db.RecallVectorSnapshot{}, fmt.Errorf(
-			"%w: recall index is stale: run 'agentsview index embeddings build --store recall'",
-			db.ErrSemanticUnavailable,
-		)
+		return nil, false, db.RecallVectorSnapshot{}, staleIndexError(ctx, a.ix, space, translateRecallSearchError,
+			"recall index is stale: if it isn't rebuilding automatically, run 'agentsview index embeddings build --store recall'")
 	}
 	hits, exhausted, err := a.ix.SearchPage(ctx, a.enc, query, limit)
 	if err != nil {
@@ -559,6 +631,14 @@ func (a searcherAdapter) SemanticReadiness(
 func (a searcherAdapter) PrepareSemanticSearch(
 	ctx context.Context, query string,
 ) (db.VectorSearchPage, int, error) {
+	return a.prepareSemanticSearch(ctx, query, false)
+}
+
+func (a searcherAdapter) PrepareProjectConceptSearch(ctx context.Context, query string) (db.VectorSearchPage, int, error) {
+	return a.prepareSemanticSearch(ctx, query, true)
+}
+
+func (a searcherAdapter) prepareSemanticSearch(ctx context.Context, query string, keepWindow bool) (db.VectorSearchPage, int, error) {
 	stale, err := a.ix.StaleActive(ctx, a.space, "")
 	if err != nil {
 		// StaleActive shares Search's error taxonomy (notably
@@ -569,12 +649,11 @@ func (a searcherAdapter) PrepareSemanticSearch(
 			fmt.Errorf("checking embedding index staleness: %w", err))
 	}
 	if stale {
-		return nil, 0, db.NewSemanticUnavailableError(
-			"index is stale (embedding config changed): run " +
-				"'agentsview index embeddings build --full-rebuild'")
+		return nil, 0, staleIndexError(ctx, a.ix, a.space, translateSearchError,
+			"index is stale (embedding config changed): if it isn't rebuilding automatically, run 'agentsview index embeddings build'")
 	}
 
-	search, err := a.ix.PrepareSearch(ctx, a.enc, query)
+	search, err := a.ix.PrepareSearch(ctx, a.enc, query, keepWindow)
 	if err != nil {
 		return nil, 0, translateSearchError(err)
 	}
@@ -648,6 +727,24 @@ func translateSearchError(err error) error {
 	}
 }
 
+// staleIndexError reports build progress when a replacement index is being
+// built, and otherwise returns the rebuild guidance.
+func staleIndexError(
+	ctx context.Context, ix *vector.Index, space embedmodel.Descriptor,
+	translate func(error) error, guidance string,
+) error {
+	if err := ix.ReplacementProgress(ctx, space); err != nil {
+		translated := translate(err)
+		if _, building := errors.AsType[*vector.BuildingError](err); building {
+			if progress, ok := errors.AsType[*db.SemanticUnavailableError](translated); ok {
+				return db.NewSemanticUnavailableError(progress.Reason + "; " + guidance)
+			}
+		}
+		return translated
+	}
+	return db.NewSemanticUnavailableError(guidance)
+}
+
 // translateRecallSearchError preserves the shared semantic error taxonomy but
 // replaces message-store build guidance with Recall's explicit store selector.
 func translateRecallSearchError(err error) error {
@@ -683,6 +780,63 @@ type vectorServing struct {
 	Close                  func() error
 }
 
+// installGranite30M downloads and verifies the Granite 30M model under an idle
+// lease, so waiting between retries never keeps the daemon awake.
+func installGranite30M(ctx context.Context, idle *server.IdleTracker) error {
+	release, ok := idle.BeginWork()
+	if !ok {
+		return errors.New("daemon is draining")
+	}
+	defer release()
+	dir, err := embedlocal.DefaultDir()
+	if err != nil {
+		return err
+	}
+	_, err = installLocalEmbeddings(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.Granite30MModel, Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
+	return err
+}
+
+// needsLocalMigration reports whether a Nomic setup still awaits Granite.
+// Retained Nomic files count only while no Granite generation is live.
+func needsLocalMigration(ctx context.Context, indexes ...*vector.Index) (bool, error) {
+	granite := false
+	for _, ix := range indexes {
+		nomic, err := ix.HasLiveModel(ctx, embedlocal.TextModel)
+		if err != nil || nomic {
+			return nomic, err
+		}
+		found, err := ix.HasLiveModel(ctx, embedlocal.Granite30MModel)
+		if err != nil {
+			return false, err
+		}
+		granite = granite || found
+	}
+	return !granite && localModelUsable(ctx, embedlocal.TextModel), nil
+}
+
+func migrateLocalModel(ctx context.Context, idle *server.IdleTracker, notify func(), retryInterval time.Duration, indexes ...*vector.Index) {
+	need, err := needsLocalMigration(ctx, indexes...)
+	if err != nil {
+		log.Printf("search by meaning: check existing index: %v", err)
+		return
+	}
+	if !need {
+		return
+	}
+	for err := installGranite30M(ctx, idle); err != nil; err = installGranite30M(ctx, idle) {
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("search by meaning: migrate local model: %v", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(retryInterval):
+		}
+	}
+	notify()
+}
+
 // setupVectorServing acquires vectors.write.lock, opens vectors.db
 // read-write, builds the embeddings encoder and Manager, wires database's
 // semantic searcher, and constructs the after-sync scheduler. database is
@@ -701,6 +855,9 @@ func setupVectorServing(
 	ctx context.Context, cfg config.Config, database *db.DB,
 	idle *server.IdleTracker,
 ) (vectorServing, error) {
+	if cfg.HostedRawMode() {
+		return vectorServing{}, nil
+	}
 	if cfg.ArchiveContent.UsageOnly() || database.ArchiveContent().UsageOnly() || !cfg.Vector.Enabled {
 		return vectorServing{}, nil
 	}
@@ -764,7 +921,7 @@ func setupVectorServing(
 		return vectorServing{}, err
 	}
 
-	backstop, err := time.ParseDuration(cfg.Vector.Embed.BackstopInterval)
+	backstop, err := config.ParseBackstopInterval(cfg.Vector.Embed.BackstopInterval)
 	if err != nil {
 		recallIX.Close()
 		ix.Close()
@@ -775,15 +932,18 @@ func setupVectorServing(
 	}
 
 	gen := vectorGeneration(cfg.Vector.Embeddings)
-	mgr := embeddingManager(ix, database, encoders, cfg, vector.MessageIndexSpec().Name)
+	warmCtx, stopWarm := context.WithCancel(ctx)
+	warmer := newQueryWarmer(warmCtx)
+	queryEncode := warmer.wrap(queryEnc, cfg.Vector.Embeddings)
+	mgr := embeddingManager(ix, database, encoders, cfg, vector.MessageIndexSpec().Name, queryEnc.Endpoint)
 	recallMgr := embeddingManager(
-		recallIX, database, encoders, cfg, vector.RecallIndexSpec().Name,
+		recallIX, database, encoders, cfg, vector.RecallIndexSpec().Name, queryEnc.Endpoint,
 	)
 	database.SetVectorSearcher(newSearcherAdapter(
-		ix, queryEnc, vectorSpace(cfg.Vector.Embeddings, gen),
+		ix, queryEncode, vectorSpace(cfg.Vector.Embeddings, gen),
 	))
 	database.SetRecallVectorSearcher(recallSearcherAdapter{
-		ix: recallIX, enc: queryEnc, database: database, cfg: cfg,
+		ix: recallIX, enc: queryEncode, database: database, cfg: cfg,
 	})
 	scheduler := newEmbedScheduler(
 		mgr, embedDebounceInterval, backstop, cfg.Vector.IncludeAutomated, idle,
@@ -791,9 +951,35 @@ func setupVectorServing(
 	recallScheduler := newEmbedScheduler(
 		recallMgr, embedDebounceInterval, recallBackstop(cfg, backstop), false, idle,
 	)
-	if cfg.Vector.Embed.RunAfterSyncEnabled() || backstop > 0 {
+	var migrationDone chan struct{}
+	messageAuto := cfg.Vector.Embed.RunAfterSyncEnabled() || backstop > 0
+	if messageAuto {
 		// Only automatic builds replay a battery marker; manual builds leave it on disk.
 		scheduler.batteryDeferredPath = path + ".battery-deferred"
+	}
+	if messageAuto || cfg.Vector.Embed.Recall {
+		_, selectedServer, serverErr := cfg.Vector.Embeddings.Server("")
+		if serverErr == nil && selectedServer.Endpoint == "" && cfg.Vector.Embeddings.BuiltinModel() == embedlocal.Granite30MModel {
+			var automatic []*vector.Index
+			if messageAuto {
+				automatic = append(automatic, ix)
+			}
+			if cfg.Vector.Embed.Recall {
+				automatic = append(automatic, recallIX)
+			}
+			migrationDone = make(chan struct{})
+			go func() {
+				defer close(migrationDone)
+				migrateLocalModel(warmCtx, idle, func() {
+					if messageAuto {
+						scheduler.Notify()
+					}
+					if cfg.Vector.Embed.Recall {
+						recallScheduler.Notify()
+					}
+				}, time.Minute, automatic...)
+			}()
+		}
 	}
 	var recallMutationNotify func()
 	if cfg.Vector.Embed.Recall {
@@ -811,6 +997,11 @@ func setupVectorServing(
 		RecallScheduler:      recallScheduler,
 		RecallMutationNotify: recallMutationNotify,
 		Close: func() error {
+			stopWarm()
+			if migrationDone != nil {
+				<-migrationDone
+			}
+			warmer.wait()
 			// Shutdown, not Wait: a detached API build may be waiting out
 			// provider rate limits indefinitely and must be canceled for
 			// daemon shutdown to complete.
@@ -864,7 +1055,7 @@ func recallBackstop(cfg config.Config, configured time.Duration) time.Duration {
 // caller must call it when done with d to release the read-only index
 // handle.
 func installDirectVectorSearcher(ctx context.Context, cfg config.Config, d *db.DB) func() error {
-	if cfg.ArchiveContent.UsageOnly() || d.ArchiveContent().UsageOnly() || !cfg.Vector.Enabled {
+	if cfg.HostedRawMode() || cfg.ArchiveContent.UsageOnly() || d.ArchiveContent().UsageOnly() || !cfg.Vector.Enabled {
 		return nil
 	}
 	path := cfg.Vector.ResolvedDBPath(cfg.DataDir)
@@ -904,11 +1095,11 @@ func installDirectVectorSearcher(ctx context.Context, cfg config.Config, d *db.D
 	}
 	if ix != nil {
 		gen := vectorGeneration(cfg.Vector.Embeddings)
-		d.SetVectorSearcher(newSearcherAdapter(ix, enc, vectorSpace(cfg.Vector.Embeddings, gen)))
+		d.SetVectorSearcher(newSearcherAdapter(ix, enc.Encode, vectorSpace(cfg.Vector.Embeddings, gen)))
 	}
 	if recallIX != nil {
 		d.SetRecallVectorSearcher(recallSearcherAdapter{
-			ix: recallIX, enc: enc, database: d, cfg: cfg,
+			ix: recallIX, enc: enc.Encode, database: d, cfg: cfg,
 		})
 	}
 	return func() error {

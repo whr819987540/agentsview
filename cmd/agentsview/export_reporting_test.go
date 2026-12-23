@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/agentsview/internal/apiclient"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/dbtest"
 	"go.kenn.io/agentsview/internal/export"
@@ -79,6 +80,38 @@ func TestExportDayCurrentDateContainsOnlyClosedHours(t *testing.T) {
 	assert.Empty(t, day.Digest)
 	require.Len(t, day.Hours, 14)
 	assert.Equal(t, "2026-07-29-13", day.Hours[13].Period)
+}
+
+func TestExportMarkedDayRefresh(t *testing.T) {
+	dir := testDataDir(t)
+	database := dbtest.OpenTestDBAt(t, filepath.Join(dir, "sessions.db"))
+	require.NoError(t, database.ConfigureArtifactLocalMachine(t.Context(), "0123456789abcdef0123456789abcdef"))
+	require.NoError(t, database.UpsertSession(t.Context(), db.Session{ID: "folder-session", Project: "notes", Machine: "local", Agent: "codex", StartCwd: "/home/example", StartedAt: dbtest.Ptr("2026-07-28T12:00:00Z"), EndedAt: dbtest.Ptr("2026-07-28T12:01:00Z")}))
+	require.NoError(t, database.ReplaceSessionUsageEvents(t.Context(), "folder-session", []db.UsageEvent{{SessionID: "folder-session", Source: "test", Model: "model", InputTokens: 1, OccurredAt: "2026-07-28T12:01:00Z"}}))
+	require.NoError(t, database.Close())
+	now := time.Date(2026, 7, 29, 14, 37, 0, 0, time.UTC)
+	args := []string{"--schema-version", "9", "--by-machine", "--mark-start-folder", "/home/example", "--mark-start-folder", "/other/example"}
+	run := func(t *testing.T, command ...string) string {
+		t.Helper()
+		stdout, _, err := executeExportSessionsCommand(newExportReportingTestRoot(now), append(command, args...)...)
+		require.NoError(t, err)
+		return stdout
+	}
+	var day export.ReportingDay
+	dayJSON := run(t, "export", "day", "2026-07-28")
+	require.NoError(t, json.Unmarshal([]byte(dayJSON), &day))
+	require.Contains(t, dayJSON, `"start_folder_only":true`)
+	t.Run("hour", func(t *testing.T) {
+		var hour export.ReportingHour
+		require.NoError(t, json.Unmarshal([]byte(run(t, "export", "hour", "2026-07-28-12")), &hour))
+		require.Equal(t, day.Hours[12], hour)
+	})
+	t.Run("digest", func(t *testing.T) {
+		var digest export.ReportingDigest
+		require.NoError(t, json.Unmarshal([]byte(run(t, "export", "digest", "--from", "2026-07-28", "--to", "2026-07-28")), &digest))
+		require.Len(t, digest.Days, 1)
+		assertDigestDayMatchesReportingDay(t, digest.Days[0], day)
+	})
 }
 
 func TestExportHourRejectsOpenAndMalformedPeriods(t *testing.T) {
@@ -284,17 +317,21 @@ func TestExportReportingRunsWhileWriteOwnerLockHeld(t *testing.T) {
 	dataDir := testDataDir(t)
 	database := dbtest.OpenTestDBAt(t, filepath.Join(dataDir, "sessions.db"))
 	require.NoError(t, database.Close())
+	promoteScopedUpgradeForTest(t, filepath.Join(dataDir, "sessions.db"))
 	holdWriteOwnerLockForTest(t, dataDir)
 
-	stdout, stderr, err := executeExportSessionsCommand(
-		newExportReportingTestRoot(
-			time.Date(2026, 7, 29, 14, 37, 0, 0, time.UTC),
-		),
-		"export", "day", "2026-07-28",
-	)
-	require.NoError(t, err)
-	assert.NotEmpty(t, stdout)
-	assert.Empty(t, stderr)
+	for _, args := range [][]string{
+		{"export", "day", "2026-07-28"},
+		{"export", "range"},
+	} {
+		stdout, stderr, err := executeExportSessionsCommand(
+			newExportReportingTestRoot(time.Date(2026, 7, 29, 14, 37, 0, 0, time.UTC)), args...,
+		)
+		require.NoError(t, err)
+		var output any
+		require.NoError(t, json.Unmarshal([]byte(stdout), &output))
+		assert.Equal(t, apiclient.ArchiveStaleWarning+"\n", stderr)
+	}
 }
 
 func TestExportReportingFallbackPricingOnUnseededArchive(t *testing.T) {

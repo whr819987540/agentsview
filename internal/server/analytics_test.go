@@ -47,6 +47,13 @@ func TestMain(m *testing.M) {
 	if err := os.Setenv("CACHE_DIRECTORY", filepath.Join(serverAnalyticsFixtureRoot, "cache")); err != nil {
 		panic(err)
 	}
+	t3Home, err := filepath.Abs(filepath.Join(serverAnalyticsFixtureRoot, "t3"))
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("T3CODE_HOME", t3Home); err != nil {
+		panic(err)
+	}
 	code := m.Run()
 	_ = os.RemoveAll(serverAnalyticsFixtureRoot)
 	os.Exit(code)
@@ -469,6 +476,7 @@ func TestAnalyticsSignalSessionsRejectsUnsupportedSignal(t *testing.T) {
 }
 
 func TestAnalyticsToolEvidenceOptionalCategory(t *testing.T) {
+	t.Parallel()
 	te := setup(t)
 	for i, call := range []db.ToolCall{{ToolName: "readFile", Category: "Read"}, {ToolName: "readFile", Category: "MCP"}, {ToolName: "Read", Category: "Read"}} {
 		id := fmt.Sprintf("tool-filter-%d", i)
@@ -1059,6 +1067,7 @@ func TestAnalyticsTopSessions_OutputTokens(t *testing.T) {
 }
 
 func TestAnalyticsModelGroups(t *testing.T) {
+	t.Parallel()
 	te := setup(t, func(c *config.Config) {
 		c.ModelAliases = map[string]string{"claude-3-5-sonnet": "group", "gpt-4o": "group"}
 	})

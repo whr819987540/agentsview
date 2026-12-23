@@ -5,19 +5,32 @@ or frontend dependencies. Use the `Makefile` as the command reference.
 
 ## CI path filters
 
-Update the CI path filters when adding a reader of files in another lane.
+Update the CI path filters when adding a reader of files in another lane. Pushes
+to `main` compare against the last passing `main` push run (falling back to all
+lanes when unavailable or on forced pushes), so frontend-only and docs-only
+merges skip unchanged Go and Windows shards without hiding an earlier failing or
+cancelled push.
+
+Windows lint checks only what the Linux lint job cannot: files that build on
+Windows but not on Linux, and the lint setup. A pull request runs it when
+`scripts/windows-lint-needed.py` finds such a change. Pushes to `main` that run
+the Go jobs always run it, which also catches a Windows-only file that a change
+elsewhere made unused.
 
 ## Merge queue checks
 
-Every PR runs the full CI suite before it can join the merge queue, and every
-push to `main` runs it again. A merge group therefore runs only the checks that
-two PRs, each green on its own, are likely to break together:
+Every PR runs the CI suite, except the
+[checks that wait for `main`](#checks-that-wait-for-main), before it can join
+the merge queue, and every push to `main` runs all of it. A merge group
+therefore runs only the checks that two PRs, each green on its own, are likely
+to break together:
 
 - `lint` (golangci-lint with the Huma API contract check, and NilAway)
 - `frontend` (formatting, type checks, design-system checks, unit tests)
 - `Docs and scripts`
-- the Linux `test` suites: Sync, Other packages (including the SQLite schema and
-  data-version tests in `internal/db` and `internal/parser`), and Eval ingest
+- the Linux `test` job: every Go package (including the SQLite schema and
+  data-version tests in `internal/db` and `internal/parser`), the eval-ingest
+  build tag, and the simulator
 - `e2e (chromium)`
 
 Two PRs that bump a version to the same number make the same edit, so Git merges
@@ -25,13 +38,12 @@ them without a conflict. For the SQLite data version, the merge group catches
 this: `TestParsedOutputMatchesDataVersion` fails when one version has two bump
 records, and two `dataVersionScopes` entries for one version do not compile.
 
-Merge groups skip `test-extended` (Windows, macOS, the x86-64-v2 startup check,
-and the simulator), the isolated Windows suites, the race detector, the
-PostgreSQL, CockroachDB, and ClickHouse integration suites, WebKit e2e, Node 26
-frontend tests, desktop unit tests, and the released-command check. PostgreSQL
-and ClickHouse schema changes therefore rely on the integration suites that run
-on every PR and on `main`. A break that only a skipped suite catches surfaces in
-`main` CI after the merge.
+Merge groups skip `test-extended` (Windows and macOS), the x86-64-v2 startup
+check, the race detector, the PostgreSQL, CockroachDB, and ClickHouse
+integration suites, WebKit e2e, desktop unit tests, and the released-command
+check. PostgreSQL and ClickHouse schema changes therefore rely on the
+integration suites that run on every PR and on `main`. A break that only a
+skipped suite catches surfaces in `main` CI after the merge.
 
 When you add a job, decide which group it belongs to. A job skips merge groups
 when its `if` includes `github.event_name != 'merge_group'`. A matrix cannot
@@ -40,28 +52,73 @@ drop an `include` entry by event, so split queue entries into their own job (as
 matrix values in an expression (as `e2e` does). Branch protection requires
 `CI gate`, not individual CI jobs, so these changes need no ruleset update.
 
+## Checks that wait for main
+
+The race detector (`test-race`), WebKit e2e, and the x86-64-v2 startup check
+(`test-startup`) run on pushes to `main`, not on pull requests or merge groups,
+so a failure shows up after the merge. A newer push cancels a running `main`
+run, and the newer run then covers both. Nothing sends an alert: a failure
+appears as a failed `CI` run on the `main` commit. Before merging a change to
+goroutines, locking, or browser-specific behavior, run every job on its branch:
+
+```bash
+gh workflow run ci.yml --ref <branch>
+```
+
+A test that builds only with the `race` tag does not run on pull requests, so
+give it a second tag that a regular job builds.
+
+## Go test jobs
+
+Each Go test job spends several minutes on checkout, cache restore, and
+compilation before its first test. Prefer adding tests to an existing job over
+adding a job or splitting one by test name. If a job approaches its time limit
+because a package runs its tests one at a time, run that package through
+[testpool](testing.md#testpool) first.
+
+When a job tests packages that its cache owner does not, add those packages to
+the owner's step that warms test builds, or every pull request recompiles them.
+
+The race detector jobs set `GORACE=atexit_sleep_ms=50`. By default a race binary
+sleeps for a second before it exits, and CLI tests start hundreds of child
+processes.
+
 ## CI runner policy
 
-CI jobs use standard GitHub-hosted runners, including fork pull requests,
-scheduled checks, and desktop builds. Select labels from
+Outside the merge queue, CI jobs use standard GitHub-hosted runners, including
+fork pull requests, scheduled checks, and desktop builds. Select labels from
 [GitHub's supported runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
 Keep the explicit architecture labels for Linux ARM64 and macOS desktop builds.
 
-The exceptions are the seconds-long `CI gate`, `changes`, and
+Merge group jobs run on `namespace-profile-linux-4cpu`, so a shortage of
+GitHub-hosted runners cannot stall the queue. Other events stay on GitHub-hosted
+runners because Namespace costs more. Give each job that runs on `merge_group`
+the shared `*linux-runner` value in `ci.yml`. The 4-CPU profile has 8 GB of
+memory, which is too little for `lint`, so that job uses
+`namespace-profile-linux-8cpu`. The `internal/rawderive` sandbox tests run on
+Namespace but skip on `ubuntu-latest`, where kernel isolation is unavailable, so
+a sandbox failure can first appear in the merge queue. Pull request checks do
+not exercise the Namespace path, so test a change to it with a manual run from a
+throwaway branch that replaces `merge_group` with `workflow_dispatch` in
+`ci.yml`.
+
+The other exceptions are the seconds-long `CI gate`, `changes`, and
 `Sibling pins on main` jobs. They run on the Namespace profile
 `namespace-profile-linux-1cpu` so they do not wait in the GitHub-hosted queue.
+These profiles use Namespace's
+[Restricted access level](https://namespace.so/docs/solutions/github-actions/runner-controls/access-levels),
+which disables workload access to Namespace features and APIs; GitHub fork
+approvals, token permissions, and secrets remain separate controls.
 
 Use the local `go-cache-restore` and `go-cache-save` actions for Go caches and
-disable the built-in cache in `actions/setup-go`. Use npm caching in
-`actions/setup-node`. Set `cache-dependency-path` to the lockfiles for the
-packages the job installs. Desktop jobs cache Rust dependencies through
-`Swatinem/rust-cache` with the GitHub cache backend. Pull-request workflow
-callers set `cache-mode: read` so jobs can restore caches without saving copies.
-Cache owners opt in with `owner: true` to keep build entries used during the run
-and outputs referenced by fresh action records when refreshing a daily cache.
-Module caches stay on their existing restore and save paths, with all modules
-retained. Playwright jobs run browsers in Microsoft's public MCR image through a
-remote server.
+disable the built-in cache in `actions/setup-go`. Use `oven-sh/setup-bun` for
+Bun. Desktop jobs cache Rust dependencies through `Swatinem/rust-cache` with the
+GitHub cache backend. Pull-request workflow callers set `cache-mode: read` so
+jobs can restore caches without saving copies. Cache owners opt in with
+`owner: true` to keep build entries used during the run and outputs referenced
+by fresh action records when refreshing a daily cache. Module caches stay on
+their existing restore and save paths, with all modules retained. Playwright
+jobs run browsers in Microsoft's public MCR image through a remote server.
 
 `desktop-artifacts.yml` builds the frontend once on Linux and packages those
 assets in its Windows, Linux, and Linux ARM64 desktop builds.
@@ -86,24 +143,31 @@ ancestor permissions satisfy their checks.
   that needs a newer CPU at startup fails CI. Check a new cgo or prebuilt
   native library against that baseline before adding it.
 - Keep the Makefile's release-only link settings out of test and e2e builds.
-- The Linux test steps in `ci.yml` add `-DSQLITE_NO_SYNC` to `CGO_CFLAGS`, which
-  turns SQLite's fsync calls into no-ops. Add it only where every build is a
-  test build, never where a job or step builds a binary someone runs, such as
-  the x86-64-v2 startup check. It does not speed up macOS, where `fsync` returns
-  without flushing the disk cache.
+- The Linux and Windows test steps in `ci.yml` add `-DSQLITE_NO_SYNC` to
+  `CGO_CFLAGS`, which turns SQLite's `fsync` and `FlushFileBuffers` calls into
+  no-ops. Restate `-O2 -g` on Windows, where `CGO_CFLAGS` is otherwise unset
+  and setting it replaces Go's default. Add the flag only where every build is
+  a test build, never where a job or step builds a binary someone runs, such
+  as the x86-64-v2 startup check or desktop sidecar. It does not speed up
+  macOS, where `fsync` returns without flushing the disk cache.
 - Keep the flag out of the race detector job. Slow checkpoints make other
-  connections hit busy retries and cancellation while SQLite holds its lock, and
-  the race detector can only check code paths that run.
+  connections hit busy retries and cancellation while SQLite holds its lock,
+  and the race detector can only check code paths that run.
 - The flag changes the cache key of every cgo package and the packages that
   import them. A cache owner whose tests use the flag must also build with the
-  default flags before saving, as the Other packages shard does, or jobs that
-  restore its cache rebuild SQLite.
-- `DISTRIBUTION` identifies who ships the binary.
-  Official direct downloads use `kenn` and keep self-updating, like builds
-  with no value. Any other value names a package manager: those builds refuse
-  `agentsview update` installs and point users at the package manager.
-  `make homebrew` is the release build with `DISTRIBUTION=homebrew`, written
-  to `$(BINDIR)/agentsview`.
+  default flags before saving, as the Linux and Windows test jobs do, or jobs
+  that restore its cache rebuild SQLite.
+- Jobs that restore the Linux test cache must compile with the exact flags its
+  owner used: the `fts5` tag, `-trimpath`, and `CGO_CFLAGS` from the
+  `Prepare SQLite header` step, with or without `-DSQLITE_NO_SYNC`. Go keys
+  its cache on these strings, so a missing tag or a repeated flag recompiles
+  SQLite and most of the module. The Makefile leaves `CGO_CFLAGS` alone when
+  it already holds these flags.
+- `DISTRIBUTION` identifies who ships the binary. Official direct downloads use
+  `kenn` and keep self-updating, like builds with no value. Any other value
+  names a package manager: those builds refuse `agentsview update` installs
+  and point users at the package manager. `make homebrew` is the release build
+  with `DISTRIBUTION=homebrew`, written to `$(BINDIR)/agentsview`.
 
 ## Kit checkers
 
@@ -122,14 +186,48 @@ version in `tools/go.mod`. That config must match the kit golangci plugin in
 `go -C tools get -tool go.kenn.io/kit/cmd/kennlint@<version>` and
 `go -C tools mod tidy`. Renovate skips `tools/go.mod` for this reason.
 
+## NilAway
+
+`make nilaway` runs [NilAway](https://github.com/uber-go/nilaway), which finds
+code paths that can dereference nil. It runs as a golangci-lint module plugin
+built into `./custom-gcl`, the same binary that carries the kit analyzers.
+
+- `.custom-gcl.yml` pins the NilAway and kit plugin versions.
+  `make nilaway-golangci-build` builds `./custom-gcl` with
+  [fastgcl](https://github.com/kenn-io/fastgcl), and rebuilds it when that
+  file or the `Makefile` is newer than the binary.
+- `FASTGCL_VERSION` in the `Makefile` pins fastgcl. Each release supports one
+  golangci-lint version, so change it together with `version` in
+  `.custom-gcl.yml`.
+- The kit plugin also requires a NilAway version, and Go builds the newer of the
+  two. Check the version in use with
+  `go version -m custom-gcl | grep nilaway`.
+- `.golangci.nilaway.yml` enables only NilAway, skips test files, and limits
+  reports to packages under `go.kenn.io/agentsview`.
+- The target is one `./custom-gcl run --config .golangci.nilaway.yml ./...` over
+  the whole module.
+
+golangci-lint stores each package's NilAway facts and results in
+`GOLANGCI_LINT_CACHE`. The Makefile sets it to `.golangci-cache` in the
+checkout, so sibling worktrees do not share stale results. With a warm cache, a
+run reanalyzes only the packages that changed and the packages that import them.
+
+The Linux `lint` CI job sets `GOLANGCI_LINT_CACHE` to the same `.golangci-cache`
+directory in its job environment and passes it to `go-cache-restore` as
+`extra-path`. Pushes to `main` save it with the Go caches and pull requests
+restore it. If the job and the cache action name different directories, every
+run starts cold.
+
 ## Frontend
 
-- The embedded Svelte frontend requires Node.js and the frontend toolchain. Read
-  `frontend/AGENTS.md` before working in that directory.
+- Bun installs dependencies and builds the embedded Svelte frontend. Run
+  `make test-frontend` for Vitest through Vite+ and `make e2e` for Playwright.
+  Both test runners use Node.js (26.12.1 in CI). Read `frontend/AGENTS.md`
+  before working in that directory.
 - `@kenn-io/kit-ui` is a public git dependency pinned to a commit in
   `frontend/package.json`.
-- The lockfile records the GitHub dependency as an SSH URL because npm uses that
-  canonical form. npm still fetches it anonymously over HTTPS. Do not rewrite
-  the lockfile URL.
+- Use `bun install --frozen-lockfile` in `frontend/` and `desktop/`. Both
+  packages require a seven-day release age for newly resolved versions.
 - To update kit-ui, change the commit hash in `frontend/package.json` and run
-  `npm install`.
+  `bun install` in `frontend/`. Keep Git dependencies direct. CI checks the
+  frontend lockfile because Bun lacks npm's `allow-git=root` setting.

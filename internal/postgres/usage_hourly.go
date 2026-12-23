@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"go.kenn.io/agentsview/internal/activity"
 	"go.kenn.io/agentsview/internal/db"
@@ -16,45 +15,71 @@ import (
 func (s *Store) GetHourlyUsage(
 	ctx context.Context, f db.UsageFilter,
 ) (db.HourlyUsageResult, error) {
-	loc := f.Location()
-	if _, _, _, err := db.HourlyUsageWindow(f.From, f.To, loc); err != nil {
+	if err := s.checkUsageCountersReady(); err != nil {
+		return db.HourlyUsageResult{}, err
+	}
+	if _, _, _, err := db.HourlyUsageWindow(f.From, f.To, f.Location()); err != nil {
 		return db.HourlyUsageResult{}, err
 	}
 	slot := db.UsageSlot(f, true)
-	version := s.directUsageVersion(ctx, slot)
-	if version == "" {
-		return s.readDirectHourlyUsage(ctx, f)
+	load := s.readHourlyUsage
+	var version string
+	if s.deferUsage(ctx, f) {
+		defer s.usageCache.HoldWarm()()
+		load = s.readDirectHourlyUsage
+		version = s.directUsageVersion(ctx, slot)
+	} else if version = s.keptUsageVersion(ctx, slot); version == standbyUsageMarker {
+		// A standby has no version that names its rows, so read them each time.
+		version = ""
 	}
-	res, err := s.runtimeState().hourlyUsage.Do(
+	if version == "" {
+		return load(ctx, f)
+	}
+	result, err := s.runtimeState().hourlyUsage.Do(
 		ctx, slot, version,
 		func(ctx context.Context) (db.HourlyUsageResult, error) {
 			s.forgetPricingLoad()
-			return s.readDirectHourlyUsage(ctx, f)
+			return load(ctx, f)
 		},
 	)
 	if err != nil {
 		return db.HourlyUsageResult{}, err
 	}
-	return res.Clone(), nil
+	return result.Clone(), nil
+}
+
+func (s *Store) readHourlyUsage(
+	ctx context.Context, f db.UsageFilter,
+) (db.HourlyUsageResult, error) {
+	cached, release, handled, err := cachedUsage(ctx, s.usageCache, func(cache *db.UsageCacheReader) (db.HourlyUsageResult, error) {
+		return cache.GetHourlyUsage(ctx, f)
+	})
+	if handled {
+		return cached, err
+	}
+	defer release()
+	return s.readDirectHourlyUsage(ctx, f)
 }
 
 func (s *Store) readDirectHourlyUsage(
 	ctx context.Context, f db.UsageFilter,
 ) (db.HourlyUsageResult, error) {
-	loc := f.Location()
-	rangeStart, rangeEnd, _, err := db.HourlyUsageWindow(f.From, f.To, loc)
+	builder, err := db.NewHourlyUsageBuilder(f)
 	if err != nil {
 		return db.HourlyUsageResult{}, err
 	}
-
 	pricing, err := s.loadPricingMap(ctx)
 	if err != nil {
 		return db.HourlyUsageResult{}, fmt.Errorf("loading pg pricing: %w", err)
 	}
 	rateResolver := export.NewPricingResolver(pricing)
+	// Hourly usage has no branch breakdown, whose extra column the scan below
+	// does not read.
+	qf := f
+	qf.BranchBreakdowns = false
 
 	pb := &paramBuilder{}
-	query := pgDailyUsageRowQuery(pb, f, pgHasTable(ctx, s.pg, "cursor_usage_events"), s.sessionDialect())
+	query := pgDailyUsageRowQuery(pb, qf, pgHasTable(ctx, s.pg, "cursor_usage_events"), s.sessionDialect())
 	query += ` ORDER BY u.ts ASC, u.session_id ASC,
 		COALESCE(u.message_ordinal, -1) ASC`
 
@@ -64,105 +89,41 @@ func (s *Store) readDirectHourlyUsage(
 	}
 	defer rows.Close()
 
-	accum := make(map[db.HourlyUsageBucketKey]*db.HourlyUsageBucket)
-	sessionCosts := make(map[string]db.HourlyUsageSessionCost)
-	useAuthoritativeCost := !f.HasModelFilter()
 	seen := make(map[activity.UsageDedupToken]struct{})
-	projectLabels := make(map[string]struct{})
-	var totalSavings money.Money
-
 	for rows.Next() {
-		r, scanErr := scanPGDailyUsageRowWithMachine(rows, f.Breakdowns)
-		if scanErr != nil {
-			return db.HourlyUsageResult{}, fmt.Errorf("scanning hourly usage row: %w", scanErr)
+		r, err := scanPGDailyUsageRowWithMachine(rows, qf.Breakdowns)
+		if err != nil {
+			return db.HourlyUsageResult{}, fmt.Errorf("scanning hourly usage row: %w", err)
 		}
-		if !r.ts.Valid {
-			continue
-		}
-		hourKey, ok := db.HourlyBucketForTime(r.ts.Time, rangeStart, rangeEnd)
-		if !ok {
+		if !r.ts.Valid || !builder.Contains(r.ts.Time) {
 			continue
 		}
 		if !activity.KeepSessionUsageRow(seen, r.UsageIdentity()) {
 			continue
 		}
-
-		if r.project != "" {
-			projectLabels[r.project] = struct{}{}
+		inputTok, outputTok, cacheCrTok, cacheRdTok, cost, savings, err := pgDailyUsageAmounts(r, rateResolver)
+		if err != nil {
+			return db.HourlyUsageResult{}, err
 		}
-
-		inputTok, outputTok, cacheCrTok, cacheRdTok, cost, savings, priceErr := pgDailyUsageAmounts(r, rateResolver)
-		if priceErr != nil {
-			return db.HourlyUsageResult{}, priceErr
+		row := db.HourlyUsageRow{
+			SessionID: r.sessionID, Project: r.project, Agent: r.agent, Machine: r.machine,
+			Model: r.model, ProviderID: r.providerID, Time: r.ts.Time,
+			InputTokens: inputTok, OutputTokens: outputTok,
+			CacheCreationTokens: cacheCrTok, CacheReadTokens: cacheRdTok,
+			Cost: cost, Savings: savings,
 		}
-		totalSavings, priceErr = money.Add(totalSavings, savings)
-		if priceErr != nil {
-			return db.HourlyUsageResult{}, fmt.Errorf("summing pg hourly usage cache savings: %w", priceErr)
+		if r.costSource == db.CopilotReportedCostSource && r.cost.Valid {
+			row.Authoritative = &money.Money{Microdollars: r.cost.Int64}
 		}
-
-		key := db.HourlyUsageBucketKey{
-			Hour:       hourKey,
-			Project:    r.project,
-			Agent:      r.agent,
-			Machine:    r.machine,
-			Model:      r.model,
-			ProviderID: r.providerID,
+		if err := builder.Add(row); err != nil {
+			return db.HourlyUsageResult{}, err
 		}
-		b := accum[key]
-		if b == nil {
-			b = &db.HourlyUsageBucket{}
-			accum[key] = b
-		}
-		b.InputTokens += inputTok
-		b.OutputTokens += outputTok
-		b.CacheCreationTokens += cacheCrTok
-		b.CacheReadTokens += cacheRdTok
-
-		sc := sessionCosts[r.sessionID]
-		if sc.Estimated == nil {
-			sc.Estimated = make(map[db.HourlyUsageBucketKey]money.Money)
-		}
-		sc.Estimated[key], priceErr = money.Add(sc.Estimated[key], cost)
-		if priceErr != nil {
-			return db.HourlyUsageResult{}, fmt.Errorf("summing pg hourly usage session cost: %w", priceErr)
-		}
-		if useAuthoritativeCost && r.costSource == db.CopilotReportedCostSource && r.cost.Valid {
-			v := money.Money{Microdollars: r.cost.Int64}
-			sc.Authoritative = &v
-			rateResolver.RecordUnattributedReported()
-		}
-		sessionCosts[r.sessionID] = sc
 	}
 	if err := rows.Err(); err != nil {
 		return db.HourlyUsageResult{}, fmt.Errorf("iterating hourly usage rows: %w", err)
 	}
-
-	if err := db.AllocateHourlyUsageSessionCosts(ctx, sessionCosts, accum); err != nil {
-		return db.HourlyUsageResult{}, err
+	if err := rows.Close(); err != nil {
+		return db.HourlyUsageResult{}, fmt.Errorf("closing hourly usage rows: %w", err)
 	}
-	hourly, totals, err := db.BuildHourlyUsageEntries(accum, f.Breakdowns, totalSavings)
-	if err != nil {
-		return db.HourlyUsageResult{}, err
-	}
-
-	projects, err := s.BuildProjectIdentityMap(ctx, db.SortedKeys(projectLabels))
-	if err != nil {
-		return db.HourlyUsageResult{}, err
-	}
-	tzName := f.Timezone
-	if tzName == "" {
-		tzName = loc.String()
-	}
-	result := db.HourlyUsageResult{
-		From:     f.From,
-		To:       f.To,
-		Timezone: tzName,
-		Start:    rangeStart.UTC().Format(time.RFC3339),
-		End:      rangeEnd.UTC().Format(time.RFC3339),
-		Projects: export.ProjectMapForWire(projects),
-		Hourly:   hourly,
-		Totals:   totals,
-	}
-	db.SanitizeHourlyUsageProjectLabelsWithCatalog(&result, projects)
-	return result, nil
+	return builder.Build(ctx, rateResolver, s.BuildProjectIdentityMap)
 }

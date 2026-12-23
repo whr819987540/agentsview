@@ -17,6 +17,7 @@ import (
 )
 
 func TestCodexProviderSourceMethods(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	root := filepath.Join(base, "sessions")
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229e1"
@@ -100,6 +101,7 @@ func TestCodexProviderSourceMethods(t *testing.T) {
 }
 
 func TestCodexProviderUnresolvedParentNeedsRetry(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	const childID = "22222222-2222-4222-8222-222222222222"
 	const parentID = "11111111-1111-4111-8111-111111111111"
@@ -175,6 +177,7 @@ func TestCodexProviderTurnlessParentResolvesWithoutRetry(t *testing.T) {
 }
 
 func TestCodexProviderUnresolvedParentWithoutFinalNewlineNeedsRetry(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	const childID = "22222222-2222-4222-8222-222222222222"
 	const parentID = "11111111-1111-4111-8111-111111111111"
@@ -196,6 +199,7 @@ func TestCodexProviderUnresolvedParentWithoutFinalNewlineNeedsRetry(t *testing.T
 }
 
 func TestCodexProviderChildOnlySubagentWithoutParentStaysCurrent(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	const childID = "22222222-2222-4222-8222-222222222222"
 	const parentID = "11111111-1111-4111-8111-111111111111"
@@ -219,6 +223,7 @@ func TestCodexProviderChildOnlySubagentWithoutParentStaysCurrent(t *testing.T) {
 }
 
 func TestCodexActivityHintsUseConfiguredRootParent(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	provider, ok := NewProvider(AgentCodex, ProviderConfig{Roots: []string{
 		"",
@@ -237,6 +242,7 @@ func TestCodexActivityHintsUseConfiguredRootParent(t *testing.T) {
 }
 
 func TestCodexActivityHintDecodesIdentityWithoutPrompt(t *testing.T) {
+	t.Parallel()
 	provider, ok := NewProvider(AgentCodex, ProviderConfig{
 		Roots: []string{t.TempDir()},
 	})
@@ -255,6 +261,7 @@ func TestCodexActivityHintDecodesIdentityWithoutPrompt(t *testing.T) {
 }
 
 func TestCodexActivityHintRejectsInvalidRecords(t *testing.T) {
+	t.Parallel()
 	provider, ok := NewProvider(AgentCodex, ProviderConfig{
 		Roots: []string{t.TempDir()},
 	})
@@ -273,6 +280,7 @@ func TestCodexActivityHintRejectsInvalidRecords(t *testing.T) {
 }
 
 func TestCodexProviderForceParseReloadsSameStatSessionIndex(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	root := filepath.Join(base, "sessions")
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229f3"
@@ -318,6 +326,7 @@ func TestCodexProviderForceParseReloadsSameStatSessionIndex(t *testing.T) {
 }
 
 func TestCodexProviderFactoryScopesCursorCache(t *testing.T) {
+	t.Parallel()
 	def, ok := AgentByType(AgentCodex)
 	require.True(t, ok)
 	root := t.TempDir()
@@ -357,6 +366,7 @@ func TestCodexProviderFactoryScopesCursorCache(t *testing.T) {
 }
 
 func TestCodexProviderFullParseSnapshotExcludesLaterGrowth(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229ec"
 	initial := testjsonl.JoinJSONL(
@@ -428,6 +438,7 @@ func TestCodexProviderFullParseSnapshotExcludesLaterGrowth(t *testing.T) {
 }
 
 func TestCodexFullParseHonorsContextBetweenLines(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229ed"
 	path := writeCodexProviderSession(t, root, uuid, "question")
@@ -514,6 +525,7 @@ func TestCodexProviderFullParseSnapshotKeepsDescriptorIdentityAfterReplacement(
 }
 
 func TestCodexProviderIncrementalSnapshotExcludesLaterGrowth(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229f1"
 	prefix := testjsonl.JoinJSONL(
@@ -601,6 +613,7 @@ func TestCodexProviderIncrementalSnapshotExcludesLaterGrowth(t *testing.T) {
 }
 
 func TestCodexProviderIncrementalSnapshotKeepsCapturedEOFConservative(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229f2"
 	prefix := testjsonl.JoinJSONL(
@@ -659,6 +672,7 @@ func TestCodexProviderIncrementalSnapshotKeepsCapturedEOFConservative(t *testing
 }
 
 func TestCodexProviderIncrementalAppendedSessionMetaNeedsFullParse(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	childID := "019eb791-cf7d-75c1-8439-9ed74c1229f3"
 	parentID := "019eb791-cb95-7a14-830f-9968e582f290"
@@ -703,6 +717,7 @@ func TestCodexProviderIncrementalAppendedSessionMetaNeedsFullParse(t *testing.T)
 }
 
 func TestCodexProviderIncrementalRejectsFingerprintIdentityMismatch(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229f3"
 	prefix := testjsonl.JoinJSONL(
@@ -742,7 +757,7 @@ func TestCodexProviderIncrementalRejectsFingerprintIdentityMismatch(t *testing.T
 	assert.Empty(t, outcome.Messages)
 }
 
-func TestCodexProviderIncrementalFirstGenuinePromptNeedsFullParse(t *testing.T) {
+func TestCodexProviderIncrementalFirstGenuinePrompt(t *testing.T) {
 	const childID = "019c9c96-6ee7-77c0-ba4c-380f844289d5"
 	orphanNotification := "<subagent_notification>\n" +
 		`{"agent_id":"` + childID +
@@ -753,106 +768,101 @@ func TestCodexProviderIncrementalFirstGenuinePromptNeedsFullParse(t *testing.T) 
 			"user", "first genuine request", tsLate,
 		),
 	)
-
-	for _, mode := range []string{"warm", "cold"} {
-		t.Run(mode, func(t *testing.T) {
-			root := t.TempDir()
-			uuid := "019eb791-cf7d-75c1-8439-9ed74c1229f4"
-			prefix := testjsonl.JoinJSONL(
-				testjsonl.CodexSessionMetaJSON(
-					uuid, "/workspace/project-a", "codex_cli_rs", tsEarly,
-				),
-				testjsonl.CodexMsgJSON(
-					"user", orphanNotification, tsEarlyS1,
-				),
-			)
-			content := prefix
-			if mode == "cold" {
-				content += tail
-			}
-			path := writeCodexProviderSessionContent(
-				t, root, uuid, content,
-			)
-			provider, ok := NewProvider(
-				AgentCodex, ProviderConfig{Roots: []string{root}},
-			)
-			require.True(t, ok)
-			concrete, ok := provider.(*codexProvider)
-			require.True(t, ok)
-			source := requireCodexProviderSource(t, provider, uuid)
-
-			if mode == "warm" {
-				prefixFingerprint, err := provider.Fingerprint(
-					t.Context(), source,
-				)
-				require.NoError(t, err)
-				full, err := provider.Parse(
-					t.Context(),
-					ParseRequest{
-						Source: source, Fingerprint: prefixFingerprint,
-					},
-				)
-				require.NoError(t, err)
-				require.Len(t, full.Results, 1)
-				assert.Empty(t, full.Results[0].Result.Session.FirstMessage)
-				require.Len(t, full.Results[0].Result.Messages, 1)
-				assert.Equal(t,
-					"Orphan task finished",
-					full.Results[0].Result.Messages[0].Content,
-				)
-				appendCodexProviderContent(t, path, tail)
-			}
-
-			fingerprint, err := provider.Fingerprint(
-				t.Context(), source,
-			)
-			require.NoError(t, err)
-			inode, device := fingerprint.Inode, fingerprint.Device
-			prefixOffset := int64(len(prefix))
-			_, oldBefore := concrete.cursorCache.Get(
-				path, prefixOffset, inode, device,
-			)
-
-			outcome, status, err := provider.ParseIncremental(
-				t.Context(),
-				IncrementalRequest{
-					Source:       source,
-					Fingerprint:  fingerprint,
-					SessionID:    "codex:" + uuid,
-					Offset:       prefixOffset,
-					StartOrdinal: 1,
-				},
-			)
-
-			require.NoError(t, err)
-			assert.Equal(t, IncrementalNeedsFullParse, status)
-			assert.True(t, outcome.ForceReplace)
-			assert.Empty(t, outcome.Messages)
-			_, oldAfter := concrete.cursorCache.Get(
-				path, prefixOffset, inode, device,
-			)
-			_, newAfter := concrete.cursorCache.Get(
-				path, fingerprint.Size, inode, device,
-			)
-			assert.Equal(t, oldBefore, oldAfter)
-			assert.False(t, newAfter)
-			if mode == "cold" {
-				assert.False(t, oldAfter)
-			}
-
-			full, err := provider.Parse(
-				t.Context(),
-				ParseRequest{Source: source, Fingerprint: fingerprint},
-			)
-			require.NoError(t, err)
-			require.Len(t, full.Results, 1)
-			assert.Equal(t,
-				"first genuine request",
-				full.Results[0].Result.Session.FirstMessage,
-			)
-			require.Len(t, full.Results[0].Result.Messages, 2)
-		})
+	prefixes := []struct {
+		name        string
+		text        string
+		wantContent string
+		imported    bool
+	}{
+		{"orphan notification", orphanNotification, "Orphan task finished", false},
+		{
+			"slash command",
+			"<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>",
+			"<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>",
+			true,
+		},
+		{"native wrapper", "<system-reminder>context</system-reminder>", "<system-reminder>context</system-reminder>", false},
 	}
+
+	for _, pf := range prefixes {
+		for _, mode := range []string{"warm", "cold"} {
+			t.Run(pf.name+"/"+mode, func(t *testing.T) {
+				testCodexIncrementalFirstGenuinePrompt(t, pf.text, pf.wantContent, tail, mode, pf.imported)
+			})
+		}
+	}
+}
+
+func testCodexIncrementalFirstGenuinePrompt(
+	t *testing.T, prefixText, wantPrefixContent, tail, mode string, imported bool,
+) {
+	t.Helper()
+	root := t.TempDir()
+	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229f4"
+	lines := []string{testjsonl.CodexSessionMetaJSON(
+		uuid, "/workspace/project-a", "codex_cli_rs", tsEarly,
+	)}
+	if imported {
+		lines = append(lines, `{"type":"event_msg","payload":{"type":"task_started","turn_id":"external-import-turn-1"}}`)
+	}
+	lines = append(lines, testjsonl.CodexMsgJSON("user", prefixText, tsEarlyS1))
+	prefix := testjsonl.JoinJSONL(lines...)
+	content := prefix
+	if mode == "cold" {
+		content += tail
+	}
+	path := writeCodexProviderSessionContent(
+		t, root, uuid, content,
+	)
+	provider, ok := NewProvider(
+		AgentCodex, ProviderConfig{Roots: []string{root}},
+	)
+	require.True(t, ok)
+	source := requireCodexProviderSource(t, provider, uuid)
+
+	if mode == "warm" {
+		prefixFingerprint, err := provider.Fingerprint(
+			t.Context(), source,
+		)
+		require.NoError(t, err)
+		full, err := provider.Parse(
+			t.Context(),
+			ParseRequest{
+				Source: source, Fingerprint: prefixFingerprint,
+			},
+		)
+		require.NoError(t, err)
+		require.Len(t, full.Results, 1)
+		require.Len(t, full.Results[0].Result.Messages, 1)
+		assert.Equal(t,
+			wantPrefixContent,
+			full.Results[0].Result.Messages[0].Content,
+		)
+		appendCodexProviderContent(t, path, tail)
+	}
+
+	fingerprint, err := provider.Fingerprint(
+		t.Context(), source,
+	)
+	require.NoError(t, err)
+	prefixOffset := int64(len(prefix))
+
+	outcome, status, err := provider.ParseIncremental(
+		t.Context(),
+		IncrementalRequest{
+			Source:       source,
+			Fingerprint:  fingerprint,
+			SessionID:    "codex:" + uuid,
+			Offset:       prefixOffset,
+			StartOrdinal: 1,
+		},
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, IncrementalApplied, status)
+	assert.False(t, outcome.ForceReplace)
+	require.Len(t, outcome.Messages, 1)
+	assert.Equal(t, "first genuine request", outcome.Messages[0].Content)
 }
 
 func TestCodexProviderIncrementalCustomToolOutputUpdatesStoredCall(t *testing.T) {
@@ -927,6 +937,7 @@ func TestCodexProviderIncrementalCustomToolOutputUpdatesStoredCall(t *testing.T)
 }
 
 func TestCodexProviderIncrementalLateOutputAttachesCommittedUsage(t *testing.T) {
+	t.Parallel()
 	const uuid = "019eb791-cf7d-75c1-8439-9ed74c1229f8"
 	prefix := testjsonl.JoinJSONL(
 		testjsonl.CodexSessionMetaJSON(
@@ -992,6 +1003,7 @@ func TestCodexProviderIncrementalLateOutputAttachesCommittedUsage(t *testing.T) 
 }
 
 func TestCodexProviderColdIncrementalStagesRetryCursorVersions(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229ed"
 	prefix := testjsonl.JoinJSONL(
@@ -1066,6 +1078,7 @@ func TestCodexProviderColdIncrementalStagesRetryCursorVersions(t *testing.T) {
 }
 
 func TestCodexProviderParseIncrementalSuccess(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229e4"
 	initial := testjsonl.JoinJSONL(
@@ -1283,6 +1296,7 @@ func TestCodexProviderTokenCountCursorParity(t *testing.T) {
 }
 
 func TestCodexProviderParseIncrementalInboundAgentMessage(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	const uuid = "01900000-0000-7000-8000-000000000002"
 	initial := testjsonl.JoinJSONL(
@@ -1340,6 +1354,7 @@ func TestCodexProviderParseIncrementalInboundAgentMessage(t *testing.T) {
 }
 
 func TestCodexProviderParseIncrementalNoLifecycleMarker(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229e5"
 	path := writeCodexProviderSession(t, root, uuid, "initial request")
@@ -1378,9 +1393,15 @@ func TestCodexProviderParseIncrementalNoLifecycleMarker(t *testing.T) {
 }
 
 func TestCodexProviderParseIncrementalStagesCursorWithoutMessages(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229eb"
-	path := writeCodexProviderSession(t, root, uuid, "initial request")
+	path := writeCodexProviderSessionContent(t, root, uuid, testjsonl.JoinJSONL(
+		testjsonl.CodexSessionMetaJSON(uuid, "/work/project", "codex_cli_rs", tsEarly),
+		`{"type":"event_msg","payload":{"type":"task_started","turn_id":"external-import-turn-1"}}`,
+		testjsonl.CodexMsgJSON("user", "<command-name>/model</command-name>", tsEarlyS1),
+		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"external-import-turn-1"}}`,
+	))
 	provider, ok := NewProvider(AgentCodex, ProviderConfig{Roots: []string{root}})
 	require.True(t, ok)
 	source := requireCodexProviderSource(t, provider, uuid)
@@ -1393,7 +1414,7 @@ func TestCodexProviderParseIncrementalStagesCursorWithoutMessages(t *testing.T) 
 
 	tail := testjsonl.JoinJSONL(
 		testjsonl.CodexTurnContextJSON("gpt-5.6", "2024-01-01T10:00:04Z"),
-		codexEventMsgJSON("task_started", "2024-01-01T10:00:05Z"),
+		`{"timestamp":"2024-01-01T10:00:05Z","type":"event_msg","payload":{"type":"task_started","turn_id":"external-import-turn-2"}}`,
 	)
 	appendCodexProviderContent(t, path, tail)
 	currentFingerprint, err := provider.Fingerprint(t.Context(), source)
@@ -1430,9 +1451,25 @@ func TestCodexProviderParseIncrementalStagesCursorWithoutMessages(t *testing.T) 
 	require.True(t, staged)
 	assert.Equal(t, "gpt-5.6", seed.model)
 	assert.Equal(t, "task_started", seed.lastTaskEvent)
+	assert.True(t, seed.importedTurn)
+	require.NotEmpty(t, outcome.NextCursor)
+	appendCodexProviderContent(t, path, testjsonl.JoinJSONL(testjsonl.CodexMsgJSON("user", "<system-reminder>context</system-reminder> repair", tsEarlyS5)))
+	nextFingerprint, err := provider.Fingerprint(t.Context(), source)
+	require.NoError(t, err)
+	for _, cursor := range [][]byte{outcome.NextCursor, nil} {
+		fresh, ok := NewProvider(AgentCodex, ProviderConfig{Roots: []string{root}})
+		require.True(t, ok)
+		next, status, err := fresh.ParseIncremental(t.Context(), IncrementalRequest{Source: source, Fingerprint: nextFingerprint, SessionID: "codex:" + uuid, Offset: currentFingerprint.Size, StartOrdinal: 1, Seed: cursor})
+		require.NoError(t, err)
+		require.Equal(t, IncrementalApplied, status)
+		require.Len(t, next.Messages, 1)
+		assert.True(t, next.Messages[0].CodexImported)
+		assert.Equal(t, "repair", CodexPreviewText(next.Messages[0].Content, next.Messages[0].CodexImported))
+	}
 }
 
 func TestCodexProviderParseIncrementalNoDataAndTruncation(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229e6"
 	writeCodexProviderSession(t, root, uuid, "initial request")
@@ -1475,6 +1512,7 @@ func TestCodexProviderParseIncrementalNoDataAndTruncation(t *testing.T) {
 }
 
 func TestCodexProviderParseIncrementalUnsafePartialOffset(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229e7"
 	messageLine := testjsonl.CodexMsgJSON(
@@ -1529,6 +1567,7 @@ func TestCodexProviderParseIncrementalUnsafePartialOffset(t *testing.T) {
 }
 
 func TestCodexProviderParseIncrementalStagesCompleteRecordsOnly(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229e8"
 	path := writeCodexProviderSession(t, root, uuid, "initial request")
@@ -1613,6 +1652,7 @@ func TestCodexProviderParseIncrementalStagesCompleteRecordsOnly(t *testing.T) {
 }
 
 func TestCodexProviderParseIncrementalValidEOFNeedsFullParse(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229ea"
 	path := writeCodexProviderSession(t, root, uuid, "initial request")
@@ -1668,6 +1708,7 @@ func TestCodexProviderParseIncrementalValidEOFNeedsFullParse(t *testing.T) {
 }
 
 func TestCodexProviderParseIncrementalFallbackDoesNotStage(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229e9"
 	initial := testjsonl.JoinJSONL(
@@ -1723,6 +1764,7 @@ func TestCodexProviderParseIncrementalFallbackDoesNotStage(t *testing.T) {
 }
 
 func TestCodexProviderColdSeedErrorDoesNotStage(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229f0"
 	prefix := testjsonl.JoinJSONL(
@@ -1779,6 +1821,7 @@ func TestCodexProviderColdSeedErrorDoesNotStage(t *testing.T) {
 }
 
 func TestCodexProviderParseIncrementalHonorsContext(t *testing.T) {
+	t.Parallel()
 	provider, ok := NewProvider(AgentCodex, ProviderConfig{})
 	require.True(t, ok)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1791,6 +1834,7 @@ func TestCodexProviderParseIncrementalHonorsContext(t *testing.T) {
 }
 
 func TestCodexProviderRawDiscoveryKeepsLiveAndArchivedPhysicalSources(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	liveRoot := filepath.Join(base, "sessions")
 	archivedRoot := filepath.Join(base, "archived_sessions")
@@ -1829,6 +1873,7 @@ func TestCodexProviderRawDiscoveryKeepsLiveAndArchivedPhysicalSources(t *testing
 }
 
 func TestCodexProviderDiscoverEachYieldsDuplicateCandidates(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	liveRoot := filepath.Join(base, "sessions")
 	archivedRoot := filepath.Join(base, "archived_sessions")
@@ -1852,6 +1897,7 @@ func TestCodexProviderDiscoverEachYieldsDuplicateCandidates(t *testing.T) {
 }
 
 func TestCodexRawCaptureDiscoveryContinuesAfterIncompleteRoot(t *testing.T) {
+	t.Parallel()
 	unreadableRoot := t.TempDir()
 	healthyRoot := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229e5"
@@ -1881,6 +1927,7 @@ func TestCodexRawCaptureDiscoveryContinuesAfterIncompleteRoot(t *testing.T) {
 }
 
 func TestCodexProviderDiscoverEachIncludesNoncanonicalRollout(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	path := filepath.Join(
 		root, "2026", "06", "11", "rollout-manually-restored.jsonl",
@@ -1951,6 +1998,7 @@ func TestCodexProviderDiscoverEachExcludesNoncanonicalRolloutOutsideSupportedLay
 }
 
 func TestCodexProviderFindSourcePinsExactArchivedDuplicate(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	liveRoot := filepath.Join(base, "sessions")
 	archivedRoot := filepath.Join(base, "archived_sessions")
@@ -1982,6 +2030,7 @@ func TestCodexProviderFindSourcePinsExactArchivedDuplicate(t *testing.T) {
 }
 
 func TestCodexProviderFindSourcePreferStoredSourceKeepsArchivedDuplicate(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	liveRoot := filepath.Join(base, "sessions")
 	archivedRoot := filepath.Join(base, "archived_sessions")
@@ -2023,6 +2072,7 @@ func TestCodexProviderFindSourcePreferStoredSourceKeepsArchivedDuplicate(t *test
 }
 
 func TestCodexProviderFindSourceAcceptsLegacyShapedStoredPath(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sessionID := "test-uuid"
 	sourcePath := filepath.Join(
@@ -2095,6 +2145,7 @@ func TestCodexProviderFindSourceAcceptsLegacyShapedStoredPath(t *testing.T) {
 }
 
 func TestCodexProviderChangedPathPinsArchivedDuplicate(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	liveRoot := filepath.Join(base, "sessions")
 	archivedRoot := filepath.Join(base, "archived_sessions")
@@ -2126,6 +2177,7 @@ func TestCodexProviderChangedPathPinsArchivedDuplicate(t *testing.T) {
 }
 
 func TestCodexProviderChangedPathClassifiesRemovedTranscript(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	uuid := "019eb791-cf7d-75c1-8439-9ed74c1229e8"
 	sourcePath := writeCodexProviderSession(t, root, uuid, "remove")
@@ -2143,6 +2195,7 @@ func TestCodexProviderChangedPathClassifiesRemovedTranscript(t *testing.T) {
 }
 
 func TestCodexProviderIndexPathClassifiesAllSiblingSources(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	root := filepath.Join(base, "sessions")
 	firstUUID := "019eb791-cf7d-75c1-8439-9ed74c1229e9"
@@ -2165,6 +2218,7 @@ func TestCodexProviderIndexPathClassifiesAllSiblingSources(t *testing.T) {
 }
 
 func TestCodexProviderRawIndexPathDefersToBoundedAudit(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	root := filepath.Join(base, "sessions")
 	writeCodexProviderSession(
@@ -2448,6 +2502,7 @@ func TestCodexLabeledRunDiscoveryAndParse(t *testing.T) {
 }
 
 func TestCodexDirectRunRootPreferredOverOrdinaryCopy(t *testing.T) {
+	t.Parallel()
 	const id = "019eb791-cf7d-75c1-8439-9ed74c1229e1"
 	root := t.TempDir()
 	content := testjsonl.JoinJSONL(testjsonl.CodexSessionMetaJSON(id, "/work/project", "codex_exec", tsEarly), testjsonl.CodexMsgJSON("user", "hello", tsEarlyS1))
@@ -2475,6 +2530,7 @@ func TestCodexDirectRunRootPreferredOverOrdinaryCopy(t *testing.T) {
 }
 
 func TestCodexLookupAndDiscoverySelectCopies(t *testing.T) {
+	t.Parallel()
 	const id = "019eb791-cf7d-75c1-8439-9ed74c1229e1"
 	root := t.TempDir()
 	content := testjsonl.JoinJSONL(testjsonl.CodexSessionMetaJSON(id, "/work/project", "codex_exec", tsEarly))
@@ -2508,6 +2564,7 @@ func TestCodexLookupAndDiscoverySelectCopies(t *testing.T) {
 }
 
 func TestCodexRecordedLabelReadErrorRetries(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("file read permissions are not enforced on Windows")
 	}
@@ -2537,4 +2594,70 @@ func TestCodexRecordedLabelReadErrorRetries(t *testing.T) {
 	assert.Equal(t, metadataPath, pathErr.Path)
 	assert.Empty(t, outcome.SourceErrors)
 	assert.Empty(t, outcome.Results)
+}
+
+func TestCodexProviderIncrementalStoredUsageTargets(t *testing.T) {
+	const uuid = "019eb791-cf7d-75c1-8439-9ed74c1229f9"
+	reasoningRow := `{"timestamp":"2024-01-01T10:01:00Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"thinking"}]}}`
+	count := testjsonl.CodexTokenCountJSON(tsLateS5, 100_000, 250, 64_000)
+	count2 := testjsonl.CodexTokenCountJSON(tsLateS5, 110_000, 300, 64_000)
+	pending, reasoning := 1, 2
+	for _, tc := range []struct {
+		name               string
+		tail               []string
+		pending, reasoning *int
+		status             IncrementalStatus
+		ordinal            *int
+		messages           int
+	}{
+		{"reasoning newest", []string{count}, &pending, &reasoning, IncrementalApplied, &reasoning, 0},
+		{"new response", []string{testjsonl.CodexMsgJSON("assistant", "new", tsLate), count, count2}, &pending, &reasoning, IncrementalApplied, &pending, 1},
+		{"no target exact", []string{count}, nil, nil, IncrementalApplied, nil, 1},
+		// The first count consumes the pending target; the next needs a full parse.
+		{"second count", []string{count, count2}, &pending, nil, IncrementalNeedsFullParse, nil, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			rows := []string{
+				testjsonl.CodexSessionMetaJSON(uuid, "/workspace/project-a", "codex_cli_rs", tsEarly),
+				testjsonl.CodexMsgJSON("user", "question", tsEarlyS1),
+			}
+			startOrdinal := 1
+			if tc.pending != nil {
+				rows = append(rows, testjsonl.CodexMsgJSON("assistant", "answer", tsEarlyS5))
+				startOrdinal++
+			}
+			if tc.reasoning != nil {
+				rows = append(rows, reasoningRow)
+				startOrdinal++
+			}
+			path := writeCodexProviderSessionContent(t, root, uuid, testjsonl.JoinJSONL(rows...))
+			provider, ok := NewProvider(AgentCodex, ProviderConfig{Roots: []string{root}})
+			require.True(t, ok)
+			source := requireCodexProviderSource(t, provider, uuid)
+			before, err := provider.Fingerprint(t.Context(), source)
+			require.NoError(t, err)
+			appendCodexProviderContent(t, path, testjsonl.JoinJSONL(tc.tail...))
+			fingerprint, err := provider.Fingerprint(t.Context(), source)
+			require.NoError(t, err)
+			outcome, status, err := provider.ParseIncremental(t.Context(), IncrementalRequest{
+				Source: source, Fingerprint: fingerprint, SessionID: "codex:" + uuid,
+				Offset: before.Size, StartOrdinal: startOrdinal, StoredPendingUsageOrdinal: tc.pending,
+				StoredReasoningOrdinal: tc.reasoning, StoredUsageTargetsExact: true,
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.status, status)
+			if tc.status != IncrementalApplied {
+				return
+			}
+			assert.Len(t, outcome.Messages, tc.messages)
+			if tc.ordinal != nil {
+				require.Len(t, outcome.MessageTokenUsageUpdates, 1)
+				assert.Equal(t, *tc.ordinal, outcome.MessageTokenUsageUpdates[0].Ordinal)
+			} else {
+				assert.Empty(t, outcome.MessageTokenUsageUpdates)
+				assert.NotEmpty(t, outcome.Messages[0].TokenUsage)
+			}
+		})
+	}
 }

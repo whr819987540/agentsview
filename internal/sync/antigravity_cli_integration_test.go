@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"go.kenn.io/agentsview/internal/dbtest"
 	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/sync"
+	"go.kenn.io/agentsview/internal/testjsonl"
 )
 
 const antigravityCLITestSchema = `
@@ -415,7 +417,7 @@ func TestSyncEngineAntigravityCLI_SyncAllSinceReSyncsDBWalUpdate(t *testing.T) {
 	convDir := filepath.Join(env.antigravityCLIDir, "conversations")
 	require.NoError(t, os.MkdirAll(convDir, 0o755))
 
-	historyLine := `{"conversationId": "` + uuid + `", "workspace": "/home/user/workspace-db-wal", "timestamp": 1716244800000, "display": "History Prompt"}` + "\n"
+	historyLine := `{"conversationId": "` + uuid + `", "workspace": "/home/user/workspace-db-wal", "timestamp": 1716244800000, "display": "Initial database prompt text"}` + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(env.antigravityCLIDir, "history.jsonl"), []byte(historyLine), 0o644))
 
 	dbPath := filepath.Join(convDir, uuid+".db")
@@ -434,7 +436,7 @@ func TestSyncEngineAntigravityCLI_SyncAllSinceReSyncsDBWalUpdate(t *testing.T) {
 
 	writer := openAntigravityCLITestWALDB(t, dbPath)
 	defer writer.Close()
-	insertAntigravityCLIStep(t, writer, 1, 17, "Assistant response from WAL text")
+	insertAntigravityCLIStep(t, writer, 1, 15, "Assistant response from WAL text")
 	walTime := baseMtime.Add(time.Minute)
 	require.NoError(t, os.Chtimes(dbPath+"-wal", walTime, walTime))
 
@@ -457,8 +459,8 @@ func TestSyncEngineAntigravityCLI_SyncAllSinceReSyncsDBWalUpdate(t *testing.T) {
 	assertSessionMessageCount(t, env.db, sessionID, 2)
 	msgs := fetchMessages(t, env.db, sessionID)
 	require.Len(t, msgs, 2)
-	assert.Equal(t, "Assistant response from WAL text", msgs[0].Content)
-	assert.Equal(t, "History Prompt", msgs[1].Content)
+	assert.Equal(t, "Initial database prompt text", msgs[0].Content)
+	assert.Equal(t, "Assistant response from WAL text", msgs[1].Content)
 }
 
 func TestSyncEngineAntigravityCLI_MalformedSidecarFallback(t *testing.T) {
@@ -558,13 +560,13 @@ func TestSyncEngineAntigravityCLI_UnreadableDBKeepsArchivedMessages(t *testing.T
 	convDir := filepath.Join(env.antigravityCLIDir, "conversations")
 	require.NoError(t, os.MkdirAll(convDir, 0o755))
 
-	historyLine := `{"conversationId": "` + uuid + `", "workspace": "/home/user/workspace-db-retry", "timestamp": 1716244800000, "display": "History Prompt"}` + "\n"
+	historyLine := `{"conversationId": "` + uuid + `", "workspace": "/home/user/workspace-db-retry", "timestamp": 1716244800000, "display": "Initial database prompt text"}` + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(env.antigravityCLIDir, "history.jsonl"), []byte(historyLine), 0o644))
 
 	dbPath := filepath.Join(convDir, uuid+".db")
 	createAntigravityCLIDisplayStepDB(t, dbPath, "Initial database prompt text")
 	conn := openAntigravityCLITestDB(t, dbPath)
-	insertAntigravityCLIStep(t, conn, 1, 17, "Initial assistant response text")
+	insertAntigravityCLIStep(t, conn, 1, 15, "Initial assistant response text")
 	require.NoError(t, conn.Close())
 
 	runSyncAndAssert(t, env.engine, sync.SyncStats{
@@ -598,12 +600,12 @@ func TestRebuildAntigravityCLIDeferredKeepsArchivedHistory(t *testing.T) {
 	const sessionID = "antigravity-cli:" + uuid
 	convDir := filepath.Join(env.antigravityCLIDir, "conversations")
 	require.NoError(t, os.MkdirAll(convDir, 0o755))
-	history := `{"conversationId":"` + uuid + `","workspace":"/work/project","timestamp":1716244800000,"display":"History Prompt"}` + "\n"
+	history := `{"conversationId":"` + uuid + `","workspace":"/work/project","timestamp":1716244800000,"display":"Initial database prompt text"}` + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(env.antigravityCLIDir, "history.jsonl"), []byte(history), 0o600))
 	path := filepath.Join(convDir, uuid+".db")
 	createAntigravityCLIDisplayStepDB(t, path, "Initial database prompt text")
 	conn := openAntigravityCLITestDB(t, path)
-	insertAntigravityCLIStep(t, conn, 1, 17, "Initial assistant response text")
+	insertAntigravityCLIStep(t, conn, 1, 15, "Initial assistant response text")
 	require.NoError(t, conn.Close())
 	initial := env.engine.SyncAll(t.Context(), nil)
 	require.Zero(t, initial.Deferred)
@@ -612,7 +614,11 @@ func TestRebuildAntigravityCLIDeferredKeepsArchivedHistory(t *testing.T) {
 	conn = openAntigravityCLITestDB(t, path)
 	_, err := conn.ExecContext(t.Context(), "DELETE FROM steps")
 	require.NoError(t, err)
-	insertAntigravityCLIStep(t, conn, 0, 14, "MODEL_PLACEHOLDER_0")
+	// A checkpoint step (23) carries no body this reader shows.
+	_, err = conn.ExecContext(t.Context(),
+		`INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 23, ?)`,
+		[]byte{0x08, 23})
+	require.NoError(t, err)
 	require.NoError(t, conn.Close())
 	healthyPath := filepath.Join(convDir, healthy+".db")
 	createAntigravityCLIDisplayStepDB(t, healthyPath, "healthy database prompt text")
@@ -630,11 +636,85 @@ func TestRebuildAntigravityCLIDeferredKeepsArchivedHistory(t *testing.T) {
 	_, err = conn.ExecContext(t.Context(), "DELETE FROM steps")
 	require.NoError(t, err)
 	insertAntigravityCLIStep(t, conn, 0, 14, "Recovered database prompt text")
-	insertAntigravityCLIStep(t, conn, 1, 17, "Recovered assistant response text")
+	insertAntigravityCLIStep(t, conn, 1, 15, "Recovered assistant response text")
 	require.NoError(t, conn.Close())
 	env.engine.SyncAll(t.Context(), nil)
 	assert.Contains(t, antigravityCLIMessageContents(fetchMessages(t, env.db, sessionID)), "Recovered assistant response text")
 	assert.Equal(t, db.CurrentDataVersion(), env.db.GetSessionDataVersion(t.Context(), sessionID))
+}
+
+func TestRebuildAntigravityCLIFallbackPreservesPushedSnapshot(t *testing.T) {
+	env := setupSingleAgentTestEnv(t, parser.AgentAntigravityCLI)
+	const uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	const id = "antigravity-cli:" + uuid
+	convDir := filepath.Join(env.antigravityCLIDir, "conversations")
+	require.NoError(t, os.MkdirAll(convDir, 0o755))
+	history := `{"conversationId":"` + uuid + `","workspace":"/work/project","timestamp":1716244800000,"display":"History Prompt"}` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(env.antigravityCLIDir, "history.jsonl"), []byte(history), 0o600))
+	createAntigravityCLIUndisplayableStepDB(t, filepath.Join(convDir, uuid+".db"))
+	receipt := db.SessionPushReceipt{SessionID: id, SourceOrigin: "source", PayloadHash: strings.Repeat("a", 64)}
+	write := db.SessionBatchWrite{Session: db.Session{ID: id, Agent: string(parser.AgentAntigravityCLI), Machine: "source", MessageCount: 1, UserMessageCount: 1}, Messages: []db.Message{{SessionID: id, Role: "user", Content: "accepted snapshot"}}, ReplaceMessages: true, DataVersion: db.CurrentDataVersion()}
+	_, err := env.db.ApplySessionPush(t.Context(), receipt, write)
+	require.NoError(t, err)
+	const deferredUUID = "11111111-2222-4333-8444-555555555555"
+	deferredID := "antigravity-cli:" + deferredUUID
+	createAntigravityCLIUndisplayableStepDB(t, filepath.Join(convDir, deferredUUID+".db"))
+	_, err = env.db.WriteSessionBatchAtomic(t.Context(), []db.SessionBatchWrite{{Session: db.Session{ID: deferredID, Agent: string(parser.AgentAntigravityCLI), Machine: "local", MessageCount: 1}, Messages: []db.Message{{SessionID: deferredID, Role: "user", Content: "saved history"}}, ReplaceMessages: true, DataVersion: db.CurrentDataVersion()}})
+	require.NoError(t, err)
+	kiroDir := t.TempDir()
+	kiro := createKiroSQLiteDB(t, kiroDir)
+	payload := readKiroSQLiteFixture(t, "standard_payload.json")
+	for _, member := range []string{"one", "two"} {
+		kiro.addSession(t, "/work/project", member, payload, 1779012000000, 1779012030000)
+		kiroID := "kiro:" + member
+		kiroReceipt := db.SessionPushReceipt{SessionID: kiroID, SourceOrigin: "source", PayloadHash: strings.Repeat("a", 64)}
+		kiroWrite := db.SessionBatchWrite{Session: db.Session{ID: kiroID, Agent: "kiro", Machine: "source", MessageCount: 1}, Messages: []db.Message{{SessionID: kiroID, Role: "user", Content: "kiro snapshot"}}, ReplaceMessages: true, DataVersion: db.CurrentDataVersion()}
+		_, err := env.db.ApplySessionPush(t.Context(), kiroReceipt, kiroWrite)
+		require.NoError(t, err)
+	}
+	engine := sync.NewEngine(t.Context(), env.db, sync.EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentAntigravityCLI: {env.antigravityCLIDir}, parser.AgentKiro: {kiroDir}}, Machine: "local"})
+	t.Cleanup(engine.Close)
+	stats := engine.ResyncAll(t.Context(), nil)
+	require.False(t, stats.Aborted, "%v", stats.Warnings)
+	require.True(t, stats.ArchiveRebuilt)
+	assert.Equal(t, db.CurrentDataVersion(), env.db.GetSessionDataVersion(t.Context(), id))
+	assert.Equal(t, []string{"accepted snapshot"}, antigravityCLIMessageContents(fetchMessages(t, env.db, id)))
+	assert.Equal(t, []string{"saved history"}, antigravityCLIMessageContents(fetchMessages(t, env.db, deferredID)))
+	assert.Less(t, env.db.GetSessionDataVersion(t.Context(), deferredID), db.CurrentDataVersion())
+	for _, id := range []string{"kiro:one", "kiro:two"} {
+		assert.Equal(t, []string{"kiro snapshot"}, antigravityCLIMessageContents(fetchMessages(t, env.db, id)))
+	}
+}
+
+func TestRebuildAntigravityCLIFallbackWithFilteredSource(t *testing.T) {
+	env := setupSingleAgentTestEnv(t, parser.AgentAntigravityCLI)
+	const uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	const id = "antigravity-cli:" + uuid
+	convDir := filepath.Join(env.antigravityCLIDir, "conversations")
+	require.NoError(t, os.MkdirAll(convDir, 0o755))
+	history := `{"conversationId":"` + uuid + `","workspace":"/allowed/project","timestamp":1716244800000,"display":"History Prompt"}` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(env.antigravityCLIDir, "history.jsonl"), []byte(history), 0o600))
+	createAntigravityCLIUndisplayableStepDB(t, filepath.Join(convDir, uuid+".db"))
+	receipt := db.SessionPushReceipt{SessionID: id, SourceOrigin: "source", PayloadHash: strings.Repeat("a", 64)}
+	write := db.SessionBatchWrite{Session: db.Session{ID: id, Agent: string(parser.AgentAntigravityCLI), Machine: "source", MessageCount: 1, UserMessageCount: 1}, Messages: []db.Message{{SessionID: id, Role: "user", Content: "accepted snapshot"}}, ReplaceMessages: true, DataVersion: db.CurrentDataVersion()}
+	_, err := env.db.ApplySessionPush(t.Context(), receipt, write)
+	require.NoError(t, err)
+	root := t.TempDir()
+	project := filepath.Join(root, "project")
+	require.NoError(t, os.MkdirAll(project, 0o755))
+	path := filepath.Join(project, "filtered.jsonl")
+	content := testjsonl.NewSessionBuilder().AddClaudeUser("2026-01-01T00:00:00Z", "native", "/outside/project").String()
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	_, err = env.db.WriteSessionBatchAtomic(t.Context(), []db.SessionBatchWrite{{Session: db.Session{ID: "filtered", Agent: "claude", Machine: "local", Cwd: "/outside/project", FilePath: &path, MessageCount: 1, UserMessageCount: 1}, Messages: []db.Message{{SessionID: "filtered", Role: "user", Content: "archived local"}}, ReplaceMessages: true, DataVersion: db.CurrentDataVersion()}})
+	require.NoError(t, err)
+	engine := sync.NewEngine(t.Context(), env.db, sync.EngineConfig{AgentDirs: map[parser.AgentType][]string{parser.AgentAntigravityCLI: {env.antigravityCLIDir}, parser.AgentClaude: {root}}, Machine: "local", IncludeCwdPrefixes: []string{"/allowed"}})
+	t.Cleanup(engine.Close)
+	stats := engine.ResyncAll(t.Context(), nil)
+	require.False(t, stats.Aborted, "%v", stats.Warnings)
+	require.True(t, stats.ArchiveRebuilt)
+	assert.Equal(t, db.CurrentDataVersion(), env.db.GetSessionDataVersion(t.Context(), id))
+	assert.Equal(t, []string{"accepted snapshot"}, antigravityCLIMessageContents(fetchMessages(t, env.db, id)))
+	assert.Equal(t, []string{"archived local"}, antigravityCLIMessageContents(fetchMessages(t, env.db, "filtered")))
 }
 
 func TestSyncSingleSessionAntigravityCLI_UnreadableDBKeepsArchivedMessages(t *testing.T) {
@@ -646,13 +726,13 @@ func TestSyncSingleSessionAntigravityCLI_UnreadableDBKeepsArchivedMessages(t *te
 	convDir := filepath.Join(env.antigravityCLIDir, "conversations")
 	require.NoError(t, os.MkdirAll(convDir, 0o755))
 
-	historyLine := `{"conversationId": "` + uuid + `", "workspace": "/home/user/workspace-db-single", "timestamp": 1716244800000, "display": "History Prompt"}` + "\n"
+	historyLine := `{"conversationId": "` + uuid + `", "workspace": "/home/user/workspace-db-single", "timestamp": 1716244800000, "display": "Initial database prompt text"}` + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(env.antigravityCLIDir, "history.jsonl"), []byte(historyLine), 0o644))
 
 	dbPath := filepath.Join(convDir, uuid+".db")
 	createAntigravityCLIDisplayStepDB(t, dbPath, "Initial database prompt text")
 	conn := openAntigravityCLITestDB(t, dbPath)
-	insertAntigravityCLIStep(t, conn, 1, 17, "Initial assistant response text")
+	insertAntigravityCLIStep(t, conn, 1, 15, "Initial assistant response text")
 	require.NoError(t, conn.Close())
 	require.NoError(t, env.engine.SyncSingleSession(sessionID))
 	archived := antigravityCLIMessageContents(fetchMessages(t, env.db, sessionID))
@@ -1053,10 +1133,11 @@ func antigravityCLIUserPayload(prompt string, unix int) []byte {
 	return protoBytesField(antigravityCLIStepMetadata(unix), 19, userInput)
 }
 
-// antigravityCLIPlannerPayload encodes a planner step whose text the
-// heuristic decode recovers (field 17).
+// antigravityCLIPlannerPayload encodes a planner step as the CLI writes it:
+// metadata.created_at (5.1) and planner_response.response (20.1).
 func antigravityCLIPlannerPayload(text string, unix int) []byte {
-	return protoBytesField(antigravityCLIStepMetadata(unix), 17, []byte(text))
+	planner := protoBytesField(nil, 1, []byte(text))
+	return protoBytesField(antigravityCLIStepMetadata(unix), 20, planner)
 }
 
 // antigravityCLIStepMetadata encodes step field 5, CortexStepMetadata,
@@ -1103,7 +1184,11 @@ func createAntigravityCLIUndisplayableStepDB(t *testing.T, path string) {
 	conn := openAntigravityCLITestDB(t, path)
 	defer conn.Close()
 
-	insertAntigravityCLIStep(t, conn, 0, 14, "MODEL_PLACEHOLDER_0")
+	// A checkpoint step (23) carries no body this reader shows.
+	_, err := conn.ExecContext(t.Context(),
+		`INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 23, ?)`,
+		[]byte{0x08, 23})
+	require.NoError(t, err)
 }
 
 func createAntigravityCLIDisplayStepDB(t *testing.T, path, prompt string) {
@@ -1112,7 +1197,12 @@ func createAntigravityCLIDisplayStepDB(t *testing.T, path, prompt string) {
 	conn := openAntigravityCLITestDB(t, path)
 	defer conn.Close()
 
-	insertAntigravityCLIStep(t, conn, 0, 14, prompt)
+	// The step carries no timestamp, so the parser falls back to the .db
+	// mtime.
+	_, err := conn.ExecContext(t.Context(),
+		`INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 14, ?)`,
+		antigravityCLIStepPayload(0, 14, prompt))
+	require.NoError(t, err)
 }
 
 func antigravityCLISingleUserTrajectory(uuid, prompt string) string {
@@ -1181,17 +1271,27 @@ func insertAntigravityCLIStep(
 	t *testing.T, conn *sql.DB, idx, stepType int, content string,
 ) {
 	t.Helper()
-	payload := antigravityCLIStringPayload(content)
 	_, err := conn.ExecContext(t.Context(),
 		`INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)`,
-		idx, stepType, payload,
+		idx, stepType, antigravityCLIStepPayload(uint64(1779000000+10*idx), stepType, content),
 	)
 	require.NoError(t, err, "insert antigravity cli step")
 }
 
-func antigravityCLIStringPayload(s string) []byte {
-	content := []byte(s)
-	return append([]byte{0x8a, 0x01, byte(len(content))}, content...)
+// antigravityCLIStepPayload encodes a gemini_coder.Step carrying text: a
+// user_input item for a USER_INPUT step (14), and a planner_response reply
+// for any other kind. A zero created leaves out metadata.created_at.
+func antigravityCLIStepPayload(created uint64, stepType int, text string) []byte {
+	body := agyTestPB(20, agyTestPB(1, []byte(text)))
+	if stepType == 14 {
+		body = agyTestPB(19, agyTestPB(3, agyTestPB(1, []byte(text))))
+	}
+	out := binary.AppendUvarint([]byte{0x08}, uint64(stepType))
+	if created != 0 {
+		stamp := binary.AppendUvarint([]byte{0x08}, created)
+		out = append(out, agyTestPB(5, agyTestPB(1, stamp))...)
+	}
+	return append(out, body...)
 }
 
 // A rebuild whose only work is a preserved low-fidelity fallback must still
@@ -1203,12 +1303,12 @@ func TestAntigravityCLIRebuildInstallsWhenOnlyFallbackIsPreserved(t *testing.T) 
 	const sessionID = "antigravity-cli:" + uuid
 	convDir := filepath.Join(env.antigravityCLIDir, "conversations")
 	require.NoError(t, os.MkdirAll(convDir, 0o755))
-	history := `{"conversationId":"` + uuid + `","workspace":"/work/project","timestamp":1716244800000,"display":"History Prompt"}` + "\n"
+	history := `{"conversationId":"` + uuid + `","workspace":"/work/project","timestamp":1716244800000,"display":"Initial database prompt text"}` + "\n"
 	require.NoError(t, os.WriteFile(filepath.Join(env.antigravityCLIDir, "history.jsonl"), []byte(history), 0o600))
 	path := filepath.Join(convDir, uuid+".db")
 	createAntigravityCLIDisplayStepDB(t, path, "Initial database prompt text")
 	conn := openAntigravityCLITestDB(t, path)
-	insertAntigravityCLIStep(t, conn, 1, 17, "Initial assistant response text")
+	insertAntigravityCLIStep(t, conn, 1, 15, "Initial assistant response text")
 	require.NoError(t, conn.Close())
 	require.Zero(t, env.engine.SyncAll(t.Context(), nil).Failed)
 	archived := antigravityCLIMessageContents(fetchMessages(t, env.db, sessionID))
@@ -1217,7 +1317,11 @@ func TestAntigravityCLIRebuildInstallsWhenOnlyFallbackIsPreserved(t *testing.T) 
 	conn = openAntigravityCLITestDB(t, path)
 	_, err := conn.ExecContext(t.Context(), "DELETE FROM steps")
 	require.NoError(t, err)
-	insertAntigravityCLIStep(t, conn, 0, 14, "MODEL_PLACEHOLDER_0")
+	// A checkpoint step (23) carries no body this reader shows.
+	_, err = conn.ExecContext(t.Context(),
+		`INSERT INTO steps (idx, step_type, step_payload) VALUES (0, 23, ?)`,
+		[]byte{0x08, 23})
+	require.NoError(t, err)
 	require.NoError(t, conn.Close())
 	stats := env.engine.ResyncAll(t.Context(), nil)
 	assert.False(t, stats.Aborted)
@@ -1265,6 +1369,7 @@ func TestAntigravityCLIT3ContainerSyncsRuntimeCreatedInstance(t *testing.T) {
 	require.Zero(t, stats.Failed)
 	assert.Equal(t, 1, stats.Synced)
 	msgs := antigravityCLIMessageContents(fetchMessages(t, database, sessionID))
+	// The brain transcript covers every step, so this fork shows it.
 	assert.Equal(t, []string{"Fix T3 ACP discovery", "Found the container path."}, msgs)
 
 	// Changed-path sync routes a write inside the nested instance without a full scan.
@@ -1332,4 +1437,98 @@ func TestAntigravityCLIPartialDiscoverySyncsHealthyStandaloneWhenContainerUnread
 	require.NoError(t, err)
 	require.NotNil(t, archived)
 	assert.Nil(t, archived.SourceMissingAt)
+}
+
+// agyTestPB encodes one length-delimited protobuf field.
+func agyTestPB(num int, value []byte) []byte {
+	out := binary.AppendUvarint(nil, uint64(num<<3|2))
+	out = binary.AppendUvarint(out, uint64(len(value)))
+	return append(out, value...)
+}
+
+// agyTestToolCall encodes a ChatToolCall {id, name, arguments_json}.
+func agyTestToolCall(id, name, args string) []byte {
+	return slices.Concat(
+		agyTestPB(1, []byte(id)), agyTestPB(2, []byte(name)), agyTestPB(3, []byte(args)),
+	)
+}
+
+// TestSyncEngineAntigravityCLI_ToolOutputsPairWithCalls pins that a tool's
+// output is stored as the result of the call that produced it, not as an
+// assistant message. The outputs arrive in the reverse of call order, so only
+// the call IDs the database records can pair them. The brain transcript beside
+// the database logs the same steps and must not add messages of its own.
+func TestSyncEngineAntigravityCLI_ToolOutputsPairWithCalls(t *testing.T) {
+	t.Parallel()
+	env := setupSingleAgentTestEnv(t, parser.AgentAntigravityCLI)
+	uuid := "44444444-5555-6666-7777-888888888888"
+	convDir := filepath.Join(env.antigravityCLIDir, "conversations")
+	require.NoError(t, os.MkdirAll(convDir, 0o755))
+	dbPath := filepath.Join(convDir, uuid+".db")
+	copyAntigravityCLITestSchemaTemplate(t, dbPath)
+	conn := openAntigravityCLITestDB(t, dbPath)
+	insertAntigravityCLIStep(t, conn, 0, 14, "Read both files")
+	// planner_response (20) with tool_calls (7) for a.txt then b.txt.
+	created := func(sec uint64) []byte {
+		return agyTestPB(1, binary.AppendUvarint([]byte{0x08}, sec))
+	}
+	planner := slices.Concat(agyTestPB(5, created(1779000010)), agyTestPB(20, slices.Concat(
+		agyTestPB(7, agyTestToolCall("call_a", "read_file", `{"Path":"/w/a.txt"}`)),
+		agyTestPB(7, agyTestToolCall("call_b", "read_file", `{"Path":"/w/b.txt"}`)),
+	)))
+	// A generic step names the call it ran in metadata (5) tool_call (4)
+	// and holds the output in generic (140) result (2) result (1).
+	result := func(sec uint64, id, path, output string) []byte {
+		return slices.Concat(
+			agyTestPB(5, slices.Concat(created(sec), agyTestPB(4, agyTestToolCall(id, "read_file", `{"Path":"`+path+`"}`)))),
+			agyTestPB(140, agyTestPB(2, agyTestPB(1, []byte(output)))),
+		)
+	}
+	for _, step := range []struct {
+		idx, kind int
+		payload   []byte
+	}{
+		{1, 15, planner},
+		{2, 132, result(1779000020, "call_b", "/w/b.txt", "Created At: 2026-11-30T20:43:02Z\nShowing lines 1-1 of 1\n1: bravo")},
+		{3, 132, result(1779000030, "call_a", "/w/a.txt", "Created At: 2026-11-30T20:43:03Z\nShowing lines 1-1 of 1\n1: alpha")},
+		{4, 15, antigravityCLIStepPayload(1779000040, 15, "Both files are short.")},
+	} {
+		_, err := conn.ExecContext(t.Context(),
+			`INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)`,
+			step.idx, step.kind, step.payload)
+		require.NoError(t, err)
+	}
+	require.NoError(t, conn.Close())
+
+	brainLog := filepath.Join(env.antigravityCLIDir, "brain", uuid,
+		".system_generated", "logs", "transcript.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(brainLog), 0o755))
+	require.NoError(t, os.WriteFile(brainLog, []byte(
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-11-30T20:43:00Z","content":"Read both files"}`+"\n"+
+			`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T20:43:01Z","thinking":"Read both.","tool_calls":[{"name":"read_file","args":{"Path":"/w/a.txt"}},{"name":"read_file","args":{"Path":"/w/b.txt"}}]}`+"\n"+
+			`{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-30T20:43:02Z","content":"Created At: 2026-11-30T20:43:02Z\nCompleted At: 2026-11-30T20:43:02Z\nShowing lines 1-1 of 1\n1: bravo"}`+"\n"+
+			`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-30T20:43:03Z","content":"Created At: 2026-11-30T20:43:03Z\nCompleted At: 2026-11-30T20:43:03Z\nShowing lines 1-1 of 1\n1: alpha"}`+"\n"+
+			`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-30T20:43:04Z","content":"Both files are short."}`+"\n",
+	), 0o600))
+
+	runSyncAndAssert(t, env.engine, sync.SyncStats{
+		TotalSessions: 1, Synced: 1, Anomalies: agyCLIUnknownSchemaAnomaly(1),
+	})
+
+	sessionID := "antigravity-cli:" + uuid
+	assertMessageRoles(t, env.db, sessionID, "user", "assistant", "assistant")
+	msgs := fetchMessages(t, env.db, sessionID)
+	require.Len(t, msgs, 3)
+	assert.Equal(t, "Read both files", msgs[0].Content)
+	require.Len(t, msgs[1].ToolCalls, 2)
+	assert.Equal(t, "call_a", msgs[1].ToolCalls[0].ToolUseID)
+	assert.Equal(t, "Showing lines 1-1 of 1\n1: alpha", msgs[1].ToolCalls[0].ResultContent)
+	assert.Equal(t, "call_b", msgs[1].ToolCalls[1].ToolUseID)
+	assert.Equal(t, "Showing lines 1-1 of 1\n1: bravo", msgs[1].ToolCalls[1].ResultContent)
+	assert.Equal(t, "Both files are short.", msgs[2].Content)
+
+	sess, err := env.db.GetSession(t.Context(), sessionID)
+	require.NoError(t, err)
+	require.NotNil(t, sess)
+	assert.Equal(t, 1, sess.UserMessageCount)
 }

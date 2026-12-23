@@ -7,6 +7,8 @@
   interface Props {
     /** The failure detail, usually the server's error message. */
     message: string;
+    /** The heading. Defaults to "Failed to load". */
+    label?: string;
     /** Retries the failed read. Omit when nothing can retry it. */
     onRetry?: () => void;
     /** Reports the shown error to telemetry under this kind. */
@@ -14,16 +16,15 @@
     class?: string;
   }
 
-  let { message, onRetry = undefined, telemetry = undefined, class: className = "" }: Props =
+  let { message, label = m.shared_failed_to_load(), onRetry = undefined, telemetry = undefined, class: className = "" }: Props =
     $props();
-
-  const label = $derived(m.shared_failed_to_load());
 </script>
 
 <!-- The failed-load card for every page and panel: a kit-ui error Notice,
      announced as an alert, with Retry when the read can be repeated. It
      replaces content that never loaded, and sits above content kept from
      an earlier load when a refresh fails. -->
+<!-- kit-ui-check-ignore: also sits above content kept from an earlier load, which kit-ui LoadError replaces -->
 <div class="load-error {className}" {@attach errorTelemetry(telemetry, message)}>
   <Notice
     tone="error"
@@ -38,6 +39,7 @@
   /* Above content kept from an earlier load, the card keeps one step of
      space before it; alone it needs none. Zero specificity, so a caller's
      class (a flex or grid gap, say) overrides it. */
+  /* kit-ui-check-ignore: spacing for the card above, kept beside content from an earlier load */
   :global(:where(.load-error:not(:last-child))) {
     margin-bottom: var(--space-5);
   }

@@ -139,7 +139,7 @@ func TestAntigravityCLIForkBrainTranscriptUpgradeReparsesUnchangedSource(t *test
 	require.NoError(t, err)
 	require.NoError(t, archive.Close())
 
-	assert.Nil(t, db.ScopedDataVersionProviders(previousVersion, previousVersion+1),
+	assert.Nil(t, db.ScopedDataVersionProviders(previousVersion, db.CurrentDataVersion()),
 		"the fork's versions rebuild the whole archive, as agentsview switch expects")
 	reopened, err := db.OpenIsolated(t.Context(), archivePath)
 	require.NoError(t, err)

@@ -297,7 +297,7 @@ test.describe("Usage page", () => {
     await page.getByRole("button", { name: "Settings" }).click();
     await page
       .getByRole("navigation", { name: "Settings" })
-      .locator("button", { hasText: "Date ranges" })
+      .locator("button", { hasText: "General" })
       .click();
     await page.getByRole("switch", { name: "Link date ranges across pages" }).check();
 
@@ -334,11 +334,13 @@ test.describe("Usage input cards", () => {
         projectBreakdowns: [],
         agentBreakdowns: [],
         machineBreakdowns: [],
+        branchBreakdowns: [],
       },
     ],
     projectTotals: [],
     modelTotals: [],
     agentTotals: [],
+    branchTotals: [],
     sessionCounts: { total: 1, byProject: {}, byAgent: {} },
     cacheStats: {
       cacheReadTokens: totals.cacheReadTokens,
@@ -418,4 +420,41 @@ test.describe("Usage input cards", () => {
       await expectStableCards(page, false);
     });
   }
+});
+
+// The fork keeps kit-ui's plain filter chips, which size to their own text.
+// Upstream's tests for full-width phone chips and for chips as wide as their
+// widest item (#3771, #1017) do not apply here.
+test.describe("Usage filter chips", () => {
+  const agents = [
+    { name: "claude", session_count: 9 },
+    { name: "antigravity-cli", session_count: 4 },
+  ];
+
+  test("all four filters stay inside the toolbar on phones", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/usage");
+    const toolbar = page.locator(".usage-toolbar .toolbar-controls");
+    const buttons = toolbar.locator(".kit-filter-dropdown__btn, .branch-picker-trigger");
+    await expect(buttons).toHaveCount(4);
+    const bounds = (await toolbar.boundingBox())!;
+    for (const button of await buttons.all()) {
+      const box = (await button.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(bounds.x - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width + 0.5);
+    }
+  });
+
+  test("the Agent chip names the only agent left selected", async ({ page }) => {
+    await page.route("**/api/v1/agents*", (route) => route.fulfill({ json: { agents } }));
+    await page.goto("/usage");
+    const button = page.locator('.kit-filter-dropdown__btn[aria-label^="Agent:"]');
+    await button.click();
+    const panel = page.locator(".kit-filter-dropdown__panel");
+    await expect(panel.getByText("antigravity-cli")).toBeVisible();
+    await panel.getByRole("button", { name: "Deselect all" }).click();
+    await panel.getByText("antigravity-cli").click();
+    await page.keyboard.press("Escape");
+    await expect(button).toContainText("antigravity-cli");
+  });
 });

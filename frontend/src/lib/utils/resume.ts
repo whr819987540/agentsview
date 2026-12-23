@@ -1,3 +1,7 @@
+import { showFlash } from "@kenn-io/kit-ui";
+import { ApiError } from "../api/runtime.js";
+import { m } from "../i18n/index.js";
+
 // Codex stores a thread/revert page as <thread>_<rollout>; its CLI and app open the thread.
 const CODEX_REVERT_PAGE_ID =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -11,7 +15,10 @@ export function codexThreadId(id: string): string {
 const CODEX_FORMAT_AGENTS = new Set(["codex", "traex", "augure-code", "open-interpreter"]);
 
 /** Agent types that support CLI session resumption. */
-const RESUME_AGENTS: Record<string, (sessionId: string) => string> = Object.create(null);
+const RESUME_AGENTS: Record<string, (sessionId: string) => string> = Object.create(null) as Record<
+  string,
+  (sessionId: string) => string
+>;
 RESUME_AGENTS["claude"] = (id) => `claude --resume ${shellQuote(id)}`;
 RESUME_AGENTS["codex"] = (id) => `codex resume ${shellQuote(codexThreadId(id))}`;
 // TraeX ships the traex, traecli, and trae-cli aliases; use the shortest.
@@ -20,7 +27,7 @@ RESUME_AGENTS["traex"] = (id) => `traex resume ${shellQuote(codexThreadId(id))}`
 RESUME_AGENTS["augure-code"] = (id) => `augure resume ${shellQuote(codexThreadId(id))}`;
 // Open Interpreter installs its Codex fork as the `interpreter` command.
 RESUME_AGENTS["open-interpreter"] = (id) => `interpreter resume ${shellQuote(codexThreadId(id))}`;
-RESUME_AGENTS["copilot"] = (id) => `copilot --resume=${shellQuote(id)}`;
+RESUME_AGENTS["copilot"] = (id) => `copilot --resume=${shellQuote(id.split(":subagent:")[0]!)}`;
 RESUME_AGENTS["cursor"] = (id) => `cursor agent --resume ${shellQuote(id)}`;
 RESUME_AGENTS["gemini"] = (id) => `gemini --resume ${shellQuote(id)}`;
 RESUME_AGENTS["opencode"] = (id) => `opencode --session ${shellQuote(id)}`;
@@ -34,7 +41,7 @@ RESUME_AGENTS["pi"] = (id) => `pi --session ${shellQuote(id)}`;
  * buildResumeCommand returns null for these agents so callers
  * don't produce incomplete fallback commands.
  */
-const SERVER_ONLY_RESUME = new Set(["cursor", "pi"]);
+const SERVER_ONLY_RESUME = new Set(["antigravity-cli", "cursor", "pi"]);
 
 /** Flags available for Claude Code resume. */
 export interface ClaudeResumeFlags {
@@ -60,8 +67,12 @@ function shellQuote(s: string): string {
   return "'" + s.replace(/'/g, "'\"'\"'") + "'";
 }
 
+/** Enter cwd in the recording machine's shell: PowerShell for a drive or UNC path. */
 function commandWithCwd(cmd: string, cwd?: string): string {
   if (!cwd) return cmd;
+  if (/^[a-zA-Z]:[\\/]|^\\\\/.test(cwd)) {
+    return `Set-Location -LiteralPath '${cwd.replace(/['\u2018-\u201B]/g, "$&$&")}' -ErrorAction Stop; ${cmd}`;
+  }
   return `cd ${shellQuote(cwd)} && ${cmd}`;
 }
 
@@ -86,7 +97,24 @@ function stripHostPrefix(id: string): string {
  * Returns true if the given agent supports CLI session resumption.
  */
 export function supportsResume(agent: string): boolean {
-  return Object.hasOwn(RESUME_AGENTS, agent);
+  return Object.hasOwn(RESUME_AGENTS, agent) || SERVER_ONLY_RESUME.has(agent);
+}
+
+type ResumeSession = {
+  agent: string;
+  id: string;
+  cwd?: string | null;
+};
+
+function isImplicitAntigravitySession(id: string): boolean {
+  const rawId = stripIdPrefix(stripHostPrefix(id), "antigravity-cli");
+  return rawId.startsWith("implicit-") || id.includes("antigravity-cli:implicit-");
+}
+
+export function canResumeSession(session: ResumeSession): boolean {
+  if (!supportsResume(session.agent)) return false;
+  if (session.agent !== "antigravity-cli") return true;
+  return !!session.cwd && !isImplicitAntigravitySession(session.id);
 }
 
 /**
@@ -140,4 +168,14 @@ export function formatResumeResponseCommand(
   if (!response?.command) return null;
   if (agent !== "cursor") return response.command;
   return commandWithCwd(response.command, response.cwd);
+}
+
+/**
+ * Shows why a resume was refused when the agent has deleted the transcript.
+ * Returns true then, so callers don't hand out a locally built command.
+ */
+export function reportTranscriptGone(error: unknown): boolean {
+  if (!(error instanceof ApiError) || error.code !== "transcript_missing") return false;
+  showFlash(m.session_resume_transcript_gone(), { tone: "danger" });
+  return true;
 }

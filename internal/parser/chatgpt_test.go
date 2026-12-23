@@ -25,6 +25,7 @@ func writeChatGPTFixture(
 
 // Basic 3-message conversation: user, assistant, user.
 func TestParseChatGPTExport(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeChatGPTFixture(t, dir, "conversations-001.json", `[
   {
@@ -127,9 +128,36 @@ func TestParseChatGPTExport(t *testing.T) {
 	assert.Equal(t, "Thanks!", msgs[2].Content)
 }
 
+func TestParseChatGPTConversation_AssistantCodeRecipient(t *testing.T) {
+	for _, recipient := range []string{"python", "python_user_visible", "python_other"} {
+		t.Run(recipient, func(t *testing.T) {
+			data := `{"conversation_id":"run","current_node":"out","mapping":{
+				"code":{"id":"code","children":["out"],"message":{"author":{"role":"assistant"},
+					"recipient":"` + recipient + `","content":{"content_type":"code","text":"print(42)"}}},
+				"out":{"id":"out","parent":"code","message":{"author":{"role":"tool"},
+					"content":{"content_type":"execution_output","text":"42"}}}
+			}}`
+			result, err := ParseChatGPTConversation([]byte(data))
+			require.NoError(t, err)
+			require.Len(t, result.Messages, 1)
+			calls := result.Messages[0].ToolCalls
+			if recipient == "python_other" {
+				assert.Empty(t, calls)
+				return
+			}
+			require.Len(t, calls, 1)
+			assert.Equal(t, "code_interpreter", calls[0].ToolName)
+			assert.JSONEq(t, `{"command":"print(42)"}`, calls[0].InputJSON)
+			require.Len(t, calls[0].ResultEvents, 1)
+			assert.Contains(t, calls[0].ResultEvents[0].Content, "42")
+		})
+	}
+}
+
 // Tool nodes (code_interpreter + execution_output) should
 // be attached to the preceding assistant message.
 func TestParseChatGPTExport_ToolCalls(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeChatGPTFixture(t, dir, "conversations-001.json", `[
   {
@@ -231,6 +259,7 @@ func TestParseChatGPTExport_ToolCalls(t *testing.T) {
 	assert.True(t, asst.HasToolUse)
 	require.Len(t, asst.ToolCalls, 1)
 	assert.Equal(t, "code_interpreter", asst.ToolCalls[0].ToolName)
+	assert.JSONEq(t, `{"command":"print(42)"}`, asst.ToolCalls[0].InputJSON)
 	assert.Equal(t, "Bash", asst.ToolCalls[0].Category)
 
 	// execution_output is paired as a result event.
@@ -240,6 +269,7 @@ func TestParseChatGPTExport_ToolCalls(t *testing.T) {
 
 // Thoughts content type should produce [Thinking] blocks.
 func TestParseChatGPTExport_Thinking(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeChatGPTFixture(t, dir, "conversations-001.json", `[
   {
@@ -317,6 +347,7 @@ func TestParseChatGPTExport_Thinking(t *testing.T) {
 // System nodes should have IsSystem = true and count in
 // MessageCount.
 func TestParseChatGPTExport_SystemMessage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeChatGPTFixture(t, dir, "conversations-001.json", `[
   {
@@ -407,6 +438,7 @@ func TestParseChatGPTExport_SystemMessage(t *testing.T) {
 
 // Empty directory should produce no results and no error.
 func TestParseChatGPTExport_EmptyDir(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	err := parseChatGPTExport(dir, nil, func(r ParseResult) error {
@@ -418,6 +450,7 @@ func TestParseChatGPTExport_EmptyDir(t *testing.T) {
 
 // Multiple conversation files should all be processed.
 func TestParseChatGPTExport_MultipleShards(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 
 	shard := func(id, title string) string {
@@ -474,6 +507,7 @@ func TestParseChatGPTExport_MultipleShards(t *testing.T) {
 // Verify DAG linearization walks from current_node to root and
 // reverses.
 func TestLinearizeDAG(t *testing.T) {
+	t.Parallel()
 	parent := "root"
 	mapping := map[string]chatGPTNode{
 		"root": {
@@ -500,11 +534,13 @@ func TestLinearizeDAG(t *testing.T) {
 }
 
 func TestLinearizeDAG_EmptyCurrentNode(t *testing.T) {
+	t.Parallel()
 	nodes := linearizeDAG(map[string]chatGPTNode{}, "")
 	assert.Nil(t, nodes)
 }
 
 func TestLinearizeDAG_MissingNode(t *testing.T) {
+	t.Parallel()
 	nodes := linearizeDAG(map[string]chatGPTNode{}, "missing")
 	assert.Empty(t, nodes)
 }
@@ -588,14 +624,29 @@ func TestAssembleContent(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := assembleContent(tt.c, nil)
+			got, _ := assembleContent(tt.c, nil, false, false, nil)
 			assert.Equal(t, tt.want, got)
 		})
 	}
 }
 
+func TestAssembleContent_Voice(t *testing.T) {
+	t.Parallel()
+	c := chatGPTContent{
+		ContentType: "multimodal_text",
+		Parts: []jsontext.Value{
+			jsontext.Value(`{"content_type":"audio_transcription","text":"Hello"}`),
+			jsontext.Value(`{"content_type":"audio_asset_pointer","asset_pointer":"sediment://file_0000"}`),
+		},
+	}
+	got, prior := assembleContent(c, nil, false, true, nil)
+	assert.Equal(t, "Hello", got)
+	assert.Empty(t, prior)
+}
+
 // Verify image asset resolution with a mock resolver.
 func TestAssembleContent_ImageAsset(t *testing.T) {
+	t.Parallel()
 	c := chatGPTContent{
 		ContentType: "multimodal_text",
 		Parts: []jsontext.Value{
@@ -614,13 +665,14 @@ func TestAssembleContent_ImageAsset(t *testing.T) {
 		copyRef: "asset://abc123.png",
 	}
 
-	got := assembleContent(c, resolver)
+	got, _ := assembleContent(c, resolver, false, false, nil)
 	assert.Contains(t, got, "Here is an image:")
 	assert.Contains(t, got, "![image](asset://abc123.png)")
 }
 
 // Nil resolver should produce [image unavailable].
 func TestAssembleContent_ImageAsset_NilResolver(t *testing.T) {
+	t.Parallel()
 	c := chatGPTContent{
 		ContentType: "multimodal_text",
 		Parts: []jsontext.Value{
@@ -631,7 +683,7 @@ func TestAssembleContent_ImageAsset_NilResolver(t *testing.T) {
 		},
 	}
 
-	got := assembleContent(c, nil)
+	got, _ := assembleContent(c, nil, false, false, nil)
 	assert.Equal(t, "[image unavailable]", got)
 }
 
@@ -655,6 +707,7 @@ func TestUnixFloatToTime(t *testing.T) {
 
 // Conversation with web_search tool nodes.
 func TestParseChatGPTExport_WebSearch(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeChatGPTFixture(t, dir, "conversations-001.json", `[
   {
@@ -767,6 +820,73 @@ func (m *mockAssetResolver) Resolve(
 	return p, ok
 }
 
-func (m *mockAssetResolver) Copy(string) (string, error) {
+func (m *mockAssetResolver) Copy(string, bool) (string, error) {
 	return m.copyRef, nil
+}
+
+// Thinking models write a thoughts node without thought text and a
+// reasoning_recap node before each answer. Neither becomes a row, while an
+// empty assistant node that a tool attaches to is kept.
+func TestParseChatGPTConversation_DropsEmptyReplies(t *testing.T) {
+	t.Parallel()
+	node := func(id, parent, child, role, content string) string {
+		children := "[]"
+		if child != "" {
+			children = `["` + child + `"]`
+		}
+		return `"` + id + `": {"id": "` + id + `", "parent": "` + parent +
+			`", "children": ` + children + `, "message": {"id": "m-` + id +
+			`", "author": {"role": "` + role + `"}, "content": ` + content +
+			`, "metadata": {"model_slug": "test-model"}}}`
+	}
+	data := `{"conversation_id": "empty-replies", "current_node": "n7", "mapping": {` +
+		`"root": {"id": "root", "children": ["n1"]},` +
+		node("n1", "root", "n2", "user", `{"content_type": "text", "parts": ["Question"]}`) + `,` +
+		node("n2", "n1", "n3", "assistant", `{"content_type": "thoughts", "thoughts": []}`) + `,` +
+		node("n3", "n2", "n4", "assistant", `{"content_type": "reasoning_recap", "content": "Thought for 4s"}`) + `,` +
+		node("n4", "n3", "n5", "assistant", `{"content_type": "text", "parts": [""]}`) + `,` +
+		node("n5", "n4", "n6", "tool", `{"content_type": "tether_browsing_display"}`) + `,` +
+		node("n6", "n5", "n7", "assistant", `{"content_type": "reasoning_recap", "content": "Thought for 2s"}`) + `,` +
+		node("n7", "n6", "", "assistant", `{"content_type": "text", "parts": ["Answer"]}`) +
+		`}}`
+
+	result, err := ParseChatGPTConversation([]byte(data))
+	require.NoError(t, err)
+
+	msgs := result.Messages
+	require.Len(t, msgs, 3)
+	assert.Equal(t, RoleUser, msgs[0].Role)
+	assert.True(t, msgs[1].HasToolUse)
+	assert.Equal(t, "web_search", msgs[1].ToolCalls[0].ToolName)
+	assert.Equal(t, "Answer", msgs[2].Content)
+	for i, m := range msgs {
+		assert.Equal(t, i, m.Ordinal)
+	}
+	assert.Equal(t, 3, result.Session.MessageCount)
+}
+
+func TestAssembleTextPartsPreservesFencedJSON(t *testing.T) {
+	const body = `{"hint":"Press “Send” to finish."}`
+	parts := []jsontext.Value{
+		jsontext.Value(`"“Before”\n` + "```json" + `"`),
+		jsontext.Value(`"{\"hint\":\"Press “Send” to finish.\"}"`),
+		jsontext.Value("\"```\\n“After”\""),
+	}
+	for _, role := range []string{"user", "assistant"} {
+		t.Run(role, func(t *testing.T) {
+			got, _ := assembleTextParts(parts, nil, role == "assistant", role == "user", nil)
+			assert.Equal(t, "\"Before\"\n```json\n"+body+"\n```\n\"After\"", got)
+		})
+	}
+}
+
+func TestChatGPTFenceAcrossImage(t *testing.T) {
+	parts := []jsontext.Value{
+		jsontext.Value("\"```json\""),
+		jsontext.Value(`{"content_type":"image_asset_pointer"}`),
+		jsontext.Value(`"{\"hint\":\"Press “Send”\"}"`),
+		jsontext.Value("\"```\""),
+	}
+	got, _ := assembleTextParts(parts, nil, true, false, nil)
+	assert.Contains(t, got, ImageUnavailable+"\n"+`{"hint":"Press “Send”"}`)
 }

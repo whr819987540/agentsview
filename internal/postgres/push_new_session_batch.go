@@ -73,7 +73,7 @@ func (e *pgBatchExecer) send(ctx context.Context) error {
 	}
 	queued := e.batch
 	e.batch, e.bytes = &pgx.Batch{}, 0
-	return e.conn.Raw(func(driverConn any) (err error) {
+	err := e.conn.Raw(func(driverConn any) (err error) {
 		// A panic escaping Raw would make database/sql close the
 		// connection while the transaction still holds it, which blocks
 		// forever; report it as an error instead.
@@ -97,6 +97,7 @@ func (e *pgBatchExecer) send(ctx context.Context) error {
 		}
 		return results.Close()
 	})
+	return wrapTransientPGConn(ctx, err)
 }
 
 // newSessionWrite is a session the batch created.
@@ -122,6 +123,7 @@ type newSessionBatch struct {
 	markerID             string
 	legacyMarkerMachines []string
 	externalParents      map[string]string
+	receivedByPush       map[string]bool
 	writes               []newSessionWrite
 }
 
@@ -132,13 +134,14 @@ func (s *Sync) prepareNewSessionBatch(
 	ctx context.Context, conn *sql.Conn, tx *sql.Tx, batch []db.Session,
 	comparisons *pushMessageComparison,
 	markerID string, legacyMarkerMachines []string, externalParents map[string]string,
+	receivedByPush map[string]bool,
 ) (*newSessionBatch, error) {
 	if s.local.ArchiveContent().UsageOnly() {
 		return nil, nil
 	}
 	created, err := s.chooseNewSessions(ctx, tx, batch, comparisons, markerID, legacyMarkerMachines)
 	if err != nil || len(created) == 0 {
-		return nil, wrapNewSessionBatchErr(err)
+		return nil, wrapNewSessionBatchErr(wrapTransientPGConn(ctx, err))
 	}
 	ids := make([]string, 0, len(created))
 	for id := range created {
@@ -146,7 +149,7 @@ func (s *Sync) prepareNewSessionBatch(
 	}
 	published, err := publishedCommitLinks(ctx, tx, ids)
 	if err != nil {
-		return nil, wrapNewSessionBatchErr(fmt.Errorf("reading published commit links: %w", err))
+		return nil, wrapNewSessionBatchErr(wrapTransientPGConn(ctx, fmt.Errorf("reading published commit links: %w", err)))
 	}
 	if s.beforeNewSessionBatch != nil {
 		s.beforeNewSessionBatch()
@@ -155,6 +158,7 @@ func (s *Sync) prepareNewSessionBatch(
 		sync: s, exec: &pgBatchExecer{conn: conn, batch: &pgx.Batch{}},
 		created: created, published: published, markerID: markerID,
 		legacyMarkerMachines: legacyMarkerMachines, externalParents: externalParents,
+		receivedByPush: receivedByPush,
 	}, nil
 }
 
@@ -165,7 +169,7 @@ func (b *newSessionBatch) has(sess db.Session) bool {
 
 // queue adds sess's writes.
 func (b *newSessionBatch) queue(ctx context.Context, sess db.Session) error {
-	write, err := b.sync.queueNewSession(ctx, b.exec, sess, b.markerID, b.legacyMarkerMachines, b.externalParents[sess.ID], b.published[sess.ID])
+	write, err := b.sync.queueNewSession(ctx, b.exec, sess, b.markerID, b.legacyMarkerMachines, b.externalParents[sess.ID], b.receivedByPush[sess.ID], b.published[sess.ID])
 	if err != nil {
 		return wrapNewSessionBatchErr(fmt.Errorf("session %s: %w", sess.ID, err))
 	}
@@ -215,8 +219,8 @@ func (b *newSessionBatch) finish(ctx context.Context) ([]newSessionWrite, error)
 }
 
 func wrapNewSessionBatchErr(err error) error {
-	if err == nil {
-		return nil
+	if err == nil || errors.Is(err, errPushTransientPGConn) {
+		return err
 	}
 	return fmt.Errorf("%w: %w", errPushNewSessionBatch, err)
 }
@@ -290,7 +294,7 @@ func existingPGSessionIDs(ctx context.Context, tx *sql.Tx, ids []string) (map[st
 func (s *Sync) queueNewSession(
 	ctx context.Context, exec *pgBatchExecer, sess db.Session,
 	markerID string, legacyMarkerMachines []string, externalParent string,
-	publishedLinks map[publishedCommitLink]struct{},
+	receivedByPush bool, publishedLinks map[publishedCommitLink]struct{},
 ) (newSessionWrite, error) {
 	imageRows, err := s.local.SessionImageTextRows(ctx, sess.ID)
 	if err != nil {
@@ -299,8 +303,8 @@ func (s *Sync) queueNewSession(
 	mirrored := sess
 	mirrored.DataVersion = db.MirrorDataVersion(sess.DataVersion, len(imageRows) > 0)
 	query, args, err := pgSessionUpsert(mirrored, markerID, legacyMarkerMachines, pgSessionWriteOptions{
-		ExternalParent: externalParent,
-		Machine:        s.machine, ArchiveID: s.archiveID, DatabaseGeneration: s.databaseGeneration,
+		ExternalParent: externalParent, ReceivedByPush: receivedByPush,
+		Machine: s.machine, ArchiveID: s.archiveID, DatabaseGeneration: s.databaseGeneration,
 		InsertOnly: true,
 	})
 	if err != nil {

@@ -69,15 +69,9 @@ func (p *antigravityCLIProvider) ChangedPathRelevance(
 	if err := ctx.Err(); err != nil {
 		return ChangedPathUnclassified, err
 	}
-	for _, root := range p.sources.roots {
-		sessionRoot := root
-		if instanceRoot, ok := antigravityCLIContainerSpec.InstanceRootForPath(root, req.Path); ok {
-			sessionRoot = instanceRoot
-			if req.WatchRoot != "" && !samePath(root, req.WatchRoot) &&
-				!antigravityCLIWatchRootMatches(sessionRoot, req.WatchRoot) {
-				continue
-			}
-		} else if req.WatchRoot != "" && !antigravityCLIWatchRootMatches(root, req.WatchRoot) {
+	for _, configured := range p.sources.roots {
+		sessionRoot, ok := antigravityChangedRoot(configured, req, antigravityCLIContainerSpec, antigravityCLIWatchRootMatches)
+		if !ok {
 			continue
 		}
 		rel, ok := relUnder(sessionRoot, filepath.Clean(req.Path))
@@ -130,7 +124,7 @@ func (p *antigravityCLIProvider) Parse(
 	if req.Source.CwdResolution.State == SourceCwdResolved {
 		cwd = req.Source.CwdResolution.Path
 	}
-	if req.Source.CwdResolution.State == SourceCwdRemote {
+	if p.sources.isRemoteRoot(src.Root) || req.Source.CwdResolution.State == SourceCwdRemote {
 		ctx = WithoutFilesystemProjectDiscovery(ctx)
 	}
 	sess, msgs, usageEvents, status, err := p.parseSessionWithStatus(
@@ -145,9 +139,9 @@ func (p *antigravityCLIProvider) Parse(
 	}
 	if sess == nil {
 		return ParseOutcome{
-			ResultSetComplete: true,
-			ForceReplace:      true,
-			SkipReason:        SkipNoSession,
+			EmptyPlaceholderSessionIDs: []string{antigravityCLIIDPrefix + src.ID},
+			ResultSetComplete:          true,
+			SkipReason:                 SkipNoSession,
 		}, nil
 	}
 	if !strings.HasPrefix(src.ID, antigravityImplicitTag) {
@@ -185,14 +179,14 @@ type antigravityCLISource struct {
 
 type antigravityCLISourceSet struct {
 	roots       []string
-	remote      bool
+	rewritePath func(string) string
 	remoteRoots map[string]bool
 }
 
 func newAntigravityCLISourceSet(cfg ProviderConfig) antigravityCLISourceSet {
 	return antigravityCLISourceSet{
 		roots:       cleanJSONLRoots(cfg.Roots),
-		remote:      cfg.PathRewriter != nil,
+		rewritePath: cfg.PathRewriter,
 		remoteRoots: antigravityRemoteRoots(cfg),
 	}
 }
@@ -214,6 +208,7 @@ var antigravityCLIContainerSpec = InstanceContainerSpec{
 	DirectMarkers: []string{"conversations", "implicit"},
 	AppDataDirs:   []string{"antigravity-acp", "antigravity-cli"},
 	SessionRootEntries: []string{
+		"annotations",
 		"conversations",
 		"implicit",
 		"brain",
@@ -244,23 +239,11 @@ func ExpandAntigravityCLIRoot(root string) ([]string, error) {
 }
 
 func (s antigravityCLISourceSet) expandedRoots() ([]string, error) {
-	var roots []string
-	var expandErr error
-	seen := make(map[string]struct{}, len(s.roots))
-	for _, root := range s.roots {
-		expanded, _, err := antigravityCLIContainerSpec.ExpandRoot(root)
-		if err != nil {
-			expandErr = errors.Join(expandErr, err)
-		}
-		for _, candidate := range expanded {
-			if _, dup := seen[candidate]; dup {
-				continue
-			}
-			seen[candidate] = struct{}{}
-			roots = append(roots, candidate)
-		}
-	}
-	return roots, expandErr
+	return expandedAntigravityRoots(s.roots, antigravityCLIContainerSpec)
+}
+
+func (s antigravityCLISourceSet) isRemoteRoot(root string) bool {
+	return s.rewritePath != nil || antigravityRemoteRoot(s.remoteRoots, root)
 }
 
 func antigravityRemoteRoot(remoteRoots map[string]bool, root string) bool {
@@ -335,39 +318,43 @@ func (s antigravityCLISourceSet) discoverRootEach(
 	root string,
 	yield func(SourceRef) error,
 ) (rootIncomplete error, fatalErr error) {
-	projects, err := newDiscoveryDiskMapForContext(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if closeErr := projects.close(); closeErr != nil && fatalErr == nil {
-			fatalErr = closeErr
+	var projects *discoveryDiskMap
+	if !rawCaptureTraversal(ctx) {
+		var err error
+		projects, err = newDiscoveryDiskMapForContext(ctx)
+		if err != nil {
+			return nil, err
 		}
-	}()
+		defer func() {
+			if closeErr := projects.close(); closeErr != nil && fatalErr == nil {
+				fatalErr = closeErr
+			}
+		}()
 
-	if err := projects.loadJSONL(
-		ctx, filepath.Join(root, "history.jsonl"), "conversationId", "workspace",
-	); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if err := projects.loadJSONL(
+			ctx, filepath.Join(root, "history.jsonl"), "conversationId", "workspace",
+		); err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			rootIncomplete = errors.Join(rootIncomplete, err)
 		}
-		rootIncomplete = errors.Join(rootIncomplete, err)
-	}
-	for id, workspace := range antigravityProjectMapFromLastConversations(
-		filepath.Join(root, "cache", "last_conversations.json"),
-	) {
-		if err := projects.put(ctx, id, workspace, true); err != nil {
-			return nil, err
+		for id, workspace := range antigravityProjectMapFromLastConversations(
+			filepath.Join(root, "cache", "last_conversations.json"),
+		) {
+			if err := projects.put(ctx, id, workspace, true); err != nil {
+				return nil, err
+			}
 		}
-	}
-	// Matches buildAntigravityCLIProjectMap: the summary store only
-	// fills conversations the history and cache leave unmapped.
-	for id, summary := range loadAntigravitySummaries(ctx, root).byID {
-		if summary.workspace == "" {
-			continue
-		}
-		if err := projects.put(ctx, id, summary.workspace, false); err != nil {
-			return nil, err
+		// Matches buildAntigravityCLIProjectMap: the summary store only
+		// fills conversations the history and cache leave unmapped.
+		for id, summary := range loadAntigravitySummaries(ctx, root).byID {
+			if summary.workspace == "" {
+				continue
+			}
+			if err := projects.put(ctx, id, summary.workspace, false); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for _, subdir := range []string{"conversations", "implicit"} {
@@ -387,12 +374,16 @@ func (s antigravityCLISourceSet) discoverRootEach(
 				return nil
 			}
 			bareID := strings.TrimPrefix(rawID, antigravityImplicitTag)
-			project, _, err := projects.get(ctx, bareID)
+			var project string
+			var err error
+			if projects != nil {
+				project, _, err = projects.get(ctx, bareID)
+			}
 			if err != nil {
 				callbackErr = err
 				return err
 			}
-			if project == "" && subdir == "conversations" && ext == ".db" {
+			if projects != nil && project == "" && subdir == "conversations" && ext == ".db" {
 				project, err = resolveAntigravityCLIForkWorkspace(
 					ctx, root, bareID, "",
 					func(parentID string) (string, error) {
@@ -419,6 +410,11 @@ func (s antigravityCLISourceSet) discoverRootEach(
 		})
 		if callbackErr != nil {
 			return nil, callbackErr
+		}
+		// Raw capture traversal stats directories before reading them; a captured
+		// conversation need not have the other session directory.
+		if errors.Is(err, os.ErrNotExist) && !errors.Is(err, errStreamingDirectoryChanged) {
+			continue
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -533,11 +529,25 @@ func (s antigravityCLISourceSet) findSourceFile(root, id string) string {
 }
 
 func (s antigravityCLISourceSet) WatchPlan(context.Context) (WatchPlan, error) {
-	roots := make([]WatchRoot, 0, len(s.roots)*5)
+	roots := make([]WatchRoot, 0, len(s.roots)*6)
 	for _, root := range s.roots {
 		if antigravityCLIContainerSpec.IsContainer(root) {
 			roots = append(roots, antigravityCLIContainerWatchRoot(root))
 			continue
+		}
+		// annotations/ appears only once Antigravity writes a title. A missing
+		// watch root sends the whole configured root to polling on watcher
+		// backends that cannot claim missing roots, so watch it only when it
+		// exists. Title reconciliation still reads a later annotations/,
+		// because its state is part of the native-title cache key.
+		annotations := filepath.Join(root, "annotations")
+		if info, err := os.Stat(annotations); err == nil && info.IsDir() {
+			roots = append(roots, WatchRoot{
+				Path:         annotations,
+				Recursive:    false,
+				IncludeGlobs: []string{"*.pbtxt"},
+				DebounceKey:  string(AgentAntigravityCLI) + ":annotations:" + root,
+			})
 		}
 		roots = append(roots,
 			// brain/<id>/*.md and the plaintext transcripts at
@@ -607,6 +617,7 @@ func antigravityCLIContainerWatchRoot(root string) WatchRoot {
 		ExtraDirectories: []string{
 			// Single-profile (<root>/antigravity-{acp,cli}/...) and
 			// direct-instance (<root>/<instance>/...) containers:
+			"*/annotations",
 			"*/conversations",
 			"*/implicit",
 			"*/cache",
@@ -614,12 +625,14 @@ func antigravityCLIContainerWatchRoot(root string) WatchRoot {
 			"*/" + brainLogsSuffix,
 			// Nested-instance (<root>/<instance>/antigravity-{acp,cli}/...) containers:
 			"*/antigravity-acp",
+			"*/antigravity-acp/annotations",
 			"*/antigravity-acp/conversations",
 			"*/antigravity-acp/implicit",
 			"*/antigravity-acp/cache",
 			"*/antigravity-acp/brain/*",
 			"*/antigravity-acp/" + brainLogsSuffix,
 			"*/antigravity-cli",
+			"*/antigravity-cli/annotations",
 			"*/antigravity-cli/conversations",
 			"*/antigravity-cli/implicit",
 			"*/antigravity-cli/cache",
@@ -630,6 +643,7 @@ func antigravityCLIContainerWatchRoot(root string) WatchRoot {
 			"*.db",
 			"*.db-wal",
 			"*.pb",
+			"*.pbtxt",
 			"*.trajectory.json",
 			"*.md",
 			"*.md.metadata.json",
@@ -649,15 +663,9 @@ func (s antigravityCLISourceSet) SourcesForChangedPath(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	for _, root := range s.roots {
-		sessionRoot := root
-		if instanceRoot, ok := antigravityCLIContainerSpec.InstanceRootForPath(root, req.Path); ok {
-			sessionRoot = instanceRoot
-			if req.WatchRoot != "" && !samePath(root, req.WatchRoot) &&
-				!antigravityCLIWatchRootMatches(sessionRoot, req.WatchRoot) {
-				continue
-			}
-		} else if req.WatchRoot != "" && !antigravityCLIWatchRootMatches(root, req.WatchRoot) {
+	for _, configured := range s.roots {
+		sessionRoot, ok := antigravityChangedRoot(configured, req, antigravityCLIContainerSpec, antigravityCLIWatchRootMatches)
+		if !ok {
 			continue
 		}
 		if sources := s.sourcesForChangedPath(ctx, sessionRoot, req); len(sources) > 0 {
@@ -752,7 +760,7 @@ func (s antigravityCLISourceSet) Fingerprint(
 		}
 		return SourceFingerprint{}, err
 	}
-	hash, err := antigravityCLICompositeHash(ctx, src.Path, src.ID, src.Workspace)
+	hash, err := antigravityCLICompositeHash(ctx, src.Path, src.ID, src.Workspace, s.rewritePath)
 	if err != nil {
 		return SourceFingerprint{}, err
 	}
@@ -933,9 +941,7 @@ func (s antigravityCLISourceSet) newSourceRef(
 ) SourceRef {
 	cwd := normalizeAntigravityCLIWorkspace(workspace)
 	resolution := SourceCwdResolution{}
-	if s.remote || antigravityRemoteRoot(s.remoteRoots, root) {
-		resolution.State = SourceCwdRemote
-	} else if workspace != "" && cwd == "" {
+	if workspace != "" && cwd == "" {
 		resolution.State = SourceCwdAmbiguous
 	} else if cwd != "" {
 		resolution = SourceCwdResolution{State: SourceCwdResolved, Path: cwd}
@@ -1071,7 +1077,7 @@ func antigravityCLISessionIDForPath(root, path string) (string, bool) {
 
 func antigravityCLIWatchRootMatches(root, watchRoot string) bool {
 	watchRoot = filepath.Clean(watchRoot)
-	for _, subdir := range []string{"brain", "cache", "conversations", "implicit"} {
+	for _, subdir := range []string{"annotations", "brain", "cache", "conversations", "implicit"} {
 		if samePath(watchRoot, filepath.Join(root, subdir)) {
 			return true
 		}
@@ -1085,7 +1091,8 @@ func antigravityCLIProviderCapabilities() Capabilities {
 	source.ForceReplaceOnParse = CapabilitySupported
 	source.ChangedPathRelevance = CapabilitySupported
 	return Capabilities{
-		Source: source,
+		Source:     source,
+		RawCapture: RawCaptureCapabilities{Support: CapabilitySupported, Shape: RawCaptureShapeSQLiteArchive, Append: RawCaptureAppendReplaceOnly, Snapshot: RawCaptureSnapshotOnlineBackup},
 		Content: ContentCapabilities{
 			FirstMessage:         CapabilitySupported,
 			SessionName:          CapabilitySupported,
@@ -1100,12 +1107,16 @@ func antigravityCLIProviderCapabilities() Capabilities {
 		},
 		// The fingerprint covers the summary store's workspace and parent,
 		// which change without touching the conversation's own files.
+		// SkipCacheFreshWithoutStoredRow keeps skipped empty implicit
+		// placeholders cached while no row exists; any companion change alters
+		// the composite hash in the cache key and invalidates the skip entry.
 		// PartialDiscovery lets healthy standalone or sibling-instance roots
 		// keep syncing when another container or instance is unreadable, while
 		// still reporting DiscoveryIncompleteError so nothing is tombstoned.
 		Sync: ProviderSyncSemantics{
 			FingerprintHashInCacheKey:           true,
 			FingerprintHashRequiredForFreshness: true,
+			SkipCacheFreshWithoutStoredRow:      true,
 			PartialDiscovery:                    true,
 			EphemeralSources:                    true,
 		},

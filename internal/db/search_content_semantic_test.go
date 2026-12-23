@@ -83,6 +83,7 @@ func (f *fakeVectorSearcher) resolveRef(ref MessageRef) UnitRef {
 }
 
 func TestSearchContentSemanticNoSearcherUnavailable(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	assert.False(t, d.HasSemantic(), "HasSemantic before wiring a searcher")
 
@@ -95,6 +96,7 @@ func TestSearchContentSemanticNoSearcherUnavailable(t *testing.T) {
 }
 
 func TestSearchContentSemanticRoutesAndPreservesRank(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	seedSearchSession(t, d, "s1", "alpha", [][2]string{
 		{"user", "hello world foo"},
@@ -127,6 +129,7 @@ func TestSearchContentSemanticRoutesAndPreservesRank(t *testing.T) {
 }
 
 func TestSearchContentSemanticProjectFilterDropsNonMatching(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	seedSearchSession(t, d, "s1", "alpha", [][2]string{
 		{"user", "hello world foo"},
@@ -148,6 +151,7 @@ func TestSearchContentSemanticProjectFilterDropsNonMatching(t *testing.T) {
 }
 
 func TestSearchContentSemanticLimitTrims(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	seedSearchSession(t, d, "s1", "alpha", [][2]string{{"user", "a"}})
 	seedSearchSession(t, d, "s2", "alpha", [][2]string{{"user", "b"}})
@@ -168,6 +172,7 @@ func TestSearchContentSemanticLimitTrims(t *testing.T) {
 }
 
 func TestSearchContentSemanticCursorRejected(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	d.SetVectorSearcher(&fakeVectorSearcher{})
 
@@ -181,6 +186,7 @@ func TestSearchContentSemanticCursorRejected(t *testing.T) {
 }
 
 func TestSearchContentSemanticToolInputSourceRejected(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	d.SetVectorSearcher(&fakeVectorSearcher{})
 
@@ -194,6 +200,7 @@ func TestSearchContentSemanticToolInputSourceRejected(t *testing.T) {
 }
 
 func TestSearchContentSemanticMessagesSourceAllowed(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	seedSearchSession(t, d, "s1", "alpha", [][2]string{{"user", "hello"}})
 	d.SetVectorSearcher(&fakeVectorSearcher{hits: []VectorHit{
@@ -212,6 +219,7 @@ func TestSearchContentSemanticMessagesSourceAllowed(t *testing.T) {
 // hit's session row and is_sidechain from the anchor ordinal's message row,
 // while a top-level session yields empty lineage.
 func TestEnrichSemanticHitsCarriesLineage(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "parent", "proj", func(s *Session) {
 		s.UserMessageCount = 2
@@ -273,6 +281,7 @@ func TestEnrichSemanticHitsCarriesLineage(t *testing.T) {
 // range and subordinate flag populated) enriches by the anchor ordinal: the
 // match carries the anchor message's role and timestamp.
 func TestSearchContentSemanticAnchorOrdinalHit(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	seedSearchSession(t, d, "s1", "alpha", [][2]string{
 		{"user", "the question"},
@@ -307,6 +316,7 @@ func TestSearchContentSemanticAnchorOrdinalHit(t *testing.T) {
 // raw; redacting the full message content (which has both markers) must
 // still catch and mask it.
 func TestSearchContentSemanticRedactsSecretPastChunkTruncation(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	pem := "-----BEGIN RSA PRIVATE KEY-----\n" +
 		strings.Repeat("MIIBSECRETKEYMATERIAL0123456789ABCDEF\n", 5) +
@@ -344,6 +354,7 @@ func TestSearchContentSemanticRedactsSecretPastChunkTruncation(t *testing.T) {
 // above a top-level unit drops below it, while each match keeps the
 // searcher's own score.
 func TestSearchContentSemanticSubordinatePenaltyReorders(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	seedSearchSession(t, d, "subchain", "alpha", [][2]string{
 		{"assistant", "sidechain answer text"},
@@ -381,6 +392,7 @@ func TestSearchContentSemanticSubordinatePenaltyReorders(t *testing.T) {
 // anchor sidechain flag) while Ordinal stays the anchor ordinal; a top-level
 // single-message unit leaves them all zero so its JSON is unchanged.
 func TestSearchContentSemanticMatchCarriesUnitRangeAndLineage(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "parent", "proj", func(s *Session) {
 		s.UserMessageCount = 2
@@ -468,6 +480,7 @@ func TestSearchContentSemanticMatchCarriesUnitRangeAndLineage(t *testing.T) {
 // omitempty lineage keys stay absent when zero-valued (top-level session, no
 // sidechain), keeping FTS/substring/regex responses free of noise keys.
 func TestContentMatchJSONUnitFieldsOmittedForLexicalMatches(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	seedSearchSession(t, d, "s1", "proj", [][2]string{
 		{"user", "find the zebra here"},
@@ -489,5 +502,75 @@ func TestContentMatchJSONUnitFieldsOmittedForLexicalMatches(t *testing.T) {
 	} {
 		assert.NotContains(t, string(data), `"`+key+`"`,
 			"lexical match JSON must not grow semantic-only keys")
+	}
+}
+
+// Semantic and hybrid matches carry the anchor message's persisted is_system
+// flag, the same as lexical matches, so a caller can tell archived system
+// content such as hook output from conversation.
+func TestSearchContentSemanticAndHybridMarkSystemAnchors(t *testing.T) {
+	for _, mode := range []string{"semantic", "hybrid"} {
+		t.Run(mode, func(t *testing.T) {
+			d := testDB(t)
+			insertSession(t, d, "s1", "proj", func(s *Session) {
+				s.UserMessageCount = 2
+			})
+			require.NoError(t, d.ReplaceSessionMessages(t.Context(), "s1", []Message{
+				{
+					SessionID: "s1", Ordinal: 0, Role: "user",
+					Content: "typed retry marker", Timestamp: "2026-05-20T12:00:00Z",
+				},
+				{
+					SessionID: "s1", Ordinal: 1, Role: "user", IsSystem: true,
+					Content: "hook retry marker", Timestamp: "2026-05-20T12:00:01Z",
+				},
+			}))
+			d.SetVectorSearcher(&fakeVectorSearcher{hits: []VectorHit{
+				{SessionID: "s1", Ordinal: 1, OrdinalStart: 1, OrdinalEnd: 1, Score: 0.9, Snippet: "hook retry marker"},
+				{SessionID: "s1", Ordinal: 0, OrdinalStart: 0, OrdinalEnd: 0, Score: 0.5, Snippet: "typed retry marker"},
+			}})
+
+			page, err := d.SearchContent(t.Context(), ContentSearchFilter{
+				Pattern: "retry marker", Mode: mode, Limit: 50,
+			})
+			require.NoError(t, err)
+			system := map[int]bool{}
+			for _, m := range page.Matches {
+				system[m.Ordinal] = m.System
+			}
+			assert.Equal(t, map[int]bool{0: false, 1: true}, system)
+		})
+	}
+}
+
+type projectConceptTestSearcher struct {
+	fakeVectorSearcher
+	projectCalls int
+}
+
+func (s *projectConceptTestSearcher) PrepareProjectConceptSearch(ctx context.Context, query string) (VectorSearchPage, int, error) {
+	s.projectCalls++
+	return s.PrepareSemanticSearch(ctx, query)
+}
+
+func TestSelectSurvivingVectorHitsProjectConcept(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		project    string
+		candidates *VectorCandidates
+		want       int
+	}{
+		{name: "project concept", project: "project-a", candidates: &VectorCandidates{}, want: 1},
+		{name: "concept without project", candidates: &VectorCandidates{}},
+		{name: "project semantic search", project: "project-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			searcher := &projectConceptTestSearcher{}
+			filter := ContentSearchFilter{Project: tc.project, Candidates: tc.candidates, Limit: 1}
+			allow := func(context.Context, ContentSearchFilter, []string) (map[string]bool, error) { return nil, nil }
+			_, err := SelectSurvivingVectorHits(t.Context(), filter, searcher, 1, allow)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, searcher.projectCalls)
+		})
 	}
 }

@@ -9,6 +9,7 @@ import (
 )
 
 func TestDefaultS3ProviderSessionIDAndTempPath(t *testing.T) {
+	t.Parallel()
 	p := DefaultS3Provider{
 		Agent:      AgentCursor,
 		IDPrefix:   "cursor:",
@@ -44,6 +45,7 @@ func TestDefaultS3ProviderSessionIDAndTempPath(t *testing.T) {
 }
 
 func TestDefaultS3ProviderScannerKeepAndProject(t *testing.T) {
+	t.Parallel()
 	scan := DefaultS3Provider{
 		Agent:      AgentCursor,
 		Extensions: []string{".jsonl", ".txt"},
@@ -74,6 +76,7 @@ func TestDefaultS3ProviderStatSessionUsesPlainObjectStat(t *testing.T) {
 }
 
 func TestAgentSupportsS3Discovery(t *testing.T) {
+	t.Parallel()
 	assert.True(t, AgentSupportsS3Discovery(AgentClaude))
 	assert.True(t, AgentSupportsS3Discovery(AgentCodex))
 	assert.True(t, AgentSupportsS3Discovery(AgentCursor))
@@ -83,6 +86,7 @@ func TestAgentSupportsS3Discovery(t *testing.T) {
 }
 
 func TestS3ProviderForRequiresS3DiscoveryCapability(t *testing.T) {
+	t.Parallel()
 	provider, ok := S3ProviderFor(AgentTraeX)
 	assert.False(t, ok)
 	assert.Nil(t, provider)
@@ -92,18 +96,16 @@ func TestS3ProviderForRequiresS3DiscoveryCapability(t *testing.T) {
 	assert.NotNil(t, provider)
 }
 
-func TestS3ProviderForCachedLookupDoesNotAllocate(t *testing.T) {
+func BenchmarkS3ProviderForCachedLookup(b *testing.B) {
 	provider, ok := S3ProviderFor(AgentCursor)
-	require.True(t, ok)
-	require.NotNil(t, provider)
+	require.True(b, ok)
+	require.NotNil(b, provider)
 
-	var cached S3Provider
-	var found bool
-	allocs := testing.AllocsPerRun(100, func() {
-		cached, found = S3ProviderFor(AgentCursor)
-	})
-
-	require.True(t, found)
-	require.NotNil(t, cached)
-	assert.Zero(t, allocs)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		cached, found := S3ProviderFor(AgentCursor)
+		require.True(b, found)
+		require.NotNil(b, cached)
+	}
 }

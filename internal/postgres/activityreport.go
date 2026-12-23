@@ -38,6 +38,9 @@ import (
 func (s *Store) GetActivityReport(
 	ctx context.Context, f db.AnalyticsFilter, q activity.Query,
 ) (activity.Report, error) {
+	if err := s.checkUsageCountersReady(); err != nil {
+		return activity.Report{}, err
+	}
 	artifacts, err := s.BuildActivityReportArtifacts(ctx, f, q, nil)
 	if err != nil {
 		return activity.Report{}, err
@@ -182,6 +185,9 @@ func (s *Store) BuildActivityReportArtifacts(
 	q activity.Query,
 	onProgress activity.ProgressFunc,
 ) (activity.CandidateArtifacts, error) {
+	if err := s.checkUsageCountersReady(); err != nil {
+		return activity.CandidateArtifacts{}, err
+	}
 	activity.ReportProgress(onProgress, activity.Progress{Phase: activity.ProgressLoadingSessions})
 	f.IncludeSubagents = true
 	f.IncludeForks = true
@@ -474,7 +480,7 @@ func (s *Store) activityReportSessions(
 }
 
 func (s *Store) activityLaunchedSQL() string {
-	launched := `s.relationship_type = 'subagent' AND COALESCE(s.parent_session_id, '') <> '' AND COALESCE(s.external_parent_session_id, '') = s.parent_session_id AND COALESCE(s.parser_parent_session_id, '') = '' AND NOT EXISTS (SELECT 1 FROM tool_calls tc WHERE tc.subagent_session_id = s.id AND tc.session_id <> s.id)`
+	launched := `s.relationship_type = 'subagent' AND COALESCE(s.parent_session_id, '') <> '' AND COALESCE(s.external_parent_session_id, '') = s.parent_session_id AND COALESCE(s.parser_parent_session_id, '') = '' AND NOT ` + db.SpawnEdgeExistsDialectSQL("s", db.PostgresQueryDialect())
 	if s.hostedRelations {
 		launched += ` AND s.provenance_kind = 'legacy'`
 	}
@@ -508,7 +514,8 @@ func (s *Store) activityReportSessionsWhere(ctx context.Context, f db.AnalyticsF
 		s.is_automated,
 		s.relationship_type = 'subagent' AS is_subagent,
 		(` + launched + `) AS is_launched,
-		CASE WHEN s.relationship_type = 'subagent' THEN COALESCE(s.parent_session_id, '') ELSE '' END
+		CASE WHEN s.relationship_type = 'subagent' THEN COALESCE(s.parent_session_id, '') ELSE '' END,
+		s.git_branch
 	FROM sessions s
 	WHERE ` + where + `
 		AND (COALESCE(s.ended_at,
@@ -542,6 +549,7 @@ func (s *Store) activityReportSessionsWhere(ctx context.Context, f db.AnalyticsF
 		if err := rows.Scan(
 			&m.SessionID, &explicitTitle, &m.Project, &m.Agent,
 			&m.Machine, &startedAt, &endedAt, &m.IsAutomated, &m.IsSubagent, &m.IsLaunched, &m.ParentSessionID,
+			&m.GitBranch,
 		); err != nil {
 			return nil, nil, fmt.Errorf(
 				"scanning activity report session: %w", err)

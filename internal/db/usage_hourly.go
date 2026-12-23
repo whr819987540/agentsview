@@ -1,18 +1,21 @@
 package db
 
 import (
+	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
-	"sort"
+	"strings"
 	"time"
 
-	"go.kenn.io/agentsview/internal/activity"
 	"go.kenn.io/agentsview/internal/export"
 	"go.kenn.io/agentsview/internal/money"
+	"go.kenn.io/agentsview/internal/timeutil"
+	"go.kenn.io/agentsview/internal/usagefacts"
 )
 
 // MaxHourlyUsageDays is the maximum inclusive calendar-day span served by
@@ -22,7 +25,12 @@ const MaxHourlyUsageDays = 31
 // HourlyUsageEntry holds token counts and cost for one local hour bucket.
 // Hour is the UTC RFC3339 instant at the start of the bucket.
 type HourlyUsageEntry struct {
-	Hour                string             `json:"hour"`
+	Hour string `json:"hour"`
+	// Start and End bound the bucket in the requested timezone, and Date is
+	// the local calendar date of Start. End is exclusive.
+	Start               string             `json:"start" required:"false"`
+	End                 string             `json:"end" required:"false"`
+	Date                string             `json:"date" required:"false"`
 	InputTokens         int                `json:"inputTokens"`
 	OutputTokens        int                `json:"outputTokens"`
 	CacheCreationTokens int                `json:"cacheCreationTokens"`
@@ -59,14 +67,16 @@ func (e HourlyUsageEntry) MarshalJSON() ([]byte, error) {
 // HourlyUsageResult wraps hourly usage entries and the resolved UTC window
 // boundaries [Start, End) covering the requested local calendar dates [From, To].
 type HourlyUsageResult struct {
-	From     string                            `json:"from"`
-	To       string                            `json:"to"`
-	Timezone string                            `json:"timezone"`
-	Start    string                            `json:"start"`
-	End      string                            `json:"end"`
-	Projects map[string]export.ProjectMapEntry `json:"projects"`
-	Hourly   []HourlyUsageEntry                `json:"hourly"`
-	Totals   UsageTotals                       `json:"totals"`
+	SchemaVersion int                               `json:"schema_version,omitempty,omitzero"`
+	Pricing       *export.PricingBlock              `json:"pricing,omitempty"`
+	From          string                            `json:"from"`
+	To            string                            `json:"to"`
+	Timezone      string                            `json:"timezone"`
+	Start         string                            `json:"start"`
+	End           string                            `json:"end"`
+	Projects      map[string]export.ProjectMapEntry `json:"projects"`
+	Hourly        []HourlyUsageEntry                `json:"hourly"`
+	Totals        UsageTotals                       `json:"totals"`
 }
 
 // Clone copies the slices and maps that response builders may mutate.
@@ -101,9 +111,9 @@ func SanitizeHourlyUsageProjectLabelsWithCatalog(
 // HourlyUsageWindow resolves the half-open UTC [start, end) window and
 // inclusive calendar-day span for local dates [from, to] in loc. The window
 // runs from the first instant of from to the first instant of the day after
-// to, the day bounds FrictionDayBounds gives and daily usage buckets by, so a
-// local midnight that daylight saving time skips moves neither end into a
-// neighboring day. The day count comes from the calendar dates alone.
+// to, the civil day bounds daily usage buckets by, so a local midnight that
+// daylight saving time skips moves neither end into a neighboring day. The
+// day count comes from the calendar dates alone.
 func HourlyUsageWindow(
 	from, to string, loc *time.Location,
 ) (start, end time.Time, days int, err error) {
@@ -113,11 +123,11 @@ func HourlyUsageWindow(
 	if loc == nil {
 		loc = time.UTC
 	}
-	fromDay, err := time.Parse("2006-01-02", from)
+	fromDay, err := time.Parse(time.DateOnly, from)
 	if err != nil {
 		return time.Time{}, time.Time{}, 0, fmt.Errorf("invalid from date %q: %w", from, err)
 	}
-	toDay, err := time.Parse("2006-01-02", to)
+	toDay, err := time.Parse(time.DateOnly, to)
 	if err != nil {
 		return time.Time{}, time.Time{}, 0, fmt.Errorf("invalid to date %q: %w", to, err)
 	}
@@ -128,219 +138,377 @@ func HourlyUsageWindow(
 	if days > MaxHourlyUsageDays {
 		return time.Time{}, time.Time{}, days, fmt.Errorf("hourly usage supports at most %d days", MaxHourlyUsageDays)
 	}
-	start = frictionDateStart(fromDay, loc)
-	end = frictionDateStart(toDay.AddDate(0, 0, 1), loc)
+	start, _, err = timeutil.DateBounds(from, loc)
+	if err != nil {
+		return time.Time{}, time.Time{}, 0, fmt.Errorf("invalid from date %q: %w", from, err)
+	}
+	_, end, err = timeutil.DateBounds(to, loc)
+	if err != nil {
+		return time.Time{}, time.Time{}, 0, fmt.Errorf("invalid to date %q: %w", to, err)
+	}
 	return start.UTC(), end.UTC(), days, nil
 }
 
-// HourlyBucketForTime maps t into its 1-hour bucket anchored at rangeStart
-// within the half-open [rangeStart, rangeEnd) window. Anchoring at rangeStart
-// preserves local hour boundaries across DST transitions and fractional-hour
-// timezones such as UTC+05:30.
-func HourlyBucketForTime(t, rangeStart, rangeEnd time.Time) (string, bool) {
+// HourlyBucketForTime returns the UTC start of the 1-hour bucket holding t
+// within the half-open [rangeStart, rangeEnd) window. Buckets are anchored at
+// rangeStart, which keeps them on local hour boundaries across whole-hour DST
+// transitions and in fractional-hour timezones such as UTC+05:30. The usage
+// chart steps through the window by exact hours, so a bucket never shrinks at
+// a 30-minute transition; only the window's end can shorten the last one.
+func HourlyBucketForTime(t, rangeStart, rangeEnd time.Time) (time.Time, bool) {
 	utc := t.UTC()
 	if utc.Before(rangeStart) || !utc.Before(rangeEnd) {
-		return "", false
+		return time.Time{}, false
 	}
-	return rangeStart.Add(utc.Sub(rangeStart).Truncate(time.Hour)).UTC().Format(time.RFC3339), true
+	return rangeStart.Add(utc.Sub(rangeStart).Truncate(time.Hour)).UTC(), true
 }
 
-// HourlyBucketForTimestamp parses ts in loc and maps it into its 1-hour bucket
-// within [rangeStart, rangeEnd). Date-only fallback values land at the first
-// instant of that local calendar date, matching LocalDate even when daylight
-// saving time skips its midnight.
-func HourlyBucketForTimestamp(
-	ts string, loc *time.Location, rangeStart, rangeEnd time.Time,
-) (string, bool) {
+// hourlyUsageInstant parses a stored usage timestamp. Date-only fallback values
+// land at the first instant of that local calendar date, matching LocalDate
+// even when daylight saving time skips its midnight.
+func hourlyUsageInstant(ts string, loc *time.Location) (time.Time, bool) {
 	if t, ok := LocalTime(ts, loc); ok {
-		return HourlyBucketForTime(t, rangeStart, rangeEnd)
+		return t, true
 	}
-	if len(ts) >= 10 {
-		if d, _, err := FrictionDayBounds(ts[:10], loc); err == nil {
-			return HourlyBucketForTime(d, rangeStart, rangeEnd)
+	if len(ts) >= len(time.DateOnly) {
+		if day, _, err := timeutil.DateBounds(ts[:len(time.DateOnly)], loc); err == nil {
+			return day, true
 		}
 	}
-	return "", false
+	return time.Time{}, false
 }
 
-// HourlyUsageBucketKey identifies one breakdown slice for hourly aggregation.
-type HourlyUsageBucketKey struct {
-	Hour       string
-	Project    string
-	Agent      string
-	Machine    string
-	Model      string
-	ProviderID string
-}
-
-// HourlyUsageBucket holds summed token counters and allocated cost for one key.
-type HourlyUsageBucket struct {
-	InputTokens         int
-	OutputTokens        int
-	CacheCreationTokens int
-	CacheReadTokens     int
-	Cost                money.Money
-}
-
-// HourlyUsageSessionCost tracks per-session estimated and authoritative costs
-// prior to final allocation across hourly buckets.
-type HourlyUsageSessionCost struct {
-	Estimated     map[HourlyUsageBucketKey]money.Money
+// HourlyUsageRow is one deduplicated, priced usage contribution.
+type HourlyUsageRow struct {
+	// SessionID is the session the row is charged to. Leave it empty for
+	// account rows and for sessions known to report no authoritative total:
+	// their cost then goes straight into its bucket.
+	SessionID                                  string
+	Project, Agent, Machine, Model, ProviderID string
+	Time                                       time.Time
+	InputTokens, OutputTokens                  int
+	CacheCreationTokens, CacheReadTokens       int
+	Cost, Savings                              money.Money
+	// Authoritative is the session total this row reports, or nil. The last
+	// one added for a session wins.
 	Authoritative *money.Money
 }
 
-// AllocateHourlyUsageSessionCosts distributes each session's authoritative or
-// estimated cost across its hourly buckets.
-func AllocateHourlyUsageSessionCosts(
-	ctx context.Context,
-	sessionCosts map[string]HourlyUsageSessionCost,
-	accum map[HourlyUsageBucketKey]*HourlyUsageBucket,
-) error {
-	sessionIDs := make([]string, 0, len(sessionCosts))
-	for sessionID := range sessionCosts {
-		sessionIDs = append(sessionIDs, sessionID)
+// hourlyUsageKey is one breakdown slice of one bucket; hour is the Unix time
+// of the bucket's start.
+type hourlyUsageKey struct {
+	hour                                       int64
+	project, agent, machine, model, providerID string
+}
+
+type hourlyBucketMeta struct {
+	start, end time.Time // In the requested timezone.
+	date       string
+	// splitDate marks a bucket with local midnight inside it, which happens
+	// after a daylight saving shift that is not a whole number of hours.
+	splitDate bool
+}
+
+func (m hourlyBucketMeta) localDate(t time.Time) string {
+	if m.splitDate {
+		return t.In(m.start.Location()).Format(time.DateOnly)
 	}
-	sort.Strings(sessionIDs)
-	for _, sessionID := range sessionIDs {
-		sc := sessionCosts[sessionID]
-		if sc.Authoritative != nil {
-			keys := make([]HourlyUsageBucketKey, 0, len(sc.Estimated))
-			for key := range sc.Estimated {
-				keys = append(keys, key)
+	return m.date
+}
+
+type hourlySessionCost struct {
+	// estimated maps each daily allocation group to its cost per bucket hour.
+	estimated     map[usageCostAllocationKey]map[int64]money.Money
+	authoritative *money.Money
+}
+
+// HourlyUsageBuilder accumulates deduplicated, priced usage rows into hourly
+// buckets with agent, model, project, and machine breakdowns, and splits an
+// authoritative session cost so hourly sums match daily usage. SQLite,
+// PostgreSQL, and ClickHouse share it for identical semantics.
+type HourlyUsageBuilder struct {
+	filter           UsageFilter
+	loc              *time.Location
+	start, end       time.Time
+	useAuthoritative bool
+	hours            map[int64]hourlyBucketMeta
+	buckets          map[hourlyUsageKey]*usageDailyFactsBucket
+	sessionCosts     map[string]hourlySessionCost
+	projectLabels    map[string]struct{}
+	totalSavings     money.Money
+}
+
+// NewHourlyUsageBuilder starts an hourly aggregation for the filter's local
+// dates. It fails when HourlyUsageWindow rejects them.
+func NewHourlyUsageBuilder(filter UsageFilter) (*HourlyUsageBuilder, error) {
+	loc := filter.Location()
+	start, end, _, err := HourlyUsageWindow(filter.From, filter.To, loc)
+	if err != nil {
+		return nil, err
+	}
+	return &HourlyUsageBuilder{
+		filter: filter,
+		loc:    loc,
+		start:  start,
+		end:    end,
+		// A model filter uses estimates even when Copilot reports a session total.
+		useAuthoritative: !filter.HasModelFilter(),
+		hours:            make(map[int64]hourlyBucketMeta),
+		buckets:          make(map[hourlyUsageKey]*usageDailyFactsBucket),
+		sessionCosts:     make(map[string]hourlySessionCost),
+		projectLabels:    make(map[string]struct{}),
+	}, nil
+}
+
+// Window returns the UTC [start, end) range the builder accepts.
+func (b *HourlyUsageBuilder) Window() (start, end time.Time) { return b.start, b.end }
+
+// Contains reports whether t falls in the window. Readers check it before
+// deduplicating, so a copy outside the window cannot claim a row inside it.
+func (b *HourlyUsageBuilder) Contains(t time.Time) bool {
+	return !t.Before(b.start) && t.Before(b.end)
+}
+
+func (b *HourlyUsageBuilder) bucketMeta(start time.Time) hourlyBucketMeta {
+	hour := start.Unix()
+	meta, ok := b.hours[hour]
+	if !ok {
+		end := start.Add(time.Hour)
+		if end.After(b.end) {
+			end = b.end
+		}
+		meta = hourlyBucketMeta{
+			start: start.In(b.loc), end: end.In(b.loc),
+			date: start.In(b.loc).Format(time.DateOnly),
+		}
+		meta.splitDate = meta.end.Add(-time.Nanosecond).Format(time.DateOnly) != meta.date
+		b.hours[hour] = meta
+	}
+	return meta
+}
+
+// Add records one row. Rows outside the window are ignored.
+func (b *HourlyUsageBuilder) Add(row HourlyUsageRow) error {
+	start, ok := HourlyBucketForTime(row.Time, b.start, b.end)
+	if !ok {
+		return nil
+	}
+	meta := b.bucketMeta(start)
+	hour := start.Unix()
+	key := hourlyUsageKey{hour, row.Project, row.Agent, row.Machine, row.Model, row.ProviderID}
+	bucket := b.buckets[key]
+	if bucket == nil {
+		bucket = &usageDailyFactsBucket{}
+		b.buckets[key] = bucket
+	}
+	bucket.input += row.InputTokens
+	bucket.output += row.OutputTokens
+	bucket.cacheWrite += row.CacheCreationTokens
+	bucket.cacheRead += row.CacheReadTokens
+	if row.Project != "" {
+		b.projectLabels[row.Project] = struct{}{}
+	}
+	var err error
+	if b.totalSavings, err = money.Add(b.totalSavings, row.Savings); err != nil {
+		return fmt.Errorf("summing hourly usage cache savings: %w", err)
+	}
+	if !b.useAuthoritative || row.SessionID == "" {
+		if bucket.cost, err = money.Add(bucket.cost, row.Cost); err != nil {
+			return fmt.Errorf("summing hourly usage cost: %w", err)
+		}
+		return nil
+	}
+	group := usageCostAllocationKey{
+		date: meta.localDate(row.Time), project: row.Project, agent: row.Agent,
+		machine: row.Machine, model: row.Model, providerID: row.ProviderID,
+	}
+	session := b.sessionCosts[row.SessionID]
+	if session.estimated == nil {
+		session.estimated = make(map[usageCostAllocationKey]map[int64]money.Money)
+	}
+	byHour := session.estimated[group]
+	if byHour == nil {
+		byHour = make(map[int64]money.Money)
+		session.estimated[group] = byHour
+	}
+	if byHour[hour], err = money.Add(byHour[hour], row.Cost); err != nil {
+		return fmt.Errorf("summing hourly usage session cost: %w", err)
+	}
+	if row.Authoritative != nil {
+		session.authoritative = new(*row.Authoritative)
+	}
+	b.sessionCosts[row.SessionID] = session
+	return nil
+}
+
+func (b *HourlyUsageBuilder) addGroupCost(group usageCostAllocationKey, hour int64, cost money.Money) error {
+	bucket := b.buckets[hourlyUsageKey{hour, group.project, group.agent, group.machine, group.model, group.providerID}]
+	if bucket == nil {
+		return errors.New("hourly usage cost has no token bucket")
+	}
+	var err error
+	if bucket.cost, err = money.Add(bucket.cost, cost); err != nil {
+		return fmt.Errorf("summing hourly usage cost: %w", err)
+	}
+	return nil
+}
+
+func (b *HourlyUsageBuilder) allocateSession(ctx context.Context, session hourlySessionCost, resolver *export.PricingResolver) error {
+	if session.authoritative == nil {
+		for group, byHour := range session.estimated {
+			for hour, cost := range byHour {
+				if err := b.addGroupCost(group, hour, cost); err != nil {
+					return err
+				}
 			}
-			sort.Slice(keys, func(i, j int) bool {
-				a, b := keys[i], keys[j]
-				if a.Hour != b.Hour {
-					return a.Hour < b.Hour
-				}
-				if a.Project != b.Project {
-					return a.Project < b.Project
-				}
-				if a.Agent != b.Agent {
-					return a.Agent < b.Agent
-				}
-				if a.Machine != b.Machine {
-					return a.Machine < b.Machine
-				}
-				if a.ProviderID != b.ProviderID {
-					return a.ProviderID < b.ProviderID
-				}
-				return a.Model < b.Model
-			})
-			weights := make([]money.Money, len(keys))
-			for i, key := range keys {
-				weights[i] = sc.Estimated[key]
+		}
+		return nil
+	}
+	resolver.RecordUnattributedReported()
+	// Allocate across daily groups first (matching GetDailyUsage), then divide
+	// each daily allocation across its hours so hourly sums match daily totals.
+	daily := make(map[usageCostAllocationKey]money.Money, len(session.estimated))
+	for group, byHour := range session.estimated {
+		var sum money.Money
+		for _, cost := range byHour {
+			var err error
+			if sum, err = money.Add(sum, cost); err != nil {
+				return fmt.Errorf("summing hourly usage daily session cost: %w", err)
 			}
-			costs, err := export.AllocateCostByWeightContext(ctx, *sc.Authoritative, weights)
-			if err != nil {
+		}
+		daily[group] = sum
+	}
+	groups := sortedUsageCostAllocationKeys(daily)
+	weights := make([]money.Money, len(groups))
+	for i, group := range groups {
+		weights[i] = daily[group]
+	}
+	dailyCosts, err := export.AllocateCostByWeightContext(ctx, *session.authoritative, weights)
+	if err != nil {
+		return err
+	}
+	for i, group := range groups {
+		byHour := session.estimated[group]
+		hours := slices.Sorted(maps.Keys(byHour))
+		hourWeights := make([]money.Money, len(hours))
+		for j, hour := range hours {
+			hourWeights[j] = byHour[hour]
+		}
+		hourCosts, err := export.AllocateCostByWeightContext(ctx, dailyCosts[i], hourWeights)
+		if err != nil {
+			return err
+		}
+		for j, hour := range hours {
+			if err := b.addGroupCost(group, hour, hourCosts[j]); err != nil {
 				return err
-			}
-			for i, key := range keys {
-				b := accum[key]
-				if b == nil {
-					b = &HourlyUsageBucket{}
-					accum[key] = b
-				}
-				b.Cost, err = money.Add(b.Cost, costs[i])
-				if err != nil {
-					return fmt.Errorf("summing allocated hourly usage cost: %w", err)
-				}
-			}
-		} else {
-			for key, cost := range sc.Estimated {
-				b := accum[key]
-				if b == nil {
-					b = &HourlyUsageBucket{}
-					accum[key] = b
-				}
-				var err error
-				b.Cost, err = money.Add(b.Cost, cost)
-				if err != nil {
-					return fmt.Errorf("summing estimated hourly usage cost: %w", err)
-				}
 			}
 		}
 	}
 	return nil
 }
 
-// BuildHourlyUsageEntries turns accumulated hourly buckets into sorted
-// HourlyUsageEntry rows and range totals.
-func BuildHourlyUsageEntries(
-	accum map[HourlyUsageBucketKey]*HourlyUsageBucket,
-	breakdowns bool,
-	totalSavings money.Money,
-) ([]HourlyUsageEntry, UsageTotals, error) {
+// Build allocates authoritative session costs and returns the hourly entries in
+// time order with range totals. identities resolves the raw project labels the
+// rows used.
+func (b *HourlyUsageBuilder) Build(
+	ctx context.Context, resolver *export.PricingResolver,
+	identities func(context.Context, []string) (map[string]export.ProjectMapEntry, error),
+) (HourlyUsageResult, error) {
+	for _, sessionID := range slices.Sorted(maps.Keys(b.sessionCosts)) {
+		if err := b.allocateSession(ctx, b.sessionCosts[sessionID], resolver); err != nil {
+			return HourlyUsageResult{}, err
+		}
+	}
+	hourly, totals, err := b.entries()
+	if err != nil {
+		return HourlyUsageResult{}, err
+	}
+	pricing, err := resolver.BuildBlock()
+	if err != nil {
+		return HourlyUsageResult{}, fmt.Errorf("building hourly usage pricing block: %w", err)
+	}
+	projects, err := identities(ctx, SortedKeys(b.projectLabels))
+	if err != nil {
+		return HourlyUsageResult{}, err
+	}
+	timezone := b.filter.Timezone
+	if timezone == "" {
+		timezone = b.loc.String()
+	}
+	result := HourlyUsageResult{
+		SchemaVersion: export.UsageDailySchemaVersion,
+		Pricing:       &pricing,
+		From:          b.filter.From,
+		To:            b.filter.To,
+		Timezone:      timezone,
+		Start:         b.start.Format(time.RFC3339),
+		End:           b.end.Format(time.RFC3339),
+		Projects:      export.ProjectMapForWire(projects),
+		Hourly:        hourly,
+		Totals:        totals,
+	}
+	SanitizeHourlyUsageProjectLabelsWithCatalog(&result, projects)
+	return result, nil
+}
+
+// entries folds the buckets into one entry per hour, sorted by time.
+func (b *HourlyUsageBuilder) entries() ([]HourlyUsageEntry, UsageTotals, error) {
 	type hourFacts struct {
 		models, projects, agents, machines map[string]usageDailyFactsBucket
 	}
-	hours := make(map[string]*hourFacts)
-	for key, bucket := range accum {
-		if bucket == nil {
-			continue
-		}
-		fb := usageDailyFactsBucket{
-			input:      bucket.InputTokens,
-			output:     bucket.OutputTokens,
-			cacheWrite: bucket.CacheCreationTokens,
-			cacheRead:  bucket.CacheReadTokens,
-			cost:       bucket.Cost,
-		}
-		hour := hours[key.Hour]
-		if hour == nil {
-			hour = &hourFacts{models: make(map[string]usageDailyFactsBucket)}
-			if breakdowns {
-				hour.projects = make(map[string]usageDailyFactsBucket)
-				hour.agents = make(map[string]usageDailyFactsBucket)
-				hour.machines = make(map[string]usageDailyFactsBucket)
+	byHour := make(map[int64]*hourFacts)
+	for key, bucket := range b.buckets {
+		facts := byHour[key.hour]
+		if facts == nil {
+			facts = &hourFacts{
+				models:   make(map[string]usageDailyFactsBucket),
+				projects: make(map[string]usageDailyFactsBucket),
+				agents:   make(map[string]usageDailyFactsBucket),
+				machines: make(map[string]usageDailyFactsBucket),
 			}
-			hours[key.Hour] = hour
+			byHour[key.hour] = facts
 		}
-		var err error
-		hour.models[key.Model], err = addUsageDailyFactsBucket(hour.models[key.Model], fb)
-		if err != nil {
-			return nil, UsageTotals{}, err
-		}
-		if breakdowns {
-			hour.projects[key.Project], err = addUsageDailyFactsBucket(hour.projects[key.Project], fb)
-			if err == nil {
-				hour.agents[key.Agent], err = addUsageDailyFactsBucket(hour.agents[key.Agent], fb)
-			}
-			if err == nil {
-				hour.machines[key.Machine], err = addUsageDailyFactsBucket(hour.machines[key.Machine], fb)
-			}
+		for _, slice := range []struct {
+			buckets map[string]usageDailyFactsBucket
+			name    string
+		}{
+			{facts.models, key.model},
+			{facts.projects, key.project},
+			{facts.agents, key.agent},
+			{facts.machines, key.machine},
+		} {
+			sum, err := addUsageDailyFactsBucket(slice.buckets[slice.name], *bucket)
 			if err != nil {
 				return nil, UsageTotals{}, err
 			}
+			slice.buckets[slice.name] = sum
 		}
 	}
 
-	hourKeys := make([]string, 0, len(hours))
-	for hour := range hours {
-		hourKeys = append(hourKeys, hour)
-	}
-	sort.Strings(hourKeys)
-
-	hourly := make([]HourlyUsageEntry, 0, len(hourKeys))
-	var totals UsageTotals
-	for _, hourKey := range hourKeys {
-		hour := hours[hourKey]
-		if hour == nil {
-			continue
+	hours := slices.Sorted(maps.Keys(byHour))
+	hourly := make([]HourlyUsageEntry, 0, len(hours))
+	totals := UsageTotals{CacheSavings: b.totalSavings}
+	for _, hour := range hours {
+		facts, meta := byHour[hour], b.hours[hour]
+		entry := HourlyUsageEntry{
+			Hour:              meta.start.UTC().Format(time.RFC3339),
+			Start:             meta.start.Format(time.RFC3339),
+			End:               meta.end.Format(time.RFC3339),
+			Date:              meta.date,
+			ModelsUsed:        sortedUsageDailyBucketNames(facts.models),
+			ModelBreakdowns:   make([]ModelBreakdown, 0, len(facts.models)),
+			ProjectBreakdowns: []ProjectBreakdown{},
+			AgentBreakdowns:   []AgentBreakdown{},
+			MachineBreakdowns: []MachineBreakdown{},
 		}
-		entry := HourlyUsageEntry{Hour: hourKey}
-		models := sortedUsageDailyBucketNames(hour.models)
-		entry.ModelsUsed = append([]string(nil), models...)
-		entry.ModelBreakdowns = make([]ModelBreakdown, 0, len(models))
-		for _, model := range models {
-			bucket := hour.models[model]
+		for _, model := range entry.ModelsUsed {
+			bucket := facts.models[model]
 			entry.InputTokens += bucket.input
 			entry.OutputTokens += bucket.output
 			entry.CacheCreationTokens += bucket.cacheWrite
 			entry.CacheReadTokens += bucket.cacheRead
 			var err error
-			entry.TotalCost, err = money.Add(entry.TotalCost, bucket.cost)
-			if err != nil {
+			if entry.TotalCost, err = money.Add(entry.TotalCost, bucket.cost); err != nil {
 				return nil, UsageTotals{}, fmt.Errorf("summing hourly entry cost: %w", err)
 			}
 			entry.ModelBreakdowns = append(entry.ModelBreakdowns, ModelBreakdown{
@@ -352,18 +520,17 @@ func BuildHourlyUsageEntries(
 				Cost:                bucket.cost,
 			})
 		}
-		if breakdowns {
-			entry.ProjectBreakdowns = usageDailyProjectBreakdowns(hour.projects)
-			entry.AgentBreakdowns = usageDailyAgentBreakdowns(hour.agents)
-			entry.MachineBreakdowns = usageDailyMachineBreakdowns(hour.machines)
-		} else {
-			entry.ProjectBreakdowns = []ProjectBreakdown{}
-			entry.AgentBreakdowns = []AgentBreakdown{}
-			entry.MachineBreakdowns = []MachineBreakdown{}
+		agents := usageDailyAgentBreakdowns(facts.agents)
+		for _, agent := range agents {
+			totals.CopilotAICredits += AICreditsFromCost(agent.Agent, agent.Cost)
+		}
+		if b.filter.Breakdowns {
+			entry.ProjectBreakdowns = usageDailyProjectBreakdowns(facts.projects)
+			entry.AgentBreakdowns = agents
+			entry.MachineBreakdowns = usageDailyMachineBreakdowns(facts.machines)
 		}
 		var err error
-		totals.TotalCost, err = money.Add(totals.TotalCost, entry.TotalCost)
-		if err != nil {
+		if totals.TotalCost, err = money.Add(totals.TotalCost, entry.TotalCost); err != nil {
 			return nil, UsageTotals{}, fmt.Errorf("summing hourly usage total: %w", err)
 		}
 		totals.InputTokens += entry.InputTokens
@@ -372,23 +539,15 @@ func BuildHourlyUsageEntries(
 		totals.CacheReadTokens += entry.CacheReadTokens
 		hourly = append(hourly, entry)
 	}
-	totals.CacheSavings = totalSavings
-	for key, bucket := range accum {
-		if bucket == nil {
-			continue
-		}
-		totals.CopilotAICredits += AICreditsFromCost(key.Agent, bucket.Cost)
-	}
 	return hourly, totals, nil
 }
 
 // GetHourlyUsage returns token usage and cost aggregated into 1-hour buckets
-// for the requested bounded date range.
-func (db *DB) GetHourlyUsage(
-	ctx context.Context, f UsageFilter,
-) (HourlyUsageResult, error) {
-	loc := f.Location()
-	if _, _, _, err := HourlyUsageWindow(f.From, f.To, loc); err != nil {
+// for the requested bounded date range. Warm reads come from the usage cache
+// without scanning the archive's messages table, and a finished result is kept
+// until usage, pricing, or project identity changes.
+func (db *DB) GetHourlyUsage(ctx context.Context, f UsageFilter) (HourlyUsageResult, error) {
+	if _, _, _, err := HourlyUsageWindow(f.From, f.To, f.Location()); err != nil {
 		return HourlyUsageResult{}, err
 	}
 	slot := UsageSlot(f, true)
@@ -416,159 +575,422 @@ func (db *DB) GetHourlyUsage(
 	return result.Clone(), nil
 }
 
-func (db *DB) getHourlyUsageUncached(
-	ctx context.Context, f UsageFilter,
-) (HourlyUsageResult, error) {
-	loc := f.Location()
-	rangeStart, rangeEnd, _, err := HourlyUsageWindow(f.From, f.To, loc)
+func (db *DB) getHourlyUsageUncached(ctx context.Context, filter UsageFilter) (HourlyUsageResult, error) {
+	builder, err := NewHourlyUsageBuilder(filter)
 	if err != nil {
 		return HourlyUsageResult{}, err
 	}
-
-	accum, sessionCosts, projectLabels, totalSavings, err := db.scanHourlyUsageRows(
-		ctx, f, loc, rangeStart, rangeEnd,
+	kind := usageQueryKindToken
+	if filter.ActiveSince == "" && filter.Termination == "" {
+		kind = usageQueryKindDayTotals
+	}
+	var facts []usageRollupFact
+	var sessions map[string]*usageQuerySession
+	snapshot, resolver, err := db.runUsageCacheWindow(ctx, filter, kind, true, "",
+		func(cache *usageCache, prepared usagePreparedWindow, resolver *export.PricingResolver) (usageQuerySnapshot, bool, error) {
+			return cache.readHourlyUsageFacts(ctx, prepared, filter, resolver, &facts, &sessions)
+		},
 	)
 	if err != nil {
 		return HourlyUsageResult{}, err
 	}
-
-	if err := AllocateHourlyUsageSessionCosts(ctx, sessionCosts, accum); err != nil {
+	if err := aggregateHourlyUsageFacts(builder, facts, sessions, snapshot, filter, resolver); err != nil {
 		return HourlyUsageResult{}, err
 	}
-	hourly, totals, err := BuildHourlyUsageEntries(accum, f.Breakdowns, totalSavings)
-	if err != nil {
-		return HourlyUsageResult{}, err
-	}
-
-	projects, err := db.usageProjectIdentityMap(ctx, SortedKeys(projectLabels))
-	if err != nil {
-		return HourlyUsageResult{}, err
-	}
-	tzName := f.Timezone
-	if tzName == "" {
-		tzName = loc.String()
-	}
-	result := HourlyUsageResult{
-		From:     f.From,
-		To:       f.To,
-		Timezone: tzName,
-		Start:    rangeStart.UTC().Format(time.RFC3339),
-		End:      rangeEnd.UTC().Format(time.RFC3339),
-		Projects: export.ProjectMapForWire(projects),
-		Hourly:   hourly,
-		Totals:   totals,
-	}
-	SanitizeHourlyUsageProjectLabelsWithCatalog(&result, projects)
-	return result, nil
+	return builder.Build(ctx, resolver, db.usageProjectIdentityMap)
 }
 
-func (db *DB) scanHourlyUsageRows(
-	ctx context.Context,
-	f UsageFilter,
-	loc *time.Location,
-	rangeStart, rangeEnd time.Time,
-) (
-	map[HourlyUsageBucketKey]*HourlyUsageBucket,
-	map[string]HourlyUsageSessionCost,
-	map[string]struct{},
-	money.Money,
-	error,
-) {
-	release, err := db.acquireBulkRead(ctx)
-	if err != nil {
-		return nil, nil, nil, money.Money{}, err
+func (cache *usageCache) readHourlyUsageFacts(
+	ctx context.Context, prepared usagePreparedWindow, filter UsageFilter,
+	resolver *export.PricingResolver,
+	outFacts *[]usageRollupFact, outSessions *map[string]*usageQuerySession,
+) (usageQuerySnapshot, bool, error) {
+	*outFacts = nil
+	*outSessions = make(map[string]*usageQuerySession)
+	return cache.withVerifiedUsageRead(ctx, prepared, filter, resolver,
+		func(conn *sql.Conn, timezoneID int64, snapshot *usageQuerySnapshot) error {
+			from, to := usageRollupDateBounds(*snapshot)
+			useCachedMeta := prepared.journaled && prepared.kind == usageQueryKindDayTotals
+			var sessions map[string]*usageQuerySession
+			if !useCachedMeta {
+				sessions = usageRollupSessionMap(*snapshot)
+			}
+			sessions, candidateIDs, err := readHourlyWindowSessions(ctx, conn, timezoneID, from, to, filter, sessions)
+			if err != nil {
+				return err
+			}
+			minPadMs, maxPadMs, hasPadBounds := hourlyPaddedMillisBounds(from, to, snapshot.location)
+			var facts []usageRollupFact
+			if len(candidateIDs) > 0 {
+				if facts, err = readHourlySessionFacts(ctx, conn, candidateIDs, sessions, snapshot.location, minPadMs, maxPadMs, hasPadBounds); err != nil {
+					return err
+				}
+			}
+			if snapshot.CursorHighWater > 0 && usageCursorIncluded(filter) {
+				cursorFacts, err := readHourlyCursorFacts(ctx, conn, *snapshot, minPadMs, maxPadMs, hasPadBounds)
+				if err != nil {
+					return err
+				}
+				facts = append(facts, cursorFacts...)
+			}
+			*outFacts, *outSessions = facts, sessions
+			return nil
+		},
+	)
+}
+
+func hourlyPaddedMillisBounds(from, to string, loc *time.Location) (minMs, maxMs int64, ok bool) {
+	if from == "" && to == "" {
+		return 0, 0, false
 	}
-	defer release()
-
-	pricing, err := db.loadPricingMap(ctx)
-	if err != nil {
-		return nil, nil, nil, money.Money{}, fmt.Errorf("loading pricing: %w", err)
+	if loc == nil {
+		loc = time.UTC
 	}
-	rateResolver := export.NewPricingResolver(pricing)
+	const pad = 24 * time.Hour
+	if t, err := time.ParseInLocation(time.DateOnly, from, loc); from != "" && err == nil {
+		minMs, ok = t.Add(-pad).UnixMilli(), true
+	}
+	if t, err := time.ParseInLocation(time.DateOnly, to, loc); to != "" && err == nil {
+		maxMs, ok = t.AddDate(0, 0, 1).Add(pad).UnixMilli(), true
+	}
+	return minMs, maxMs, ok
+}
 
-	bounds := usageBoundsForFilter(f)
-	query, rowsArgs := dailyUsageRowsSQLForBounds(
-		f, bounds, db.hasCursorUsageTable(ctx))
-	query, args := snapshotRankedDailyUsageRowsSQL(query, rowsArgs, f, bounds)
-	query = dailyUsageRowSelectFromSnapshotRowsWithMachine(query, f.Breakdowns)
-	query += ` ORDER BY u.ts ASC, u.session_id ASC,
-		COALESCE(u.message_ordinal, -1) ASC`
+func hourlyDatePred(b *QueryBuilder, from, to string) string {
+	cond := "1=1"
+	if from != "" {
+		cond += ` AND local_date>=` + b.Add(from)
+	}
+	if to != "" {
+		cond += ` AND local_date<=` + b.Add(to)
+	}
+	return cond
+}
 
-	rows, err := db.getReader().QueryContext(ctx, query, args...)
+func hourlyPadMillisPred(b *QueryBuilder, col string, minPadMs, maxPadMs int64) []string {
+	var conds []string
+	if minPadMs != 0 {
+		conds = append(conds, col+` >= `+b.Add(minPadMs))
+	}
+	if maxPadMs != 0 {
+		conds = append(conds, col+` < `+b.Add(maxPadMs))
+	}
+	return conds
+}
+
+// readHourlyWindowSessions discovers candidate sessions in [from, to] and
+// verifies each candidate's cached fact revision inside the active read
+// transaction. When presetSessions is nil (journaled day-totals path),
+// session metadata and PassesFilter are read from usage_rollup_installs;
+// otherwise presetSessions supplies archive-evaluated metadata and filters.
+func readHourlyWindowSessions(
+	ctx context.Context, conn *sql.Conn, timezoneID int64,
+	from, to string, filter UsageFilter, presetSessions map[string]*usageQuerySession,
+) (map[string]*usageQuerySession, []string, error) {
+	b := NewQueryBuilder(SQLiteQueryDialect(), 0)
+	fromCache := presetSessions == nil
+	var passing string
+	if fromCache {
+		if passing = strings.Join(BuildUsageSessionFilter(filter, b, ""), " AND "); passing == "" {
+			passing = "1=1"
+		}
+	}
+	selectCols := `s.session_id, s.fact_install_revision, cs.install_revision`
+	if fromCache {
+		selectCols = `s.session_id, s.project, s.baked_agent, s.machine, s.baked_started_at, s.git_branch, s.fact_install_revision, cs.install_revision, (` + passing + `)`
+	}
+	var query string
+	if from != "" || to != "" {
+		dailyCond, excCond := hourlyDatePred(b, from, to), hourlyDatePred(b, from, to)
+		tzArg := b.Add(timezoneID)
+		where := `s.timezone_id = ` + tzArg
+		if fromCache {
+			if wp := strings.Join(BuildUsageSessionFilter(filter, b, ""), " AND "); wp != "" {
+				where += ` AND (w.is_exc = 1 OR (` + wp + `))`
+			}
+		}
+		query = `SELECT ` + selectCols + `
+			FROM (
+				SELECT rollup_install_id, 0 AS is_exc FROM usage_daily_rollups WHERE ` + dailyCond + `
+				UNION ALL
+				SELECT rollup_install_id, 1 AS is_exc FROM usage_rollup_exceptions WHERE ` + excCond + `
+			) w
+			JOIN (SELECT *, baked_agent AS agent FROM usage_rollup_installs) s ON s.id = w.rollup_install_id
+			LEFT JOIN usage_cached_sessions cs ON cs.session_id = s.session_id
+			WHERE ` + where + ` GROUP BY s.id`
+	} else {
+		query = `SELECT ` + selectCols + `
+			FROM (SELECT *, baked_agent AS agent FROM usage_rollup_installs) s
+			LEFT JOIN usage_cached_sessions cs ON cs.session_id = s.session_id
+			WHERE s.timezone_id = ` + b.Add(timezoneID)
+	}
+	rows, err := conn.QueryContext(ctx, query, b.Args()...)
 	if err != nil {
-		return nil, nil, nil, money.Money{}, fmt.Errorf("querying hourly usage: %w", err)
+		return nil, nil, err
 	}
 	defer rows.Close()
-
-	accum := make(map[HourlyUsageBucketKey]*HourlyUsageBucket)
-	sessionCosts := make(map[string]HourlyUsageSessionCost)
-	useAuthoritativeCost := !f.HasModelFilter()
-	seen := make(map[activity.UsageDedupToken]struct{})
-	projectLabels := make(map[string]struct{})
-	var totalSavings money.Money
-
+	sessions := presetSessions
+	if fromCache {
+		sessions = make(map[string]*usageQuerySession)
+	}
+	var candidateIDs []string
 	for rows.Next() {
-		r, scanErr := scanDailyUsageRowWithMachine(rows, f.Breakdowns)
-		if scanErr != nil {
-			return nil, nil, nil, money.Money{}, fmt.Errorf("scanning hourly usage row: %w", scanErr)
+		var id string
+		var factRev int64
+		var cachedRev sql.NullInt64
+		if fromCache {
+			s := &usageQuerySession{}
+			if err := rows.Scan(&s.ID, &s.Project, &s.Agent, &s.Machine, &s.StartedAt, &s.GitBranch, &factRev, &cachedRev, &s.PassesFilter); err != nil {
+				return nil, nil, err
+			}
+			if s.ID == usageRollupCursorSessionID {
+				continue
+			}
+			if millis, _, _ := usagefacts.ParseTimestamp(s.StartedAt); millis != nil {
+				s.StartedAtMillis = millis
+				s.StartedAtNanos = usagefacts.ParseTimestampNanos(s.StartedAt)
+			}
+			sessions[s.ID], id = s, s.ID
+		} else {
+			if err := rows.Scan(&id, &factRev, &cachedRev); err != nil {
+				return nil, nil, err
+			}
+			if id == usageRollupCursorSessionID {
+				continue
+			}
+			if _, ok := sessions[id]; !ok {
+				continue
+			}
 		}
+		if !cachedRev.Valid || cachedRev.Int64 != factRev {
+			return nil, nil, fmt.Errorf("%w: cached facts changed for session %s", errUsageCacheSourceChanged, id)
+		}
+		candidateIDs = append(candidateIDs, id)
+	}
+	return sessions, candidateIDs, rows.Err()
+}
 
-		hourKey, ok := HourlyBucketForTimestamp(r.ts, loc, rangeStart, rangeEnd)
+func readHourlySessionFacts(
+	ctx context.Context, conn *sql.Conn,
+	candidateIDs []string, sessions map[string]*usageQuerySession,
+	loc *time.Location, minPadMs, maxPadMs int64, hasPadBounds bool,
+) ([]usageRollupFact, error) {
+	encoded, err := json.Marshal(candidateIDs)
+	if err != nil {
+		return nil, fmt.Errorf("encoding hourly usage session IDs: %w", err)
+	}
+	b := NewQueryBuilder(SQLiteQueryDialect(), 0)
+	idsArg := b.Add(string(encoded))
+	where := `f.token_eligible = 1`
+	if hasPadBounds {
+		if timeConds := hourlyPadMillisPred(b, "f.timestamp_ms", minPadMs, maxPadMs); len(timeConds) > 0 {
+			where += ` AND (f.uses_session_start = 1 OR f.timestamp_ms IS NULL OR (` + strings.Join(timeConds, " AND ") + `))`
+		}
+	}
+	rows, err := conn.QueryContext(ctx, `SELECT `+usageFactSelectCols+`
+		FROM json_each(`+idsArg+`) ids
+		CROSS JOIN usage_cached_sessions cs ON cs.session_id = ids.value
+		CROSS JOIN usage_facts f ON f.cached_session_id = cs.id
+		WHERE `+where+` ORDER BY f.cached_session_id, f.fact_index`, b.Args()...)
+	if err != nil {
+		return nil, fmt.Errorf("querying hourly usage facts: %w", err)
+	}
+	defer rows.Close()
+	var facts []usageRollupFact
+	for rows.Next() {
+		item, err := scanUsageRollupFactRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scanning hourly usage fact: %w", err)
+		}
+		session := sessions[item.SourceSessionID]
+		if session == nil {
+			continue
+		}
+		bindUsageRollupFactSession(&item, *session)
+		item.LocalDate = usageRollupLocalDate(item, loc)
+		facts = append(facts, item)
+	}
+	return facts, rows.Err()
+}
+
+func buildHourlyCursorFactsSQL(snapshot usageQuerySnapshot, minPadMs, maxPadMs int64, hasPadBounds bool) (string, []any) {
+	b := NewQueryBuilder(SQLiteQueryDialect(), 0)
+	hwPred := func() string {
+		if snapshot.exactAccountRevision {
+			return ""
+		}
+		return `source_id <= ` + b.Add(snapshot.CursorHighWater)
+	}
+	if !hasPadBounds || (minPadMs == 0 && maxPadMs == 0) {
+		where := hwPred()
+		if where == "" {
+			where = `1=1`
+		}
+		return `SELECT ` + cursorFactSelectCols + ` FROM cursor_usage_facts WHERE ` + where + ` ORDER BY source_id`, b.Args()
+	}
+	// Separate the timestamp-ranged and NULL branches via UNION ALL so SQLite
+	// seeks cursor_usage_facts_timestamp on both instead of scanning all rows.
+	rangeConds := hourlyPadMillisPred(b, "timestamp_ms", minPadMs, maxPadMs)
+	if hw := hwPred(); hw != "" {
+		rangeConds = append(rangeConds, hw)
+	}
+	nullWhere := `timestamp_ms IS NULL`
+	if hw := hwPred(); hw != "" {
+		nullWhere += ` AND ` + hw
+	}
+	return `SELECT ` + cursorFactSelectCols + ` FROM cursor_usage_facts WHERE ` + strings.Join(rangeConds, " AND ") + `
+		UNION ALL
+		SELECT ` + cursorFactSelectCols + ` FROM cursor_usage_facts WHERE ` + nullWhere, b.Args()
+}
+
+func readHourlyCursorFacts(
+	ctx context.Context, conn *sql.Conn, snapshot usageQuerySnapshot,
+	minPadMs, maxPadMs int64, hasPadBounds bool,
+) ([]usageRollupFact, error) {
+	query, args := buildHourlyCursorFactsSQL(snapshot, minPadMs, maxPadMs, hasPadBounds)
+	rows, err := conn.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("querying hourly cursor usage facts: %w", err)
+	}
+	defer rows.Close()
+	var facts []usageRollupFact
+	for rows.Next() {
+		fact, err := scanCursorUsageFactRow(rows, snapshot.location)
+		if err != nil {
+			return nil, fmt.Errorf("scanning hourly cursor usage fact: %w", err)
+		}
+		facts = append(facts, fact)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(facts, func(a, b usageRollupFact) int { return cmp.Compare(a.FactIndex, b.FactIndex) })
+	return facts, nil
+}
+
+func aggregateHourlyUsageFacts(
+	builder *HourlyUsageBuilder, facts []usageRollupFact,
+	sessions map[string]*usageQuerySession, snapshot usageQuerySnapshot,
+	filter UsageFilter, resolver *export.PricingResolver,
+) error {
+	useAuthoritative := !filter.HasModelFilter()
+	// Restrict to the requested local dates before deduplication so cross-midnight
+	// snapshots match GetDailyUsage while still attributing before owner filters.
+	inWindow := facts[:0]
+	for _, fact := range facts {
+		if ts, ok := hourlyUsageFactTime(fact, snapshot.location); ok && builder.Contains(ts) {
+			inWindow = append(inWindow, fact)
+		}
+	}
+	facts = inWindow
+	if len(facts) == 0 {
+		return nil
+	}
+	plain, general, _ := rankUsageRollupSnapshots(facts)
+	plain = filterUsageRollupOwners(plain, sessions, filter)
+	general = deduplicateUsageRollupGeneral(filterUsageRollupOwners(general, sessions, filter), sessions, nil, snapshot.MissingTimestampsLast)
+	survivors := plain
+	if len(plain) == 0 {
+		survivors = general
+	} else if len(general) > 0 {
+		survivors = slices.Concat(plain, general)
+	}
+
+	rateMemo := newUsageRateMemo(resolver)
+	// Resolve winning authoritative session costs upfront so ordinary sessions
+	// fold directly into hourly buckets without per-session allocation maps.
+	type authoritativeCandidate struct {
+		fact usageRollupFact
+		cost money.Money
+	}
+	var authoritative map[string]authoritativeCandidate
+	if useAuthoritative {
+		orderAuth := usageFactTimestampOrder(snapshot.MissingTimestampsLast, compareUsageAuthoritativeOrder)
+		for _, fact := range survivors {
+			if !usageFactHasAuthoritativeCost(fact) {
+				continue
+			}
+			if authoritative == nil {
+				authoritative = make(map[string]authoritativeCandidate)
+			}
+			cost := money.Money{Microdollars: *fact.Fact.ReportedCostMicrodollars}
+			if candidate, exists := authoritative[fact.AttributionSessionID]; !exists || orderAuth(candidate.fact, fact) < 0 {
+				authoritative[fact.AttributionSessionID] = authoritativeCandidate{fact: fact, cost: cost}
+			}
+		}
+	}
+	for _, fact := range survivors {
+		ts, ok := hourlyUsageFactTime(fact, snapshot.location)
 		if !ok {
 			continue
 		}
-		if !activity.KeepSessionUsageRow(seen, r.UsageIdentity()) {
-			continue
+		priced, err := priceUsageFactWithMemo(usagePriceInput{
+			Fact: fact.Fact, Timestamp: fact.Fact.RawTimestamp, ReportedModel: fact.Model, ProviderID: fact.Fact.ProviderID,
+		}, resolver, rateMemo)
+		if err != nil {
+			return err
 		}
-
-		if r.project != "" {
-			projectLabels[r.project] = struct{}{}
+		if err := recordHourlyFactPricing(resolver, fact, priced, rateMemo); err != nil {
+			return err
 		}
-
-		inputTok, outputTok, cacheCrTok, cacheRdTok, cost, savings, priceErr := dailyUsageAmounts(r, rateResolver)
-		if priceErr != nil {
-			return nil, nil, nil, money.Money{}, priceErr
+		row := HourlyUsageRow{
+			Agent: fact.Agent, Model: fact.Model, ProviderID: fact.Fact.ProviderID, Time: ts,
+			InputTokens: int(fact.Fact.InputTokens), OutputTokens: int(fact.Fact.OutputTokens),
+			CacheCreationTokens: int(fact.Fact.CacheCreationTokens), CacheReadTokens: int(fact.Fact.CacheReadTokens),
+			Cost: priced.Cost, Savings: priced.Savings,
 		}
-		totalSavings, priceErr = money.Add(totalSavings, savings)
-		if priceErr != nil {
-			return nil, nil, nil, money.Money{}, fmt.Errorf("summing hourly usage cache savings: %w", priceErr)
+		// Account rows have no session, so like daily usage they carry no
+		// project or machine.
+		if session := sessions[fact.AttributionSessionID]; session != nil {
+			row.Project, row.Machine = session.Project, session.Machine
 		}
-
-		key := HourlyUsageBucketKey{
-			Hour:       hourKey,
-			Project:    r.project,
-			Agent:      r.agent,
-			Machine:    r.machine,
-			Model:      r.model,
-			ProviderID: r.providerID,
+		if candidate, ok := authoritative[fact.AttributionSessionID]; ok {
+			row.SessionID = fact.AttributionSessionID
+			row.Authoritative = &candidate.cost
 		}
-		b := accum[key]
-		if b == nil {
-			b = &HourlyUsageBucket{}
-			accum[key] = b
+		if err := builder.Add(row); err != nil {
+			return err
 		}
-		b.InputTokens += inputTok
-		b.OutputTokens += outputTok
-		b.CacheCreationTokens += cacheCrTok
-		b.CacheReadTokens += cacheRdTok
-
-		sc := sessionCosts[r.sessionID]
-		if sc.Estimated == nil {
-			sc.Estimated = make(map[HourlyUsageBucketKey]money.Money)
-		}
-		sc.Estimated[key], priceErr = money.Add(sc.Estimated[key], cost)
-		if priceErr != nil {
-			return nil, nil, nil, money.Money{}, fmt.Errorf("summing hourly usage session cost: %w", priceErr)
-		}
-		if useAuthoritativeCost && r.costSource == CopilotReportedCostSource && r.cost.Valid {
-			v := money.Money{Microdollars: r.cost.Int64}
-			sc.Authoritative = &v
-			rateResolver.RecordUnattributedReported()
-		}
-		sessionCosts[r.sessionID] = sc
 	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, nil, money.Money{}, fmt.Errorf("iterating hourly usage rows: %w", err)
+	return nil
+}
+
+// hourlyUsageFactTime returns the instant a fact is bucketed by. It reads the
+// same fields as usageRollupLocalDate, so a fact lands in an hour of the date
+// daily usage counts it under.
+func hourlyUsageFactTime(fact usageRollupFact, loc *time.Location) (time.Time, bool) {
+	if millis := fact.effectiveMillis(); millis != nil {
+		ts := time.UnixMilli(*millis)
+		if fact.EffectiveNanos != nil {
+			ts = ts.Add(time.Duration(*fact.EffectiveNanos))
+		}
+		return ts, true
 	}
-	return accum, sessionCosts, projectLabels, totalSavings, nil
+	raw := fact.DedupTimestamp
+	if raw == "" {
+		raw = fact.Fact.RawTimestamp
+	}
+	return hourlyUsageInstant(raw, loc)
+}
+
+func recordHourlyFactPricing(resolver *export.PricingResolver, fact usageRollupFact, priced usagePriceResult, memo *usageRateMemo) error {
+	if resolver == nil {
+		return nil
+	}
+	rate, _ := memo.resolve(fact.Fact.ProviderID, fact.Model, fact.Fact.RawTimestamp)
+	if priced.Reported > 0 {
+		resolver.RecordResolvedCounts(fact.Model, priced.PricedModel, rate.Catalog, priced.Reported, 0, 0, nil)
+	}
+	requestCount := priced.ComputedRequest
+	if priced.BandThreshold == nil {
+		requestCount = priced.BaseRequest
+	}
+	if priced.ComputedAggregate == 0 && requestCount == 0 {
+		return nil
+	}
+	if rate.BilledErr != nil {
+		return fmt.Errorf("resolving billed pricing for model %q: %w", fact.Model, rate.BilledErr)
+	}
+	resolver.RecordResolvedCounts(fact.Model, priced.PricedModel, rate.Billed, 0, requestCount, priced.ComputedAggregate, priced.BandThreshold)
+	return nil
 }

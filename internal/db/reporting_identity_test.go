@@ -11,53 +11,15 @@ import (
 	"go.kenn.io/agentsview/internal/export"
 )
 
-func TestReportingProjectEvidenceRootConsensus(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		roots      []string
-		wantRoot   string
-		resolution export.ProjectResolution
-	}{
-		{"one root", []string{"root-a"}, "root-a", export.ProjectResolutionResolved},
-		{"same root", []string{"root-a", "root-a"}, "root-a", export.ProjectResolutionResolved},
-		{"different roots", []string{"root-a", "root-b", "root-a"}, "", export.ProjectResolutionResolved},
-		{"missing root fact", []string{"root-a", ""}, "", export.ProjectResolutionResolved},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			contributors := map[string]bool{}
-			sessions := map[string]activity.SessionMeta{}
-			references := map[string]export.ProjectReference{}
-			for i, root := range tc.roots {
-				id := []string{"session-a", "session-b", "session-c"}[i]
-				contributors[id] = true
-				sessions[id] = activity.SessionMeta{Project: "api"}
-				references[id] = export.ProjectReference{
-					ProjectKey: "project-a", Resolution: export.ProjectResolutionResolved,
-					Identity: &export.ProjectIdentity{Key: "identity-a", Kind: export.ProjectKindMachineRoot, RepositoryKey: "repository-a", RootKey: root},
-				}
-			}
-			projects := map[string]export.ProjectMapEntry{"api": {ProjectKey: "project-a"}}
-			for range 32 {
-				got := reportingProjectEvidence(contributors, sessions, projects, references)["project-a"]
-				require.Equal(t, tc.resolution, got.Resolution)
-				require.NotNil(t, got.Identity)
-				require.Equal(t, &export.ProjectIdentity{Key: "identity-a", Kind: export.ProjectKindMachineRoot, RepositoryKey: "repository-a", RootKey: tc.wantRoot}, got.Identity)
-			}
-			for i, root := range tc.roots {
-				assert.Equal(t, root, references[[]string{"session-a", "session-b", "session-c"}[i]].Identity.RootKey, "aggregation must not alter session facts")
-			}
-		})
-	}
-}
-
-func TestReportingWorktreeIdentityExportsRemainStable(t *testing.T) {
+func TestReportingRecordedRootIdentityExportsRemainStable(t *testing.T) {
+	t.Parallel()
 	version := export.ReportingJointSchemaVersion
 	d := testDB(t)
 	date := time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC)
-	for i, root := range []string{"/synthetic/main", "/synthetic/linked"} {
+	for i, cwd := range []string{"/synthetic/main", "/synthetic/main/subdir"} {
 		id := []string{"session-a", "session-b"}[i]
 		insertSession(t, d, id, "api", func(s *Session) {
-			s.Agent = "agent-a"
+			s.Agent, s.Machine, s.Cwd = "grok", "synthetic", cwd
 			s.StartedAt, s.EndedAt = new("2026-07-28T12:00:00Z"), new("2026-07-28T12:01:00Z")
 		})
 		insertMessages(t, d,
@@ -65,9 +27,8 @@ func TestReportingWorktreeIdentityExportsRemainStable(t *testing.T) {
 			Message{SessionID: id, Ordinal: 1, Role: "assistant", Timestamp: "2026-07-28T12:01:00Z", Model: "model-a", TokenUsage: jsontext.Value(`{"output_tokens":10}`)},
 		)
 		require.NoError(t, d.UpsertProjectIdentityObservation(t.Context(), export.ProjectIdentityObservation{
-			SessionID: id, Project: "api", Machine: "synthetic", RootPath: root,
-			RepositoryPath: "/synthetic/main", WorktreeRootPath: root,
-			WorktreeRelationship: []export.WorktreeRelationship{export.WorktreeMain, export.WorktreeLinked}[i], ObservedAt: date,
+			SessionID: id, Project: "api", Machine: "synthetic", RootPath: "/synthetic/main",
+			RepositoryPath: "/synthetic/main", PathExact: true, ObservedAt: date,
 		}))
 	}
 	opts := ReportingExportOptions{Date: date, Now: date.Add(24 * time.Hour), SchemaVersion: version, Bucket: "5m"}
@@ -82,7 +43,7 @@ func TestReportingWorktreeIdentityExportsRemainStable(t *testing.T) {
 		assert.Equal(t, export.ProjectKindMachineRoot, project.Identity.Kind)
 		assert.NotEmpty(t, project.Identity.Key)
 		assert.NotEmpty(t, project.Identity.RepositoryKey)
-		require.Empty(t, project.Identity.RootKey, "no individual worktree represents the shared repository")
+		require.NotEmpty(t, project.Identity.RootKey, "both sessions record the same repository root")
 	}
 	for range 8 {
 		day, err := d.ExportReportingDay(t.Context(), opts)
@@ -104,6 +65,7 @@ func TestReportingWorktreeIdentityExportsRemainStable(t *testing.T) {
 }
 
 func TestReportingJointProjectIdentityFollowsReadSnapshot(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	for _, id := range []string{"session-a", "session-b"} {
 		insertSession(t, d, id, "api", func(s *Session) {
@@ -161,6 +123,7 @@ func TestReportingJointProjectIdentityFollowsReadSnapshot(t *testing.T) {
 }
 
 func TestReportingProjectEvidenceIsIndependentOfMapOrder(t *testing.T) {
+	t.Parallel()
 	// Two checkouts of one machine-local repository resolve to the same
 	// project key but carry different root keys and display labels.
 	identity := func(rootKey string) *export.ProjectIdentity {
@@ -171,8 +134,8 @@ func TestReportingProjectEvidenceIsIndependentOfMapOrder(t *testing.T) {
 	}
 	contributors := map[string]bool{"session-b": true, "session-a": true}
 	sessions := map[string]activity.SessionMeta{
-		"session-a": {SessionID: "session-a", Project: "api"},
-		"session-b": {SessionID: "session-b", Project: "api-worktree"},
+		"session-a": {SessionID: "session-a", Project: "api-worktree"},
+		"session-b": {SessionID: "session-b", Project: "api"},
 	}
 	projects := map[string]export.ProjectMapEntry{
 		"api":          {ProjectKey: "pl1:project"},
@@ -185,12 +148,12 @@ func TestReportingProjectEvidenceIsIndependentOfMapOrder(t *testing.T) {
 	// Go randomizes map iteration, so repeat enough that an order-dependent
 	// choice would surface.
 	for range 64 {
-		evidence := reportingProjectEvidence(contributors, sessions, projects, references)
+		evidence := reportingProjectEvidence(contributors, sessions, projects, references, nil)
 		require.Contains(t, evidence, "pl1:project")
 		entry := evidence["pl1:project"]
 		require.NotNil(t, entry.Identity)
 		assert.Equal(t, export.ProjectResolutionResolved, entry.Resolution)
 		assert.Empty(t, entry.Identity.RootKey, "different worktrees have no shared root")
-		assert.Equal(t, "api", entry.DisplayLabel)
+		require.Equal(t, "api-worktree", entry.DisplayLabel, "session-a sorts first by ID, even though its label sorts last")
 	}
 }

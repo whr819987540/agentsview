@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
+import type { DbCurationExport } from "../src/lib/api/generated/index.js";
 
 // A fixture session from cmd/testfixture. The import below runs its preview
 // against the real archive (a dry run rolls back) and mocks only the final
@@ -27,7 +28,7 @@ test("exports stars and folders as a dated JSON download", async ({ page }, test
   // download.path() is unavailable, so save a local copy to read.
   const path = testInfo.outputPath(download.suggestedFilename());
   await download.saveAs(path);
-  const doc = JSON.parse(await readFile(path, "utf8"));
+  const doc = JSON.parse(await readFile(path, "utf8")) as DbCurationExport;
   expect(doc.format).toBe("agentsview-curation");
   expect(doc.version).toBe(1);
   expect(Array.isArray(doc.sessions)).toBe(true);

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -67,6 +68,7 @@ func TestJSONLProviderFingerprintStopsAfterContextCancellation(t *testing.T) {
 }
 
 func TestClaudeCanceledHeadSniffIsNotCached(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "fork.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(
 		`{"type":"user","uuid":"root","parentUuid":null,"sessionKind":"bg"}`+"\n",
@@ -83,6 +85,7 @@ func TestClaudeCanceledHeadSniffIsNotCached(t *testing.T) {
 }
 
 func TestClaudeDAGPostProcessingStopsAfterContextCancellation(t *testing.T) {
+	t.Parallel()
 	entries := make([]dagEntry, 1024)
 	for i := range entries {
 		parent := ""
@@ -109,6 +112,7 @@ func TestClaudeDAGPostProcessingStopsAfterContextCancellation(t *testing.T) {
 }
 
 func TestClaudeSubtreeUserTurnsStopsAfterContextCancellation(t *testing.T) {
+	t.Parallel()
 	entries := make([]dagEntry, 1024)
 	children := make(map[string][]int, len(entries))
 	for i := range entries {
@@ -127,6 +131,7 @@ func TestClaudeSubtreeUserTurnsStopsAfterContextCancellation(t *testing.T) {
 }
 
 func TestCodexPostReadUsageAccumulationStopsAfterContextCancellation(t *testing.T) {
+	t.Parallel()
 	// Ordinal normalization now lives in the sink's Finalize; the post-read
 	// work the parser still owns is the per-message usage accumulation.
 	messages := make([]ParsedMessage, 1024)
@@ -141,6 +146,7 @@ func TestCodexPostReadUsageAccumulationStopsAfterContextCancellation(t *testing.
 }
 
 func TestClaudeWebSearchCollectionStopsAfterContextCancellation(t *testing.T) {
+	t.Parallel()
 	entries := make([]dagEntry, 1024)
 	for i := range entries {
 		entries[i] = dagEntry{
@@ -157,6 +163,7 @@ func TestClaudeWebSearchCollectionStopsAfterContextCancellation(t *testing.T) {
 }
 
 func TestClaudeWebSearchAnnotationStopsAfterContextCancellation(t *testing.T) {
+	t.Parallel()
 	messages := make([]ParsedMessage, 1024)
 	for i := range messages {
 		messages[i] = ParsedMessage{
@@ -177,6 +184,7 @@ func TestClaudeWebSearchAnnotationStopsAfterContextCancellation(t *testing.T) {
 }
 
 func TestUsageEventTokenAggregateStopsAfterContextCancellation(t *testing.T) {
+	t.Parallel()
 	events := make([]ParsedUsageEvent, 1024)
 
 	_, _, _, _, err := UsageEventTokenAggregateContext(
@@ -187,6 +195,7 @@ func TestUsageEventTokenAggregateStopsAfterContextCancellation(t *testing.T) {
 }
 
 func TestTokenCoverageStopsAfterContextCancellation(t *testing.T) {
+	t.Parallel()
 	messages := make([]ParsedMessage, 1024)
 
 	_, _, err := (&ParsedSession{}).TokenCoverageContext(
@@ -194,4 +203,46 @@ func TestTokenCoverageStopsAfterContextCancellation(t *testing.T) {
 	)
 
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestPiRawCaptureHeaderScanStopsAfterContextCancellation(t *testing.T) {
+	blanks := strings.Repeat("\n", 256*1024)
+	for _, tc := range []struct {
+		name   string
+		checks int
+		write  func(t *testing.T, root string) string
+	}{
+		{"primary scan", 4, func(t *testing.T, root string) string {
+			t.Helper()
+			child := filepath.Join(root, "child.jsonl")
+			writePiRawFixture(t, child, blanks+`{"type":"session","id":"child"}`+"\n")
+			return child
+		}},
+		{"parent scan", 6, func(t *testing.T, root string) string {
+			t.Helper()
+			parent := filepath.Join(root, "other", "parent.jsonl")
+			writePiRawFixture(t, parent, blanks)
+			child := filepath.Join(root, "child.jsonl")
+			writePiRawFixture(t, child,
+				`{"type":"session","id":"child","parentSession":`+strconv.Quote(parent)+"}\n")
+			return child
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			child := tc.write(t, root)
+			provider, ok := NewProvider(AgentPi, ProviderConfig{Roots: []string{root}})
+			require.True(t, ok)
+			sources, err := RawCaptureSourcesForChangedPath(
+				t.Context(), provider, ChangedPathRequest{Path: child},
+			)
+			require.NoError(t, err)
+			require.Len(t, sources, 1)
+
+			_, _, err = ResolveRawCapturePlan(
+				newCancelOnErrCheckContext(t, tc.checks), provider, sources[0],
+			)
+			require.ErrorIs(t, err, context.Canceled)
+		})
+	}
 }

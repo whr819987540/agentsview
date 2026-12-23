@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { settle } from "./settle";
 
 export async function waitForVisitPageReady(page: Page): Promise<void> {
   // WebKit cancels unfinished dashboard reads during navigation. Their error
@@ -10,6 +11,7 @@ export async function waitForVisitPageReady(page: Page): Promise<void> {
   const launcher = page.getByRole("button", { name: "Open dashboard" });
   await expect(dashboard.or(launcher)).toBeVisible();
   if ((await dashboard.count()) === 0) return;
+  // Also proves .analytics-content is mounted, which settle alone cannot.
   await expect(dashboard).toHaveAttribute("aria-busy", "false");
-  await expect(dashboard.locator(".loading-state")).toHaveCount(0);
+  await settle(page);
 }

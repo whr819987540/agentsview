@@ -88,6 +88,26 @@ func assertPreparedUsageMatchesSQLite(t *testing.T, local *db.DB, store *Store, 
 		require.NoError(t, err, msg)
 		assert.Equal(t, dailyUsageWire(t, want, true), dailyUsageWire(t, got, false), msg)
 
+		// Hourly usage always needs a bounded range; January holds the fixture.
+		hourlyFilter := filter
+		if hourlyFilter.From == "" {
+			hourlyFilter.From, hourlyFilter.To = "2026-01-01", "2026-01-31"
+		}
+		wantHourly, err := local.GetHourlyUsage(ctx, hourlyFilter)
+		require.NoError(t, err, msg)
+		for i := range wantHourly.Hourly {
+			for j, machine := range wantHourly.Hourly[i].MachineBreakdowns {
+				if machine.MachineName == "local" {
+					wantHourly.Hourly[i].MachineBreakdowns[j].MachineName = fixtureMachine
+				}
+			}
+		}
+		gotHourly, err := store.GetHourlyUsage(ctx, hourlyFilter)
+		require.NoError(t, err, msg)
+		assert.Equal(t, got.Totals.TotalCost, gotHourly.Totals.TotalCost, "%s: hourly cost against daily", msg)
+		assert.Equal(t, wantHourly.Hourly, gotHourly.Hourly, "%s: hourly buckets", msg)
+		assert.Equal(t, wantHourly.Totals, gotHourly.Totals, "%s: hourly totals", msg)
+
 		wantTop, err := local.GetTopSessionsByCost(ctx, filter, 10)
 		require.NoError(t, err, msg)
 		normalizeSQLiteTopSessions(t, wantTop)

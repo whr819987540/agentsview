@@ -14,6 +14,7 @@ import (
 // remote changed-path plan. Cache attribution remains process-local.
 type ChangedPathSyncResult struct {
 	Stats                   SyncStats
+	IncompleteOnly          bool // The returned error reports only incomplete processing.
 	FilesDiscovered         int
 	FilesProcessed          int
 	FallbackSources         int
@@ -156,7 +157,12 @@ func (e *Engine) SyncChangedPathPlanWithOptionsContext(
 		result.Stats = SyncStats{Aborted: true}
 		return result, err
 	}
-	defer func() { retErr = errors.Join(retErr, closeProviderCache()) }()
+	defer func() {
+		if err := closeProviderCache(); err != nil {
+			result.IncompleteOnly = false
+			retErr = errors.Join(retErr, err)
+		}
+	}()
 	preContainerStates := e.captureSQLiteContainerStates(physicalPaths)
 	if err := e.prepareSQLiteContainerVerification(ctx, preContainerStates); err != nil {
 		result.Stats = SyncStats{Aborted: true}
@@ -167,6 +173,7 @@ func (e *Engine) SyncChangedPathPlanWithOptionsContext(
 	processingCtx = parser.WithClaudeSubagentIndex(processingCtx, parser.NewLazyClaudeSubagentIndex())
 	processingCtx = parser.WithProjectRootMemo(processingCtx)
 	processingCtx = parser.WithCodexParentInventoryBatch(processingCtx)
+	processingCtx = e.withPassGate(processingCtx, syncWriteDefault)
 	results := e.startWorkers(processingCtx, files)
 	affectedSessionIDs := make(changedSessionLinks)
 	stats = e.collectAndBatchWithOptions(
@@ -177,6 +184,7 @@ func (e *Engine) SyncChangedPathPlanWithOptionsContext(
 				onProgress(progress)
 			}
 		}, syncWriteDefault, collectAndBatchOptions{
+			skipVanishedSources: true,
 			observeResult: func(job syncJob) {
 				result.FilesProcessed++
 				affectedSessionIDs.observe(job, e.idPrefix)
@@ -196,12 +204,24 @@ func (e *Engine) SyncChangedPathPlanWithOptionsContext(
 			},
 		},
 	)
+	release, err := HoldWriteTurn(context.WithoutCancel(ctx))
+	if err != nil {
+		result.Stats = stats
+		result.Stats.Aborted = true
+		return result, err
+	}
+	defer release()
 	fallback.applyFailures(&stats)
 	processErr = errors.Join(processErr, e.finishCodexParentInventoryBatch(processingCtx, &stats))
 	stats.logRetrySummary("sync")
-	if err := affectedSessionIDs.link(ctx, e, &stats); err != nil {
-		stats.RecordFailed()
-		processErr = errors.Join(processErr, err)
+	if writeTurnFrom(ctx) == nil {
+		if linkErr := affectedSessionIDs.link(ctx, e, &stats); linkErr != nil {
+			stats.RecordFailed()
+			processErr = errors.Join(processErr, linkErr)
+		}
+	} else if stats.Aborted {
+		result.Stats = stats
+		return result, processErr
 	}
 	e.anomalies.applyTo(&stats)
 	// Pass-level failures cannot be attributed to one container, so they
@@ -215,7 +235,13 @@ func (e *Engine) SyncChangedPathPlanWithOptionsContext(
 		e.persistSkipCache(ctx)
 	}
 	processingComplete := stats.ProcessingComplete()
+	release()
 	failedTitleStores := e.reconcileNativeTitlesLocked(ctx, &stats)
+	if _, err := HoldWriteTurn(ctx); err != nil {
+		stats.Aborted = true
+		result.Stats = stats
+		return result, err
+	}
 	e.recordFailedAntigravitySummaryStoresLocked(
 		ctx, plan.failedSummaryStores(), failedTitleStores, &stats,
 	)
@@ -232,6 +258,7 @@ func (e *Engine) SyncChangedPathPlanWithOptionsContext(
 		return result, err
 	}
 	if !processingComplete {
+		result.IncompleteOnly = processErr == nil
 		return result, errors.Join(processErr, fmt.Errorf(
 			"changed-path plan sync incomplete: %d source or archive failures",
 			stats.Failed,

@@ -21,8 +21,7 @@ const (
 )
 
 // agyForkTestStep is one synthetic steps-table row, such as a user prompt
-// (step type 14) or a planner response (15), whose text the heuristic decode
-// recovers.
+// (step type 14), a planner response (15), or an error message (17).
 // An empty text writes an empty payload, which does not decode.
 type agyForkTestStep struct {
 	stepType int
@@ -97,14 +96,15 @@ func writeAgyForkTestDB(
 	for i, step := range steps {
 		var payload []byte
 		if step.text != "" {
-			ts := encodePB([]pbField{{
-				num: 1, wire: pbWireVarint,
-				varint: uint64(agyForkBaseEpoch + step.offset),
-			}})
-			payload = encodePB([]pbField{
-				{num: 5, wire: pbWireBytes, bytes: ts},
-				{num: 17, wire: pbWireBytes, bytes: []byte(step.text)},
-			})
+			created := uint64(agyForkBaseEpoch + step.offset)
+			switch step.stepType {
+			case 14:
+				payload = agTestUserStep(created, step.text)
+			case 17:
+				payload = agTestErrorStep(created, step.text)
+			default:
+				payload = agTestPlannerStep(created, step.text, "")
+			}
 		}
 		mustExec(t, db,
 			`INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)`,
@@ -531,7 +531,7 @@ func TestAntigravityCLIForkBrainTranscriptLogsOnlyOwnSteps(t *testing.T) {
 		{
 			name:         "an own step missing",
 			logged:       childSteps[:5],
-			wantFidelity: TranscriptFidelitySummary,
+			wantFidelity: TranscriptFidelityFull,
 			wantContents: []string{
 				"child prompt that branches away",
 				"child answer on the new branch",
@@ -633,9 +633,9 @@ func TestAntigravityCLIForkKeepsOwnHistoryPromptWhenOwnStepsDoNotDecode(
 	t *testing.T,
 ) {
 	root := t.TempDir()
-	// The fork's own prompt is too short for the heuristic decode, so
-	// every decoded step is a copy; history still has the prompt.
-	steps := append(agyForkParentSteps(), agyForkUser("yes", 100))
+	// The fork's own prompt step has no readable payload, so every decoded
+	// step is a copy; history still has the prompt.
+	steps := append(agyForkParentSteps(), agyForkUser("", 100))
 	childPath := writeAgyForkTestDB(t, root, agyForkChildID, steps,
 		[][]byte{agyForkReference(
 			agyForkParentID, 3, agTrajectoryReferenceTypeFork,

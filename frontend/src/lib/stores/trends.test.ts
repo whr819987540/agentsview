@@ -87,7 +87,7 @@ describe("TrendsStore.fetchTerms", () => {
         to: "2024-01-31",
         granularity: "week",
         term: ["load bearing | load-bearing", "seam"],
-        timezone: expect.any(String),
+        timezone: expect.any(String) as string,
       }),
     );
     expect(trends.response?.granularity).toBe("week");

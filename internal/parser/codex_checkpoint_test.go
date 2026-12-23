@@ -12,16 +12,20 @@ import (
 )
 
 func TestCodexCursorStateCheckpointRoundTrip(t *testing.T) {
+	t.Parallel()
 	seed := codexCursorState{
-		model:                    "gpt-5.6-luna",
-		serviceTierProviderID:    "openai-priority",
-		cwd:                      "/workspace/project-a",
-		agentPath:                "codex/agents/a",
-		firstUserSeen:            true,
-		sawUserTurnAfterFirst:    true,
-		mayReplayFirstUserPrompt: false,
-		lastTokenUsageSeen:       true,
-		lastTokenUsageDigest:     [sha256.Size]byte{1, 2, 3},
+		model:                      "gpt-5.6-luna",
+		serviceTierProviderID:      "openai-priority",
+		cwd:                        "/workspace/project-a",
+		agentPath:                  "codex/agents/a",
+		firstUserSeen:              true,
+		importedTurn:               true,
+		sawUserTurnAfterFirst:      true,
+		mayReplayFirstUserPrompt:   false,
+		lastTokenUsageSeen:         true,
+		lastTokenUsageDigest:       [sha256.Size]byte{1, 2, 3},
+		lastTokenUsageRecordDigest: [sha256.Size]byte{4, 5, 6},
+		lastTokenUsageResponseID:   "response-1",
 		forkGate: codexForkGate{
 			active:          true,
 			parentSessionID: "019f0000-0000-7000-8000-000000000000",
@@ -44,12 +48,13 @@ func TestCodexCursorStateCheckpointRoundTrip(t *testing.T) {
 }
 
 func TestCodexCursorStateCheckpointRejectsBadPayloads(t *testing.T) {
+	t.Parallel()
 	var state codexCursorState
 
 	// Wrong version.
 	blob, err := state.MarshalBinary()
 	require.NoError(t, err)
-	blob[0] = 99
+	blob[0] = 9
 	require.Error(t, state.UnmarshalBinary(blob))
 
 	// Truncated payload.
@@ -65,6 +70,7 @@ func TestCodexCursorStateCheckpointRejectsBadPayloads(t *testing.T) {
 }
 
 func TestCodexProviderIncrementalResumesFromCheckpointSeed(t *testing.T) {
+	t.Parallel()
 	const (
 		uuid   = "019eb791-cf7d-75c1-8439-9ed74c122a01"
 		callID = "call_checkpoint"
@@ -141,6 +147,7 @@ func TestCodexProviderIncrementalResumesFromCheckpointSeed(t *testing.T) {
 // equal the hash of the trailing window, so checkpoint persistence never
 // needs a second source read.
 func TestCodexParseCarriesSinglePassHashState(t *testing.T) {
+	t.Parallel()
 	const uuid = "019eb791-cf7d-75c1-8439-9ed74c122a02"
 	prefix := testjsonl.JoinJSONL(
 		testjsonl.CodexSessionMetaJSON(
@@ -161,8 +168,11 @@ func TestCodexParseCarriesSinglePassHashState(t *testing.T) {
 
 	fingerprint, err := provider.Fingerprint(t.Context(), source)
 	require.NoError(t, err)
+	staleFingerprint := fingerprint
+	staleHash := sha256.Sum256([]byte("earlier transcript snapshot"))
+	staleFingerprint.Hash = hex.EncodeToString(staleHash[:])
 	outcome, err := provider.Parse(t.Context(), ParseRequest{
-		Source: source, Fingerprint: fingerprint,
+		Source: source, Fingerprint: staleFingerprint,
 	})
 	require.NoError(t, err)
 	require.Len(t, outcome.Results, 1)
@@ -208,6 +218,7 @@ func TestCodexParseCarriesSinglePassHashState(t *testing.T) {
 }
 
 func TestCodexProviderIncrementalTargetsLatestDuplicateCallIDOccurrence(t *testing.T) {
+	t.Parallel()
 	const (
 		uuid   = "019eb791-cf7d-75c1-8439-9ed74c122d01"
 		callID = "reused-call"
@@ -327,6 +338,7 @@ func TestCodexCheckpointRecoversAfterPendingCallBurst(t *testing.T) {
 }
 
 func TestCodexSeedlessAppendWithUnresolvedCallOverflow(t *testing.T) {
+	t.Parallel()
 	const uuid = "019eb791-cf7d-75c1-8439-9ed74c122a10"
 	lines := []string{
 		testjsonl.CodexSessionMetaJSON(uuid, "/workspace/project-a", "codex_cli_rs", tsEarly),

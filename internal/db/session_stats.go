@@ -4,6 +4,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/agentsview/internal/activity"
 	"go.kenn.io/agentsview/internal/db/git"
 	"go.kenn.io/agentsview/internal/export"
 	"go.kenn.io/agentsview/internal/money"
@@ -106,8 +108,12 @@ func (db *DB) GetSessionStats(
 	// (tool_mix, model_mix.by_tokens) so they count subagent spend and
 	// reconcile with the subagent-inclusive Totals.
 	sessionIDs := make([]string, 0, len(rows))
+	geminiApps := make(map[string]bool)
 	for _, r := range rows {
 		sessionIDs = append(sessionIDs, r.id)
+		if r.agent == "gemini-apps" {
+			geminiApps[r.id] = true
+		}
 	}
 	slices.Sort(sessionIDs)
 	sessionIDsAll := make([]string, 0, len(rowsWithSubagents))
@@ -118,7 +124,9 @@ func (db *DB) GetSessionStats(
 	for _, id := range sessionIDs {
 		v := facts.session(id).velocity
 		accum.turnCycles = append(accum.turnCycles, v.turnCycles...)
-		accum.firstResponses = append(accum.firstResponses, v.firstResponses...)
+		if !geminiApps[id] {
+			accum.firstResponses = append(accum.firstResponses, v.firstResponses...)
+		}
 		accum.totalMsgs += v.totalMsgs
 		accum.activeMinutes += v.activeMinutes
 	}
@@ -127,7 +135,7 @@ func (db *DB) GetSessionStats(
 
 	computeAgentPortfolio(stats, rowsWithSubagents, rows)
 
-	if err := computeCacheEconomics(stats, rows, facts); err != nil {
+	if err := computeCacheEconomics(stats, sessionIDsAll, sessionIDs, facts); err != nil {
 		return nil, fmt.Errorf(
 			"computing cache economics: %w", err,
 		)
@@ -246,15 +254,20 @@ func sessionsInWindowWhere(f StatsFilter, from, to time.Time, includeSubagents b
 	}
 	if f.ApplyDefaultVisibility {
 		visibilityBuilder := NewQueryBuilder(SQLiteQueryDialect(), len(args))
-		preds, _ = appendSessionVisibilityPredicates(
+		var oneShot string
+		preds, oneShot = appendSessionVisibilityPredicates(
 			preds,
 			SessionFilter{
+				IncludeChildren:  includeSubagents,
 				ExcludeOneShot:   !f.IncludeOneShot,
 				ExcludeAutomated: !f.IncludeAutomated,
 			},
 			visibilityBuilder,
 			func(col string) string { return "s." + col },
 		)
+		if oneShot != "" {
+			preds = append(preds, "("+oneShot+" OR s.relationship_type = 'subagent')")
+		}
 		args = append(args, visibilityBuilder.Args()...)
 	}
 
@@ -341,44 +354,6 @@ func accumulateToolMix(
 	return rows.Err()
 }
 
-// accumulateModelMix fills each session's model facts for one chunk of IDs.
-// Token contribution is messages.output_tokens summed per session and model.
-//
-// Eligibility mirrors usageMessageEligibility (internal/db/usage.go):
-// rows without parsed token_usage and rows tagged as "<synthetic>" are
-// excluded so model_mix never disagrees with the dollar/usage views.
-// Messages with zero output_tokens are also dropped since they cannot
-// move the by_tokens distribution.
-func accumulateModelMix(
-	ctx context.Context, reader messageRowsQuerier, facts sessionStatsFactsByID, sessionIDs []string,
-) error {
-	ph, args := InPlaceholders(sessionIDs)
-	q := `SELECT session_id, model, SUM(output_tokens)
-		FROM messages
-		WHERE session_id IN ` + ph + `
-			AND token_usage != ''
-			AND model != ''
-			AND model != '<synthetic>'
-		GROUP BY session_id, model`
-	rows, err := reader.QueryContext(ctx, q, args...)
-	if err != nil {
-		return fmt.Errorf("querying model mix: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, model string
-		var total int64
-		if err := rows.Scan(&id, &model, &total); err != nil {
-			return fmt.Errorf("scanning model mix: %w", err)
-		}
-		if total == 0 {
-			continue
-		}
-		facts.session(id).models[model] += total
-	}
-	return rows.Err()
-}
-
 // computeVelocity fills SessionStats.Velocity from an already-populated
 // accumulator. The mean fields are computed over the same turnCycles
 // and firstResponses samples as the percentiles, so the two move
@@ -431,6 +406,14 @@ func windowBounds(
 		if err != nil {
 			return time.Time{}, time.Time{}, 0,
 				fmt.Errorf("parsing until %q: %w", f.Until, err)
+		}
+		// The query excludes its upper bound, so include the full UTC day.
+		if f.Until == to.Format(time.DateOnly) {
+			to = to.AddDate(0, 0, 1)
+			if to.Year() > 9999 {
+				return time.Time{}, time.Time{}, 0,
+					errors.New("until date must be before 9999-12-31")
+			}
 		}
 	}
 
@@ -996,22 +979,19 @@ func pickPrimaryAgent(bySessions map[string]int) string {
 
 // sessionCacheTotals accumulates the denominator tokens (input +
 // cache_read + cache_creation) that drive the per-session ratio, plus
-// the dollar figures for one Claude session. Output tokens don't feed
-// the ratio and are baked directly into dollars* as they're parsed,
-// so they're intentionally not kept on the struct.
+// the dollar figures for one session. Output tokens don't feed the
+// ratio and are baked directly into the dollar figures as they're
+// priced, so they're intentionally not kept on the struct.
 type sessionCacheTotals struct {
 	inputTok     int64
 	cacheCreateT int64
 	cacheReadT   int64
 	dollarsSpent money.Money
-	dollarsNoCac money.Money // cost if the workload had never cached
+	dollarsSaved money.Money // saving against the workload never caching
 }
 
-// computeCacheEconomics populates stats.CacheEconomics for Claude
-// sessions in the window. The field is a nullable pointer — it is
-// left nil whenever rows contains no agent="claude" session so the
-// JSON output stays absent for non-Claude workloads (see spec:
-// "Section 6 hidden if cache_economics absent").
+// computeCacheEconomics populates stats.CacheEconomics from every
+// agent, including subagents. Leave it absent when none records usage or cost.
 //
 // Overall hit ratio is the weighted mean of cache_read over
 // (input + cache_read + cache_creation), weighted by each session's
@@ -1021,19 +1001,16 @@ type sessionCacheTotals struct {
 // over the same denominator, so computing the single-machine number
 // the same way keeps merge semantics stable.
 //
-// dollars_spent prices every eligible Claude message using the
-// effective pricing catalog. dollars_saved_vs_uncached reprices cache_read
-// tokens at the input rate and zeroes cache_creation (the
-// counterfactual where the workload never cached), then subtracts
-// dollars_spent. A missing pricing row zeroes out that model's
-// contribution — the same graceful-degrade behaviour as GetDailyUsage.
-func computeCacheEconomics(stats *SessionStats, rows []sessionStatsRow, facts sessionStatsFactsByID) error {
-	claudeIDs := collectClaudeSessionIDs(rows)
-	if len(claudeIDs) == 0 {
-		return nil
-	}
+// dollars_spent and dollars_saved_vs_uncached price every eligible
+// response the way GetDailyUsage prices it (priceUsageFact): billed
+// provider rates, recorded costs, and reasoning-only output all apply.
+// The saving reprices cache_read and cache_creation tokens at the input
+// rate (the counterfactual where the workload never cached). A missing
+// pricing row zeroes out that model's contribution — the same
+// graceful-degrade behaviour as GetDailyUsage.
+func computeCacheEconomics(stats *SessionStats, ids, rootIDs []string, facts sessionStatsFactsByID) error {
+	hasUsage := false
 	ce := &StatsCacheEconomics{
-		ClaudeOnly: true,
 		CacheHitRatio: CacheHitRatioDistribution{
 			Buckets: buildCacheHitRatioBuckets(),
 		},
@@ -1042,34 +1019,49 @@ func computeCacheEconomics(stats *SessionStats, rows []sessionStatsRow, facts se
 		cacheReadSum   int64
 		denominatorSum int64
 		dollarsSpent   money.Money
-		dollarsNoCache money.Money
+		dollarsSaved   money.Money
 		err            error
 	)
 	// Keep summation in session-ID order for deterministic results.
-	sort.Strings(claudeIDs)
-	for _, id := range claudeIDs {
+	sort.Strings(ids)
+	for _, id := range ids {
 		totals := facts.session(id).cache
 		if totals == nil {
 			continue
 		}
+		hasUsage = true
 		denom := totals.inputTok + totals.cacheReadT +
 			totals.cacheCreateT
 		dollarsSpent, err = money.Add(dollarsSpent, totals.dollarsSpent)
 		if err != nil {
 			return fmt.Errorf("summing cache spending: %w", err)
 		}
-		dollarsNoCache, err = money.Add(dollarsNoCache, totals.dollarsNoCac)
+		dollarsSaved, err = money.Add(dollarsSaved, totals.dollarsSaved)
 		if err != nil {
-			return fmt.Errorf("summing uncached spending: %w", err)
+			return fmt.Errorf("summing cache savings: %w", err)
 		}
 		if denom <= 0 {
 			continue
 		}
 		cacheReadSum += totals.cacheReadT
 		denominatorSum += denom
+	}
+	// A shared response can belong to a subagent in the overall totals.
+	for _, id := range rootIDs {
+		totals := facts.session(id).rootCache
+		if totals == nil {
+			continue
+		}
+		denom := totals.inputTok + totals.cacheReadT + totals.cacheCreateT
+		if denom <= 0 {
+			continue
+		}
 		ratio := float64(totals.cacheReadT) / float64(denom)
 		addBucket(ce.CacheHitRatio.Buckets,
 			cacheHitRatioEdges, ratio)
+	}
+	if !hasUsage {
+		return nil
 	}
 	if denominatorSum > 0 {
 		ce.CacheHitRatio.Overall =
@@ -1082,18 +1074,14 @@ func computeCacheEconomics(stats *SessionStats, rows []sessionStatsRow, facts se
 	// frontend/src/lib/utils/usageSavings.ts) surface that "costlier
 	// than uncached" state directly, so do not clamp it away here —
 	// hiding it would mask real cache-efficiency regressions.
-	ce.DollarsSavedVsUncached, err = money.Sub(dollarsNoCache, dollarsSpent)
-	if err != nil {
-		return fmt.Errorf("computing cache savings: %w", err)
-	}
+	ce.DollarsSavedVsUncached = dollarsSaved
 
 	stats.CacheEconomics = ce
 	return nil
 }
 
 // collectClaudeSessionIDs filters sessionStatsRow to the Claude-agent
-// subset used by the cache_economics query. Kept as a helper so the
-// caller reads as "build the list, run the query".
+// subset the adoption metrics read.
 func collectClaudeSessionIDs(rows []sessionStatsRow) []string {
 	out := make([]string, 0, len(rows))
 	for _, r := range rows {
@@ -1104,98 +1092,53 @@ func collectClaudeSessionIDs(rows []sessionStatsRow) []string {
 	return out
 }
 
-// accumulateCacheTotals folds one chunk of Claude session IDs into
-// perSession. Messages with empty token_usage or empty model are
-// skipped — they match usageMessageEligibility's filter and keep the
-// dollar numbers consistent with GetDailyUsage.
-func accumulateCacheTotals(
-	ctx context.Context, reader messageRowsQuerier, sessionIDs []string,
-	pricing *export.PricingResolver,
-	perSession map[string]*sessionCacheTotals,
-) error {
-	ph, args := InPlaceholders(sessionIDs)
-	// ORDER BY (session_id, ordinal) so floating-point sums are
-	// reproducible across runs: SQLite is free to return rows in any
-	// physical order otherwise, and (a+b)+c != a+(b+c) in IEEE 754.
-	// The cross-session fold in computeCacheEconomics already sorts
-	// session IDs; the per-message order completes the determinism
-	// chain so golden tests stay byte-stable.
-	q := `SELECT session_id, model, token_usage, COALESCE(timestamp, '')
-		FROM messages
-		WHERE session_id IN ` + ph + `
-			AND token_usage != ''
-			AND model != ''
-			AND model != '<synthetic>'
-		ORDER BY session_id, ordinal`
-	sqlRows, err := reader.QueryContext(ctx, q, args...)
-	if err != nil {
-		return fmt.Errorf("querying cache tokens: %w", err)
-	}
-	defer sqlRows.Close()
-	for sqlRows.Next() {
-		var sessionID, model, tokenJSON, timestamp string
-		if err := sqlRows.Scan(
-			&sessionID, &model, &tokenJSON, &timestamp,
-		); err != nil {
-			return fmt.Errorf("scanning cache tokens: %w", err)
+func accumulateStatsUsage(rows []usageScanRow, ids []string, facts sessionStatsFactsByID, resolver *export.PricingResolver, memo *usageRateMemo) error {
+	bills := map[string]*money.Money{}
+	seen := make(map[activity.UsageDedupToken]struct{})
+	err := forEachUsageCreditInRows(rows, ids, resolver, memo, func(c sessionUsageCredit) error {
+		if len(ids) > 1 && !activity.KeepSessionUsageRow(seen, c.row.UsageIdentity()) {
+			return nil
 		}
-		if err := addMessageToCacheTotals(
-			perSession, sessionID, model, tokenJSON, timestamp, pricing,
-		); err != nil {
+		f := facts.session(c.owner)
+		if c.outputTokens != 0 {
+			f.models[c.row.model] += int64(c.outputTokens)
+		}
+		if f.cache == nil {
+			f.cache = &sessionCacheTotals{}
+			f.rootCache = f.cache
+		}
+		totals := f.cache
+		totals.inputTok += int64(c.inputTokens)
+		totals.cacheCreateT += int64(c.cacheCreationInputTokens)
+		totals.cacheReadT += int64(c.cacheReadInputTokens)
+		if c.authoritative != nil {
+			bills[c.owner] = c.authoritative
+		}
+		var err error
+		totals.dollarsSpent, err = money.Add(totals.dollarsSpent, c.cost)
+		if err != nil {
 			return err
 		}
-	}
-	return sqlRows.Err()
-}
-
-// addMessageToCacheTotals parses one message's token_usage JSON and
-// folds its contribution into perSession. Split out of
-// accumulateCacheTotals so the row loop stays a thin scan+dispatch.
-func addMessageToCacheTotals(
-	perSession map[string]*sessionCacheTotals,
-	sessionID, model, tokenJSON, timestamp string,
-	pricing *export.PricingResolver,
-) error {
-	parsed := usagefacts.ParseTokenUsage(tokenJSON)
-	inputTok, outputTok, cacheCrTok, cacheRdTok := clampedUsageTokenCounters(parsed)
-	cacheCr1hTok := clampedCacheCreation1hTokens(parsed)
-
-	totals, ok := perSession[sessionID]
-	if !ok {
-		totals = &sessionCacheTotals{}
-		perSession[sessionID] = totals
-	}
-	totals.inputTok += int64(inputTok)
-	totals.cacheCreateT += int64(cacheCrTok)
-	totals.cacheReadT += int64(cacheRdTok)
-
-	_, lookup := pricing.ResolveAt(
-		model, usageLookupModel(model, timestamp), usagePricingTimestamp(timestamp),
-	)
-	rates := lookup.Rates
-	spent, err := rates.CostForTokens(
-		inputTok, outputTok, 0, cacheCrTok, cacheCr1hTok, cacheRdTok)
+		fact := usagefacts.Fact{
+			InputTokens: int64(c.inputTokens), OutputTokens: int64(c.outputTokens), ReasoningTokens: int64(c.reasoningTokens),
+			CacheCreationTokens: int64(c.cacheCreationInputTokens), CacheCreation1hTokens: int64(c.cacheCreation1hInputTokens),
+			CacheReadTokens: int64(c.cacheReadInputTokens), RequestScoped: c.requestScoped,
+		}
+		if c.reported {
+			fact.ReportedCostMicrodollars = &c.cost.Microdollars
+		}
+		priced, err := priceUsageFactWithMemo(usagePriceInput{Fact: fact, Timestamp: c.row.pricingTS, ReportedModel: c.row.model, ProviderID: c.row.providerID}, resolver, memo)
+		if err != nil {
+			return err
+		}
+		totals.dollarsSaved, err = money.Add(totals.dollarsSaved, priced.Savings)
+		return err
+	})
 	if err != nil {
-		return fmt.Errorf("pricing cache usage for model %q: %w", model, err)
+		return err
 	}
-	totals.dollarsSpent, err = money.Add(totals.dollarsSpent, spent)
-	if err != nil {
-		return fmt.Errorf("summing cache usage for model %q: %w", model, err)
-	}
-	// Uncached counterfactual: cache_creation tokens would still
-	// have been sent as ordinary input (so they are billed at the
-	// input rate, not dropped), and cache_read tokens are re-billed
-	// at the input rate too. This matches the rest of the codebase
-	// (see internal/db/usage.go and the savings calculation in
-	// frontend/src/lib/utils/usageSavings.ts).
-	uncached, err := rates.CostForTokens(
-		inputTok+cacheCrTok+cacheRdTok, outputTok, 0, 0, 0, 0)
-	if err != nil {
-		return fmt.Errorf("pricing uncached usage for model %q: %w", model, err)
-	}
-	totals.dollarsNoCac, err = money.Add(totals.dollarsNoCac, uncached)
-	if err != nil {
-		return fmt.Errorf("summing uncached usage for model %q: %w", model, err)
+	for id, bill := range bills {
+		facts.session(id).cache.dollarsSpent = *bill
 	}
 	return nil
 }
@@ -1349,10 +1292,10 @@ func reporterTimezone(f StatsFilter) string {
 	return timeutil.BestEffortLocalTimezone()
 }
 
-// computeOutcomes populates stats.Outcomes from the Claude-agent subset
-// of rows. The pointer stays nil when the window contains no Claude
-// sessions so the JSON output stays absent for pure non-Claude
-// workloads (matching the cache_economics convention: omitempty + nil).
+// computeOutcomes populates stats.Outcomes from every agent's root
+// sessions in rows, the same set the totals and distributions count.
+// The pointer stays nil when the window contains no sessions (matching
+// the cache_economics convention: omitempty + nil).
 //
 // The JSON contract exposes success/failure/unknown buckets, but
 // agentsview's sessions.outcome column uses a different vocabulary
@@ -1369,26 +1312,19 @@ func reporterTimezone(f StatsFilter) string {
 // guard a window with retries but no (counted) tool calls would divide
 // by zero (NaN), which JSON cannot encode. CompactionsPerSession and
 // AvgEditChurn do not need a guard because the early return above
-// guarantees len(claudeRows) > 0.
+// guarantees len(rows) > 0.
 func computeOutcomes(s *SessionStats, rows []sessionStatsRow) {
-	var claudeRows []sessionStatsRow
-	for _, r := range rows {
-		if r.agent == "claude" {
-			claudeRows = append(claudeRows, r)
-		}
-	}
-	if len(claudeRows) == 0 {
+	if len(rows) == 0 {
 		return
 	}
 	out := &StatsOutcomes{
-		ClaudeOnly:        true,
 		GradeDistribution: map[string]int{},
 	}
 	totalTools := 0
 	totalRetries := 0
 	totalCompactions := 0
 	totalChurn := 0
-	for _, r := range claudeRows {
+	for _, r := range rows {
 		// Map agentsview's outcome vocabulary (see
 		// internal/signals/outcome.go) onto the JSON contract's
 		// success/failure/unknown buckets. "completed" is the only
@@ -1415,19 +1351,19 @@ func computeOutcomes(s *SessionStats, rows []sessionStatsRow) {
 		out.ToolRetryRate = float64(totalRetries) /
 			float64(totalTools)
 	}
-	// len(claudeRows) > 0 is guaranteed by the early return above.
+	// len(rows) > 0 is guaranteed by the early return above.
 	out.CompactionsPerSession = float64(totalCompactions) /
-		float64(len(claudeRows))
+		float64(len(rows))
 	out.AvgEditChurn = float64(totalChurn) /
-		float64(len(claudeRows))
+		float64(len(rows))
 	s.Outcomes = out
 }
 
 // computeAdoption populates stats.Adoption for Claude sessions in the
-// window. The field is a nullable pointer — it stays nil whenever the
-// window contains zero agent="claude" sessions so the JSON output stays
-// absent for pure non-Claude workloads (matching the cache_economics
-// and outcomes convention: omitempty + nil).
+// window. Unlike outcomes and cache_economics it stays Claude-only: its
+// metrics count Claude Code tool names. The field is a nullable pointer
+// — it stays nil whenever the window contains zero agent="claude"
+// sessions so the JSON output stays absent for pure non-Claude workloads.
 //
 // Metrics are derived from the tool_calls table, restricted to the
 // already-filtered Claude session IDs so window/project predicates flow
@@ -1568,8 +1504,10 @@ func (db *DB) computeOutcomeStats(
 	}
 	out := &StatsOutcomeStats{}
 	contributed := false
+	seen := make(map[string]struct{})
+	type logKey struct{ dir, email string }
+	walked := make(map[logKey]bool)
 	for _, checkouts := range repos {
-		seen := make(map[string]struct{})
 		counted := false
 		for _, repo := range checkouts {
 			email := git.AuthorEmail(ctx, repo)
@@ -1579,27 +1517,33 @@ func (db *DB) computeOutcomeStats(
 				})
 				continue
 			}
-			logRes, err := git.AggregateLogCached(
-				ctx, cache, repo, email, since, until, time.Hour, seen,
-			)
-			if err != nil {
-				// Per-repo failures are logged but don't abort
-				// aggregation across other repos. Report the skipped checkout
-				// so callers know its commits are missing from the totals.
-				log.Printf(
-					"computeOutcomeStats: repo=%s op=log err=%v",
-					repo, err,
+			key := logKey{git.CommonDir(ctx, repo), email}
+			if !walked[key] {
+				logRes, err := git.AggregateLogCached(
+					ctx, cache, repo, email, since, until, time.Hour, seen,
 				)
-				out.Skipped = append(out.Skipped, StatsOutcomeSkippedRepo{
-					Repo: repo, Op: "log", Reason: err.Error(),
-				})
-				continue
+				if err != nil {
+					// Per-repo failures are logged but don't abort
+					// aggregation across other repos. Report the skipped checkout
+					// so callers know its commits are missing from the totals.
+					log.Printf(
+						"computeOutcomeStats: repo=%s op=log err=%v",
+						repo, err,
+					)
+					out.Skipped = append(out.Skipped, StatsOutcomeSkippedRepo{
+						Repo: repo, Op: "log", Reason: err.Error(),
+					})
+					continue
+				}
+				contributed = true
+				out.Commits += logRes.Commits
+				out.LOCAdded += logRes.LOCAdded
+				out.LOCRemoved += logRes.LOCRemoved
+				out.FilesChanged += logRes.FilesChanged
+				if key.dir != "" {
+					walked[key] = true
+				}
 			}
-			contributed = true
-			out.Commits += logRes.Commits
-			out.LOCAdded += logRes.LOCAdded
-			out.LOCRemoved += logRes.LOCRemoved
-			out.FilesChanged += logRes.FilesChanged
 
 			if counted {
 				continue

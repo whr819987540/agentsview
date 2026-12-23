@@ -248,6 +248,8 @@ func replicaPushProgressStage(p storage.PushProgress) string {
 		return "setup"
 	case p.Phase == "preparing":
 		return "fingerprints"
+	case p.Phase == "backfilling":
+		return "backfilling"
 	case p.Phase == "vectors":
 		return "vectors"
 	default:
@@ -287,6 +289,15 @@ func replicaPushProgressLine(p storage.PushProgress) string {
 		}
 		return fmt.Sprintf(
 			"Preparing... %d/%d sessions fingerprinted",
+			p.SessionsDone, p.SessionsTotal,
+		)
+	}
+	if p.Phase == "backfilling" {
+		if p.SessionsTotal == 0 {
+			return "Backfilling metadata..."
+		}
+		return fmt.Sprintf(
+			"Backfilling... %d/%d sessions",
 			p.SessionsDone, p.SessionsTotal,
 		)
 	}
@@ -585,13 +596,15 @@ func loadReplicaServeConfig(cmd *cobra.Command) (config.Config, string, error) {
 }
 
 type replicaServeStartup struct {
-	cfg         config.Config
-	ctx         context.Context
-	rtOpts      serveRuntimeOptions
-	srv         *server.Server
-	cleanup     func()
-	startWorker func()
-	joinWorker  func() error
+	cfg                  config.Config
+	ctx                  context.Context
+	warmer               *queryWarmer
+	rtOpts               serveRuntimeOptions
+	srv                  *server.Server
+	cleanup              func()
+	startStoreBackground func()
+	startWorker          func()
+	joinWorker           func() error
 }
 
 var prepareReplicaServe = prepareReplicaServeImpl
@@ -644,16 +657,19 @@ func prepareReplicaServeImpl(
 	if len(appCfg.CustomModelPricing) > 0 {
 		store.SetCustomPricing(appCfg.CustomModelPricing)
 	}
-	// A store that prepares reads in the background starts only now, so
-	// that work uses every serve-time setting installed above.
+	warmer := newQueryWarmer(ctx)
+	// Defer store background work (schema maintenance, concurrent index
+	// builds, and usage warm-up) until after HTTP binds and passes readiness.
+	var startStoreBackground func()
 	if starter, ok := store.(interface{ StartBackground(context.Context) }); ok {
-		starter.StartBackground(ctx)
+		startStoreBackground = func() { starter.StartBackground(ctx) }
 	}
 
 	var closeExtras func() error
 	var listener net.Listener
 	cleanup := func() {
 		stop()
+		warmer.wait()
 		// The server closes the listener when it shuts down; this covers a
 		// startup that fails before serving.
 		if listener != nil {
@@ -668,7 +684,7 @@ func prepareReplicaServeImpl(
 		}
 		cleanupStore()
 	}
-	if err := wireReplicaVectorSearch(ctx, appCfg, backend, store, name+" serve"); err != nil {
+	if err := wireReplicaVectorSearch(ctx, appCfg, backend, store, name+" serve", warmer); err != nil {
 		cleanup()
 		return replicaServeStartup{}, fmt.Errorf("%s serve: %w", name, err)
 	}
@@ -710,8 +726,9 @@ func prepareReplicaServeImpl(
 		opts = append(opts, server.WithBasePath(rtOpts.BasePath))
 	}
 	startup := replicaServeStartup{
-		cfg: appCfg, ctx: ctx, rtOpts: rtOpts,
+		cfg: appCfg, ctx: ctx, warmer: warmer, rtOpts: rtOpts,
 		srv: server.New(appCfg, store, nil, opts...), cleanup: cleanup,
+		startStoreBackground: startStoreBackground,
 	}
 	if watch != nil {
 		if err := attachReplicaServeWatch(&startup, stop, backend, store, watch); err != nil {
@@ -769,6 +786,9 @@ func runPreparedReplicaServe(name string, startup replicaServeStartup) error {
 		return fmt.Errorf("%s serve: %w", name, err)
 	}
 
+	if startup.startStoreBackground != nil {
+		startup.startStoreBackground()
+	}
 	if startup.startWorker != nil {
 		startup.startWorker()
 	}
@@ -854,8 +874,8 @@ func resolvePushProjects(
 		exclude = splitProjectList(cfg.ExcludeProjects)
 		projects = nil
 	}
-	if len(projects) > 0 && len(exclude) > 0 {
-		return nil, nil, errors.New("projects and exclude_projects are mutually exclusive")
+	if err := storage.ValidateProjectFilters(projects, exclude); err != nil {
+		return nil, nil, err
 	}
 	return projects, exclude, nil
 }

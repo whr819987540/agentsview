@@ -206,6 +206,7 @@ func TestPGPushConfigRequestOverrideSkipsDaemonEnvResolution(t *testing.T) {
 }
 
 func TestClickHousePushTargetRequestOverride(t *testing.T) {
+	t.Parallel()
 	s := testServerWithConfig(config.Config{
 		ClickHouse: config.ClickHouseConfig{URL: "clickhouse://from-config"},
 	})
@@ -223,6 +224,7 @@ func TestClickHousePushTargetRequestOverride(t *testing.T) {
 }
 
 func TestClickHousePushTargetDefaultsToDaemonConfig(t *testing.T) {
+	t.Parallel()
 	s := testServerWithConfig(config.Config{
 		ClickHouse: config.ClickHouseConfig{URL: "clickhouse://from-config", Database: "agentsview"},
 	})
@@ -266,10 +268,19 @@ func TestPGPushRejectsIncludeAndExcludeProjects(t *testing.T) {
 }
 
 func TestPGPushEnsuresPricingAfterLocalSync(t *testing.T) {
-	s := testServer(t, 30*time.Second)
-	database := s.db.(*db.DB)
-	s.ensurePricing = func(_ context.Context, got *db.DB) error {
-		require.Same(t, database, got)
+	t.Parallel()
+	f := newSyncRouteFixture(t)
+	engine := f.srv.syncEngineForLocal(t.Context(), f.db)
+	t.Cleanup(engine.Close)
+	srv := New(f.srv.cfg, f.db, engine, WithReplicas(stubReplica{
+		newPusher: func() (storage.Pusher, error) {
+			return archiveSnapshotPusher{read: func(context.Context) error {
+				return errors.New("copy failed")
+			}}, nil
+		},
+	}))
+	srv.ensurePricing = func(_ context.Context, got *db.DB) error {
+		require.Same(t, f.db, got)
 		require.NoError(t, got.UpsertModelPricing([]db.ModelPricing{{
 			ModelPattern:  "new-model",
 			InputPerMTok:  money.MustParseDollars("2"),
@@ -281,21 +292,105 @@ func TestPGPushEnsuresPricingAfterLocalSync(t *testing.T) {
 	req := httptest.NewRequestWithContext(t.Context(),
 		http.MethodPost,
 		"/api/v1/push/pg",
-		strings.NewReader(`{"full":false,"replica":{"url":"postgres://nobody:nobody@127.0.0.1:1/test?sslmode=disable","schema":"agentsview","machine_name":"test","allow_insecure":false}}`),
+		strings.NewReader(`{"full":false,"replica":{"url":"postgres://127.0.0.1:5432/test?sslmode=disable","schema":"agentsview","machine_name":"test","allow_insecure":false}}`),
 	)
 	req.Host = "127.0.0.1:0"
 	req.RemoteAddr = "127.0.0.1:1234"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Origin", "http://127.0.0.1:0")
 	w := httptest.NewRecorder()
-	s.Handler().ServeHTTP(w, req)
+	srv.Handler().ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code,
 		"body: %s", w.Body.String())
-	rate, err := database.GetModelPricing("new-model")
+	rate, err := f.db.GetModelPricing("new-model")
 	require.NoError(t, err)
 	require.NotNil(t, rate)
 	assert.Equal(t, money.MustParseDollars("8"), rate.OutputPerMTok)
+}
+
+func TestReplicaPushUnreachableTargetFailsBeforeDiscoveryAndSync(t *testing.T) {
+	for _, backend := range []struct {
+		name    string
+		path    string
+		url     string
+		wantErr string
+	}{
+		{
+			name:    "pg",
+			path:    "/api/v1/push/pg",
+			url:     "postgres://nobody:nobody@127.0.0.1:1/test?sslmode=disable",
+			wantErr: "pg ping",
+		},
+		{
+			name:    "clickhouse-native",
+			path:    "/api/v1/push/clickhouse",
+			url:     "clickhouse://127.0.0.1:1/agentsview",
+			wantErr: "connecting to clickhouse",
+		},
+		{
+			name:    "clickhouse-http",
+			path:    "/api/v1/push/clickhouse",
+			url:     "http://127.0.0.1:1/agentsview",
+			wantErr: "connecting to clickhouse",
+		},
+	} {
+		for _, tc := range []struct {
+			name   string
+			full   bool
+			accept string
+		}{
+			{name: "incremental/json", full: false, accept: "application/json"},
+			{name: "incremental/sse", full: false, accept: "text/event-stream"},
+			{name: "full/json", full: true, accept: "application/json"},
+			{name: "full/sse", full: true, accept: "text/event-stream"},
+		} {
+			t.Run(backend.name+"/"+tc.name, func(t *testing.T) {
+				runnerCalls := 0
+				pricingCalls := 0
+				f := newSyncRouteFixture(t, withLocalResyncRunner(func(
+					context.Context, func(syncpkg.Progress),
+				) (syncpkg.SyncStats, error) {
+					runnerCalls++
+					return syncpkg.SyncStats{}, nil
+				}))
+				f.writeClaudeSession(t, "proj/uningested.jsonl", "must not be scanned")
+				f.srv.ensurePricing = func(context.Context, *db.DB) error {
+					pricingCalls++
+					return nil
+				}
+
+				w := serveJSON(t, f.handler, http.MethodPost, backend.path,
+					map[string]any{
+						"full": tc.full,
+						"replica": map[string]any{
+							"url":            backend.url,
+							"schema":         "agentsview",
+							"machine_name":   "test",
+							"allow_insecure": false,
+						},
+					},
+					withAccept(tc.accept),
+				)
+
+				payload := w.Body.String()
+				if tc.accept == "text/event-stream" {
+					require.Equal(t, http.StatusOK, w.Code, "body: %s", payload)
+					require.Contains(t, payload, "event: error\n")
+					_, payload, _ = strings.Cut(payload, "data: ")
+				} else {
+					require.Equal(t, http.StatusInternalServerError, w.Code, "body: %s", payload)
+				}
+				var body pushErrorResponse
+				require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(payload)), &body))
+				assert.Contains(t, body.Error, backend.wantErr)
+				assert.False(t, body.PushStarted)
+				assert.Zero(t, runnerCalls, "unreachable target must skip worker resync")
+				assert.Zero(t, pricingCalls, "unreachable target must skip pricing refresh")
+				assertSessionCount(t, f.db, 0)
+			})
+		}
+	}
 }
 
 func TestSyncBrowserRouteIsSSEOnly(t *testing.T) {
@@ -336,6 +431,7 @@ func TestPushRoutesAreStreaming(t *testing.T) {
 // CLI always negotiates SSE, so the 503 + Retry-After must be decided up
 // front rather than emitted as a generic SSE error event.
 func TestPushRoutesReturn503WhileWriterClosedForSSE(t *testing.T) {
+	t.Parallel()
 	s := testServer(t, 30*time.Second)
 	database := s.db.(*db.DB)
 	require.NoError(t, database.CloseWriter())
@@ -431,7 +527,7 @@ func TestSyncThenRunForPushWorkerRunnerRouting(t *testing.T) {
 			engine := f.srv.syncEngineForLocal(t.Context(), f.db)
 			t.Cleanup(engine.Close)
 
-			err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: tt.full, batch: nil, recovery: nil}, nil, func(forceFull bool) error {
+			err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: tt.full, batch: nil, recovery: nil}, nil, nil, func(forceFull bool) error {
 				workCalls++
 				assert.Equal(t, tt.wantForceFull, forceFull)
 				return nil
@@ -457,7 +553,7 @@ func TestSyncThenRunForPushRunnerErrorSkipsPush(t *testing.T) {
 	engine := f.srv.syncEngineForLocal(t.Context(), f.db)
 	t.Cleanup(engine.Close)
 
-	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: true, batch: nil, recovery: nil}, nil, func(bool) error {
+	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: true, batch: nil, recovery: nil}, nil, nil, func(bool) error {
 		require.FailNow(t, "push work must not run after a failed worker pass")
 		return nil
 	})
@@ -490,7 +586,7 @@ func TestSyncThenRunForPushCopiesHealthyArchiveBesideCorruptSource(t *testing.T)
 			hctx := humago.NewContext(&huma.Operation{}, request, recorder)
 			runPushStream(hctx, func(_, _ func(storage.PushProgress)) (storage.PushResult, error) {
 				var result storage.PushResult
-				err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: nil, recovery: nil}, nil, func(forceFull bool) error {
+				err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: nil, recovery: nil}, nil, nil, func(forceFull bool) error {
 					assert.False(t, forceFull)
 					session, err := f.db.GetSession(t.Context(), "healthy")
 					require.NoError(t, err)
@@ -519,7 +615,7 @@ func TestSyncThenRunForPushCopiesHealthyArchiveBesideCorruptSource(t *testing.T)
 		})
 	}
 	pushFailure := errors.New("mirror write failed")
-	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: nil, recovery: nil}, nil, func(bool) error { return pushFailure })
+	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: nil, recovery: nil}, nil, nil, func(bool) error { return pushFailure })
 	require.ErrorIs(t, err, pushFailure)
 	_, notStarted := errors.AsType[storage.PushNotStartedError](err)
 	assert.False(t, notStarted, "an error from the push work may follow a started copy")
@@ -528,11 +624,12 @@ func TestSyncThenRunForPushCopiesHealthyArchiveBesideCorruptSource(t *testing.T)
 // A daemon push must not block local ingestion: a sync can take the engine
 // lock while the push copies the archive.
 func TestSyncThenRunForPushLeavesSyncLockFreeDuringPush(t *testing.T) {
+	t.Parallel()
 	f := newSyncRouteFixture(t)
 	engine := f.srv.syncEngineForLocal(t.Context(), f.db)
 	t.Cleanup(engine.Close)
 
-	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: nil, recovery: nil}, nil, func(bool) error {
+	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: nil, recovery: nil}, nil, nil, func(bool) error {
 		return engine.TryRunExclusive(func() error { return nil })
 	})
 
@@ -543,6 +640,7 @@ func TestSyncThenRunForPushLeavesSyncLockFreeDuringPush(t *testing.T) {
 // push to the same destination wrote. A push takes its turn before its own
 // sync, so its archive rebuild never replaces the archive another push reads.
 func TestSyncThenRunForPushRunsOnePushAtATime(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var events []string
 	record := func(event string) {
@@ -563,7 +661,7 @@ func TestSyncThenRunForPushRunsOnePushAtATime(t *testing.T) {
 	releaseFirst := make(chan struct{})
 	first := make(chan error, 1)
 	go func() {
-		first <- f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: nil, recovery: nil}, nil, func(bool) error {
+		first <- f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: nil, recovery: nil}, nil, nil, func(bool) error {
 			close(firstStarted)
 			<-releaseFirst
 			record("first done")
@@ -574,7 +672,10 @@ func TestSyncThenRunForPushRunsOnePushAtATime(t *testing.T) {
 	waiting := make(chan struct{})
 	second := make(chan error, 1)
 	go func() {
-		second <- f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: true, batch: nil, recovery: nil}, func(phase string) {
+		second <- f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: true, batch: nil, recovery: nil}, func(context.Context) error {
+			record("second connect")
+			return nil
+		}, func(phase string) {
 			if phase == storage.PushPhaseWaiting {
 				close(waiting)
 			}
@@ -588,11 +689,13 @@ func TestSyncThenRunForPushRunsOnePushAtATime(t *testing.T) {
 	close(releaseFirst)
 	require.NoError(t, <-first)
 	require.NoError(t, <-second)
-	assert.Equal(t, []string{"first done", "second rebuild", "second start"}, events)
+	assert.Equal(t, []string{"first done", "second connect", "second rebuild", "second start"}, events,
+		"a waiting push connects to the replica only once it has its turn, and before its sync")
 }
 
 // A push waiting for its turn stops when its request ends.
 func TestSyncThenRunForPushStopsWaitingForTurnWhenContextEnds(t *testing.T) {
+	t.Parallel()
 	f := newSyncRouteFixture(t)
 	engine := f.srv.syncEngineForLocal(t.Context(), f.db)
 	t.Cleanup(engine.Close)
@@ -605,7 +708,7 @@ func TestSyncThenRunForPushStopsWaitingForTurnWhenContextEnds(t *testing.T) {
 	waiting := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- f.srv.syncThenRunForPush(ctx, engine, f.db, pushSyncScope{full: false, batch: nil, recovery: nil}, func(phase string) {
+		done <- f.srv.syncThenRunForPush(ctx, engine, f.db, pushSyncScope{full: false, batch: nil, recovery: nil}, nil, func(phase string) {
 			if phase == storage.PushPhaseWaiting {
 				close(waiting)
 			}
@@ -628,7 +731,7 @@ func TestSyncThenRunForPushDeferredWorkerSkipsPush(t *testing.T) {
 	engine := f.srv.syncEngineForLocal(t.Context(), f.db)
 	t.Cleanup(engine.Close)
 
-	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: true, batch: nil, recovery: nil}, nil, func(bool) error {
+	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: true, batch: nil, recovery: nil}, nil, nil, func(bool) error {
 		require.FailNow(t, "push work must not run after deferred worker processing")
 		return nil
 	})
@@ -640,6 +743,7 @@ func TestSyncThenRunForPushDeferredWorkerSkipsPush(t *testing.T) {
 }
 
 func TestSyncThenRunForPushAppliesCurrentWatchBatchBeforeWork(t *testing.T) {
+	t.Parallel()
 	f := newSyncRouteFixture(t)
 	changed := f.writeClaudeSession(t, "proj/changed.jsonl", "scoped daemon push")
 	untouched := f.writeClaudeSession(t, "proj/untouched.jsonl", "must stay cold")
@@ -647,7 +751,7 @@ func TestSyncThenRunForPushAppliesCurrentWatchBatchBeforeWork(t *testing.T) {
 	t.Cleanup(engine.Close)
 	batch := syncpkg.WatchBatch{Paths: []string{changed}}
 
-	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: &batch, recovery: nil}, nil, func(forceFull bool) error {
+	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: &batch, recovery: nil}, nil, nil, func(forceFull bool) error {
 		assert.False(t, forceFull)
 		changedSession, getErr := f.db.GetSession(t.Context(), "changed")
 		require.NoError(t, getErr)
@@ -663,6 +767,7 @@ func TestSyncThenRunForPushAppliesCurrentWatchBatchBeforeWork(t *testing.T) {
 }
 
 func TestSyncThenRunForPushStaleArchiveIgnoresBatchAndUsesWorker(t *testing.T) {
+	t.Parallel()
 	runnerCalls := 0
 	f := newSyncRouteFixture(t,
 		withStaleDB(),
@@ -679,7 +784,7 @@ func TestSyncThenRunForPushStaleArchiveIgnoresBatchAndUsesWorker(t *testing.T) {
 	batch := syncpkg.WatchBatch{Paths: []string{path}}
 	workCalls := 0
 
-	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: &batch, recovery: nil}, nil, func(forceFull bool) error {
+	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: false, batch: &batch, recovery: nil}, nil, nil, func(forceFull bool) error {
 		workCalls++
 		assert.True(t, forceFull)
 		return nil
@@ -831,6 +936,7 @@ func TestPGPushRejectsWatchPathsOutsideStartupProviderRoots(t *testing.T) {
 }
 
 func TestValidatePushWatchScopeAcceptsConfiguredAndProviderWatchRoots(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(t.TempDir(), "sessions")
 	index := filepath.Join(filepath.Dir(root), parser.CodexSessionIndexFilename)
 	cfg := config.Config{AgentDirs: map[parser.AgentType][]string{
@@ -849,21 +955,32 @@ func TestValidatePushWatchScopeAcceptsConfiguredAndProviderWatchRoots(t *testing
 // worker resync runner and never runs the archive-scale pass in process (the
 // on-disk session must not land in the archive).
 func TestPGPushFullRoutesResyncThroughWorkerRunner(t *testing.T) {
+	t.Parallel()
 	runnerCalls := 0
-	f := newSyncRouteFixture(t, withLocalResyncRunner(func(
-		context.Context, func(syncpkg.Progress),
-	) (syncpkg.SyncStats, error) {
-		runnerCalls++
-		return syncpkg.SyncStats{}, nil
-	}))
+	f := newSyncRouteFixture(t)
+	srv := New(f.srv.cfg, f.db, nil,
+		WithReplicas(stubReplica{
+			newPusher: func() (storage.Pusher, error) {
+				return archiveSnapshotPusher{read: func(context.Context) error {
+					return errors.New("copy failed")
+				}}, nil
+			},
+		}),
+		WithLocalResyncRunner(func(
+			context.Context, func(syncpkg.Progress),
+		) (syncpkg.SyncStats, error) {
+			runnerCalls++
+			return syncpkg.SyncStats{}, nil
+		}),
+	)
 	f.writeClaudeSession(t, "proj/session.jsonl", "full push worker routing")
-	f.srv.ensurePricing = func(context.Context, *db.DB) error { return nil }
+	srv.ensurePricing = func(context.Context, *db.DB) error { return nil }
 
-	w := serveJSON(t, f.handler, http.MethodPost, "/api/v1/push/pg",
+	w := serveJSON(t, srv.Handler(), http.MethodPost, "/api/v1/push/pg",
 		map[string]any{
 			"full": true,
 			"replica": map[string]any{
-				"url":            "postgres://nobody:nobody@127.0.0.1:1/test?sslmode=disable",
+				"url":            "postgres://127.0.0.1:5432/test?sslmode=disable",
 				"schema":         "agentsview",
 				"machine_name":   "test",
 				"allow_insecure": false,
@@ -871,7 +988,7 @@ func TestPGPushFullRoutesResyncThroughWorkerRunner(t *testing.T) {
 		})
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code,
-		"the push itself fails against the unreachable target; body: %s",
+		"the copy fails after the resync; body: %s",
 		w.Body.String())
 	assert.Equal(t, 1, runnerCalls,
 		"a full push must run the worker-backed resync pass")
@@ -900,6 +1017,7 @@ func TestNewPushProgressStreamSenderThrottles(t *testing.T) {
 }
 
 func TestValidatePushWatchScopeAcceptsAliasIndexWithoutEngine(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	root := filepath.Join(base, "primary", "sessions")
 	alias := filepath.Join(base, "profile", "sessions")
@@ -1104,7 +1222,7 @@ func TestSyncThenRunForPushCountsARebuildAsStarted(t *testing.T) {
 	connectErr := storage.PushNotStartedError{Err: errors.New("connection refused")}
 
 	for _, full := range []bool{false, true} {
-		err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: full, batch: nil, recovery: nil}, nil, func(bool) error { return connectErr })
+		err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: full, batch: nil, recovery: nil}, nil, nil, func(bool) error { return connectErr })
 		require.ErrorIs(t, err, connectErr.Err)
 		assert.Equal(t, full, pushErrorBody(err.Error(), err).PushStarted,
 			"full=%t: only a push that rebuilt the archive counts as started", full)
@@ -1141,7 +1259,7 @@ func TestSyncThenRunForPushRejectsDeferredRebuild(t *testing.T) {
 			engine := f.srv.syncEngineForLocal(t.Context(), f.db)
 			t.Cleanup(engine.Close)
 
-			err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: true, batch: nil, recovery: nil}, nil, func(bool) error {
+			err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: true, batch: nil, recovery: nil}, nil, nil, func(bool) error {
 				require.FailNow(t, "push work must not run while a fork is deferred")
 				return nil
 			})
@@ -1164,7 +1282,7 @@ func TestSyncThenRunForPushRejectsDeferredRebuildWithAttachmentFailure(t *testin
 	engine := f.srv.syncEngineForLocal(t.Context(), f.db)
 	t.Cleanup(engine.Close)
 
-	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: true, batch: nil, recovery: nil}, nil, func(bool) error {
+	err := f.srv.syncThenRunForPush(t.Context(), engine, f.db, pushSyncScope{full: true, batch: nil, recovery: nil}, nil, nil, func(bool) error {
 		require.FailNow(t, "push work must not run while a fork is deferred")
 		return nil
 	})
@@ -1177,6 +1295,7 @@ func TestSyncThenRunForPushRejectsDeferredRebuildWithAttachmentFailure(t *testin
 // holds nothing new; a push without a batch keeps its upkeep.
 // Serial: requests push through one shared server.
 func TestReplicaPushSkipsIfUnchangedOnlyForChangePushes(t *testing.T) {
+	t.Parallel()
 	f := newSyncRouteFixture(t)
 	f.srv.ensurePricing = func(context.Context, *db.DB) error { return nil }
 	changed := f.writeClaudeSession(t, "proj/session.jsonl", "watch batch push")

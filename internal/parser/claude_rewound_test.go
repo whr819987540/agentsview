@@ -148,6 +148,37 @@ func TestClaudeRewoundInputs(t *testing.T) {
 				String(),
 			want: [][]rewoundView{{}},
 		},
+		{
+			// The transcript shows a prompt that is only a pasted image, so
+			// rewinding past it leaves an input behind like any other. The
+			// image itself is not stored with the dropped branch.
+			name: "prompt of only a pasted image",
+			content: testjsonl.NewSessionBuilder().
+				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "hello", "a", "").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "hi", "b", "a").
+				AddRaw(`{"type":"user","timestamp":"2024-01-01T10:00:02Z","uuid":"c","parentUuid":"b","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}}`).
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:03Z", "a picture", "d", "c").
+				AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "in words", "e", "b").
+				String(),
+			want: [][]rewoundView{{
+				{"c", "a", "2024-01-01T10:00:02Z", ImageUnavailable},
+			}},
+		},
+		{
+			// Claude Code records the output of a ! command as a user row.
+			// The command is an input, its output is not.
+			name: "output of a ! command",
+			content: testjsonl.NewSessionBuilder().
+				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "hello", "a", "").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "hi", "b", "a").
+				AddClaudeUserWithUUID("2024-01-01T10:00:02Z", "<bash-input>git status</bash-input>", "c", "b").
+				AddClaudeUserWithUUID("2024-01-01T10:00:03Z", "<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>", "d", "c").
+				AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "retry", "e", "b").
+				String(),
+			want: [][]rewoundView{{
+				{"c", "a", "2024-01-01T10:00:02Z", "<bash-input>git status</bash-input>"},
+			}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

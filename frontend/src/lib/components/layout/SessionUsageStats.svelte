@@ -2,6 +2,7 @@
   import { overlayScrollbars, Table, TableHeaderCell } from "@kenn-io/kit-ui";
   import { TriangleAlertIcon } from "../../icons.js";
   import { m } from "../../i18n/index.js";
+  import { modelAliases } from "../../stores/modelAliases.svelte.js";
   import { router } from "../../stores/router.svelte.js";
   import { formatCost, formatCount } from "../../utils/format.js";
   import { keepInsidePane } from "./breadcrumbLayout.js";
@@ -26,7 +27,7 @@
 
   function formatBreakdownTitle(entry: SessionUsageBreakdownEntry): string {
     const parts = [
-      entry.model || entry.source,
+      (entry.model ? modelAliases.name(entry.model) : entry.source),
       `${formatBreakdownContext(entry)} ctx`,
       `${formatCount(Math.max(0, entry.output_tokens))} out`,
     ];
@@ -70,7 +71,7 @@
               {row.label}
             </span>
             <span class="usage-breakdown-model">
-              {row.model || row.source}
+              {row.model ? modelAliases.name(row.model) : row.source}
             </span>
             <span class="usage-breakdown-tokens">
               {formatBreakdownContext(row)} ctx
@@ -162,7 +163,7 @@
           <Table unsorted
             class="plan-usage-groups"
             stickyHeader={false}
-            ariaLabel={m.plan_usage_title()}
+            aria-label={m.plan_usage_title()}
           >
             {#snippet header()}
               <TableHeaderCell label={m.plan_usage_col_split()} />
@@ -316,6 +317,9 @@
     margin-block: -2px -6px;
     cursor: pointer;
     text-decoration: underline dotted;
+    /* Explicit 1px prevents Chromium's auto (font-size / 10 = 1.2px) thickness
+       from spilling a fractional anti-aliasing fringe into adjacent rows. */
+    text-decoration-thickness: 1px;
     text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
     text-underline-offset: 3px;
   }

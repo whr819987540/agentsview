@@ -1,5 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { test, expect, type Page } from "@playwright/test";
+import { settle } from "./helpers/settle";
 import { SessionsPage } from "./pages/sessions-page";
 
 // PRODUCT.md sets WCAG 2.2 AA as the target; these tags select its A and AA
@@ -13,54 +14,6 @@ interface Finding {
   impact: string | null | undefined;
   help: string;
   targets: string[];
-}
-
-// Every loading marker a main route shows before its data arrives.
-const LOADING = [
-  '[aria-busy="true"]',
-  '[class*="skeleton"]',
-  ".settings-loading",
-  ".re-loading",
-  ".loading-state",
-  ".workspace-loading",
-  ".archive-state",
-  ".outcome-loading",
-  ".kit-refresh-control__btn.querying",
-].join(", ");
-
-/** Waits until nothing reports loading and the DOM has stopped changing for
- * half a second, so axe sees the loaded page rather than a placeholder. A
- * loading marker can appear during the quiet wait, so check again after it. */
-async function waitForSettledPage(page: Page): Promise<void> {
-  const loading = page.locator(LOADING);
-  await expect(async () => {
-    await expect(loading).toHaveCount(0);
-    await waitForQuietDom(page);
-    await expect(loading).toHaveCount(0, { timeout: 0 });
-  }).toPass();
-}
-
-async function waitForQuietDom(page: Page): Promise<void> {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        let timer = setTimeout(done, 500);
-        const observer = new MutationObserver(() => {
-          clearTimeout(timer);
-          timer = setTimeout(done, 500);
-        });
-        function done() {
-          observer.disconnect();
-          resolve();
-        }
-        observer.observe(document.body, {
-          subtree: true,
-          childList: true,
-          attributes: true,
-          characterData: true,
-        });
-      }),
-  );
 }
 
 // Documented exceptions, each with its reason in PRODUCT.md, DESIGN.md, or
@@ -95,7 +48,7 @@ function isDocumentedException(rule: string, target: string, html: string, theme
 }
 
 async function seriousViolations(page: Page, theme: Theme): Promise<Finding[]> {
-  await waitForSettledPage(page);
+  await settle(page);
   const results = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
   return results.violations
     .filter((v) => v.impact === "serious" || v.impact === "critical")

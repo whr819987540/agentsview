@@ -72,7 +72,7 @@ Frontend：
 
 - Component tests for loading tree, hiding single-node tree, active highlight, leaf/branch
   classes, click navigation, localized labels。
-- Run `npm run i18n:compile` and `npm run check` from `frontend/`。
+- Run `bun run i18n:compile` and `bun run check` from `frontend/`。
 
 ## Assumptions
 

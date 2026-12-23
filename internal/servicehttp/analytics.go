@@ -88,6 +88,36 @@ func (b *httpBackend) ToolAnalytics(
 	return response.JSON200, nil
 }
 
+func (b *httpBackend) SkillAnalytics(
+	ctx context.Context, req service.SkillAnalyticsRequest,
+) (*db.SkillsAnalyticsResponse, error) {
+	granularity, err := service.NormalizeTrendGranularity(req.Granularity)
+	if err != nil {
+		return nil, err
+	}
+	f, err := newAnalyticsQuery(req.AnalyticsRequest)
+	if err != nil {
+		return nil, err
+	}
+	q := &apiclient.GetAPIV1AnalyticsSkillsQuery{
+		From: f.from, To: f.to, Timezone: f.timezone, Project: f.project, Agent: f.agent,
+		Machine: f.machine, IncludeOneShot: f.includeOneShot, IncludeAutomated: f.includeAutomated,
+		Granularity: new(apiclient.GetAPIV1AnalyticsSkillsQueryGranularity(granularity)),
+	}
+	api, err := b.apiClient(b.longRunningClient)
+	if err != nil {
+		return nil, err
+	}
+	response, err := api.GetAPIV1AnalyticsSkillsWithResponse(ctx, &apiclient.GetAPIV1AnalyticsSkillsRequestOptions{Query: q})
+	if response == nil {
+		return nil, err
+	}
+	if err := serviceResponseError(response.HTTPResponse, response.Body, err); err != nil {
+		return nil, err
+	}
+	return response.JSON200, nil
+}
+
 func (b *httpBackend) SignalAnalytics(
 	ctx context.Context, req service.AnalyticsRequest,
 ) (*db.SignalsAnalyticsResponse, error) {
@@ -144,15 +174,15 @@ func (b *httpBackend) SignalSessions(
 	return response.JSON200, nil
 }
 
-// ActivityReport fetches the report, then follows the daemon's session
-// cursor so BySession holds every row, matching the direct backend.
+// ActivityReport requests every session, following the cursor when an older
+// daemon returns a paginated report.
 func (b *httpBackend) ActivityReport(
 	ctx context.Context, req service.ActivityReportRequest,
 ) (*activity.Report, error) {
 	if _, _, err := service.BuildActivityReportSelection(req, time.Now()); err != nil {
 		return nil, err
 	}
-	q := &apiclient.GetAPIV1ActivityReportQuery{}
+	q := &apiclient.GetAPIV1ActivityReportQuery{AllSessions: new(true)}
 	if req.Preset != "" {
 		q.Preset = new(apiclient.GetAPIV1ActivityReportQueryPreset(req.Preset))
 	}

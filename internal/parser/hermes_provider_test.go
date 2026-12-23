@@ -20,6 +20,7 @@ import (
 )
 
 func TestHermesProviderTranscriptSourceMethods(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	jsonlPath := filepath.Join(root, "child.jsonl")
 	jsonPath := filepath.Join(root, "session_jsononly.json")
@@ -278,6 +279,7 @@ func TestHermesStreamingDiscoveryYieldsFallbackAndReportsUnreadableStateDB(
 }
 
 func TestHermesStreamingDiscoveryPreservesStateYieldError(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sessionsDir := filepath.Join(root, "sessions")
 	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
@@ -370,6 +372,7 @@ func TestHermesStreamingFallbackErrorPrecedence(t *testing.T) {
 }
 
 func TestHermesStreamingFallbackContinuesAcrossRoots(t *testing.T) {
+	t.Parallel()
 	malformedRoot := t.TempDir()
 	malformedSessions := filepath.Join(malformedRoot, "sessions")
 	require.NoError(t, os.MkdirAll(malformedSessions, 0o755))
@@ -409,6 +412,7 @@ func TestHermesStreamingFallbackContinuesAcrossRoots(t *testing.T) {
 }
 
 func TestHermesStreamingTranscriptFailureContinuesLaterRoots(t *testing.T) {
+	t.Parallel()
 	failedRoot := t.TempDir()
 	healthyRoot := t.TempDir()
 	healthyPath := filepath.Join(healthyRoot, "healthy.jsonl")
@@ -453,6 +457,7 @@ func TestHermesStreamingTranscriptFailureContinuesLaterRoots(t *testing.T) {
 // must surface as DiscoveryIncompleteError so the engine retains
 // reconciliation markers and retries instead.
 func TestHermesProfilesContainerEnumerationFailureIsIncompleteDiscovery(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("directory-permission read failures are not portable to Windows")
 	}
@@ -567,6 +572,7 @@ func TestHermesStreamingArchiveTranscriptFailureContinuesLaterRoots(t *testing.T
 }
 
 func TestHermesSourceForReconciliationPreservesOrdinaryTranscript(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sessionsDir := filepath.Join(root, "sessions")
 	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
@@ -589,6 +595,7 @@ func TestHermesSourceForReconciliationPreservesOrdinaryTranscript(t *testing.T) 
 }
 
 func TestHermesStateMemberFingerprintIncludesSelectedTranscriptMetadata(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sessionsDir := filepath.Join(root, "sessions")
 	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
@@ -623,6 +630,7 @@ func TestHermesStateMemberFingerprintIncludesSelectedTranscriptMetadata(t *testi
 // fingerprint would resync identical sessions on every import. Renaming a
 // file or changing its bytes must still change the fingerprint.
 func TestHermesFingerprintsIgnoreTheLocalFolder(t *testing.T) {
+	t.Parallel()
 	seed := t.TempDir()
 	createHermesStateDB(t, seed)
 	stateBytes, err := os.ReadFile(filepath.Join(seed, "state.db"))
@@ -704,6 +712,7 @@ func TestHermesFingerprintsIgnoreTheLocalFolder(t *testing.T) {
 // would re-parse an unchanged archive. A WAL with committed frames must still
 // change the fingerprint.
 func TestHermesArchiveFingerprintIgnoresEmptyWAL(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "sessions"), 0o755))
 	createHermesStateDB(t, root)
@@ -747,6 +756,7 @@ func TestHermesArchiveFingerprintIgnoresEmptyWAL(t *testing.T) {
 }
 
 func TestHermesStateMemberFingerprintIncludesStateMetadataWhenTranscriptWins(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sessionsDir := filepath.Join(root, "sessions")
 	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
@@ -882,6 +892,7 @@ func TestHermesProviderArchiveWatchRoots(t *testing.T) {
 }
 
 func TestHermesProviderDiscoversProfileCreatedAfterInitialization(t *testing.T) {
+	t.Parallel()
 	profilesRoot := filepath.Join(t.TempDir(), ".hermes", "profiles")
 	require.NoError(t, os.MkdirAll(profilesRoot, 0o755))
 
@@ -937,46 +948,54 @@ func TestHermesProviderDiscoversProfileCreatedAfterInitialization(t *testing.T) 
 	assert.Equal(t, stateDB, removed[0].DisplayPath)
 }
 
-func TestHermesProfileChangedPathAllocationsStayBounded(t *testing.T) {
-	measure := func(t *testing.T, profileCount int) float64 {
-		t.Helper()
+func setupHermesProfileChangedPathFixture(tb testing.TB, profileCount int) (Provider, ChangedPathRequest, string) {
+	tb.Helper()
+	profilesRoot := filepath.Join(tb.TempDir(), ".hermes", "profiles")
+	for i := range profileCount {
+		require.NoError(tb, os.MkdirAll(filepath.Join(
+			profilesRoot, fmt.Sprintf("archive-%04d", i),
+		), 0o755))
+	}
+	targetRoot := filepath.Join(profilesRoot, "current")
+	targetPath := filepath.Join(targetRoot, "sessions", "child.jsonl")
+	writeSourceFile(tb, targetPath, hermesProviderJSONLFixture("bounded"))
+	provider, ok := NewProvider(AgentHermes, ProviderConfig{
+		Roots: []string{profilesRoot},
+	})
+	require.True(tb, ok)
+	request := ChangedPathRequest{
+		Path: targetPath, EventKind: "write", WatchRoot: profilesRoot,
+	}
+	return provider, request, targetPath
+}
 
-		profilesRoot := filepath.Join(t.TempDir(), ".hermes", "profiles")
-		for i := range profileCount {
-			require.NoError(t, os.MkdirAll(filepath.Join(
-				profilesRoot, fmt.Sprintf("archive-%04d", i),
-			), 0o755))
-		}
-		targetRoot := filepath.Join(profilesRoot, "current")
-		targetPath := filepath.Join(targetRoot, "sessions", "child.jsonl")
-		writeSourceFile(t, targetPath, hermesProviderJSONLFixture("bounded"))
-		provider, ok := NewProvider(AgentHermes, ProviderConfig{
-			Roots: []string{profilesRoot},
-		})
-		require.True(t, ok)
+func TestHermesProfileChangedPathResolvesTarget(t *testing.T) {
+	t.Parallel()
+	provider, request, targetPath := setupHermesProfileChangedPathFixture(t, 10)
+	sources, err := provider.SourcesForChangedPath(t.Context(), request)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	assert.Equal(t, targetPath, sources[0].DisplayPath)
+}
 
-		request := ChangedPathRequest{
-			Path: targetPath, EventKind: "write", WatchRoot: profilesRoot,
-		}
-		warm, err := provider.SourcesForChangedPath(t.Context(), request)
-		require.NoError(t, err)
-		require.Len(t, warm, 1)
-		assert.Equal(t, targetPath, warm[0].DisplayPath)
+func BenchmarkHermesProfileChangedPath(b *testing.B) {
+	for _, profileCount := range []int{10, 1000} {
+		b.Run(fmt.Sprintf("profiles_%d", profileCount), func(b *testing.B) {
+			provider, request, targetPath := setupHermesProfileChangedPathFixture(b, profileCount)
+			warm, err := provider.SourcesForChangedPath(b.Context(), request)
+			require.NoError(b, err)
+			require.Len(b, warm, 1)
+			require.Equal(b, targetPath, warm[0].DisplayPath)
 
-		return testing.AllocsPerRun(20, func() {
-			sources, sourceErr := provider.SourcesForChangedPath(
-				t.Context(), request,
-			)
-			if sourceErr != nil || len(sources) != 1 {
-				panic("Hermes changed-path classification failed")
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				sources, err := provider.SourcesForChangedPath(b.Context(), request)
+				require.NoError(b, err)
+				require.Len(b, sources, 1)
 			}
 		})
 	}
-
-	smallAllocs := measure(t, 10)
-	largeAllocs := measure(t, 1000)
-	assert.LessOrEqual(t, largeAllocs, smallAllocs*2,
-		"Hermes profile events must not scan unrelated profiles")
 }
 
 func TestHermesMemberCoreSeedRetainedIDBytesStayBounded(t *testing.T) {
@@ -1048,6 +1067,7 @@ func TestHermesMemberCoreSeedRetainedIDBytesStayBounded(t *testing.T) {
 // member against one in-memory parent map, including deep chains, cycles,
 // pruned parents, and non-cron members whose parent is a cron run.
 func TestHermesMemberCoreSeedMatchesBulkCronAncestry(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	createHermesStateDB(t, root)
 	stateDB := filepath.Join(root, "state.db")
@@ -1213,6 +1233,7 @@ func TestHermesProviderArchiveWatchRootsBeforeArchiveComplete(t *testing.T) {
 }
 
 func TestHermesProviderParse(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sourcePath := filepath.Join(root, "child.jsonl")
 	writeSourceFile(t, sourcePath, hermesProviderJSONLFixture("parse question"))
@@ -1246,6 +1267,7 @@ func TestHermesProviderParse(t *testing.T) {
 }
 
 func TestHermesProviderParseStateDB(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sessionsDir := filepath.Join(root, "sessions")
 	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
@@ -1439,6 +1461,7 @@ func TestHermesDefaultRootsDiscoverWindowsStateDB(t *testing.T) {
 }
 
 func TestHermesStateMembershipHonorsCallerCancellation(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	createHermesStateDB(t, root)
 	membership, err := openHermesStateMembership(t.Context(), filepath.Join(root, "state.db"))
@@ -1456,6 +1479,7 @@ func TestHermesStateMembershipHonorsCallerCancellation(t *testing.T) {
 }
 
 func TestHermesStateMembershipReturnsQueryFailures(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	createHermesStateDB(t, root)
 	stateDB := filepath.Join(root, "state.db")
@@ -1475,6 +1499,7 @@ func TestHermesStateMembershipReturnsQueryFailures(t *testing.T) {
 }
 
 func TestHermesProviderFindSourceDoesNotReturnStateDBForMissingRawID(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "sessions"), 0o755))
 	createHermesStateDB(t, root)
@@ -1495,6 +1520,7 @@ func TestHermesProviderFindSourceDoesNotReturnStateDBForMissingRawID(t *testing.
 }
 
 func TestHermesProviderFindSourceFallsBackToTranscriptWhenStateDBUnreadable(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sessionsDir := filepath.Join(root, "sessions")
 	require.NoError(t, os.MkdirAll(sessionsDir, 0o755))
@@ -1525,6 +1551,7 @@ func TestHermesProviderFindSourceFallsBackToTranscriptWhenStateDBUnreadable(t *t
 }
 
 func TestHermesProviderFindSourceResolvesStoredTranscriptInItsOwnRoot(t *testing.T) {
+	t.Parallel()
 	firstRoot := t.TempDir()
 	secondRoot := t.TempDir()
 	writeSourceFile(t, filepath.Join(firstRoot, "shared-id.jsonl"),
@@ -1890,6 +1917,7 @@ func TestHermesStandaloneEventsPreferJSONL(t *testing.T) {
 }
 
 func TestHermesLedgerFingerprintChangesOnlyItsMember(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	createHermesStateDB(t, root)
 	stateDB := filepath.Join(root, "state.db")

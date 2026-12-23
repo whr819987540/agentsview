@@ -26,6 +26,7 @@ import (
 const oneDayUsageRange = "from=2024-06-01&to=2024-06-01"
 
 func TestUsageInputAPIErrorMapsToBadRequest(t *testing.T) {
+	t.Parallel()
 	err := usageInputAPIError(&service.UsageInputError{
 		Code: service.UsageErrorCodeUnknownProjectKey,
 		Msg:  "wording may change",
@@ -55,6 +56,7 @@ type usageComparisonProjectKeySpy struct {
 }
 
 func TestUsageSummaryStreamUsesResolvedMachine(t *testing.T) {
+	t.Parallel()
 	s := testServer(t, 30*time.Second)
 	require.NoError(t, s.db.(*db.DB).SetSyncState(t.Context(), db.MachineLabelKeyPrefix+"id-a", "Workstation"))
 	spy := &usageSummaryCountsSpy{Store: s.db}
@@ -125,6 +127,7 @@ func (s *usageComparisonProjectKeySpy) BuildProjectIdentityMap(
 }
 
 func TestUsageSummaryResponseEmitsEmptyProjectsMap(t *testing.T) {
+	t.Parallel()
 	b, err := json.Marshal(UsageSummaryResponse{
 		SchemaVersion: 1,
 		Projects:      map[string]export.ProjectMapEntry{},
@@ -132,6 +135,20 @@ func TestUsageSummaryResponseEmitsEmptyProjectsMap(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Contains(t, string(b), `"projects":{}`)
+}
+
+func TestUsageSummaryResponsePreservesBranchProjectKey(t *testing.T) {
+	t.Parallel()
+	response := usageSummaryResponseFromService(&service.UsageSummaryResult{
+		BranchTotals: []service.BranchTotal{{
+			ProjectKey: "pl1:sha256:alpha",
+			Project:    "alpha",
+			Branch:     "main",
+		}},
+	})
+
+	require.Len(t, response.BranchTotals, 1)
+	assert.Equal(t, "pl1:sha256:alpha", response.BranchTotals[0].ProjectKey)
 }
 
 // assertUsageQueryCalls verifies how many times the usage handler
@@ -194,6 +211,7 @@ func (s *usageSummaryCountsSpy) GetPlanUsageSessionCounts(
 }
 
 func TestUsageSummaryScansCurrentPeriodOnly(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 
@@ -204,6 +222,7 @@ func TestUsageSummaryScansCurrentPeriodOnly(t *testing.T) {
 }
 
 func TestUsageSummaryDefaultsToBreakdowns(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 
@@ -212,9 +231,25 @@ func TestUsageSummaryDefaultsToBreakdowns(t *testing.T) {
 
 	require.Len(t, spy.filters, 1)
 	assert.True(t, spy.filters[0].Breakdowns)
+	assert.False(t, spy.filters[0].BranchBreakdowns)
+}
+
+func TestUsageSummaryCanIncludeBranchBreakdowns(t *testing.T) {
+	t.Parallel()
+	spy := &usageSummaryCountsSpy{}
+	s := newRoutedTestServerWithStore(t, spy)
+
+	w := serveGet(t, s,
+		"/api/v1/usage/summary?"+oneDayUsageRange+"&branch_breakdowns=true")
+	assertRecorderStatus(t, w, http.StatusOK)
+
+	require.Len(t, spy.filters, 1)
+	assert.True(t, spy.filters[0].Breakdowns)
+	assert.True(t, spy.filters[0].BranchBreakdowns)
 }
 
 func TestUsageSummaryCanSkipBreakdowns(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 
@@ -227,6 +262,7 @@ func TestUsageSummaryCanSkipBreakdowns(t *testing.T) {
 }
 
 func TestUsageSummaryDefaultsToSessionCounts(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 
@@ -238,6 +274,7 @@ func TestUsageSummaryDefaultsToSessionCounts(t *testing.T) {
 }
 
 func TestUsageSummaryCanSkipSessionCounts(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 
@@ -250,16 +287,19 @@ func TestUsageSummaryCanSkipSessionCounts(t *testing.T) {
 }
 
 func TestUsageComparisonScansPriorPeriodOnly(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 
 	w := serveGet(t, s,
 		"/api/v1/usage/comparison?"+oneDayUsageRange+
-			"&current_microdollars=3000000")
+			"&current_microdollars=3000000&branch_breakdowns=true")
 	assertRecorderStatus(t, w, http.StatusOK)
 
 	assertUsageQueryCalls(t, spy, 1, 0, 0)
 	require.Len(t, spy.filters, 1)
+	assert.False(t, spy.filters[0].Breakdowns)
+	assert.False(t, spy.filters[0].BranchBreakdowns)
 	assert.True(t, spy.filters[0].SkipSessionCounts, "prior-period comparison only consumes total cost")
 
 	var out Comparison
@@ -271,6 +311,7 @@ func TestUsageComparisonScansPriorPeriodOnly(t *testing.T) {
 }
 
 func TestUsageComparisonCopiesGitBranchFilterToPriorPeriod(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 	branch := db.EncodeBranchFilterToken("alpha", "main")
@@ -311,7 +352,23 @@ func TestUsageComparisonCopiesResolvedProjectExclusionToPriorPeriod(
 		spy.filters[0].ExcludeProjectLabels)
 }
 
+func TestUsageComparisonIntersectsSelectedGitBranch(t *testing.T) {
+	t.Parallel()
+	spy := &usageSummaryCountsSpy{}
+	s := newRoutedTestServerWithStore(t, spy)
+
+	w := serveGet(t, s,
+		"/api/v1/usage/comparison?"+oneDayUsageRange+
+			"&current_microdollars=3000000&git_branch=main"+
+			"&selected_git_branch="+url.QueryEscape("alpha\x1fmain\x1ealpha\x1fdev"))
+	assertRecorderStatus(t, w, http.StatusOK)
+
+	require.Len(t, spy.filters, 1)
+	assert.Equal(t, "alpha\x1fmain", spy.filters[0].GitBranch)
+}
+
 func TestUsageComparisonRequiresCurrentCost(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 
@@ -322,6 +379,7 @@ func TestUsageComparisonRequiresCurrentCost(t *testing.T) {
 }
 
 func TestUsageComparisonNoDefaultRangeRequiresConcreteRange(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 
@@ -334,6 +392,7 @@ func TestUsageComparisonNoDefaultRangeRequiresConcreteRange(t *testing.T) {
 }
 
 func TestUsageComparisonAllowsZeroCurrentCost(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 
@@ -346,6 +405,7 @@ func TestUsageComparisonAllowsZeroCurrentCost(t *testing.T) {
 }
 
 func TestUsageComparisonRejectsNegativeCurrentCost(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 
@@ -357,6 +417,7 @@ func TestUsageComparisonRejectsNegativeCurrentCost(t *testing.T) {
 }
 
 func TestUsageSummarySetsUnsupportedUsageForCopilotNoTokenData(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{
 		matchingSessionCount: 2,
 		result: db.DailyUsageResult{
@@ -464,6 +525,7 @@ func TestUsageSummaryKeepsGenericKindForNonCopilotAICreditAgent(t *testing.T) {
 }
 
 func TestUsageSummarySkipsUnsupportedUsageForMixedAgentFilters(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{
 		matchingSessionCount: 2,
 		result: db.DailyUsageResult{
@@ -489,13 +551,15 @@ func TestUsageSummarySkipsUnsupportedUsageForMixedAgentFilters(t *testing.T) {
 }
 
 func TestUsagePairwiseComparisonScansTwoDailyFilters(t *testing.T) {
+	t.Parallel()
 	spy := &usageSummaryCountsSpy{}
 	s := newRoutedTestServerWithStore(t, spy)
 
 	w := serveGet(t, s,
 		"/api/v1/usage/pairwise-comparison?"+oneDayUsageRange+
 			"&left_dimension=model&left_value=claude-sonnet-4-20250514"+
-			"&right_dimension=project&right_value=beta")
+			"&right_dimension=project&right_value=beta"+
+			"&branch_breakdowns=true")
 	assertRecorderStatus(t, w, http.StatusOK)
 
 	assert.Equal(t, 2, spy.dailyCalls)
@@ -503,11 +567,15 @@ func TestUsagePairwiseComparisonScansTwoDailyFilters(t *testing.T) {
 	assert.ElementsMatch(t,
 		[][2]string{{"claude-sonnet-4-20250514", ""}, {"", "beta"}},
 		[][2]string{{spy.filters[0].Model, spy.filters[0].Project}, {spy.filters[1].Model, spy.filters[1].Project}})
-	assert.False(t, spy.filters[0].SkipSessionCounts)
-	assert.False(t, spy.filters[1].SkipSessionCounts)
+	for _, filter := range spy.filters {
+		assert.False(t, filter.Breakdowns)
+		assert.False(t, filter.BranchBreakdowns)
+		assert.False(t, filter.SkipSessionCounts)
+	}
 }
 
 func TestUsagePairwiseComparisonOpenAPIOptionalSideParams(t *testing.T) {
+	t.Parallel()
 	s := testServer(t, 30*time.Second)
 	spec := readOpenAPISpec(t, s.Handler())
 	op := requireOpenAPIOperation(t, spec, "get", "/api/v1/usage/pairwise-comparison")
@@ -567,5 +635,36 @@ func TestUsageRoutesRejectUnknownProjectKeysBeforeQuerying(t *testing.T) {
 				assertUsageQueryCalls(t, &spy.usageSummaryCountsSpy, 0, 0, 0)
 			})
 		}
+	}
+}
+
+func TestUsageSummaryPartialOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix     string
+		partial          bool
+		resultCatchingUp bool
+	}{
+		{"default exact", "", false, false},
+		{"partial catches up", "&partial=true", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &usageSummaryCountsSpy{
+				result: db.DailyUsageResult{
+					CatchingUp: tc.resultCatchingUp,
+					Daily:      []db.DailyUsageEntry{{Date: "2024-06-01"}},
+				},
+			}
+			s := newRoutedTestServerWithStore(t, spy)
+			w := serveGet(t, s, "/api/v1/usage/summary?"+oneDayUsageRange+tc.suffix)
+			assertRecorderStatus(t, w, http.StatusOK)
+			var response UsageSummaryResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+			assert.Equal(t, tc.resultCatchingUp, response.CatchingUp)
+			if !tc.resultCatchingUp {
+				assert.NotContains(t, w.Body.String(), `"catchingUp"`)
+			}
+			require.Len(t, spy.filters, 1)
+			assert.Equal(t, tc.partial, spy.filters[0].Partial)
+		})
 	}
 }

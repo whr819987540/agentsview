@@ -195,7 +195,7 @@ describe("CurationTransferSettings", () => {
     await chooseFile("curation.json", JSON.stringify(exportDoc));
 
     expect(curation.postApiV1CurationImport).toHaveBeenCalledTimes(1);
-    const [sentDoc, params] = curation.postApiV1CurationImport.mock.calls[0]!;
+    const [sentDoc, params] = curation.postApiV1CurationImport.mock.calls[0] as unknown[];
     expect(sentDoc).toEqual(exportDoc);
     expect(params).toEqual({ dry_run: true });
     expect(document.body.textContent).toContain("curation.json");

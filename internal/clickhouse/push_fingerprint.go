@@ -75,6 +75,8 @@ type SessionContent struct {
 	PlanUsage *db.SessionPlanUsage `json:",omitzero"`
 	// Omitted when nil for the same reason as PlanUsage.
 	SessionTotal *db.SessionUsageTotal `json:",omitzero"`
+
+	DirectSkills []db.SkillInvocations `json:",omitzero"`
 }
 
 func (s *Sync) snapshotFingerprint(
@@ -93,15 +95,29 @@ func (s *Sync) snapshotFingerprint(
 		PlanUsage:      snapshot.PlanUsage,
 		SessionTotal:   total,
 	}
+	// DirectSkills is hidden in message JSON. Preserve message positions and
+	// omit the field entirely for sessions without direct uses.
+	for i := range snapshot.Messages {
+		if skills := snapshot.Messages[i].DirectSkills; len(skills) > 0 {
+			if content.DirectSkills == nil {
+				content.DirectSkills = make([]db.SkillInvocations, len(snapshot.Messages))
+			}
+			content.DirectSkills[i] = skills
+		}
+	}
 	// The content fields are inlined after the session fields, so the full
 	// fingerprint keeps the encoding it had before the content fingerprint
 	// existed and an upgrade rewrites nothing.
 	full, err := hashJSON(sess.ID, struct {
-		SessionFields  []any
-		SessionContent `json:",inline"`
+		SessionFields []any
+		// Omitted when empty so sessions without a fork source keep the
+		// fingerprints they had before the column existed.
+		ForkedFromSessionID string `json:",omitzero"`
+		SessionContent      `json:",inline"`
 	}{
-		SessionFields:  sessionFingerprintFields(sess, db.MirroredSessionMachine(sess, s.machine), snapshot.IsLaunched),
-		SessionContent: content,
+		SessionFields:       sessionFingerprintFields(sess, db.MirroredSessionMachine(sess, s.machine), snapshot.IsLaunched),
+		ForkedFromSessionID: sess.ForkedFromSessionID,
+		SessionContent:      content,
 	})
 	if err != nil {
 		return sessionFingerprint{}, err
@@ -195,6 +211,7 @@ var sessionFingerprintColumns = []string{
 var derivedSessionColumns = map[string]string{
 	"last_message_at":             "derived from the messages the fingerprint hashes",
 	"agentsview_push_fingerprint": "the fingerprint itself",
+	"forked_from_session_id":      "hashed beside the session fields, only when set",
 	// A push writes both with the content; they describe it.
 	"agentsview_content_fingerprint": "the content fingerprint itself",
 	"content_version":                "push bookkeeping",

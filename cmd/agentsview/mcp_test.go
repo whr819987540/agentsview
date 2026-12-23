@@ -7,9 +7,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -96,46 +98,58 @@ func TestMCPListenerAuth(t *testing.T) {
 	assert.Contains(t, err.Error(), "auth token")
 }
 
-func TestMCPMemoryProfileUsesPluginEnvironment(t *testing.T) {
-	t.Setenv("AGENTSVIEW_MEMORY_SERVER", "https://memory.example")
-	t.Setenv("AGENTSVIEW_MEMORY_SERVER_TOKEN_FILE", "/tmp/token")
-	cmd := newMCPCommand()
-	require.NoError(t, cmd.ParseFlags([]string{"--profile", "memory"}))
-	require.NoError(t, applyMemoryTargetEnv(cmd, "memory"))
+// The memory variables pick the archive, not the tool set, so every profile
+// reads the hosted archive they name instead of the local one.
+func TestMCPMemoryEnvironmentSelectsArchiveForEveryProfile(t *testing.T) {
+	for _, args := range [][]string{nil, {"--profile", "full"}, {"--profile", "memory"}} {
+		t.Run(strings.Join(append([]string{"mcp"}, args...), " "), func(t *testing.T) {
+			t.Setenv("AGENTSVIEW_MEMORY_SERVER", "https://memory.example")
+			t.Setenv("AGENTSVIEW_MEMORY_SERVER_TOKEN_FILE", "/tmp/token")
+			cmd := newMCPCommand()
+			require.NoError(t, cmd.ParseFlags(args))
+			require.NoError(t, applyMemoryTargetEnv(cmd))
 
-	server, err := cmd.Flags().GetString("server")
-	require.NoError(t, err)
-	tokenFile, err := cmd.Flags().GetString("server-token-file")
-	require.NoError(t, err)
-	assert.Equal(t, "https://memory.example", server)
-	assert.Equal(t, "/tmp/token", tokenFile)
+			server, err := cmd.Flags().GetString("server")
+			require.NoError(t, err)
+			tokenFile, err := cmd.Flags().GetString("server-token-file")
+			require.NoError(t, err)
+			assert.Equal(t, "https://memory.example", server)
+			assert.Equal(t, "/tmp/token", tokenFile)
+		})
+	}
 }
 
-func TestMCPFullProfileIgnoresPluginEnvironment(t *testing.T) {
-	t.Setenv("AGENTSVIEW_MEMORY_SERVER", "https://memory.example")
+func TestMCPMemoryEnvironmentSelectsPostgreSQLForFullProfile(t *testing.T) {
+	t.Setenv("AGENTSVIEW_MEMORY_PG", "true")
 	cmd := newMCPCommand()
-	require.NoError(t, applyMemoryTargetEnv(cmd, "full"))
-
-	server, err := cmd.Flags().GetString("server")
-	require.NoError(t, err)
-	assert.Empty(t, server)
+	require.NoError(t, cmd.ParseFlags(nil))
+	require.NoError(t, applyMemoryTargetEnv(cmd))
+	assert.True(t, pgReadRequested(cmd))
 }
 
-func TestMCPMemoryProfileRejectsTokenFileWithoutServer(t *testing.T) {
+func TestMCPExplicitTargetFlagWinsOverMemoryEnvironment(t *testing.T) {
+	t.Setenv("AGENTSVIEW_MEMORY_SERVER", "https://memory.example")
+	cmd := newMCPCommand()
+	require.NoError(t, cmd.ParseFlags([]string{"--server", "https://flag.example"}))
+	require.NoError(t, applyMemoryTargetEnv(cmd))
+	server, err := cmd.Flags().GetString("server")
+	require.NoError(t, err)
+	assert.Equal(t, "https://flag.example", server)
+}
+
+func TestMCPMemoryEnvironmentRejectsTokenFileWithoutServer(t *testing.T) {
 	t.Setenv("AGENTSVIEW_MEMORY_SERVER_TOKEN_FILE", "/tmp/token")
 	cmd := newMCPCommand()
-	require.NoError(t, cmd.ParseFlags([]string{"--profile", "memory"}))
-	err := applyMemoryTargetEnv(cmd, "memory")
+	require.NoError(t, cmd.ParseFlags(nil))
+	err := applyMemoryTargetEnv(cmd)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "requires --server")
 }
 
-func TestMCPMemoryProfileRejectsExplicitTokenFileWithoutServer(t *testing.T) {
+func TestMCPRejectsExplicitTokenFileWithoutServer(t *testing.T) {
 	cmd := newMCPCommand()
-	require.NoError(t, cmd.ParseFlags([]string{
-		"--profile", "memory", "--server-token-file", "/tmp/token",
-	}))
-	err := applyMemoryTargetEnv(cmd, "memory")
+	require.NoError(t, cmd.ParseFlags([]string{"--server-token-file", "/tmp/token"}))
+	err := applyMemoryTargetEnv(cmd)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "requires --server")
 }
@@ -176,6 +190,7 @@ func TestResolveMCPServicePGFlagUsesPGReadStore(t *testing.T) {
 
 	cmd := newMCPCommand()
 	cmd.SetArgs([]string{"--pg"})
+	cmd.SetContext(t.Context())
 	require.NoError(t, cmd.ParseFlags([]string{"--pg"}))
 
 	svc, cleanup, err := resolveMCPService(cmd)
@@ -274,6 +289,33 @@ func sessionTotalHandler(t *testing.T, total int) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		assert.NoError(t, json.MarshalWrite(w, service.SessionList{Total: total}))
 	}
+}
+
+func TestMCPDaemonServiceSkillAnalytics(t *testing.T) {
+	dir := runtimeTestDir(t)
+	forbidStartBackgroundServeForTransport(t, "MCP must use the running daemon")
+	host, port, _ := newMCPCacheDaemon(t, map[string]http.HandlerFunc{
+		"/api/v1/analytics/skills": func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, http.MethodGet, r.Method)
+			assert.Equal(t, url.Values{
+				"from": {"2024-06-01"}, "to": {"2024-06-30"}, "timezone": {"UTC"}, "project": {"app"},
+				"agent": {"codex"}, "machine": {"local"}, "include_one_shot": {"true"},
+				"include_automated": {"true"}, "granularity": {"month"},
+			}, r.URL.Query())
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"total_skill_calls":3,"distinct_skills":1,"by_skill":[],"trend":[]}`)
+		},
+	})
+	writeDaemonRuntimeForTest(t, dir, host, port, "test", false)
+	svc := newMCPDaemonService(config.Config{DataDir: dir})
+	got, err := svc.SkillAnalytics(t.Context(), service.SkillAnalyticsRequest{
+		From: "2024-06-01", To: "2024-06-30", Timezone: "UTC", Project: "app",
+		Agent: "codex", Machine: "local", IncludeOneShot: true, IncludeAutomated: true,
+		Granularity: "month",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, 3, got.TotalSkillCalls)
 }
 
 func TestMCPDaemonServiceReusesVerifiedDaemon(t *testing.T) {

@@ -171,8 +171,40 @@
     });
   });
 
+  // Saved totals stay readable beside the error when the exact refresh fails.
+  const hideValues = $derived(!!usage.errors.summary && !usage.catchingUp);
+
   function fmtCredits(v: number): string {
     return String(v.toFixed(0));
+  }
+
+  function hiddenNote() {
+    const cost = usage.hiddenCost;
+    if (!cost) return undefined;
+    const value = formatMoney(cost, { exactCents: true });
+    const { automated, oneShot } = usage.hiddenKinds;
+    const both = automated && oneShot;
+    const kind = both ? "both" : automated ? "automated" : "oneShot";
+    return usage.hiddenCounted
+      ? {
+          prefix: m.usage_hidden_counted({ value }),
+          action: m.usage_hidden_hide(),
+          title: {
+            both: m.usage_hidden_hide_title_both(),
+            automated: m.usage_hidden_hide_title_automated(),
+            oneShot: m.usage_hidden_hide_title_one_shot(),
+          }[kind],
+          onAction: () => usage.hideHiddenSessions(),
+        }
+      : {
+          action: m.usage_hidden_cost({ value }),
+          title: {
+            both: m.usage_hidden_title_both(),
+            automated: m.usage_hidden_title_automated(),
+            oneShot: m.usage_hidden_title_one_shot(),
+          }[kind],
+          onAction: () => usage.countHiddenSessions(),
+        };
   }
 
   interface Card {
@@ -180,6 +212,8 @@
     value: () => string;
     sub?: () => string;
     featured?: boolean;
+    /** A muted line under the sublabel, with an action link. */
+    note?: () => { prefix?: string; action: string; title: string; onAction: () => void } | undefined;
   }
 
   const cards = $derived.by(() => {
@@ -243,6 +277,7 @@
         label: () => m.usage_summary_total_cost(),
         value: () => formatMoney(usage.summary?.totals.totalCost ?? ZERO_MONEY),
         sub: () => vsPrior ?? "",
+        note: hiddenNote,
         featured: true,
       },
       ...(usage.colorSummary?.totals.copilotAICredits
@@ -312,7 +347,7 @@
       padding="none"
       class={card.featured ? "card featured" : "card"}
     >
-      {#if usage.errors.summary}
+      {#if hideValues}
         <span class="card-value error">--</span>
         <span class="card-label">{card.label()}</span>
       {:else}
@@ -324,6 +359,12 @@
             <span class="card-sub">{subtext}</span>
           {/if}
         {/if}
+        {@const note = card.note?.()}
+        {#if note}
+          <span class="card-note">
+            {#if note.prefix}{note.prefix}{" "}<span class="card-note-tail">· <button type="button" class="card-note-action" title={note.title} onclick={note.onAction}>{note.action}</button></span>{:else}<button type="button" class="card-note-action" title={note.title} onclick={note.onAction}>{note.action}</button>{/if}
+          </span>
+        {/if}
       {/if}
     </Card>
   {/each}
@@ -332,6 +373,7 @@
 {#if usage.errors.summary}
   <LoadError
     message={usage.errors.summary}
+    label={hideValues ? undefined : m.usage_summary_refresh_failed()}
     onRetry={() => void usage.fetchAll({ preserveTimeRange: true })}
     telemetry="analytics"
   />
@@ -384,5 +426,30 @@
     font-size: 10px;
     color: var(--text-muted);
     margin-top: 2px;
+  }
+
+  .card-note {
+    min-width: 0;
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+
+  /* The separator stays with its action when the line wraps. */
+  .card-note-tail {
+    white-space: nowrap;
+  }
+
+  .card-note-action {
+    padding: 0;
+    border: 0;
+    border-bottom: 1px dotted var(--text-muted);
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .card-note-action:hover {
+    color: var(--accent-blue, var(--text-primary));
   }
 </style>

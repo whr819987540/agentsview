@@ -101,7 +101,7 @@
     ];
   });
   const scopeOptions = $derived([
-    { name: "human", label: m.insights_page_scope_no_automated() },
+    { name: "", label: m.insights_page_scope_no_automated() },
     { name: "all", label: m.insights_page_scope_both() },
     { name: "automated", label: m.insights_page_scope_only_automated() },
   ]);
@@ -272,7 +272,7 @@
   }
 
   function handleAutomatedScopeChange(value: string) {
-    const scope = value as AutomatedScope;
+    const scope = (value || "human") as AutomatedScope;
     analytics.automatedScope = scope;
     analytics.includeAutomated = scope !== "human";
     fetchQualitySignals();
@@ -315,6 +315,7 @@
   $effect(() => {
     const headerProject = sessions.filters.project;
     const headerMachine = sessions.filters.machine;
+    const headerBranch = sessions.filters.branch;
     const headerAgent = sessions.filters.agent;
     const headerTermination = sessions.filters.termination;
     const headerRecentlyActive = sessions.filters.recentlyActive;
@@ -331,6 +332,7 @@
     const changed =
       untrack(() => analytics.project) !== headerProject ||
       untrack(() => analytics.machine) !== headerMachine ||
+      untrack(() => analytics.branch) !== headerBranch ||
       untrack(() => analytics.agent) !== headerAgent ||
       untrack(() => analytics.termination) !== headerTermination ||
       untrack(() => analytics.recentlyActive) !==
@@ -348,6 +350,7 @@
       initialFetchPending = false;
       analytics.project = headerProject;
       analytics.machine = headerMachine;
+      analytics.branch = headerBranch;
       analytics.agent = headerAgent;
       analytics.termination = headerTermination;
       analytics.recentlyActive = headerRecentlyActive;
@@ -408,7 +411,9 @@
         <span>{m.insights_page_session_scope()}</span>
         <Typeahead
           options={scopeOptions}
-          value={analytics.automatedScope}
+          value={analytics.automatedScope === "human"
+            ? ""
+            : analytics.automatedScope}
           fallbackLabel={m.insights_page_scope_no_automated()}
           placeholder={m.insights_page_filter_scopes()}
           title={m.insights_page_filter_by_scope()}

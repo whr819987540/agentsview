@@ -22,6 +22,7 @@ import (
 )
 
 func TestProjectObservationDatabaseIDIsCreatedAndStable(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -40,6 +41,7 @@ func TestProjectObservationDatabaseIDIsCreatedAndStable(t *testing.T) {
 }
 
 func TestProjectObservationArchiveIDIsCreatedAndStable(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -53,6 +55,7 @@ func TestProjectObservationArchiveIDIsCreatedAndStable(t *testing.T) {
 }
 
 func TestProjectIdentityPublicationRevisionTracksSnapshotChanges(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	before, err := d.ProjectIdentityPublicationRevision(ctx)
@@ -131,6 +134,27 @@ func TestCopySessionMetadataPreservesRecordedMachineAttribution(
 		observations[0].Machine,
 		observations[1].Machine,
 	})
+}
+
+func TestProjectIdentityObservationPreservesFolderNames(t *testing.T) {
+	t.Parallel()
+	d := testDB(t)
+	ctx := t.Context()
+	for _, tc := range []struct{ project, path, want string }{
+		{"exact", "/work/proj ", "/work/proj "},
+		{"blank", "   ", ""},
+	} {
+		require.NoError(t, d.UpsertProjectIdentityObservation(ctx, export.ProjectIdentityObservation{
+			Project: tc.project, Machine: "local", RootPath: tc.path,
+			RepositoryPath: tc.path, WorktreeRootPath: tc.path, ObservedAt: time.Now(),
+		}))
+		observations, err := d.ListProjectIdentityObservations(ctx, []string{tc.project})
+		require.NoError(t, err)
+		require.Len(t, observations, 1)
+		assert.Equal(t, tc.want, observations[0].RootPath)
+		assert.Equal(t, tc.want, observations[0].RepositoryPath)
+		assert.Equal(t, tc.want, observations[0].WorktreeRootPath)
+	}
 }
 
 func TestSessionProjectIdentitySnapshotPreservesFirstRootKeyUntilRemoteEvidence(
@@ -314,6 +338,7 @@ func TestCopyArchiveIdentityFromPreservesLogicalArchiveAndNewGeneration(
 }
 
 func TestProjectObservationArchiveSaltIsCreatedAndStable(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -327,6 +352,7 @@ func TestProjectObservationArchiveSaltIsCreatedAndStable(t *testing.T) {
 }
 
 func TestProjectObservationArchiveSaltRejectsCorruptPersistedValue(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	require.NoError(t, d.SetArchiveIdentityForTest(ctx, "archive", "not-a-salt"))
@@ -339,6 +365,7 @@ func TestProjectObservationArchiveSaltRejectsCorruptPersistedValue(t *testing.T)
 }
 
 func TestCopyArchiveIdentityFromRejectsCorruptSalt(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	sourcePath := filepath.Join(t.TempDir(), "source.db")
 	source, err := Open(ctx, sourcePath)
@@ -354,6 +381,7 @@ func TestCopyArchiveIdentityFromRejectsCorruptSalt(t *testing.T) {
 }
 
 func TestProjectIdentityObservationRoundTripsRepositoryContext(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	want := export.ProjectIdentityObservation{
@@ -386,6 +414,7 @@ func TestProjectIdentityObservationRoundTripsRepositoryContext(t *testing.T) {
 }
 
 func TestProjectObservationDatabaseIDInitializedForReadOnlyOpen(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "test.db")
 	writable := testDBAtPath(t, path, "read-only database id seed")
 	seeded, err := writable.GetDatabaseID(t.Context())
@@ -403,6 +432,7 @@ func TestProjectObservationDatabaseIDInitializedForReadOnlyOpen(t *testing.T) {
 }
 
 func TestProjectObservationDatabaseIDReadOnlyExisting(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "test.db")
 	writable := testDBAtPath(t, path, "read-only database id seed")
 	require.NoError(t, writable.SetDatabaseIDForTest(
@@ -419,6 +449,7 @@ func TestProjectObservationDatabaseIDReadOnlyExisting(t *testing.T) {
 }
 
 func TestProjectObservationDatabaseIDMissingDoesNotCreate(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	_, err := d.rawWriter().ExecContext(t.Context(), `
 		DELETE FROM archive_metadata WHERE key = ?`,
@@ -437,6 +468,7 @@ func TestProjectObservationDatabaseIDMissingDoesNotCreate(t *testing.T) {
 }
 
 func TestProjectObservationRawValuesAreAuthoritativeForExportKeys(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	obs := export.ProjectIdentityObservation{
@@ -467,6 +499,7 @@ func TestProjectObservationRawValuesAreAuthoritativeForExportKeys(t *testing.T) 
 }
 
 func TestProjectObservationStripsGitRemoteCredentialsBeforeStorage(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	require.NoError(t, d.UpsertProjectIdentityObservation(ctx,
@@ -488,6 +521,7 @@ func TestProjectObservationStripsGitRemoteCredentialsBeforeStorage(t *testing.T)
 }
 
 func TestProjectObservationMigrationStripsStoredGitRemoteCredentials(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "test.db")
 	d := testDBAtPath(t, path, "credential migration seed")
 	_, err := d.rawWriter().ExecContext(t.Context(), `
@@ -527,6 +561,7 @@ func TestProjectObservationMigrationStripsStoredGitRemoteCredentials(t *testing.
 }
 
 func TestProjectObservationListFiltersLabelsAndKeepsPersistedRemoteMachineRows(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	require.NoError(t, d.UpsertProjectIdentityObservation(ctx,
@@ -555,6 +590,7 @@ func TestProjectObservationListFiltersLabelsAndKeepsPersistedRemoteMachineRows(t
 }
 
 func TestProjectIdentityNilLabelsListAllButEmptyLabelsMapEmpty(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	seedProjectIdentityObservation(t, d, "observed-project")
@@ -570,6 +606,7 @@ func TestProjectIdentityNilLabelsListAllButEmptyLabelsMapEmpty(t *testing.T) {
 }
 
 func TestListProjectIdentityObservationsChunksLargeLabelLists(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -593,6 +630,9 @@ func TestListProjectIdentityObservationsChunksLargeLabelLists(t *testing.T) {
 	}
 	_, err := d.getWriter().Exec(ctx, sb.String(), args...)
 	require.NoError(t, err, "seed chunked observations")
+	// Force a limit between one chunk (maxSQLVars) and the label count, so an
+	// unchunked lookup fails whatever SQLite's compiled-in default is.
+	forceReaderVarLimit(t, d, maxSQLVars+20)
 
 	// Reverse the (duplicated) label list to prove the lookup sorts it
 	// before partitioning into chunks.
@@ -607,6 +647,7 @@ func TestListProjectIdentityObservationsChunksLargeLabelLists(t *testing.T) {
 }
 
 func TestProjectIdentityGoldenFixtureObservationsAreDeterministic(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	observedAt := time.Date(2026, 7, 3, 12, 0, 0, 0, time.UTC)
@@ -659,6 +700,7 @@ func TestProjectIdentityGoldenFixtureObservationsAreDeterministic(t *testing.T) 
 }
 
 func TestProjectObservationSessionBatchWritePersistsObservation(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	result, err := d.WriteSessionBatch([]SessionBatchWrite{{
@@ -1071,6 +1113,7 @@ func seedProjectIdentityObservation(t *testing.T, d *DB, project string) {
 }
 
 func TestResyncKeepsMappedProjectForTrashedSession(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	ctx := t.Context()
 	sourcePath := filepath.Join(dir, "source.db")
@@ -1218,6 +1261,7 @@ func TestSessionIdentityWritesReconcileChangedProject(t *testing.T) {
 }
 
 func TestProjectObservationRemoteReplacesSameRootFallback(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	root := filepath.Join(t.TempDir(), "repo")
@@ -1250,6 +1294,7 @@ func TestProjectObservationRemoteReplacesSameRootFallback(t *testing.T) {
 }
 
 func TestProjectObservationFallbackDoesNotRecreateSameRootWhenRemoteExists(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	root := filepath.Join(t.TempDir(), "repo")
@@ -1277,6 +1322,7 @@ func TestProjectObservationFallbackDoesNotRecreateSameRootWhenRemoteExists(t *te
 }
 
 func TestProjectObservationAmbiguousSupersedesResolvedAggregate(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	root := filepath.Join(t.TempDir(), "repo")
@@ -1301,6 +1347,7 @@ func TestProjectObservationAmbiguousSupersedesResolvedAggregate(t *testing.T) {
 }
 
 func TestProjectObservationResolvedDoesNotDiscardAmbiguousEvidence(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	root := filepath.Join(t.TempDir(), "repo")
@@ -1325,6 +1372,7 @@ func TestProjectObservationResolvedDoesNotDiscardAmbiguousEvidence(t *testing.T)
 }
 
 func TestProjectObservationUnknownDoesNotReplaceAmbiguousEvidence(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	root := filepath.Join(t.TempDir(), "repo")
@@ -1349,6 +1397,7 @@ func TestProjectObservationUnknownDoesNotReplaceAmbiguousEvidence(t *testing.T) 
 }
 
 func TestProjectObservationScrubDowngradesUnusableRemoteToFallback(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	root := filepath.Join(t.TempDir(), "repo")
@@ -1377,6 +1426,7 @@ func TestProjectObservationScrubDowngradesUnusableRemoteToFallback(t *testing.T)
 }
 
 func TestProjectObservationExportReadsDoNotMutateArchive(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	require.NoError(t, d.UpsertProjectIdentityObservation(ctx,
@@ -1397,6 +1447,7 @@ func TestProjectObservationExportReadsDoNotMutateArchive(t *testing.T) {
 }
 
 func TestProjectObservationDatabaseIDConcurrentCreateReturnsSingleID(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	const workers = 64
@@ -1430,6 +1481,7 @@ func TestProjectObservationDatabaseIDConcurrentCreateReturnsSingleID(t *testing.
 }
 
 func TestProjectIdentityMapUsesPersistedFactsWithoutFilesystemInference(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("test uses POSIX-style temp git paths")
 	}
@@ -1539,6 +1591,7 @@ func TestProjectIdentityMapUsesPersistedFactsWithoutFilesystemInference(t *testi
 }
 
 func TestProjectIdentityMapLegacyFallbackAcceptsWindowsDriveRoots(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -1580,6 +1633,7 @@ func TestProjectIdentityMapLegacyFallbackAcceptsWindowsDriveRoots(t *testing.T) 
 }
 
 func TestProjectIdentityMapUnknownPersistedObservationUsesLegacyFallback(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	root := filepath.Join(t.TempDir(), "fallback")
@@ -1608,6 +1662,7 @@ func TestProjectIdentityMapUnknownPersistedObservationUsesLegacyFallback(t *test
 }
 
 func TestProjectIdentityMapLegacyFallbackUsesNoRemoteGitRoot(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	repo := t.TempDir()
@@ -1631,6 +1686,7 @@ func TestProjectIdentityMapLegacyFallbackUsesNoRemoteGitRoot(t *testing.T) {
 }
 
 func TestProjectIdentityMapLegacyFallbackUsesRepoDotWorktreesMapping(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	parent := t.TempDir()
@@ -1665,6 +1721,7 @@ func TestProjectIdentityMapLegacyFallbackUsesRepoDotWorktreesMapping(t *testing.
 }
 
 func TestProjectIdentityMapLegacyFallbackClosesRowsBeforeMappingLookup(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
@@ -1712,6 +1769,7 @@ func projectIdentitySHA(s string) string {
 }
 
 func TestCopySessionMetadataKeepsFreshIdentityOverEmptyPlaceholder(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	ctx := t.Context()
 	oldPath := filepath.Join(dir, "old.db")
@@ -1737,4 +1795,292 @@ func TestCopySessionMetadataKeepsFreshIdentityOverEmptyPlaceholder(t *testing.T)
 	require.NoError(t, err)
 	require.Len(t, publishable, 1, "an evidence-free placeholder must not replace the fresh identity")
 	assert.Equal(t, root, publishable[0].RootPath)
+}
+
+func seedLiveCheckoutSession(t *testing.T, d *DB, id, project, cwd, root, remote string, recorded bool, at time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	require.NoError(t, d.UpsertSession(ctx, Session{ID: id, Project: project, Machine: "local", Agent: "claude", Cwd: cwd}))
+	obs := export.ProjectIdentityObservation{
+		SessionID: id, Project: project, Machine: "local", RootPath: root, RepositoryPath: root,
+		WorktreeRelationship: export.WorktreeMain, GitRemote: remote, SourceRecorded: recorded,
+		RemoteResolution: export.ProjectResolutionResolved, ObservedAt: at,
+	}
+	if !recorded {
+		obs.GitRemoteName = "origin"
+	}
+	require.NoError(t, d.UpsertProjectIdentityObservation(ctx, obs))
+}
+
+func TestLiveCheckoutRemoteChangeUpdatesSnapshotAndAggregate(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	d := testDB(t)
+	now := time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
+
+	seedLiveCheckoutSession(t, d, "live-1", "old-name", "/workspace/repo", "/workspace/repo", "https://example.com/org/old-name.git", false, now)
+	seedLiveCheckoutSession(t, d, "live-2", "old-name", "/workspace/repo", "/workspace/repo", "https://example.com/org/old-name.git", false, now)
+	seedLiveCheckoutSession(t, d, "recorded", "recorded-proj", "/workspace/repo", "/workspace/repo", "https://example.com/org/old-name.git", true, now)
+
+	// Refreshing live-1 with the renamed remote updates live-1 and live-2,
+	// prunes superseded aggregates, and keeps source-recorded fixed.
+	seedLiveCheckoutSession(t, d, "live-1", "old-name", "/workspace/repo", "/workspace/repo", "https://example.com/org/new-name.git", false, now.Add(time.Hour))
+
+	snaps, err := d.ListSessionProjectIdentitySnapshotsByID(ctx, []string{"live-1", "live-2", "recorded"})
+	require.NoError(t, err)
+	assert.Equal(t, "example.com/org/new-name", snaps["live-1"].NormalizedRemote)
+	assert.Equal(t, "example.com/org/new-name", snaps["live-2"].NormalizedRemote)
+	assert.Equal(t, "example.com/org/old-name", snaps["recorded"].NormalizedRemote)
+
+	// Re-confirming new-name at t3 advances observed_at so a delayed t2 observation is rejected.
+	seedLiveCheckoutSession(t, d, "live-1", "old-name", "/workspace/repo", "/workspace/repo", "https://example.com/org/new-name.git", false, now.Add(3*time.Hour))
+	applied, err := d.UpsertProjectIdentityObservationWithSnapshotProjectApplied(ctx, export.ProjectIdentityObservation{
+		SessionID: "live-1", Project: "old-name", Machine: "local",
+		RootPath: "/workspace/repo", RepositoryPath: "/workspace/repo",
+		GitRemote: "https://example.com/org/stale-name.git", GitRemoteName: "origin",
+		RemoteResolution: export.ProjectResolutionResolved, ObservedAt: now.Add(2 * time.Hour),
+	}, "old-name")
+	require.NoError(t, err)
+	assert.False(t, applied)
+
+	snaps, err = d.ListSessionProjectIdentitySnapshotsByID(ctx, []string{"live-1"})
+	require.NoError(t, err)
+	assert.Equal(t, "example.com/org/new-name", snaps["live-1"].NormalizedRemote)
+
+	// An unseen local session arriving from a stale cache adopts new-name instead of staying unknown.
+	seedLiveCheckoutSession(t, d, "unseen-stale", "old-name", "/workspace/repo", "/workspace/repo", "https://example.com/org/stale-name.git", false, now.Add(2*time.Hour))
+	snaps, err = d.ListSessionProjectIdentitySnapshotsByID(ctx, []string{"unseen-stale"})
+	require.NoError(t, err)
+	assert.Equal(t, "example.com/org/new-name", snaps["unseen-stale"].NormalizedRemote)
+
+	// Origin-imported sessions keep their authoritative remote even at an older timestamp.
+	insertSession(t, d, "origin-old", "origin-proj", func(s *Session) {
+		s.Machine, s.Cwd = "local", "/workspace/repo"
+	})
+	require.NoError(t, d.UpsertProjectIdentityObservation(ctx, export.ProjectIdentityObservation{
+		SessionID: "origin-old", Project: "origin-proj", Machine: "local",
+		RootPath: "/workspace/repo", RepositoryPath: "/workspace/repo",
+		GitRemote: "https://example.com/org/origin-name.git", GitRemoteName: "origin",
+		RemoteResolution: export.ProjectResolutionResolved, ObservedAt: now.Add(time.Minute),
+		OriginImported: true,
+	}))
+	snaps, err = d.ListSessionProjectIdentitySnapshotsByID(ctx, []string{"origin-old"})
+	require.NoError(t, err)
+	assert.Equal(t, "example.com/org/origin-name", snaps["origin-old"].NormalizedRemote)
+
+	// Freshness compares root_path and repository_path chronologically across real linked worktrees.
+	for _, wt := range []struct {
+		id, root, remote string
+		at               time.Time
+	}{
+		{"wt-1", "/workspace/wt-repo/wt1", "https://example.com/org/wt-b.git", now.Add(2 * time.Hour)},
+		{"wt-2", "/workspace/wt-repo/wt2", "https://example.com/org/wt-a.git", now.Add(3 * time.Hour)},
+		{"wt-stale", "/workspace/wt-repo/wt1", "https://example.com/org/wt-c.git", now.Add(time.Hour)},
+	} {
+		require.NoError(t, d.UpsertSession(ctx, Session{ID: wt.id, Project: "wt-proj", Machine: "local", Agent: "claude", Cwd: wt.root}))
+		require.NoError(t, d.UpsertProjectIdentityObservation(ctx, export.ProjectIdentityObservation{
+			SessionID: wt.id, Project: "wt-proj", Machine: "local",
+			RootPath: wt.root, RepositoryPath: "/workspace/wt-repo",
+			WorktreeRelationship: export.WorktreeLinked, GitRemote: wt.remote, GitRemoteName: "origin",
+			RemoteResolution: export.ProjectResolutionResolved, ObservedAt: wt.at,
+		}))
+	}
+	snaps, err = d.ListSessionProjectIdentitySnapshotsByID(ctx, []string{"wt-1", "wt-2", "wt-stale"})
+	require.NoError(t, err)
+	assert.Equal(t, "example.com/org/wt-b", snaps["wt-1"].NormalizedRemote)
+	assert.Equal(t, "example.com/org/wt-a", snaps["wt-2"].NormalizedRemote)
+	assert.Equal(t, "example.com/org/wt-a", snaps["wt-stale"].NormalizedRemote)
+
+	obs, err := d.ListProjectIdentityObservations(ctx, []string{"old-name"})
+	require.NoError(t, err)
+	require.Len(t, obs, 1)
+	assert.Equal(t, "example.com/org/new-name", obs[0].NormalizedRemote)
+}
+
+func TestCopySessionMetadataKeepsRenamedCheckoutRemoteAndLeavesSavedTouches(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	dir := t.TempDir()
+	now := time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
+
+	oldPath := filepath.Join(dir, "old.db")
+	oldDB, err := Open(ctx, oldPath)
+	require.NoError(t, err)
+	require.NoError(t, oldDB.ConfigureArtifactLocalMachine(ctx, testLocalInstallation))
+	oldLiveObs := export.ProjectIdentityObservation{
+		SessionID: "s-live", Project: "repo", Machine: "local",
+		RootPath: "/workspace/repo", RepositoryPath: "/workspace/repo",
+		WorktreeRelationship: export.WorktreeMain, GitRemote: "https://example.com/org/old-name.git",
+		GitRemoteName: "origin", RemoteResolution: export.ProjectResolutionResolved, ObservedAt: now,
+	}
+	seedTouchSession(t, oldDB, "s-live", "claude", "repo", "/workspace/repo", oldLiveObs, [][]export.ProjectReference{
+		repositoryTouchRefsWithRoot(t, oldDB, oldLiveObs),
+	})
+	oldPrunedObs := oldLiveObs
+	oldPrunedObs.SessionID = "s-pruned"
+	seedTouchSession(t, oldDB, "s-pruned", "claude", "repo", "/workspace/repo", oldPrunedObs, [][]export.ProjectReference{
+		repositoryTouchRefsWithRoot(t, oldDB, oldPrunedObs),
+	})
+	// Checkout that initially had no remote (machine_root) and gains one before rebuild.
+	seedLiveCheckoutSession(t, oldDB, "m-live", "local-repo", "/workspace/local-repo", "/workspace/local-repo", "", false, now)
+	seedLiveCheckoutSession(t, oldDB, "m-pruned", "local-repo", "/workspace/local-repo", "/workspace/local-repo", "", false, now)
+	// Nested child directory that gains its own .git before rebuild.
+	seedLiveCheckoutSession(t, oldDB, "p-keep", "parent", "/workspace/parent", "/workspace/parent", "https://example.com/org/parent.git", false, now)
+	seedLiveCheckoutSession(t, oldDB, "c-nested", "parent", "/workspace/parent/child", "/workspace/parent", "https://example.com/org/parent.git", false, now)
+	require.NoError(t, oldDB.Close())
+
+	// Fresh DB re-parsed live sessions with updated/new remotes; pruned siblings are restored from old.db.
+	fresh := testDB(t)
+	require.NoError(t, fresh.ConfigureArtifactLocalMachine(ctx, testLocalInstallation))
+	newLiveObs := oldLiveObs
+	newLiveObs.GitRemote = "https://example.com/org/new-name.git"
+	newLiveObs.ObservedAt = now.Add(time.Hour)
+	seedTouchSession(t, fresh, "s-live", "claude", "repo", "/workspace/repo", newLiveObs, [][]export.ProjectReference{nil})
+	// Give s-live a tool_call matching old.db's tool_use_id without touches so rebuild recovers old touches.
+	_, err = fresh.getWriter().ExecContext(ctx,
+		`INSERT INTO tool_calls (message_id, session_id, tool_name, category, tool_use_id, input_json)
+		 SELECT id, session_id, 'Read', 'Read', 't0', '{}' FROM messages WHERE session_id = 's-live' AND ordinal = 1`,
+	)
+	require.NoError(t, err)
+	seedLiveCheckoutSession(t, fresh, "m-live", "local-repo", "/workspace/local-repo", "/workspace/local-repo", "https://example.com/org/first-remote.git", false, now.Add(time.Hour))
+	seedLiveCheckoutSession(t, fresh, "c-nested", "child", "/workspace/parent/child", "/workspace/parent/child", "https://example.com/org/child.git", false, now.Add(time.Hour))
+	_, err = fresh.CopyOrphanedDataFrom(ctx, oldPath)
+	require.NoError(t, err)
+	require.NoError(t, fresh.CopySessionMetadataFrom(ctx, oldPath))
+
+	snaps, err := fresh.ListSessionProjectIdentitySnapshotsByID(ctx, []string{"s-live", "s-pruned", "m-live", "m-pruned", "p-keep", "c-nested"})
+	require.NoError(t, err)
+	assert.Equal(t, "example.com/org/new-name", snaps["s-live"].NormalizedRemote)
+	assert.Equal(t, "example.com/org/new-name", snaps["s-pruned"].NormalizedRemote)
+	assert.Equal(t, "example.com/org/first-remote", snaps["m-live"].NormalizedRemote)
+	assert.Equal(t, "example.com/org/first-remote", snaps["m-pruned"].NormalizedRemote)
+	assert.Equal(t, "example.com/org/parent", snaps["p-keep"].NormalizedRemote)
+	assert.Equal(t, "example.com/org/child", snaps["c-nested"].NormalizedRemote)
+
+	obs, err := fresh.ListProjectIdentityObservations(ctx, []string{"repo"})
+	require.NoError(t, err)
+	require.Len(t, obs, 1)
+	assert.Equal(t, "example.com/org/new-name", obs[0].NormalizedRemote)
+	for _, id := range []string{"s-live", "s-pruned"} {
+		var raw string
+		require.NoError(t, fresh.getReader().QueryRowContext(ctx, `SELECT repository_touches FROM tool_calls WHERE session_id = ?`, id).Scan(&raw))
+		refs, err := decodeRepositoryTouches(raw)
+		require.NoError(t, err)
+		require.Len(t, refs, 1)
+		assert.Equal(t, "example.com/org/old-name", refs[0].Identity.NormalizedRemote, id)
+	}
+}
+
+func TestNestedCheckoutBoundariesOnLiveRemoteUpdates(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
+
+	t.Run("missing nested git does not adopt parent remote", func(t *testing.T) {
+		d := testDB(t)
+		seedLiveCheckoutSession(t, d, "nested", "child", "/workspace/parent/child/sub", "/workspace/parent/child", "https://example.com/org/child.git", false, now)
+		seedLiveCheckoutSession(t, d, "nested", "parent", "/workspace/parent/child/sub", "/workspace/parent", "https://example.com/org/parent.git", false, now.Add(time.Hour))
+		snaps, err := d.ListSessionProjectIdentitySnapshotsByID(ctx, []string{"nested"})
+		require.NoError(t, err)
+		assert.Equal(t, "example.com/org/child", snaps["nested"].NormalizedRemote)
+		assert.Equal(t, "/workspace/parent/child", snaps["nested"].RootPath)
+	})
+
+	t.Run("nested child gaining git preserves parent siblings including Windows paths", func(t *testing.T) {
+		for _, pair := range [][2]string{
+			{"/workspace/parent", "/workspace/parent/child"},
+			{`C:\workspace\parent`, `C:\workspace\parent\child`},
+		} {
+			d := testDB(t)
+			parent, child := pair[0], pair[1]
+			seedLiveCheckoutSession(t, d, "parent-1", "parent", parent, parent, "https://example.com/org/parent.git", false, now)
+			seedLiveCheckoutSession(t, d, "child-sess", "parent", child, parent, "https://example.com/org/parent.git", false, now.Add(time.Minute))
+			seedLiveCheckoutSession(t, d, "child-sess", "child", child, child, "https://example.com/org/child.git", false, now.Add(time.Hour))
+
+			snaps, err := d.ListSessionProjectIdentitySnapshotsByID(ctx, []string{"parent-1", "child-sess"})
+			require.NoError(t, err)
+			assert.Equal(t, "example.com/org/parent", snaps["parent-1"].NormalizedRemote)
+			assert.Equal(t, "example.com/org/child", snaps["child-sess"].NormalizedRemote)
+		}
+	})
+}
+
+func TestWriteSessionBatchLeavesCarriedStaleTouchesOnTheirRemote(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	d := testDB(t)
+	require.NoError(t, d.ConfigureArtifactLocalMachine(ctx, testLocalInstallation))
+	now := time.Date(2026, 7, 28, 12, 0, 0, 0, time.UTC)
+
+	oldObs := export.ProjectIdentityObservation{
+		SessionID: "batch-1", Project: "repo", Machine: "local",
+		RootPath: "/workspace/repo", RepositoryPath: "/workspace/repo",
+		WorktreeRelationship: export.WorktreeMain, GitRemote: "https://example.com/org/old-name.git",
+		GitRemoteName: "origin", RemoteResolution: export.ProjectResolutionResolved, ObservedAt: now,
+	}
+	staleTouches := repositoryTouchRefsWithRoot(t, d, oldObs)
+	seedTouchSession(t, d, "batch-1", "claude", "repo", "/workspace/repo", oldObs, [][]export.ProjectReference{staleTouches})
+
+	// Batch reparse carries stale A touches while live session observation sees B.
+	newObs := oldObs
+	newObs.GitRemote = "https://example.com/org/new-name.git"
+	newObs.ObservedAt = now.Add(time.Hour)
+	snapProj := "repo"
+	_, err := d.WriteSessionBatchContext(ctx, []SessionBatchWrite{{
+		Session: Session{
+			ID: "batch-1", Project: "repo", Machine: "local", Agent: "claude", Cwd: "/workspace/repo",
+			StartedAt: Ptr("2026-07-28T12:00:00Z"), EndedAt: Ptr("2026-07-28T12:02:00Z"),
+		},
+		Messages: []Message{
+			{SessionID: "batch-1", Ordinal: 0, Role: "user", Timestamp: "2026-07-28T12:00:00Z"},
+			{SessionID: "batch-1", Ordinal: 1, Role: "assistant", Timestamp: "2026-07-28T12:01:00Z", ToolCalls: []ToolCall{{ToolUseID: "t0", ToolName: "Read", RepositoryTouches: staleTouches}}},
+		},
+		ReplaceMessages:         true,
+		IdentityObservation:     newObs,
+		IdentitySnapshotProject: &snapProj,
+	}})
+	require.NoError(t, err)
+
+	var raw string
+	require.NoError(t, d.getReader().QueryRowContext(ctx,
+		`SELECT repository_touches FROM tool_calls WHERE session_id = 'batch-1'`,
+	).Scan(&raw))
+	stored, err := decodeRepositoryTouches(raw)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	// A saved root key cannot say its touch belongs to the renamed checkout.
+	assert.Equal(t, "example.com/org/old-name", stored[0].Identity.NormalizedRemote)
+
+	// Unchanged cached session observation must not overwrite a freshly discovered touch.
+	freshRepoObs := export.ProjectIdentityObservation{
+		SessionID: "batch-fresh-touch", Project: "other", Machine: "local",
+		RootPath: "/workspace/other", RepositoryPath: "/workspace/other",
+		WorktreeRelationship: export.WorktreeMain, GitRemote: "https://example.com/org/other-old.git",
+		GitRemoteName: "origin", RemoteResolution: export.ProjectResolutionResolved, ObservedAt: now,
+	}
+	seedTouchSession(t, d, "batch-fresh-touch", "claude", "other", "/workspace/other", freshRepoObs, nil)
+	freshTouchObs := freshRepoObs
+	freshTouchObs.GitRemote = "https://example.com/org/other-new.git"
+	freshTouches := repositoryTouchRefsWithRoot(t, d, freshTouchObs)
+	otherProj := "other"
+	_, err = d.WriteSessionBatchContext(ctx, []SessionBatchWrite{{
+		Session: Session{
+			ID: "batch-fresh-touch", Project: "other", Machine: "local", Agent: "claude", Cwd: "/workspace/other",
+			StartedAt: Ptr("2026-07-28T12:00:00Z"), EndedAt: Ptr("2026-07-28T12:02:00Z"),
+		},
+		Messages: []Message{
+			{SessionID: "batch-fresh-touch", Ordinal: 0, Role: "user", Timestamp: "2026-07-28T12:00:00Z"},
+			{SessionID: "batch-fresh-touch", Ordinal: 1, Role: "assistant", Timestamp: "2026-07-28T12:01:00Z", ToolCalls: []ToolCall{{ToolUseID: "t0", ToolName: "Read", RepositoryTouches: freshTouches}}},
+		},
+		ReplaceMessages:         true,
+		IdentityObservation:     freshRepoObs,
+		IdentitySnapshotProject: &otherProj,
+	}})
+	require.NoError(t, err)
+	require.NoError(t, d.getReader().QueryRowContext(ctx,
+		`SELECT repository_touches FROM tool_calls WHERE session_id = 'batch-fresh-touch'`,
+	).Scan(&raw))
+	stored, err = decodeRepositoryTouches(raw)
+	require.NoError(t, err)
+	require.Len(t, stored, 1)
+	assert.Equal(t, "example.com/org/other-new", stored[0].Identity.NormalizedRemote)
 }

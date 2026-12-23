@@ -113,6 +113,7 @@ describe("ToolCallGroup", () => {
             primary_category: "Bash",
             calls: [
               {
+                call_index: 0,
                 tool_use_id: "call-1",
                 tool_name: "Bash",
                 category: "Bash",
@@ -157,6 +158,21 @@ describe("ToolCallGroup", () => {
     const divider = document.querySelector(".read-progress-divider");
     expect(divider?.textContent).toContain("New messages");
     expect(document.querySelector('[data-message-ordinal="2"]')).not.toBeNull();
+
+    unmount(component);
+  });
+
+  // Upstream pages a group after its first 8 calls and adds a link button to
+  // each call; the fork's transcript shows the whole group and no such button.
+  it("shows every call of a long group", async () => {
+    const messages = Array.from({ length: 12 }, (_, i) => makeToolMessage(i));
+    const component = mount(ToolCallGroup, {
+      target: document.body,
+      props: { messages, timestamp: messages[0]!.timestamp },
+    });
+    await tick();
+    expect(document.querySelectorAll("[data-message-ordinal]")).toHaveLength(12);
+    expect(document.querySelector('[aria-label="Copy link to message"]')).toBeNull();
 
     unmount(component);
   });

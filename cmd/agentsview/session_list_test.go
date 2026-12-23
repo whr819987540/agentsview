@@ -294,6 +294,7 @@ func TestSessionListReportsDefaultExclusionsOnStderr(t *testing.T) {
 // RFC3339 boundary is asserted to fall within a tolerance window around
 // now minus the requested duration rather than an exact instant.
 func TestResolveSinceFlag_ResolvesRelativeWindow(t *testing.T) {
+	t.Parallel()
 	before := time.Now().Add(-14 * 24 * time.Hour)
 	got, err := resolveSinceFlag("14d", "")
 	after := time.Now().Add(-14 * 24 * time.Hour)
@@ -310,6 +311,7 @@ func TestResolveSinceFlag_ResolvesRelativeWindow(t *testing.T) {
 }
 
 func TestResolveSinceFlag_PassesThroughActiveSinceWhenSinceUnset(t *testing.T) {
+	t.Parallel()
 	got, err := resolveSinceFlag("", "2024-01-01T00:00:00Z")
 	require.NoError(t, err)
 	assert.Equal(t, "2024-01-01T00:00:00Z", got)
@@ -467,4 +469,37 @@ func TestSessionListCountsWithEmptyAnnotations(t *testing.T) {
 			assert.Equal(t, want, stderr.String())
 		})
 	}
+}
+
+func TestSessionListModelFilterAndModelsColumn(t *testing.T) {
+	dataDir := newAgentDataDir(t)
+	seedSessionArchiveRows(t, dataDir,
+		sessionSeed{id: "sol-session", project: "proj"},
+		sessionSeed{id: "other-session", project: "proj"},
+	)
+	d, err := db.Open(t.Context(), sessionsDBPath(dataDir))
+	require.NoError(t, err)
+	for id, model := range map[string]string{"sol-session": "gpt-6.1-sol", "other-session": "claude-opus-5-5"} {
+		require.NoError(t, d.ReplaceSessionMessages(t.Context(), id, []db.Message{
+			{SessionID: id, Ordinal: 0, Role: "user", Content: "q", ContentLength: 1},
+			{SessionID: id, Ordinal: 1, Role: "assistant", Content: "a", ContentLength: 1, Model: model},
+		}))
+	}
+	require.NoError(t, d.Close())
+	registerSQLiteDaemonRuntime(t, dataDir)
+
+	cmd := newRootCommand()
+	var stdout bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetArgs([]string{"session", "list", "--format", "json", "--model", "gpt-6.1-sol"})
+	require.NoError(t, cmd.Execute())
+	list := decodeCLIJSON[cliSessionList](t, stdout.String())
+	require.Len(t, list.Sessions, 1)
+	assert.Equal(t, "sol-session", list.Sessions[0]["id"])
+	assert.Equal(t, []any{"gpt-6.1-sol"}, list.Sessions[0]["models"])
+
+	out, err := executeCommand(newRootCommand(), "session", "list", "--model", "gpt-6.1-sol")
+	require.NoError(t, err)
+	assert.Contains(t, out, "MODELS")
+	assert.Contains(t, out, "gpt-6.1-sol")
 }

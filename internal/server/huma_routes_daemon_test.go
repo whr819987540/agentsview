@@ -13,10 +13,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/agentsview/internal/config"
+	"go.kenn.io/agentsview/internal/rawcheckpoint"
+	"go.kenn.io/agentsview/internal/rawwatch"
 	"go.kenn.io/kit/atomicfile"
 )
 
 func TestDaemonPersistenceDisablesShutdownAndPreservesSyncIdle(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		stopped, suspended, published := false, false, false
 		tracker := NewIdleTracker(2*time.Second, func() { stopped = true })
@@ -40,6 +43,7 @@ func TestDaemonPersistenceDisablesShutdownAndPreservesSyncIdle(t *testing.T) {
 }
 
 func TestDaemonPersistencePublicationFailureKeepsIdleExit(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		stopped := false
 		tracker := NewIdleTracker(time.Second, func() { stopped = true })
@@ -60,6 +64,7 @@ func TestDaemonPersistencePublicationFailureKeepsIdleExit(t *testing.T) {
 }
 
 func TestDaemonPersistenceUnavailableWithoutPublisher(t *testing.T) {
+	t.Parallel()
 	s := New(config.Config{PublicURL: "http://localhost", PublicOrigins: []string{"http://localhost"}}, nil, nil)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://localhost/api/v1/daemon/persist", nil)
 	req.Header.Set("Origin", "http://localhost")
@@ -70,6 +75,7 @@ func TestDaemonPersistenceUnavailableWithoutPublisher(t *testing.T) {
 }
 
 func TestDaemonPersistenceDuringArchiveRebuild(t *testing.T) {
+	t.Parallel()
 	f := newSyncRouteFixture(t, withStaleDB())
 	published := false
 	f.srv.persistDaemon = func() error { published = true; return nil }
@@ -80,6 +86,7 @@ func TestDaemonPersistenceDuringArchiveRebuild(t *testing.T) {
 }
 
 func TestDaemonRestart(t *testing.T) {
+	t.Parallel()
 	f := newSyncRouteFixture(t, withStaleDB())
 	settings := func() bool {
 		t.Helper()
@@ -119,6 +126,7 @@ func TestDaemonRestart(t *testing.T) {
 }
 
 func TestDaemonPersistencePublishedWriteFailureKeepsDaemonRunning(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		stopped := false
 		tracker := NewIdleTracker(time.Second, func() { stopped = true })
@@ -139,3 +147,67 @@ func TestDaemonPersistencePublishedWriteFailureKeepsDaemonRunning(t *testing.T) 
 		assert.False(t, stopped, "the visible persistent lifetime must match live shutdown behavior")
 	})
 }
+
+func TestDaemonRawSyncStatusRoute(t *testing.T) {
+	t.Run("disabled by default when no board configured", func(t *testing.T) {
+		s := New(config.Config{Host: "127.0.0.1"}, nil, nil)
+		res := serveJSON(t, s.Handler(), http.MethodGet, "/api/v1/daemon/raw-sync", nil)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		var got rawwatch.UploadStatus
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &got))
+		assert.False(t, got.Enabled)
+		assert.Equal(t, rawwatch.StateDisabled, got.State)
+	})
+
+	t.Run("returns live snapshot from status board", func(t *testing.T) {
+		now := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
+		oldPending := now.Add(-8 * time.Hour)
+		board := rawwatch.NewStatusBoardWithClock(true, func() time.Time { return now })
+		board.SetState(rawwatch.StateRunning, "")
+		board.UpdateCheckpoint(rawcheckpoint.ClientStatus{
+			DeviceID:                "laptop-1",
+			LastCaptureAt:           &now,
+			OldestPendingCapturedAt: &oldPending,
+			PendingGenerations:      5,
+			Outbox:                  rawcheckpoint.OutboxUsage{UsedBytes: 2048, LimitBytes: 1 << 20},
+		})
+		board.RecordError("HTTP 503 (internal_error)")
+
+		s := New(config.Config{Host: "127.0.0.1"}, nil, nil, WithRawCaptureStatus(board))
+		res := serveJSON(t, s.Handler(), http.MethodGet, "/api/v1/daemon/raw-sync", nil)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		var got rawwatch.UploadStatus
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &got))
+		assert.True(t, got.Enabled)
+		assert.Equal(t, rawwatch.StateStalled, got.State)
+		assert.True(t, got.Stalled)
+		assert.Equal(t, 8, got.StalledHours)
+		assert.Equal(t, "laptop-1", got.DeviceID)
+		assert.Equal(t, 5, got.PendingGenerations)
+		assert.Equal(t, "HTTP 503 (internal_error)", got.LastError)
+	})
+
+	t.Run("skips archive freshness catch-up", func(t *testing.T) {
+		called := false
+		freshness := ingestionFreshnessFunc(func(context.Context) bool {
+			called = true
+			return false
+		})
+		s := New(config.Config{Host: "127.0.0.1"}, nil, nil, WithIngestionFreshness(freshness))
+		res := serveJSON(t, s.Handler(), http.MethodGet, "/api/v1/daemon/raw-sync", nil)
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+		assert.False(t, called)
+	})
+}
+
+type ingestionFreshnessFunc func(context.Context) bool
+
+func (f ingestionFreshnessFunc) EnsureFresh(ctx context.Context) bool { return f(ctx) }
+
+func (ingestionFreshnessFunc) RefreshSessionDuringStartupCatchup(context.Context, string) {}
+
+func (ingestionFreshnessFunc) QueueRestoredSession(context.Context, string) {}
+
+func (ingestionFreshnessFunc) Pending() bool { return true }
+
+func (ingestionFreshnessFunc) FlushChanges(context.Context) (bool, error) { return false, nil }

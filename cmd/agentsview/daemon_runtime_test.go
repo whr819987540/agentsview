@@ -42,6 +42,7 @@ func requirePOSIXSignals(t *testing.T, reason string) {
 }
 
 func TestProbeDaemonRecordRejectsPIDMismatch(t *testing.T) {
+	t.Parallel()
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"ok":true,"service":"agentsview","pid":43}`)
@@ -59,6 +60,14 @@ func setStartProbeTickForTest(t *testing.T, tick time.Duration) {
 	t.Cleanup(func() {
 		atomic.StoreInt64(&startProbeTickNanos, int64(old))
 	})
+}
+
+// lengthenRuntimeProbeForTest makes each runtime ping wait an hour, so only
+// the caller's context can end a ping to a stalled daemon.
+func lengthenRuntimeProbeForTest(t *testing.T) {
+	t.Helper()
+	old := atomic.SwapInt64(&runtimeProbeNanos, int64(time.Hour))
+	t.Cleanup(func() { atomic.StoreInt64(&runtimeProbeNanos, old) })
 }
 
 // startSleepProcess starts a long-lived child process and reaps it during
@@ -348,6 +357,7 @@ func TestRuntimeRecordIdentityState(t *testing.T) {
 // "serve --background is already in progress" error in
 // TestEnsureBackgroundServeConcurrentLaunchConvergesOnDaemon.
 func TestSameProcessStartMarkerNeverReportsExternal(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 
@@ -503,6 +513,7 @@ func startExternalBackgroundLaunchLockHelper(
 }
 
 func TestHoldExternalDaemonStartLockHelperProcess(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("AGENTSVIEW_HOLD_EXTERNAL_START_LOCK_HELPER") != "1" {
 		return
 	}
@@ -518,6 +529,7 @@ func TestHoldExternalDaemonStartLockHelperProcess(t *testing.T) {
 }
 
 func TestHoldExternalBackgroundLaunchLockHelperProcess(t *testing.T) {
+	t.Parallel()
 	if os.Getenv(
 		"AGENTSVIEW_HOLD_EXTERNAL_BACKGROUND_LAUNCH_LOCK_HELPER",
 	) != "1" {
@@ -657,6 +669,7 @@ func TestFindIncompatibleDaemonRuntime_UsesStartupFallbackWhenRuntimeStoreInspec
 }
 
 func TestWritableDaemonFallbackResolver(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	host, port := testPingServer(t)
 	createTime, ok := processCreateTimeMillis(os.Getpid())
@@ -1047,6 +1060,7 @@ func rewriteLegacyState(
 }
 
 func TestWriteAndRemoveDaemonRuntime(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	endpoint := newPingDaemon(t)
 
@@ -1124,6 +1138,7 @@ func TestDaemonRuntimeStoreLegacyRecords(t *testing.T) {
 }
 
 func TestFindDaemonRuntime_NoFiles(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	assert.Nil(t, FindDaemonRuntime(t.Context(), dir))
 }
@@ -1132,7 +1147,14 @@ func TestDaemonDiscoveryRespectsDeadline(t *testing.T) {
 	for _, mode := range []string{"runtime", "incompatible", "legacy", "startup fallback", "startup wait", "external wait"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := runtimeTestDir(t)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+			// The stall also ends with the test, so a failed hang guard does not
+			// leave server.Close waiting on the hour-long ping.
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case <-r.Context().Done():
+				case <-t.Context().Done():
+				}
+			}))
 			t.Cleanup(server.Close)
 			host, port := splitTestServerURL(t, server.URL)
 			switch mode {
@@ -1154,26 +1176,32 @@ func TestDaemonDiscoveryRespectsDeadline(t *testing.T) {
 					holdExternalStartupLockForTest(t, dir)
 				}
 			}
+			// Pings and startup waits last an hour, so the call returns
+			// within the hang guard only if it stops at the caller's deadline.
+			lengthenRuntimeProbeForTest(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond) //nolint:kennlint // deadlinetest: the stalled probe must stop at the deadline.
 			defer cancel()
-			started := time.Now()
-			switch mode {
-			case "runtime":
-				assert.Nil(t, FindDaemonRuntime(ctx, dir))
-			case "incompatible":
-				_, _ = FindIncompatibleDaemonRuntime(ctx, dir)
-			case "legacy":
-				migrateLegacyDaemonRuntimes(ctx, dir)
-			case "startup fallback":
-				assert.Nil(t, findStartupStateFallback(ctx, dir, ""))
-			case "startup wait":
-				assert.False(t, WaitForDaemonStartupContext(ctx, dir, time.Second))
-			case "external wait":
-				_, _, err := waitForExternalServeStartup(ctx, dir, "", time.Second)
-				require.ErrorIs(t, err, context.DeadlineExceeded)
-			}
+			var externalErr error
+			requireReturns(t, mode+" discovery", func() {
+				switch mode {
+				case "runtime":
+					assert.Nil(t, FindDaemonRuntime(ctx, dir))
+				case "incompatible":
+					_, _ = FindIncompatibleDaemonRuntime(ctx, dir)
+				case "legacy":
+					migrateLegacyDaemonRuntimes(ctx, dir)
+				case "startup fallback":
+					assert.Nil(t, findStartupStateFallback(ctx, dir, ""))
+				case "startup wait":
+					assert.False(t, WaitForDaemonStartupContext(ctx, dir, time.Hour))
+				case "external wait":
+					_, _, externalErr = waitForExternalServeStartup(ctx, dir, "", time.Hour)
+				}
+			})
 			require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
-			assert.Less(t, time.Since(started), 500*time.Millisecond)
+			if mode == "external wait" {
+				require.ErrorIs(t, externalErr, context.DeadlineExceeded)
+			}
 		})
 	}
 }
@@ -1257,6 +1285,7 @@ func TestFindDaemonRuntime_StaleFile(t *testing.T) {
 }
 
 func TestFindDaemonRuntime_InvalidJSON(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	path := runtimePathForTest(dir, os.Getpid())
 	require.NoError(t, os.WriteFile(path, []byte("not json"), 0o644))
@@ -1265,6 +1294,7 @@ func TestFindDaemonRuntime_InvalidJSON(t *testing.T) {
 }
 
 func TestFindDaemonRuntime_IgnoresNonRuntimeFiles(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	require.NoError(t, os.WriteFile(
 		runtimePathForTest(dir, os.Getpid())+".tmp",
@@ -1316,6 +1346,7 @@ func TestFindDaemonRuntime_ReadOnly(t *testing.T) {
 }
 
 func TestFindDaemonRuntime_BindAllMetadata(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	endpoint := newPingDaemon(t)
 	_, err := WriteDaemonRuntime(dir, "0.0.0.0", endpoint.Port, "1.0.0", false)
@@ -1385,6 +1416,7 @@ func TestIsDaemonActive_DeadPIDDaemonRuntime(t *testing.T) {
 }
 
 func TestIsDaemonActive_StartLock(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 
 	require.False(t, IsDaemonActive(t.Context(), dir), "expected false with no files")
@@ -1451,6 +1483,7 @@ func TestFindDaemonRuntime_LegacyStateFileUsesPortFromName(t *testing.T) {
 }
 
 func TestIsLocalDaemonActive_LegacyDeadPIDStateFileRemoved(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	pid := deadPID(t)
 	path := writeLegacyRuntimeStateForTest(t, dir, legacyStateFile{PID: pid})
@@ -1613,6 +1646,7 @@ func TestIsDaemonStarting_ProbeErrorWithUnverifiableCreateTimeStaysBlocked(t *te
 }
 
 func TestIsDaemonStarting_CleanlyHeldLockStaysBlockedEvenWithStaleSnapshot(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	// The lock is cleanly, unambiguously held by someone right now, but the
 	// on-disk snapshot still names a dead pid: the window between a fresh
@@ -1651,6 +1685,7 @@ func TestIsDaemonStarting_LiveOwnerStaysBlocked(t *testing.T) {
 }
 
 func TestIsDaemonStarting_LegacyStartupLock(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	require.NoError(t, os.WriteFile(
 		filepath.Join(dir, fmt.Sprintf("%s%d", legacyStartupLockPrefix, os.Getpid())),
@@ -1660,6 +1695,30 @@ func TestIsDaemonStarting_LegacyStartupLock(t *testing.T) {
 
 	assert.True(t, IsDaemonStarting(t.Context(), dir))
 	assert.True(t, IsLocalDaemonActive(t.Context(), dir))
+}
+
+func TestReadOnlyStartupProbe(t *testing.T) {
+	t.Run("unknown lock", func(t *testing.T) {
+		assert.True(t, isExternalDaemonStartingReadOnly(t.Context(), "relative"))
+	})
+	t.Run("no lock", func(t *testing.T) {
+		dir := runtimeTestDir(t)
+		assert.False(t, isExternalDaemonStartingReadOnly(t.Context(), dir))
+		_, err := os.Stat(filepath.Join(config.RuntimeDir(dir), "daemon.lock"))
+		assert.ErrorIs(t, err, os.ErrNotExist)
+	})
+	t.Run("legacy markers", func(t *testing.T) {
+		dir := runtimeTestDir(t)
+		stale := filepath.Join(dir, legacyStartupLockPrefix+"0-stale")
+		require.NoError(t, os.WriteFile(stale, []byte(strconv.Itoa(deadPID(t))), 0o600))
+		assert.False(t, isExternalDaemonStartingReadOnly(t.Context(), dir))
+		assert.FileExists(t, stale)
+		live := filepath.Join(dir, fmt.Sprintf("%s%d", legacyStartupLockPrefix, os.Getpid()))
+		require.NoError(t, os.WriteFile(live, []byte(strconv.Itoa(os.Getpid())), 0o600))
+		assert.True(t, isExternalDaemonStartingReadOnly(t.Context(), dir))
+		assert.FileExists(t, live)
+		assert.FileExists(t, stale)
+	})
 }
 
 func TestLiveWritableRuntimeWithMismatchedCreateTimeIsRemoved(t *testing.T) {
@@ -1833,6 +1892,7 @@ func TestWritableDaemonRecordsReturnsEveryLiveWritableRecord(t *testing.T) {
 }
 
 func TestWritableDaemonRecordsMigratesLegacyRuntime(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	endpoint, legacyPath := writeProbeableLegacyRuntime(t, dir, legacyStateFile{})
 
@@ -1939,6 +1999,7 @@ func TestWritableDaemonRecordsSurfacesRuntimeStoreErrors(t *testing.T) {
 }
 
 func TestStartLock_OwnProcess(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 
 	require.False(t, isDaemonStarting(t.Context(), dir), "expected false before lock written")
@@ -1971,6 +2032,7 @@ func TestWaitForDaemonStartup_AlreadyRunning(t *testing.T) {
 }
 
 func TestWaitForDaemonStartup_LockClearsNoServer(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 
 	assert.False(t, WaitForDaemonStartupContext(t.Context(), dir, time.Second),
@@ -1978,6 +2040,7 @@ func TestWaitForDaemonStartup_LockClearsNoServer(t *testing.T) {
 }
 
 func TestProbeHostForDial(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		host string
 		want string
@@ -1995,6 +2058,7 @@ func TestProbeHostForDial(t *testing.T) {
 }
 
 func TestDaemonRuntime_ReadOnlyPersisted(t *testing.T) {
+	t.Parallel()
 	dir := runtimeTestDir(t)
 	host, port := testPingServer(t)
 

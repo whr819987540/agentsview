@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,7 +28,7 @@ func writeAntigravitySummaryRow(t *testing.T, root, id, workspacePath string) {
 			app_data_dir TEXT NOT NULL DEFAULT ''
 		)`)
 	require.NoError(t, err)
-	uri := (&url.URL{Scheme: "file", Path: filepath.ToSlash(workspacePath)}).String()
+	uri := fileURI(workspacePath)
 	_, err = conn.ExecContext(t.Context(),
 		`INSERT OR REPLACE INTO conversation_summaries (conversation_id, title, workspace_uris, app_data_dir) VALUES (?, ?, ?, ?)`,
 		id, "Sample Title", `["`+uri+`"]`, "antigravity-acp",
@@ -189,6 +188,7 @@ func TestAntigravityCLIProviderExpandsMetaHarnessContainers(t *testing.T) {
 }
 
 func TestAntigravityCLIProviderContainerWatchPlanAndRelevance(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	// Known T3 container path must emit the container watch plan even before it exists.
 	container := filepath.Join(base, ".t3", "userdata", "providers", "antigravity")
@@ -234,6 +234,7 @@ func TestAntigravityCLIProviderContainerWatchPlanAndRelevance(t *testing.T) {
 }
 
 func TestAntigravityCLIProviderContainerChangedPathDoesNotScanSiblings(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("chmod 000 permission test requires non-root unix")
 	}
@@ -263,6 +264,7 @@ func TestAntigravityCLIProviderContainerChangedPathDoesNotScanSiblings(t *testin
 }
 
 func TestAntigravityCLIProviderContainerSkipsSymlinksAndReportsUnreadable(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("symlink and chmod 000 container test requires non-root unix")
 	}
@@ -334,13 +336,19 @@ func TestAntigravityCLIProviderContainerSkipsSymlinksAndReportsUnreadable(t *tes
 	assert.ErrorAs(t, err, &incomplete, "unreadable container must not report authoritative not-found")
 }
 
-func TestAntigravityCLIProviderContainerForeignMachineMarksRemoteCwd(t *testing.T) {
+func TestAntigravityCLIProviderContainerForeignMachinePreservesRemoteCwd(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	container := filepath.Join(base, ".t3", "userdata", "providers", "antigravity")
 	const id = "55555555-6666-7777-8888-999999999991"
 	instanceRoot := filepath.Join(container, "hash1", "antigravity-acp")
 	writeAntigravityCLIProviderFixture(t, instanceRoot, id)
-	writeAntigravitySummaryRow(t, instanceRoot, id, "/remote/repo")
+	require.NoError(t, os.Remove(filepath.Join(instanceRoot, "history.jsonl")))
+	localRepo := filepath.Join(t.TempDir(), "conflicting-local-repo")
+	workspace := filepath.Join(localRepo, "recorded-project")
+	mustMkdir(t, filepath.Join(localRepo, ".git"))
+	mustMkdir(t, workspace)
+	writeAntigravitySummaryRow(t, instanceRoot, id, workspace)
 
 	provider, ok := NewProvider(AgentAntigravityCLI, ProviderConfig{
 		Roots:   []string{container},
@@ -354,8 +362,13 @@ func TestAntigravityCLIProviderContainerForeignMachineMarksRemoteCwd(t *testing.
 	source, found, err := provider.FindSource(t.Context(), FindSourceRequest{RawSessionID: id})
 	require.NoError(t, err)
 	require.True(t, found)
-	assert.Equal(t, SourceCwdRemote, source.CwdResolution.State)
-	assert.Empty(t, source.CwdResolution.Path)
+	assert.Equal(t, SourceCwdResolution{State: SourceCwdResolved, Path: workspace}, source.CwdResolution)
+
+	outcome, err := provider.Parse(t.Context(), ParseRequest{Source: source})
+	require.NoError(t, err)
+	require.Len(t, outcome.Results, 1)
+	assert.Equal(t, workspace, outcome.Results[0].Result.Session.Cwd)
+	assert.Equal(t, "recorded_project", outcome.Results[0].Result.Session.Project)
 }
 
 func TestAntigravityCLIProviderContainerInstanceNamedCacheOrBrain(t *testing.T) {
@@ -450,6 +463,7 @@ func TestAntigravityCLIProviderContainerInstanceNamedCacheOrBrain(t *testing.T) 
 }
 
 func TestAntigravityCLIProviderContainerDiscoverEachContinuesPastUnreadableInstance(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("chmod 000 permission test requires non-root unix")
 	}

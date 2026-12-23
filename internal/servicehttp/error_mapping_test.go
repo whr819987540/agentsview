@@ -220,7 +220,8 @@ func TestReadOnlyBackendRefusesWritesWithoutRequest(t *testing.T) {
 }
 
 // A writable client talking to a daemon whose store cannot serve the route
-// (a 501) reports db.ErrReadOnly so callers can explain the remote mode.
+// (a 501), or an archive-only daemon refusing sync (a 403), reports
+// db.ErrReadOnly so callers can explain the remote mode.
 func TestNotImplementedDaemonMapsToReadOnly(t *testing.T) {
 	tests := []struct {
 		name string
@@ -272,6 +273,12 @@ func TestNotImplementedDaemonMapsToReadOnly(t *testing.T) {
 			assert.Equal(t, int32(1), requests.Load())
 		})
 	}
+	t.Run("archive-only sync", func(t *testing.T) {
+		srv, _ := fixedServer(t, http.StatusForbidden, `{"error":"archive only"}`)
+		_, err := NewHTTPBackend(srv.URL, "", false, "").Sync(t.Context(), service.SyncInput{ID: "claude:s1"})
+		require.ErrorIs(t, err, db.ErrReadOnly)
+		assert.ErrorContains(t, err, "archive only")
+	})
 }
 
 func TestMessagesStatusMapping(t *testing.T) {
@@ -303,13 +310,52 @@ func TestFindSessionIDsByRawSuffixProbeFailure(t *testing.T) {
 	assert.NotErrorIs(t, err, service.ErrRawLookupUnsupported)
 }
 
+func TestFindSessionIDsByRawSuffixAcknowledgment(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantErr    error
+		wantIDs    []string
+	}{
+		{name: "absent", body: `{"ids":[]}`, wantErr: service.ErrRawLookupUnsupported},
+		{name: "false", body: `{"ids":[],"raw_suffix":false}`, wantErr: service.ErrRawLookupUnsupported},
+		{name: "trashed", body: `{"ids":[],"raw_suffix":true,"trashed":true}`, wantErr: db.ErrSessionTrashed},
+		{name: "old empty", body: `{"ids":[],"raw_suffix":true}`, wantErr: service.ErrRawLookupAmbiguousEmpty},
+		{name: "current empty", body: `{"ids":[],"raw_suffix":true,"trashed":false}`, wantIDs: []string{}},
+		{name: "true", body: `{"ids":["codex:abc"],"raw_suffix":true}`, wantIDs: []string{"codex:abc"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := fixedServer(t, http.StatusOK, tc.body)
+			svc := NewHTTPBackendForServer(srv.URL, "", HTTPServerCapabilities{APIVersion: 29})
+			ids, err := svc.FindSessionIDsByRawSuffix(t.Context(), "abc", 5)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.wantIDs, ids)
+		})
+	}
+}
+
+func TestFindSessionIDsByRawSuffixMissingRoutes(t *testing.T) {
+	for _, missing := range []string{"/api/v1/version", "/api/v1/session-ids/resolve"} {
+		t.Run(missing, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == missing {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"api_version":29}`))
+			}))
+			t.Cleanup(srv.Close)
+			_, err := NewHTTPBackend(srv.URL, "", false, "").FindSessionIDsByRawSuffix(t.Context(), "abc", 5)
+			require.ErrorIs(t, err, service.ErrRawLookupUnsupported)
+		})
+	}
+}
+
 func TestFindSessionIDsByRawSuffixVersionGate(t *testing.T) {
-	t.Run("unacknowledged response", func(t *testing.T) {
-		srv, _ := fixedServer(t, http.StatusOK, `{"ids":["claude:xabc"]}`)
-		ids, err := NewHTTPBackendForServer(srv.URL, "", HTTPServerCapabilities{APIVersion: 29}).FindSessionIDsByRawSuffix(t.Context(), "abc", 5)
-		require.ErrorIs(t, err, service.ErrRawLookupUnsupported)
-		assert.Nil(t, ids)
-	})
 	for _, tt := range []struct {
 		name      string
 		version   int
@@ -336,6 +382,17 @@ func TestFindSessionIDsByRawSuffixVersionGate(t *testing.T) {
 			assert.EqualValues(t, 1, requests.Load())
 		})
 	}
+}
+
+func TestRecentFileActivityVersionGate(t *testing.T) {
+	srv, requests := fixedServer(t, http.StatusOK, `{}`)
+	svc := NewHTTPBackendForServer(srv.URL, "", HTTPServerCapabilities{APIVersion: 76})
+	for _, category := range []string{"", "Read"} {
+		page, err := svc.RecentFileActivity(t.Context(), service.RecentFileActivityFilter{Category: category})
+		require.ErrorContains(t, err, "server API version 76 does not support recent file activity")
+		assert.Nil(t, page)
+	}
+	assert.Zero(t, requests.Load())
 }
 
 func TestSessionUsageVersionGateAndMissingSession(t *testing.T) {

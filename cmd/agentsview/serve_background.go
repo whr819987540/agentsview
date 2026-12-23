@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/kit/consolewindow"
 )
 
 const (
@@ -446,7 +447,7 @@ func prepareAutoStartReplacement(ctx context.Context, cfg *config.Config, rt *Da
 	// NoSync adoption must reach the child arguments after validation.
 	effective.DBPath = cfg.DBPath
 	effective.AuthToken = cfg.AuthToken
-	effective.NoSync = cfg.NoSync
+	effective.NoSync = cfg.NoSync || (rt.NoSync && !rt.temporary())
 	effective.PersistentDaemon = cfg.PersistentDaemon
 	if err := prepareBackgroundReplacement(ctx, &effective, rt, true); err != nil {
 		return err
@@ -533,7 +534,7 @@ func ensureBackgroundServe(
 probeDaemon:
 	if rt := FindDaemonRuntime(ctx, cfg.DataDir, cfg.AuthToken); rt != nil &&
 		!rt.ReadOnly {
-		if allowReplacement && shouldReplaceDaemonRuntime(rt, version) {
+		if allowReplacement && shouldReplaceForLookup(ctx, cfg, rt) {
 			if waited, err := waitForExternalServeStartupBeforeReplacement(
 				ctx, cfg.DataDir, cfg.AuthToken, waitTimeout,
 			); waited {
@@ -996,7 +997,7 @@ func startServeBackgroundProcess(ctx context.Context,
 
 	childArgs := serveBackgroundChildArgs(args)
 	// The daemon outlives the launcher; readiness still uses the caller context.
-	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, childArgs...)
+	cmd := consolewindow.CommandContext(context.WithoutCancel(ctx), exe, childArgs...)
 	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(env string) bool { return strings.HasPrefix(env, updateRestartPersistentEnvVar+"=") }), backgroundChildEnvVar+"=1", persistentDaemonEnvVar+"="+strconv.FormatBool(cfg.PersistentDaemon))
 	if cfg.DataDir != "" {
 		cmd.Env = append(cmd.Env, "AGENTSVIEW_DATA_DIR="+cfg.DataDir)
@@ -1055,9 +1056,6 @@ func adoptDaemonRuntimeLaunchOptions(cfg *config.Config, rt *DaemonRuntime) {
 		return
 	}
 	cfg.PersistentDaemon = cfg.PersistentDaemon || rt.Persistent
-	if rt.NoSync {
-		cfg.NoSync = true
-	}
 }
 
 func serveBackgroundArgsWithNoSync(args []string, noSync bool) []string {

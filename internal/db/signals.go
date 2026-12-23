@@ -501,21 +501,17 @@ func (db *DB) BackfillSignals(
 	ctx context.Context,
 	computeFn func(ctx context.Context, sessionID string) error,
 ) error {
-	db.mu.Lock()
 	var done int
-	if err := db.getWriter().QueryRow(ctx,
+	if err := db.getReader().QueryRowContext(ctx,
 		`SELECT count(*)
 		 FROM stats
 		 WHERE key = ? AND value != 0`,
 		signalsBackfillMarker,
 	).Scan(&done); err != nil {
-		db.mu.Unlock()
 		return fmt.Errorf(
 			"probing signals backfill marker: %w", err,
 		)
 	}
-	db.mu.Unlock()
-
 	// Filter on the stored signal version even when the completion
 	// marker is unset: quality_signal_version defaults to 0, so
 	// sessions that never had signals computed always qualify, while
@@ -646,12 +642,46 @@ func ApplyToolObservations(messages []Message, observations []ToolObservation) {
 		}
 	}
 	for _, fact := range observations {
-		calls := byOrdinal[fact.MessageOrdinal]
-		if fact.CallIndex < 0 || fact.CallIndex >= len(calls) {
+		call := FindToolCallByIndex(byOrdinal[fact.MessageOrdinal], fact.CallIndex)
+		if call == nil {
 			continue
 		}
-		call := &calls[fact.CallIndex]
 		outcome, repeat := fact.Outcome, fact.Repeat
 		call.ObservedOutcome, call.ObservedRepeat, call.SequenceEnding = &outcome, &repeat, fact.SequenceEnding
 	}
+}
+
+// ExtractToolCallRows builds the signal analyzer input from normalized calls.
+func ExtractToolCallRows(messages []Message) []signals.ToolCallRow {
+	rows := make([]signals.ToolCallRow, 0)
+	for _, message := range messages {
+		for callIndex, call := range message.ToolCalls {
+			RestoreToolCallResultContent(&call)
+			status := ""
+			if count := len(call.ResultEvents); count > 0 {
+				status = call.ResultEvents[count-1].Status
+			}
+			rows = append(rows, signals.ToolCallRow{
+				ToolName: call.ToolName, Category: call.Category, SourceSubtype: message.SourceSubtype,
+				InputJSON: call.InputJSON, ResultContent: call.ResultContent,
+				FilePath:       call.FilePath,
+				MessageOrdinal: message.Ordinal, CallIndex: ResolvedToolCallIndex(callIndex, call),
+				ToolUseID: call.ToolUseID, ResultContentLength: call.ResultContentLength,
+				EventStatus:          status,
+				ResultContentUnknown: toolResultContentUnknown(call),
+			})
+		}
+	}
+	return rows
+}
+
+// toolResultContentUnknown classifies individual retained results before agent
+// labels and separators are added for display. Selection matches the summary's
+// latest nonempty result per agent, including the anonymous result.
+func toolResultContentUnknown(call ToolCall) bool {
+	events := make([]signals.ResultContentEvidence, len(call.ResultEvents))
+	for i, event := range call.ResultEvents {
+		events[i] = signals.ResultContentEvidence{AgentID: event.AgentID, Content: event.Content}
+	}
+	return signals.ToolResultContentUnknown(call.ResultContent, len(events), events)
 }

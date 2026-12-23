@@ -3,7 +3,7 @@ import { escapeChunk, escapeNonAscii } from "./ascii-chunks.js";
 
 // Evaluate a function body both ways and compare what it returns.
 function run(code: string): unknown {
-  return new Function(code)();
+  return (new Function(code) as () => unknown)();
 }
 
 function expectSameResult(code: string) {

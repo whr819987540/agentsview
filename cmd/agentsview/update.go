@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/update"
+	"go.kenn.io/kit/consolewindow"
 )
 
 type UpdateConfig struct {
@@ -251,7 +251,7 @@ func restartDaemonAfterUpdate(ctx context.Context,
 func restartDaemonWithExecutable(ctx context.Context,
 	exe string, cfg config.Config, stopResult updateDaemonStopResult,
 ) error {
-	cmd := exec.CommandContext(ctx, exe, restartDaemonAfterUpdateArgs(cfg, stopResult)...)
+	cmd := consolewindow.CommandContext(ctx, exe, restartDaemonAfterUpdateArgs(cfg, stopResult)...)
 	cmd.Env = append(os.Environ(), "AGENTSVIEW_DATA_DIR="+cfg.DataDir)
 	if stopResult.Persistent {
 		cmd.Env = append(cmd.Env, updateRestartPersistentEnvVar+"=true")

@@ -97,6 +97,10 @@ import (
 // that shares the root and records its own fork parent was written by a
 // newer Claude Code than an unrecorded fork, so the election never takes
 // it as that fork's ancestor.
+//
+// A record that carries a forkedFrom marker needs no comparison at all:
+// the parse marks it replayed from the marker alone, and the last marker
+// names the parent when no plan does.
 
 const (
 	// claudeLineageSniffMaxLines bounds how many leading lines are
@@ -156,6 +160,9 @@ type claudeParseOptions struct {
 	// siblingLineage enables background-fork lineage resolution
 	// against sibling transcripts in the same directory.
 	siblingLineage bool
+	// recordedLineage enables the launcher link a transcript records itself
+	// for sources with no sibling files. siblingLineage implies it.
+	recordedLineage bool
 	// uploadIdentity enables adoption of explicit rooted transcript IDs.
 	uploadIdentity bool
 	// compatibleTitleEvents enables the sessionName and ai-title fields
@@ -170,6 +177,8 @@ type claudeParseOptions struct {
 	// sibling agent-<id>.meta.json sidecar when the transcript carries no
 	// title of its own.
 	subagentMetaTitle bool
+	// claudeCode marks a transcript Claude Code wrote.
+	claudeCode bool
 }
 
 // claudeLineagePlan describes an established fork lineage: the leading
@@ -1020,4 +1029,19 @@ func claudeResolveRecordedForkLineage(
 		plan.replayCount = run
 	}
 	return plan, nil
+}
+
+// claudeDerivedFromLauncher returns the launcher recorded for this session.
+func claudeDerivedFromLauncher(line []byte, sessionID string) string {
+	if gjson.GetBytes(line, "v").Raw != "1" {
+		return ""
+	}
+	var parent string
+	gjson.GetBytes(line, "sessions").ForEach(func(_, s gjson.Result) bool {
+		if s.Get("via").Str == "subprocess" && s.Get("started").Str == sessionID && s.Get("id").Str != sessionID {
+			parent = strings.Clone(s.Get("id").Str)
+		}
+		return true
+	})
+	return parent
 }

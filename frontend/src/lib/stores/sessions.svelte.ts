@@ -16,6 +16,8 @@ import type {
   DbProjectInfo as ProjectInfo,
   DbAgentInfo as AgentInfo,
 } from "../api/generated/index.js";
+import { BRANCH_LIST_SEP } from "../branchFilters.js";
+import { toggleListValue } from "../utils/lists.js";
 import { sync } from "./sync.svelte.js";
 import { events } from "./events.svelte.js";
 import { starred } from "./starred.svelte.js";
@@ -50,10 +52,15 @@ import {
   sidebarIndexRowToSession,
 } from "./sessionRows.js";
 import { router } from "./router.svelte.js";
-import { UUID_PATTERN, resolveSessionId, sessionLookupPartial } from "../utils/go-to-session.js";
+import {
+  isRawLookupInput,
+  resolveRawLookup,
+  sessionLookupPartial,
+} from "../utils/go-to-session.js";
 import { LatestRead } from "../utils/latest-read.js";
 import { isPageHidden, onPageVisible } from "../utils/page-visibility.js";
 import { beginRowReload, endRowReload } from "./sessionStatus.svelte.js";
+import { panelReads } from "../utils/limit.js";
 
 type SidebarIndexParams = NonNullable<
   Parameters<typeof SessionsService.getApiV1SessionsSidebarIndex>[0]
@@ -74,7 +81,6 @@ type MachineResolution = {
 };
 
 const SESSION_PAGE_SIZE = 500;
-const SIDEBAR_HYDRATION_CONCURRENCY = 6;
 const LIVE_REFRESH_DEBOUNCE_MS = 300;
 const SAFETY_NET_REFRESH_MS = 5 * 60 * 1000;
 const RECENTLY_DELETED_TTL_MS = 10_000;
@@ -102,7 +108,8 @@ class SessionsStore {
   // without the id changing.
   activeSessionLoadVersion: number = $state(0);
   activeSessionUsageVersion: number = $state(0);
-  childSessions: Map<string, Session> = $state(new Map());
+  navigationEpoch: number = $state(0);
+  childSessions: Map<string, Session> = $state(new Map<string, Session>());
   nextCursor: string | null = $state(null);
   total: number = $state(0);
   archiveEmpty: boolean = $state(false);
@@ -144,13 +151,14 @@ class SessionsStore {
   private machineResolution = $state<MachineResolution | null>(null);
   private sidebarHydrationInflightByVersion = new Map<number, Map<string, Promise<void>>>();
   private sidebarHydrationEpochByVersion = new Map<number, number>();
-  private sidebarHydrationQueue: Array<() => void> = [];
-  private sidebarHydrationActive = 0;
   private sidebarConsumers = 0;
   private sidebarLoadPromise: Promise<void> | null = null;
   private sidebarLoadSignature: string | null = null;
   private sidebarRefreshQueued = false;
   private sidebarAbort: AbortController | null = null;
+  // Tracks renames completed while a sidebar-index read is in flight so a
+  // stale snapshot cannot revert a newer local rename.
+  private inFlightLoadRenames = new Set<Map<string, string | undefined>>();
   private routeAbort: AbortController | null = null;
   private navigateRead = new LatestRead();
   private refreshRead = new LatestRead();
@@ -159,6 +167,7 @@ class SessionsStore {
   private liveRefreshStarted = false;
   private unsubEvents: (() => void) | null = null;
   private liveRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private starredRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private safetyNetTimer: ReturnType<typeof setInterval> | null = null;
   // A hidden tab skips the safety-net refresh and runs it once when shown.
   private safetyNetMissed = false;
@@ -227,6 +236,17 @@ class SessionsStore {
     this.sessions = this.sessions.map((current, i) => (i === index ? row : current));
   }
 
+  private sidebarRowWithRenames(
+    row: SessionGroupInput,
+    renamed: Map<string, string | undefined>,
+  ): Session {
+    const session = sidebarIndexRowToSession(row);
+    if (renamed.has(session.id)) {
+      session.display_name = renamed.get(session.id);
+    }
+    return session;
+  }
+
   private updateActiveIndex(session: Session) {
     const index = this.sessions.findIndex((row) => row.id === session.id);
     if (index < 0) return;
@@ -254,6 +274,7 @@ class SessionsStore {
       project: f.project || undefined,
       exclude_project: exclude,
       machine: f.machine || undefined,
+      git_branch: f.branch || undefined,
       agent: f.agent || undefined,
       agent_tree_exempt: f.agent && ui.agentFilterWholeTree ? true : undefined,
       termination: f.termination || undefined,
@@ -279,6 +300,7 @@ class SessionsStore {
   private resetPagination() {
     this.sessions = [];
     this.sidebarIndexIds = new Set();
+    this.sidebarIndexIdsVersion = 0;
     this.invalidateHydratedSessionDetails();
     this.details.clear();
     this.nextCursor = null;
@@ -434,6 +456,7 @@ class SessionsStore {
   private async loadSidebarPage(params: SidebarIndexParams, signal: AbortSignal) {
     const version = ++this.loadVersion;
     const indexVersion = this.sidebarIndexVersion + 1;
+    const renamedDuringLoad = new Map<string, string | undefined>();
     // Keep the existing list visible during reloads, but mark
     // loading=true so large filter expansions expose that more
     // pages are still being fetched after page 1 is published.
@@ -444,6 +467,7 @@ class SessionsStore {
         await events.whenReady(1000);
         this.firstReadWaiting = false;
       }
+      this.inFlightLoadRenames.add(renamedDuringLoad);
       const index = await SessionsService.getApiV1SessionsSidebarIndex(params, { signal });
       if (this.loadVersion !== version) return;
 
@@ -451,8 +475,9 @@ class SessionsStore {
       this.hydratedSessionsByVersion.set(indexVersion, new Map());
       this.sidebarHydrationEpochByVersion.set(indexVersion, 0);
       this.pruneSidebarHydrationVersions(indexVersion);
-      const rows = index.sessions.map((row) => sidebarIndexRowToSession(row));
+      const rows = index.sessions.map((row) => this.sidebarRowWithRenames(row, renamedDuringLoad));
       this.sidebarIndexIds = new Set(index.sessions.map((row) => row.id));
+      this.sidebarIndexIdsVersion = indexVersion;
       const activeId = this.activeSessionId;
       const kept = activeId ? this.byId.get(activeId) : undefined;
       if (kept && !this.sidebarIndexIds.has(kept.id) && this.activeSession) rows.push(kept);
@@ -480,6 +505,7 @@ class SessionsStore {
       // is out of date until a later load succeeds.
       if (!isAbortError(error)) this.sidebarLoadError = failureMessage(error);
     } finally {
+      this.inFlightLoadRenames.delete(renamedDuringLoad);
       if (this.loadVersion === version) {
         this.loading = false;
       }
@@ -503,7 +529,20 @@ class SessionsStore {
   // this.sessions outside this set were appended out of position
   // (see loadSidebarPage / loadMore).
   private sidebarIndexIds: Set<string> = new Set();
-  hydratedSessionsByVersion: Map<number, Map<string, Session>> = $state(new Map());
+  private sidebarIndexIdsVersion = 0;
+  hydratedSessionsByVersion: Map<number, Map<string, Session>> = $state(
+    new Map<number, Map<string, Session>>(),
+  );
+
+  /** Whether `id` was appended outside the loaded sidebar index pages. */
+  isAppendedSession(id: string): boolean {
+    return (
+      this.sidebarIndexIdsVersion === this.sidebarIndexVersion &&
+      this.sidebarIndexIds.size > 0 &&
+      this.byId.has(id) &&
+      !this.sidebarIndexIds.has(id)
+    );
+  }
 
   private pruneSidebarHydrationVersions(retainVersion: number) {
     for (const version of this.hydratedSessionsByVersion.keys()) {
@@ -523,6 +562,7 @@ class SessionsStore {
     }
   }
 
+  /** Visible rows share the background read limit, ahead of dashboard panels. */
   async hydrateVisibleSessions(ids: string[], version: number = this.sidebarIndexVersion) {
     const uniqueIds = [...new Set(ids)];
     const cache = this.hydratedSessionsByVersion.get(version) ?? new Map<string, Session>();
@@ -539,7 +579,7 @@ class SessionsStore {
         const existing = inflight.get(id);
         if (existing) return existing;
 
-        const promise = this.runSidebarHydration(async () => {
+        const request = async () => {
           if (signal.aborted) return;
           try {
             const hydrated = await SessionsService.getApiV1SessionsById({ id }, undefined, {
@@ -567,30 +607,18 @@ class SessionsStore {
             ) {
               this.markActiveSessionMissing(id, err);
             }
-          } finally {
-            inflight.delete(id);
           }
-        });
+        };
+        const promise = panelReads
+          .run(request, signal, { front: true })
+          .catch((err: unknown) => {
+            if (!signal.aborted) throw err;
+          })
+          .finally(() => inflight.delete(id));
         inflight.set(id, promise);
         return promise;
       }),
     );
-  }
-
-  private async runSidebarHydration(task: () => Promise<void>): Promise<void> {
-    if (this.sidebarHydrationActive >= SIDEBAR_HYDRATION_CONCURRENCY) {
-      await new Promise<void>((resolve) => {
-        this.sidebarHydrationQueue.push(resolve);
-      });
-    }
-
-    this.sidebarHydrationActive++;
-    try {
-      await task();
-    } finally {
-      this.sidebarHydrationActive--;
-      this.sidebarHydrationQueue.shift()?.();
-    }
   }
 
   private invalidateHydratedSessionDetails() {
@@ -616,8 +644,10 @@ class SessionsStore {
     if (!this.nextCursor || this.loading) return;
     const version = ++this.loadVersion;
     const signal = this.routeSignal();
+    const renamedDuringLoad = new Map<string, string | undefined>();
     this.loading = true;
     try {
+      this.inFlightLoadRenames.add(renamedDuringLoad);
       const index = await SessionsService.getApiV1SessionsSidebarIndex(
         {
           ...this.apiParams,
@@ -642,7 +672,7 @@ class SessionsStore {
       const appended = this.sessions.filter((s) => !this.sidebarIndexIds.has(s.id));
       this.reconcileRows([
         ...paged,
-        ...index.sessions.map((row) => sidebarIndexRowToSession(row)),
+        ...index.sessions.map((row) => this.sidebarRowWithRenames(row, renamedDuringLoad)),
         ...appended,
       ]);
       this.nextCursor = index.next_cursor ?? null;
@@ -669,6 +699,7 @@ class SessionsStore {
       this.sidebarLoadError = failureMessage(error);
       this.sidebarPageFailed = true;
     } finally {
+      this.inFlightLoadRenames.delete(renamedDuringLoad);
       if (this.loadVersion === version) {
         this.loading = false;
       }
@@ -916,13 +947,13 @@ class SessionsStore {
           this.markActiveSessionFound(id);
         }
       } catch (err) {
-        if (isNotFoundError(err) && UUID_PATTERN.test(id)) {
+        if (isNotFoundError(err) && isRawLookupInput(id)) {
           try {
             const { ids } = await SessionsService.getApiV1SessionIdsResolve(
               { partial: sessionLookupPartial(id), raw_suffix: true, limit: 2 },
               { signal },
             );
-            const result = resolveSessionId(id, ids, ids.length >= 2);
+            const result = resolveRawLookup(ids);
             if (
               result.kind === "resolved" &&
               result.id !== id &&
@@ -1174,6 +1205,7 @@ class SessionsStore {
   }
 
   navigateSession(delta: number, filter?: (s: Session) => boolean) {
+    this.navigationEpoch++;
     const list = filter ? this.sessions.filter(filter) : this.sessions;
     if (list.length === 0) return;
     const idx = list.findIndex((s) => s.id === this.activeSessionId);
@@ -1256,6 +1288,25 @@ class SessionsStore {
       : [this.filters.machine];
   }
 
+  setBranchFilters(values: string[]) {
+    this.filters.branch = values.join(BRANCH_LIST_SEP);
+    this.setActiveSession(null);
+    void this.load();
+  }
+
+  toggleBranchFilter(token: string) {
+    this.setBranchFilters(
+      toggleListValue(this.filters.branch, token, BRANCH_LIST_SEP)
+        .split(BRANCH_LIST_SEP)
+        .filter(Boolean),
+    );
+  }
+
+  get selectedBranches(): string[] {
+    if (!this.filters.branch) return [];
+    return this.filters.branch.split(BRANCH_LIST_SEP);
+  }
+
   setAgentFilter(agent: string) {
     if (this.filters.agent === agent) {
       this.filters.agent = "";
@@ -1325,6 +1376,20 @@ class SessionsStore {
     void this.load();
   }
 
+  /** Sets the session-kind switches in one list load. */
+  setSessionKindFilters(next: {
+    includeOneShot: boolean;
+    includeAutomated: boolean;
+    automatedFilterSet: boolean;
+  }) {
+    this.filters.includeOneShot = next.includeOneShot;
+    this.filters.includeAutomated = next.includeAutomated;
+    this.filters.automatedFilterSet = next.automatedFilterSet;
+    this.setActiveSession(null);
+    this.invalidateFilterCaches();
+    void this.load();
+  }
+
   setTerminationFilter(termination: string) {
     this.filters.termination = termination;
     this.setActiveSession(null);
@@ -1388,6 +1453,7 @@ class SessionsStore {
     const f = this.filters;
     return !!(
       f.machine ||
+      f.branch ||
       f.agent ||
       f.termination ||
       f.recentlyActive ||
@@ -1502,6 +1568,21 @@ class SessionsStore {
     this.selectionAnchorId = null;
   }
 
+  /** Close the open session if a delete took it, including as a subagent. */
+  private async closeIfDeleted(deleted: Set<string>) {
+    const id = this.activeSessionId;
+    if (!id) return;
+    if (!deleted.has(id)) {
+      try {
+        await SessionsService.getApiV1SessionsById({ id });
+        return;
+      } catch (err) {
+        if (!isNotFoundError(err)) return;
+      }
+    }
+    if (this.activeSessionId === id) this.setActiveSession(null);
+  }
+
   async deleteSession(id: string) {
     try {
       await SessionsService.deleteApiV1SessionsById({ id });
@@ -1509,12 +1590,11 @@ class SessionsStore {
       showFlash(m.session_delete_failed({ reason: failureMessage(err) }), { tone: "danger" });
       throw err;
     }
-    if (this.activeSessionId === id) {
-      this.setActiveSession(null);
-    }
+    void this.closeIfDeleted(new Set([id]));
     this.details.delete(id);
     this.addRecentlyDeleted([id]);
     this.invalidateFilterCaches();
+    void starred.refresh();
     await this.load({ force: true });
   }
 
@@ -1526,36 +1606,40 @@ class SessionsStore {
       showFlash(m.session_delete_failed({ reason: failureMessage(err) }), { tone: "danger" });
       throw err;
     }
-    const idSet = new Set(ids);
-    if (this.activeSessionId && idSet.has(this.activeSessionId)) {
-      this.setActiveSession(null);
-    }
+    void this.closeIfDeleted(new Set(ids));
     for (const id of ids) this.details.delete(id);
     this.addRecentlyDeleted(ids);
     this.selectedIds = new Set();
     this.selectMode = false;
     this.invalidateFilterCaches();
+    void starred.refresh();
     await this.load({ force: true });
   }
 
   async restoreSession(id: string) {
     await SessionsService.postApiV1SessionsByIdRestore({ id });
-    await this.syncRestored(id);
+    // The restore is already committed. A slow refresh must not keep the
+    // Trash action pending or turn an already successful restore into a failure.
+    void this.syncRestored(id).catch((error: unknown) => {
+      if (!isAbortError(error)) this.sidebarLoadError = failureMessage(error);
+    });
   }
 
   /**
-   * Updates local state after `id` left Trash, wherever it was restored:
-   * drops its cached trashed detail, which would otherwise keep the open
-   * session showing the Trash notice, reloads the list, and rereads the
-   * session if it is open.
+   * Updates local state after `id` left Trash: drops its cached trashed
+   * detail, which would otherwise keep the open session showing the Trash
+   * notice, reloads the list, and rereads the open session. The server
+   * restores subagents with their parent, so an open session still shown as
+   * trashed is reread too.
    */
-  async syncRestored(id: string) {
+  private async syncRestored(id: string) {
     this.details.delete(id);
     this.clearRecentlyDeleted(id);
-    this.invalidateFilterCaches();
-    await this.load({ force: true });
+    await this.reloadAfterRestore(true);
     if (this.activeSessionId === id) {
       await this.navigateToSession(id);
+    } else if (this.activeSessionTrashed) {
+      await this.refreshActiveSession();
     }
   }
 
@@ -1567,17 +1651,28 @@ class SessionsStore {
     const results = await Promise.allSettled(
       ids.map((id) => SessionsService.postApiV1SessionsByIdRestore({ id })),
     );
-    const failed = ids.filter((_, i) => results[i]!.status === "rejected");
+    // A 404 means the ID already left Trash, for example restored or purged
+    // with its parent, so there is nothing left to undo.
+    const failed = ids.filter((_, i) => {
+      const result = results[i]!;
+      return result.status === "rejected" && !isNotFoundError(result.reason);
+    });
     this.updateRecentlyDeletedBatch(deleted, failed);
-    this.invalidateFilterCaches();
-    await this.load({ force: true });
+    await this.reloadAfterRestore(failed.length < ids.length);
     if (failed.length > 0) {
       const noun = failed.length === 1 ? "session" : "sessions";
       throw new Error(`Failed to restore ${failed.length} ${noun}`);
     }
   }
 
-  private get metadataParams(): MetadataParams {
+  private async reloadAfterRestore(restored: boolean) {
+    this.invalidateFilterCaches();
+    // Failed IDs are already expiring. Keep Undo retryable during a slow star read.
+    if (restored) void starred.refresh();
+    await this.load({ force: true });
+  }
+
+  get metadataParams(): MetadataParams {
     return {
       include_one_shot: this.filters.includeOneShot || undefined,
       include_automated: this.filters.includeAutomated || undefined,
@@ -1653,6 +1748,13 @@ class SessionsStore {
       { id },
       { display_name: displayName },
     );
+    const cleared = displayName === null && updated.display_name === undefined;
+    const nextDisplayName = cleared ? undefined : updated.display_name;
+    if (cleared || nextDisplayName !== undefined) {
+      for (const pending of this.inFlightLoadRenames) {
+        pending.set(id, nextDisplayName);
+      }
+    }
     const detail = this.details.get(id);
     if (detail) this.details.set(id, { ...detail, ...updated });
     const idx = this.sessions.findIndex((s) => s.id === id);
@@ -1665,7 +1767,7 @@ class SessionsStore {
       // to restore, display_name is absent from the response (omitempty on nil).
       // Explicitly null it out so the store reflects the cleared state rather
       // than keeping the stale value until the next SSE-triggered refresh.
-      if (displayName === null && updated.display_name === undefined) {
+      if (cleared) {
         merged.display_name = undefined;
       }
       this.replaceAt(idx, merged);
@@ -1738,6 +1840,7 @@ class SessionsStore {
 
   private runSafetyNet() {
     this.reloadRows();
+    void starred.refresh();
     void sessionEndMarks.refresh();
     void sessionContinuations.refresh();
     this.refreshActiveChildSessions();
@@ -1761,6 +1864,7 @@ class SessionsStore {
     if (event.scope === "sessions" || event.scope === "sync") {
       if (event.scope === "sessions") void this.refreshActiveSession();
       void sessionContinuations.refresh();
+      this.scheduleStarredRefresh();
       this.invalidateProjectCache();
       this.scheduleIndexRefresh();
       this.bumpActiveSessionUsageVersion();
@@ -1786,6 +1890,15 @@ class SessionsStore {
       } else {
         this.reloadRows();
       }
+    }, LIVE_REFRESH_DEBOUNCE_MS);
+  }
+
+  private scheduleStarredRefresh() {
+    // Lifecycle changes and reconnect catch-up also affect visible stars.
+    if (this.starredRefreshTimer !== null) clearTimeout(this.starredRefreshTimer);
+    this.starredRefreshTimer = setTimeout(() => {
+      this.starredRefreshTimer = null;
+      void starred.refresh();
     }, LIVE_REFRESH_DEBOUNCE_MS);
   }
 
@@ -1830,7 +1943,6 @@ class SessionsStore {
         (this.sidebarHydrationEpochByVersion.get(version) ?? 0) + 1,
       );
     }
-    for (const resume of this.sidebarHydrationQueue.splice(0)) resume();
   }
 
   dispose() {
@@ -1842,6 +1954,10 @@ class SessionsStore {
       clearTimeout(this.liveRefreshTimer);
       this.liveRefreshTimer = null;
       endRowReload(false);
+    }
+    if (this.starredRefreshTimer !== null) {
+      clearTimeout(this.starredRefreshTimer);
+      this.starredRefreshTimer = null;
     }
     if (this.safetyNetTimer !== null) {
       clearInterval(this.safetyNetTimer);
@@ -1867,4 +1983,6 @@ sync.onSyncComplete(() => {
   sessions.invalidateFilterCaches();
   sessions.refreshSidebarIfAttached();
   void sessionContinuations.refresh();
+  // A mirror's header Refresh completes here without a live sync event.
+  if (sync.readOnly) void starred.refresh();
 });

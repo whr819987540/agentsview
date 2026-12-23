@@ -102,7 +102,10 @@ func checkAPIVersionContract(apiVersion int, digest string, records []apiVersion
 	paths := map[string]bool{}
 	for _, r := range records {
 		paths[r.name()] = true
-		if previous, ok := byVersion[r.version]; ok && previous.digest != r.digest {
+		// This fork and upstream each numbered their own changes 36-42 before an
+		// upstream merge joined the two histories. A version below the current one
+		// is only a record of the past, so both entries stay.
+		if previous, ok := byVersion[r.version]; ok && previous.digest != r.digest && r.version >= apiVersion {
 			return fmt.Errorf("API version %d has different contract digests (%s, %s); remove the conflicting record this PR added, rebase after the earlier PR merges, and rerun make test-api-version; %s", r.version, previous.name(), r.name(), nextVersion())
 		}
 		byVersion[r.version] = r
@@ -228,6 +231,10 @@ func TestCheckAPIVersionContract(t *testing.T) {
 		require.ErrorContains(t, err, left.name()+", "+right.name())
 		require.ErrorContains(t, err, "remove the conflicting record")
 		require.ErrorContains(t, err, "rebase")
+	})
+	t.Run("past version numbered by both the fork and upstream", func(t *testing.T) {
+		current := apiVersionRecord{17, merged, strings.Repeat("d", 64)}
+		require.NoError(t, checkAPIVersionContract(17, merged, []apiVersionRecord{base, left, right, current}, []string{base.name(), left.name()}))
 	})
 	t.Run("same contract with different summaries", func(t *testing.T) {
 		require.NoError(t, checkAPIVersionContract(16, left.digest, []apiVersionRecord{left, {16, left.digest, strings.Repeat("d", 64)}}, nil))

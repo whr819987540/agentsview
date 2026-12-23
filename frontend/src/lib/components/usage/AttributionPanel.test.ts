@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { mount, tick, unmount } from "svelte";
 import type { UsageSummaryResponse } from "../../api/generated/index";
 import { testMoney } from "../../test/money.js";
+import { formatMoney } from "../../money.js";
 
 const usageServiceMocks = vi.hoisted(() => ({
   getApiV1UsageSummary: vi.fn().mockResolvedValue({}),
@@ -41,6 +42,7 @@ function summaryWithAgents(agents: string[]): UsageSummaryResponse {
     daily: [],
     projectTotals: [],
     modelTotals: [],
+    branchTotals: [],
     agentTotals: agents.map((agent, i) => ({
       agent,
       inputTokens: 60 - i * 20,
@@ -113,12 +115,13 @@ function solid(color: string): SeriesStyle {
   return { color, fill: "solid", dash: "solid", marker: "circle" };
 }
 
-function mountPanel(styleMap?: ReadonlyMap<string, SeriesStyle>) {
+function mountPanel(styleMap?: ReadonlyMap<string, SeriesStyle>, branchRowLimit?: number) {
   const groupBy = usage.toggles.attribution.groupBy;
   return mount(AttributionPanel, {
     target: document.body,
     props: {
       styleMap: styleMap ?? usageChartStyleMaps(usage.summary, settings.chartPalette)[groupBy],
+      ...(branchRowLimit === undefined ? {} : { branchRowLimit }),
     },
   });
 }
@@ -623,5 +626,171 @@ describe("AttributionPanel colors", () => {
     expect(tileColors).toEqual(["#3977a7", "#ef8a46"]);
     expect(railColors).toEqual(["rgb(57, 119, 167)", "rgb(239, 138, 70)"]);
     unmount(component);
+  });
+});
+
+describe("AttributionPanel catch-up", () => {
+  afterEach(() => {
+    usage.summary = null;
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  it("defers empty conclusions while totals catch up", async () => {
+    const catchingUp = vi.spyOn(usage, "catchingUp", "get").mockReturnValue(true);
+    usage.summary = summaryWithAgents([]);
+    const summaryPanel = mountPanel();
+    await tick();
+    expect(document.body.textContent).not.toContain("No data for this period");
+    catchingUp.mockReturnValue(false);
+    usage.summary = summaryWithAgents([]);
+    await tick();
+    expect(document.querySelector(".empty")?.textContent).toBe("No data for this period");
+    unmount(summaryPanel);
+  });
+});
+
+function summaryWithBranches(): UsageSummaryResponse {
+  const summary = summaryWithAgents([]);
+  summary.branchTotals = [
+    {
+      project_key: "pl1:sha256:alpha",
+      project: "alpha",
+      branch: "main",
+      inputTokens: 60,
+      outputTokens: 30,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 0,
+      cost: testMoney(8),
+    },
+    {
+      project_key: "pl1:sha256:alpha",
+      project: "alpha",
+      branch: "dev",
+      inputTokens: 40,
+      outputTokens: 20,
+      cacheCreationTokens: 0,
+      cacheReadTokens: 0,
+      cost: testMoney(4),
+    },
+  ];
+  return summary;
+}
+
+function manyBranches(count: number, cost: (index: number) => number) {
+  return Array.from({ length: count }, (_, index) => ({
+    project_key: `pl1:sha256:${index}`,
+    project: `project-${index}`,
+    branch: `branch-${index}`,
+    inputTokens: index,
+    outputTokens: 0,
+    cacheCreationTokens: 0,
+    cacheReadTokens: 0,
+    cost: testMoney(cost(index)),
+  }));
+}
+
+// The fork's rows and tiles hide an item when clicked. Branches have no
+// exclusion filter, so unlike upstream (#1017) a click on one does nothing.
+describe("AttributionPanel branch mode", () => {
+  beforeEach(() => {
+    usage.summary = summaryWithBranches();
+    usage.toggles.attribution.groupBy = "branch";
+    usage.toggles.attribution.view = "list";
+  });
+
+  afterEach(() => {
+    usage.summary = null;
+    usage.toggles.attribution.groupBy = "project";
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  it("shows fully unattributed usage instead of an empty branch panel", async () => {
+    usage.summary!.branchTotals = [];
+    const component = mountPanel();
+    await tick();
+
+    expect(document.querySelector(".empty")).toBeNull();
+    const row = document.querySelector<HTMLElement>(".list-row");
+    expect(row?.textContent).toContain("Unattributed");
+    expect(row?.textContent).toContain("$12.00");
+    expect(row?.textContent).toContain("100.0%");
+    unmount(component);
+  });
+
+  it("includes the unattributed remainder in branch percentages", async () => {
+    usage.summary!.branchTotals = [usage.summary!.branchTotals[0]!];
+    const component = mountPanel();
+    await tick();
+
+    const rows = Array.from(document.querySelectorAll<HTMLElement>(".list-row")).map((row) =>
+      row.textContent?.replace(/\s+/g, " ").trim(),
+    );
+    expect(rows).toEqual(["1 alpha/main 66.7% $8.00", "2 Unattributed 33.3% $4.00"]);
+    unmount(component);
+  });
+
+  it.each(["list", "treemap"] as const)(
+    "lists branches without a click-to-hide action in %s view",
+    async (view) => {
+      usage.toggles.attribution.view = view;
+      const fetchAll = vi.spyOn(usage, "fetchAll").mockResolvedValue();
+      const component = mountPanel();
+      await tick();
+
+      const selector = view === "list" ? ".list-row" : ".rail-row, g.tile";
+      const items = Array.from(document.querySelectorAll<Element>(selector));
+      expect(items.length).toBeGreaterThan(0);
+      for (const item of items) {
+        expect(item.getAttribute("role")).toBeNull();
+        expect(item.getAttribute("tabindex")).toBeNull();
+        item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      }
+      expect(document.body.textContent).not.toContain("Click to hide");
+      expect(fetchAll).not.toHaveBeenCalled();
+      expect(usage.focusedBranch).toBeNull();
+      unmount(component);
+    },
+  );
+
+  it("names the largest branches and sums the rest into one Other row", async () => {
+    // Six branches costing 6, 5, ... 1 under a limit of four rows: the three
+    // largest are named and the other three (3 + 2 + 1) fold into one row.
+    usage.summary!.branchTotals = manyBranches(6, (index) => 6 - index);
+    usage.summary!.totals.totalCost = testMoney(21);
+
+    const component = mountPanel(undefined, 4);
+    await tick();
+
+    const rows = Array.from(document.querySelectorAll<HTMLElement>(".list-row"));
+    expect(rows).toHaveLength(4);
+    expect(rows[0]!.textContent).toContain("project-0/branch-0");
+    expect(rows[2]!.textContent).toContain("project-2/branch-2");
+    expect(rows[3]!.textContent).toContain("Other");
+    expect(rows[3]!.textContent).toContain(formatMoney(testMoney(6)));
+    unmount(component);
+  });
+
+  it("aggregates omitted rows into an Other tile", async () => {
+    usage.summary!.totals.totalCost = testMoney(80);
+    usage.summary!.branchTotals = manyBranches(41, (index) => (index < 39 ? 2 : 1));
+    usage.toggles.attribution.view = "treemap";
+
+    const component = mountPanel();
+    await tick();
+
+    const tiles = document.querySelectorAll<SVGGElement>("g.tile");
+    expect(tiles).toHaveLength(40);
+    const otherTile = Array.from(tiles).find((tile) =>
+      tile.querySelector("title")?.textContent?.startsWith("Other"),
+    );
+    expect(otherTile).toBeDefined();
+
+    const otherRect = otherTile?.querySelector("rect");
+    const area =
+      Number(otherRect?.getAttribute("width")) * Number(otherRect?.getAttribute("height"));
+    expect(area / (600 * 260)).toBeCloseTo(2 / 80, 2);
+    await unmount(component);
   });
 });

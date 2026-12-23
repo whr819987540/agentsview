@@ -57,7 +57,7 @@
   </Button>
   {#if open}
     <div {id} class="chart-data-table">
-      <Table ariaLabel={label} unsorted>
+      <Table aria-label={label} unsorted>
         {#snippet header()}
           {#each columns as column (column.key)}
             <TableHeaderCell label={column.label} numeric={column.numeric ?? false} />

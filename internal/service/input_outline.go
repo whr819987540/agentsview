@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/parser"
 )
 
 const inputOutlinePreviewMaxRunes = 160
@@ -71,6 +72,8 @@ func inputOutlineItem(
 }
 
 func normalizeInputOutlinePreview(content string) (string, bool) {
+	// Pasted images are stored as Markdown lines ahead of the prompt's text.
+	content, _ = parser.SplitUserImageLines(content)
 	isShell := hasBashWrapper(content)
 	text := content
 	if isShell {

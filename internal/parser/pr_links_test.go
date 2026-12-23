@@ -180,6 +180,7 @@ func TestClaudeIncrementalEscalatesOnlyForPRLinkChanges(t *testing.T) {
 			assert.Equal(t, tt.wantStatus, status)
 			if tt.wantStatus == IncrementalNeedsFullParse {
 				assert.True(t, outcome.ForceReplace)
+				assert.Equal(t, "new PR link", outcome.FullParseReason)
 			}
 		})
 	}
@@ -194,6 +195,14 @@ func TestPromptPRLinks(t *testing.T) {
 		{"https://GITHUB.com/o/r/%70ull/1?x=1 https://github.com/o/r/pull/1", []string{"https://github.com/o/r/pull/1"}},
 		{"https://github.com/owner/repo/pull/123\u00a0review", []string{"https://github.com/owner/repo/pull/123"}},
 		{"https://github.com/owner/repo/pull/123/files", []string{"https://github.com/owner/repo/pull/123"}},
+		{"https://github.com/o/r/pull/42.diff", []string{"https://github.com/o/r/pull/42"}},
+		{"https://GITHUB.com/o/r/pull/42.patch?x=1,https://github.com/o/r/pull/43", []string{"https://github.com/o/r/pull/42", "https://github.com/o/r/pull/43"}},
+		{"https://github.com/o/r/pull/42.patch https://github.com/o/r/pull/42.diff https://github.com/o/r/pull/42", []string{"https://github.com/o/r/pull/42"}},
+		{"https://github.com/o/r/pull/42.diff.patch", nil},
+		{"https://github.com/o/r/pull/42.patch/files", nil},
+		{"https://github.com/o/r/pull/42.patchx", nil},
+		{"https://github.com/o/r/pulls/42.diff", nil},
+		{"https://forge.example/o/r/pull/42.patch", nil},
 		{"[https://github.com/owner/repo/pull/123]", []string{"https://github.com/owner/repo/pull/123"}},
 		{"`https://github.com/owner/repo/pull/123`", []string{"https://github.com/owner/repo/pull/123"}},
 		{"**https://github.com/owner/repo/pull/123**", []string{"https://github.com/owner/repo/pull/123"}},
@@ -222,6 +231,9 @@ func TestPromptPRLinks(t *testing.T) {
 		{"https://r.example/go/https://evil.example/a/b/pull/1", nil},
 		{"https://r.example/?u=https://evil.example/a/b/pull/1 https://github.com/o/r/pull/2", []string{"https://github.com/o/r/pull/2"}},
 		{"https://github.com/o/r/pull/1?u=https://evil.example/a/b/pull/2", []string{"https://github.com/o/r/pull/1"}},
+		{"plain text with no scheme at all", nil},
+		{"ftp://example.com/owner/repo/pull/1 and custom://host/o/r/pull/2", nil},
+		{"HTTPS://github.com/owner/repo/pull/42", []string{"https://github.com/owner/repo/pull/42"}},
 	} {
 		t.Run(tt.text, func(t *testing.T) {
 			links, err := PromptPRLinksContext(t.Context(), tt.text)
@@ -236,6 +248,7 @@ func TestPromptPRLinks(t *testing.T) {
 }
 
 func TestCombinePRLinksDeduplicatesIdentity(t *testing.T) {
+	t.Parallel()
 	first, ok := NewPRLink("https://github.com/Owner/Repo/pull/007", "Owner/Repo", 7)
 	require.True(t, ok)
 	duplicate, ok := NewPRLink("http://GITHUB.COM/owner/repo/pull/7", "owner/repo", 7)
@@ -247,6 +260,13 @@ func TestCombinePRLinksDeduplicatesIdentity(t *testing.T) {
 }
 
 func TestPromptPRLinksLongTokenAndCancellation(t *testing.T) {
+	t.Parallel()
+	padded := strings.Repeat("word ", 5000) + "https://github.com/owner/repo/pull/99" + strings.Repeat(" tail", 5000)
+	paddedLinks, err := PromptPRLinksContext(t.Context(), padded)
+	require.NoError(t, err)
+	require.Len(t, paddedLinks, 1)
+	assert.Equal(t, "https://github.com/owner/repo/pull/99", paddedLinks[0].URL)
+
 	text := strings.Repeat("https://", 100000) + " https://github.com/o/r/pull/1"
 	links, err := PromptPRLinksContext(t.Context(), text)
 	require.NoError(t, err)

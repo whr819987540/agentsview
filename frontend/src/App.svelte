@@ -1,52 +1,3 @@
-<script module lang="ts">
-  import {
-    primaryOrdinal,
-    type DisplayItem as PromptDisplayItem,
-  } from "./lib/utils/display-items.js";
-
-  export function findUserPromptOrdinal(
-    items: PromptDisplayItem[],
-    selected: number | null,
-    delta: number,
-    userVisible: boolean,
-  ): number | undefined {
-    if (!userVisible) return;
-
-    // One stop per displayed message, so each prompt in an empty group is
-    // its own stop.
-    const stops = items.flatMap((item) => {
-      switch (item.kind) {
-        case "message":
-          return [{
-            ordinal: primaryOrdinal(item),
-            prompt: item.message.role === "user" && !item.message.is_system,
-          }];
-        case "tool-group":
-          return item.ordinals.map((ordinal) => ({ ordinal, prompt: false }));
-        case "empty-group":
-          return item.messages.map((message) => ({
-            ordinal: message.ordinal,
-            prompt: message.role === "user",
-          }));
-      }
-    });
-    const selectedIndex = stops.findIndex((stop) => stop.ordinal === selected);
-    if (selectedIndex < 0) {
-      const prompts = stops.filter((stop) => stop.prompt);
-      return (delta > 0 ? prompts[0] : prompts[prompts.length - 1])?.ordinal;
-    }
-
-    for (
-      let index = selectedIndex + delta;
-      index >= 0 && index < stops.length;
-      index += delta
-    ) {
-      const stop = stops[index]!;
-      if (stop.prompt) return stop.ordinal;
-    }
-  }
-</script>
-
 <script lang="ts">
   import { Button, FlashBanner, showFlash } from "@kenn-io/kit-ui";
   import { onMount, untrack } from "svelte";
@@ -108,7 +59,7 @@
   } from "./lib/stores/yokedDates.svelte.js";
   import { m } from "./lib/i18n/index.js";
   import { documentTitle } from "./lib/utils/documentTitle.js";
-  import { setAuthToken, getAuthToken, setServerUrl } from "./lib/api/runtime.js";
+  import AuthPrompt from "./lib/components/settings/AuthPrompt.svelte";
   import { setupVisibilityHealthCheck } from "./lib/utils/health.js";
   import { LIVE_SESSION_API_VERSION } from "./lib/api/remoteVersion.js";
   import { reportTelemetry, setupTelemetryReporting } from "./lib/utils/telemetry.js";
@@ -125,7 +76,6 @@
     sessionRouteParamsForFilters,
   } from "./lib/stores/sessionRouteParams.js";
 
-  let globalAuthToken: string = $state("");
   let restoringTrashedSession: boolean = $state(false);
   let remoteLiveAllowed = $derived(sync.remoteLiveAllowed);
 
@@ -145,17 +95,13 @@
     needsAuth: settings.needsAuth,
     sessionId: router.sessionId,
   }));
-  function handleGlobalAuth() {
-    const token = globalAuthToken.trim();
-    if (!token) return;
-    setAuthToken(token);
-    // Full reload ensures all stores (settings, sessions, starred,
-    // sync, pins, etc.) reinitialize with the new credentials.
-    window.location.reload();
-  }
-  import type { DisplayItem } from "./lib/utils/display-items.js";
   import {
-    parseContent,
+    findUserPromptOrdinal,
+    primaryOrdinal,
+    type DisplayItem,
+  } from "./lib/utils/display-items.js";
+  import {
+    parseMessageContent,
     enrichSegments,
   } from "./lib/utils/content-parser.js";
 
@@ -238,14 +184,12 @@
         void ready.then((seen) => {
           if (!seen && current) sessions.loadChildSessions(id);
         });
-        pins.loadForSession(id);
       } else {
         sessionActivity.clear();
         sessionTiming.reset();
         messages.clear();
         sessions.childSessions = new Map();
         sync.unwatchSession();
-        pins.clearSession();
       }
     });
     return () => {
@@ -268,6 +212,22 @@
     });
   });
 
+  $effect(() => {
+    if (router.route !== "sessions") return;
+    const id = sessions.activeSessionId;
+    // A replacement transcript can reuse a pinned row ID for a different reply.
+    if (!id) {
+      pins.clearSession();
+    } else if (messages.sessionId === id && (messages.loadedRevision !== null || !messages.loading)) {
+      void pins.loadForSession(id);
+    }
+  });
+
+  // Queued by a msg=last link until the last message is known. A fork's
+  // inherited context has negative ordinals (-1 is its newest row), so the
+  // sentinel must be a value no message can have.
+  const LAST_MESSAGE = Number.MIN_SAFE_INTEGER;
+
   // Scroll to pending ordinal once messages finish loading.
   // If the target message is hidden specifically because thinking
   // is disabled, auto-enable thinking so the message becomes visible.
@@ -276,18 +236,14 @@
   $effect(() => {
     const ordinal = ui.pendingScrollOrdinal;
     const loading = messages.loading;
+    const loadedSession = messages.sessionId;
     const thinkingVisible = ui.isBlockVisible("thinking");
     untrack(() => {
-      if (ordinal === null || loading || !messageListRef) return;
-      // A stale anchor from a previous session must not scroll this
-      // one: the session-change effect clears it, but a queued anchor
-      // can still arrive first.
-      if (
-        ui.pendingScrollSession !== null &&
-        ui.pendingScrollSession !== messages.sessionId
-      ) {
-        return;
-      }
+      if (ordinal === null || ordinal === LAST_MESSAGE || loading || !messageListRef) return;
+      // A jump into another session is queued before that session loads, and
+      // a stale anchor from a previous session must not scroll this one.
+      const target = ui.pendingScrollSession;
+      if (target !== null && target !== loadedSession) return;
       // A missing session keeps the anchor armed: recovery reloads
       // messages and re-runs this effect with them present.
       if (
@@ -326,12 +282,7 @@
         );
         if (msg && !thinkingVisible) {
           const segs = enrichSegments(
-            parseContent(
-              msg.content,
-              msg.has_tool_use,
-              msg.id,
-              msg.content_length,
-            ),
+            parseMessageContent(msg),
             msg.tool_calls,
           );
           const hasThinkingSegment = segs.some(
@@ -756,9 +707,13 @@
     const call = parseScrollCall(linkedCallParam, linkedToolUseId, linkedRevision, linkedFingerprint);
     untrack(() => {
       ui.linkedMessage = null;
+      if (sid && !msgParam && ui.pendingScrollOrdinal === LAST_MESSAGE && ui.pendingScrollSession === sid) {
+        // The link was dropped before it resolved, so cancel the pending jump.
+        ui.clearScrollState();
+      }
       if (!sid || !msgParam) return;
       if (msgParam === "last") {
-        ui.pendingScrollOrdinal = -1;
+        ui.pendingScrollOrdinal = LAST_MESSAGE;
         ui.pendingScrollSession = sid;
       } else if (/^-?\d+$/.test(msgParam)) {
         const ordinal = Number(msgParam);
@@ -773,12 +728,17 @@
     const pending = ui.pendingScrollOrdinal;
     const loading = messages.loading;
     const msgs = messages.messages;
+    // A complete history or a newest-first window includes the final message.
+    const hasLast = messages.historyComplete || messages.hasOlder;
     untrack(() => {
-      if (pending !== -1 || loading || msgs.length === 0) return;
+      if (pending !== LAST_MESSAGE || loading || !hasLast || msgs.length === 0) return;
       const target = ui.pendingScrollSession;
-      if (target !== null && target !== messages.sessionId) return;
+      // Only the msg=last link queues this sentinel, and it always names its session.
+      if (target === null || target !== messages.sessionId) return;
       const lastOrdinal = msgs[msgs.length - 1]!.ordinal;
-      ui.scrollToOrdinal(lastOrdinal, target ?? undefined);
+      // Reveal the last message even if the filters would hide it, like a numeric link.
+      ui.linkedMessage = { sessionId: target, ordinal: lastOrdinal };
+      ui.scrollToOrdinal(lastOrdinal, target);
     });
   });
 
@@ -882,13 +842,12 @@
   });
 
   onMount(() => {
-    globalAuthToken = getAuthToken();
     settings.load();
     starred.load();
     void sessionEndMarks.load();
     void sessionContinuations.load();
     sync.loadStatus();
-    sync.loadStats();
+    sync.loadStats(sessions.metadataParams);
     sync.loadVersion();
     sync.checkForUpdate();
     sync.startPolling();
@@ -917,47 +876,17 @@
 
 <svelte:head><title>{title}</title></svelte:head>
 
+<FlashBanner toneLabels={{ danger: m.settings_save_error_label() }} />
+
 {#if settings.needsAuth && router.route !== "settings"}
   <div class="auth-overlay">
     <div class="auth-card">
-      <h2 class="auth-card-title">{m.app_auth_title()}</h2>
-      <p class="auth-card-desc">
-        {m.app_auth_description()}
-      </p>
-      <div class="auth-card-field">
-        <input
-          class="auth-card-input"
-          type="password"
-          placeholder={m.app_auth_placeholder()}
-          bind:value={globalAuthToken}
-          onkeydown={(e) => { if (e.key === "Enter") handleGlobalAuth(); }}
-        />
-        <button
-          class="auth-card-btn"
-          disabled={!globalAuthToken.trim()}
-          onclick={handleGlobalAuth}
-        >
-          {m.app_auth_authenticate()}
-        </button>
-      </div>
-      <button
-        class="auth-card-disconnect"
-        onclick={() => {
-          setAuthToken("");
-          setServerUrl("");
-          settings.needsAuth = false;
-          settings.load();
-        }}
-      >
-        {m.app_auth_disconnect_reset()}
-      </button>
+      <AuthPrompt />
     </div>
   </div>
 {:else}
 
 <AppHeader />
-
-<FlashBanner toneLabels={{ danger: m.settings_save_error_label() }} />
 
 {#if router.route === "usage" || router.route === "token-usage"}
   <div class="page-scroll">
@@ -1124,7 +1053,7 @@
 {/if}
 
 {#if sessions.recentlyDeleted.length > 0}
-  <!-- kit-ui-check-ignore: undo toast carries an inline restore action; kit-ui FlashBanner only supports text+dismiss today, so replacing this would change the delete/undo workflow. -->
+  <!-- kit-ui-check-ignore: undo toast sits at the bottom with an inline restore action; kit-ui FlashBanner sits at the top. The fork keeps the toast's own look, without upstream's bordered Undo and close buttons. -->
   <div class="undo-toast">
     <span>{m.app_undo_session_deleted()}</span>
     <button
@@ -1185,7 +1114,7 @@
     overflow: hidden;
   }
 
-  /* kit-ui-check-ignore: undo toast carries an inline restore action; kit-ui FlashBanner only supports text+dismiss today, so replacing this would change the delete/undo workflow. */
+  /* kit-ui-check-ignore: undo toast sits at the bottom with an inline restore action; kit-ui FlashBanner sits at the top. */
   .undo-toast {
     position: fixed;
     bottom: 40px;
@@ -1194,6 +1123,9 @@
     display: flex;
     align-items: center;
     gap: 12px;
+    /* Without this, left: 50% leaves it half a phone's width to lay out in. */
+    width: max-content;
+    max-width: calc(100vw - 32px);
     background: var(--bg-surface);
     border: 1px solid var(--border-default);
     border-radius: 8px;
@@ -1247,76 +1179,5 @@
     border: 1px solid var(--border-default);
     border-radius: 12px;
     box-shadow: var(--shadow-lg);
-  }
-
-  .auth-card-title {
-    font-size: 18px;
-    font-weight: 600;
-    color: var(--text-primary);
-    margin: 0 0 8px;
-  }
-
-  .auth-card-desc {
-    font-size: 13px;
-    color: var(--text-muted);
-    margin: 0 0 20px;
-  }
-
-  .auth-card-field {
-    display: flex;
-    gap: 8px;
-  }
-
-  .auth-card-input {
-    flex: 1;
-    height: 34px;
-    padding: 0 12px;
-    border-radius: 6px;
-    font-size: 13px;
-    font-family: var(--font-mono, monospace);
-    color: var(--text-primary);
-    background: var(--bg-inset);
-    border: 1px solid var(--border-muted);
-  }
-
-  .auth-card-input:focus {
-    outline: none;
-    border-color: var(--accent-blue);
-  }
-
-  .auth-card-btn {
-    height: 34px;
-    padding: 0 16px;
-    border-radius: 6px;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--accent-blue-foreground);
-    background: var(--accent-blue);
-    border: none;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .auth-card-btn:disabled {
-    opacity: var(--opacity-disabled);
-    cursor: default;
-  }
-
-  .auth-card-btn:hover:not(:disabled) {
-    opacity: 0.9;
-  }
-
-  .auth-card-disconnect {
-    margin-top: 12px;
-    background: none;
-    border: none;
-    color: var(--text-muted);
-    font-size: 12px;
-    cursor: pointer;
-    text-decoration: underline;
-  }
-
-  .auth-card-disconnect:hover {
-    color: var(--text-secondary);
   }
 </style>

@@ -81,7 +81,7 @@ test.describe("several open tabs", () => {
       (url) => url.pathname === `/api/v1/sessions/${SESSION_ID}`,
       async (route) => {
         const response = await route.fetch();
-        const session = await response.json();
+        const session = (await response.json()) as Record<string, unknown>;
         await route.fulfill({ response, json: { ...session, message_count: all.length } });
       },
     );

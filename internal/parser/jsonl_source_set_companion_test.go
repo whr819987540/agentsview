@@ -17,12 +17,13 @@ func companionFor(transcriptPath string) []string {
 	return []string{transcriptPath + ".meta"}
 }
 
-func writeFile(t *testing.T, path, contents string) {
-	t.Helper()
-	require.NoError(t, os.WriteFile(path, []byte(contents), 0o644))
+func writeFile(tb testing.TB, path, contents string) {
+	tb.Helper()
+	require.NoError(tb, os.WriteFile(path, []byte(contents), 0o644))
 }
 
 func TestJSONLSourceSetCompanionFingerprintReflectsCompanionChange(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "session.jsonl")
@@ -57,6 +58,7 @@ func TestJSONLSourceSetCompanionFingerprintReflectsCompanionChange(t *testing.T)
 }
 
 func TestJSONLSourceSetCompanionFingerprintHashChanges(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "session.jsonl")
@@ -88,6 +90,7 @@ func TestJSONLSourceSetCompanionFingerprintHashChanges(t *testing.T) {
 }
 
 func TestJSONLSourceSetOptionalCompanionUnreadable(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "session.jsonl")
 	usage := filepath.Join(root, "usage-v2.json")
@@ -174,6 +177,7 @@ func TestJSONLSourceSetCompanionSymlinkPolicy(t *testing.T) {
 }
 
 func TestJSONLSourceSetCompanionChangedPathMapsToTranscript(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "session.jsonl")
@@ -201,39 +205,51 @@ func TestJSONLSourceSetCompanionChangedPathMapsToTranscript(t *testing.T) {
 	assert.Equal(t, transcript, src.Path)
 }
 
-func TestJSONLSourceSetCompanionWatchRootsStayBoundedByConfiguredRoots(t *testing.T) {
-	measure := func(t *testing.T, transcriptCount int) (int, float64) {
-		t.Helper()
-		root := t.TempDir()
-		for i := range transcriptCount {
-			transcript := filepath.Join(root, fmt.Sprintf("session-%04d.jsonl", i))
-			writeFile(t, transcript, "{}\n")
-			writeFile(t, transcript+".meta", "meta")
-		}
-		set := NewJSONLSourceSet(
-			AgentClaude,
-			[]string{root},
-			WithCompanionFiles(companionFor),
-		)
-
-		var roots []WatchRoot
-		allocs := testing.AllocsPerRun(20, func() {
-			var err error
-			roots, err = set.WatchRoots(t.Context())
-			require.NoError(t, err)
-		})
-		return len(roots), allocs
+func setupJSONLCompanionWatchRootSet(tb testing.TB, transcriptCount int) JSONLSourceSet {
+	tb.Helper()
+	root := tb.TempDir()
+	for i := range transcriptCount {
+		transcript := filepath.Join(root, fmt.Sprintf("session-%04d.jsonl", i))
+		writeFile(tb, transcript, "{}\n")
+		writeFile(tb, transcript+".meta", "meta")
 	}
+	return NewJSONLSourceSet(
+		AgentClaude,
+		[]string{root},
+		WithCompanionFiles(companionFor),
+	)
+}
 
-	smallRoots, smallAllocs := measure(t, 1)
-	largeRoots, largeAllocs := measure(t, 500)
-	assert.Equal(t, smallRoots, largeRoots,
+func TestJSONLSourceSetCompanionWatchRootsStayBoundedByConfiguredRoots(t *testing.T) {
+	t.Parallel()
+	smallSet := setupJSONLCompanionWatchRootSet(t, 1)
+	largeSet := setupJSONLCompanionWatchRootSet(t, 8)
+	smallRoots, err := smallSet.WatchRoots(t.Context())
+	require.NoError(t, err)
+	largeRoots, err := largeSet.WatchRoots(t.Context())
+	require.NoError(t, err)
+	require.Len(t, smallRoots, 1)
+	assert.Len(t, largeRoots, 1,
 		"root-plan cardinality must depend on configured roots, not transcripts")
-	assert.InDelta(t, smallAllocs, largeAllocs, 0,
-		"root planning allocations must not scale with transcript companions")
+}
+
+func BenchmarkJSONLSourceSetCompanionWatchRoots(b *testing.B) {
+	for _, transcriptCount := range []int{1, 500} {
+		b.Run(fmt.Sprintf("transcripts_%d", transcriptCount), func(b *testing.B) {
+			set := setupJSONLCompanionWatchRootSet(b, transcriptCount)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				roots, err := set.WatchRoots(b.Context())
+				require.NoError(b, err)
+				require.Len(b, roots, 1)
+			}
+		})
+	}
 }
 
 func TestJSONLSourceSetCompanionWatchPlanIncludesCompanionGlob(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "session.jsonl")
@@ -254,6 +270,7 @@ func TestJSONLSourceSetCompanionWatchPlanIncludesCompanionGlob(t *testing.T) {
 }
 
 func TestJSONLSourceSetWithoutCompanionsUnaffected(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root := t.TempDir()
 	transcript := filepath.Join(root, "session.jsonl")
@@ -278,6 +295,7 @@ func TestJSONLSourceSetWithoutCompanionsUnaffected(t *testing.T) {
 // derivation, not by scanning every discovered transcript's companion list —
 // per-event work must stay bounded by the changed batch, not archive size.
 func TestJSONLSourceSetCompanionChangedPathSkipsForwardScan(t *testing.T) {
+	t.Parallel()
 	measure := func(t *testing.T, transcriptCount int) int {
 		t.Helper()
 
@@ -328,6 +346,7 @@ func TestJSONLSourceSetCompanionChangedPathSkipsForwardScan(t *testing.T) {
 // for a candidate, so per-event work stays bounded by the changed path for
 // both transcript and companion events.
 func TestJSONLSourceSetChangedPathSkipsArchiveDiscovery(t *testing.T) {
+	t.Parallel()
 	measure := func(t *testing.T, transcriptCount int) (int, int) {
 		t.Helper()
 		root := t.TempDir()

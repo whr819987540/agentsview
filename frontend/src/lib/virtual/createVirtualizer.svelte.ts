@@ -2,6 +2,7 @@ import { untrack } from "svelte";
 import {
   Virtualizer,
   type VirtualizerOptions,
+  type VirtualItem,
   observeElementOffset,
   observeElementRect,
   elementScroll,
@@ -101,7 +102,8 @@ function createBaseVirtualizer<TScroll extends Element | Window, TItem extends E
           retainedCaches.delete(retainedCaches.keys().next().value);
         }
       }
-      instance.itemSizeCache = retainedCaches.get(opts.measureCacheKey) ?? new Map();
+      instance.itemSizeCache =
+        retainedCaches.get(opts.measureCacheKey) ?? new Map<VirtualItem["key"], number>();
       retainedCaches.delete(opts.measureCacheKey);
       cacheKeyChanged = true;
     }

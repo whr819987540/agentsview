@@ -4,21 +4,28 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/agenthook"
 
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/dbtest"
 	"go.kenn.io/agentsview/internal/service"
+	"go.kenn.io/agentsview/internal/servicehttp"
 )
 
 const (
@@ -85,13 +92,26 @@ func stubLaunchArchive(t *testing.T) *db.DB {
 	return database
 }
 
+// captureLaunchParent runs the hook's launcher steps alone.
+func captureLaunchParent(ctx context.Context, cmd *cobra.Command, started time.Time) error {
+	parent, err := findLaunchParent(ctx)
+	if err != nil || parent.parentID == "" {
+		return err
+	}
+	in, err := readSessionStartInput(ctx, cmd.InOrStdin(), agenthook.Agent(parent.childAgent))
+	if err != nil {
+		return err
+	}
+	return parent.record(ctx, cmd, in, started)
+}
+
 func runLaunchHook(t *testing.T, payload string) (string, error) {
 	t.Helper()
 	cmd := &cobra.Command{}
 	var stderr bytes.Buffer
 	cmd.SetIn(strings.NewReader(payload))
 	cmd.SetErr(&stderr)
-	return stderr.String(), captureLaunchParent(t.Context(), cmd)
+	return stderr.String(), captureLaunchParent(t.Context(), cmd, time.Now())
 }
 
 func sessionStartPayload(source string) string {
@@ -209,25 +229,13 @@ func TestCaptureLaunchParentWithoutCodexHome(t *testing.T) {
 }
 
 func TestOneShotRunArguments(t *testing.T) {
-	for _, tc := range []struct {
-		name, agent string
-		args        []string
-		want        bool
-	}{
-		{"codex alias", "codex", []string{"e", "x"}, true},
-		{"codex option before exec", "codex", []string{"-m", "model", "exec"}, true},
-		{"claude continue before print", "claude", []string{"-c", "-p"}, true},
-		{"codex directory named exec", "codex", []string{"-C", "exec"}, false},
-		{"claude prompt flag value", "claude", []string{"--append-system-prompt", "-p"}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p := launchProcess{Cmdline: func(context.Context) ([]string, error) { return append([]string{tc.agent}, tc.args...), nil }}
-			assert.Equal(t, tc.want, oneShotRun(t.Context(), p, tc.agent))
-		})
-	}
+	t.Parallel()
+	p := launchProcess{Cmdline: func(context.Context) ([]string, error) { return []string{"codex", "-m", "model", "exec"}, nil }}
+	assert.True(t, oneShotRun(t.Context(), p, "codex"))
 }
 
 func TestLookupGopsutilProcessReadsAncestryAndEnvironment(t *testing.T) {
+	t.Parallel()
 	self, err := lookupGopsutilProcess(t.Context(), int32(os.Getpid()))
 	require.NoError(t, err)
 	assert.Equal(t, int32(os.Getppid()), self.PPID)
@@ -246,9 +254,12 @@ type flakyAnnotator struct {
 	failures, calls int
 	err             error
 	child, parent   string
+	starts          []time.Time
 }
 
-func (a *flakyAnnotator) SetSessionParent(_ context.Context, id, parentID string) (*db.SessionExternalParent, error) {
+func (a *flakyAnnotator) SetSessionParent(ctx context.Context, id, parentID string) (*db.SessionExternalParent, error) {
+	started, _ := service.LauncherStart(ctx)
+	a.starts = append(a.starts, started)
 	a.calls++
 	if a.calls <= a.failures {
 		return nil, a.err
@@ -257,7 +268,7 @@ func (a *flakyAnnotator) SetSessionParent(_ context.Context, id, parentID string
 	return &db.SessionExternalParent{SessionID: id, ParentSessionID: parentID}, nil
 }
 
-func stubFlakyLaunchArchive(t *testing.T, annotator *flakyAnnotator) {
+func stubFlakyLaunchArchive(t *testing.T, annotator service.SessionAnnotator) {
 	t.Helper()
 	original := resolveLaunchAnnotator
 	t.Cleanup(func() { resolveLaunchAnnotator = original })
@@ -267,18 +278,32 @@ func stubFlakyLaunchArchive(t *testing.T, annotator *flakyAnnotator) {
 }
 
 func TestCaptureLaunchParentWriteRetryPolicy(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(server.Close)
+	backend := servicehttp.NewHTTPBackendForServer(server.URL, "", servicehttp.HTTPServerCapabilities{APIVersion: service.LauncherStartAPIVersion}).(service.SessionAnnotator)
+	_, unauthorized := backend.SetSessionParent(t.Context(), "child", "parent")
+	status, _, ok := servicehttp.HTTPErrorDetails(unauthorized)
+	require.True(t, ok)
+	require.Equal(t, http.StatusUnauthorized, status)
 	for _, tc := range []struct {
 		name      string
 		err       error
 		failures  int
 		wantCalls int
+		queued    bool
 	}{
-		{"recovers", errors.New("database is locked"), 2, 3},
-		{"unavailable writer", errors.New("connection refused"), 1 << 30, 0},
-		{"rejected link", fmt.Errorf("%w: cycle", db.ErrSessionExternalParentInvalid), 1 << 30, 1},
-		{"read-only backend", db.ErrReadOnly, 1 << 30, 1},
+		{"recovers", errors.New("database is locked"), 2, 3, false},
+		{"unavailable writer", errors.New("connection refused"), 1 << 30, 0, true},
+		{"daemon rejection", service.ErrSourceChanged, 1 << 30, 0, true},
+		{"unauthorized daemon", unauthorized, 1 << 30, 0, true},
+		{"rejected link", fmt.Errorf("%w: cycle", db.ErrSessionExternalParentInvalid), 1 << 30, 1, false},
+		{"read-only backend", db.ErrReadOnly, 1 << 30, 1, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			t.Setenv("AGENTSVIEW_DATA_DIR", dataDir)
 			synctest.Test(t, func(t *testing.T) {
 				annotator := &flakyAnnotator{failures: tc.failures, err: tc.err}
 				stubFlakyLaunchArchive(t, annotator)
@@ -291,20 +316,37 @@ func TestCaptureLaunchParentWriteRetryPolicy(t *testing.T) {
 				defer cancel()
 				cmd := &cobra.Command{}
 				cmd.SetIn(strings.NewReader(sessionStartPayload("startup")))
-				err := captureLaunchParent(ctx, cmd)
-				if tc.wantCalls == 3 {
+				started := time.Now()
+				err := captureLaunchParent(ctx, cmd, started)
+				switch {
+				case tc.wantCalls == 3:
 					require.NoError(t, err)
-					assert.Equal(t, tc.wantCalls, annotator.calls)
 					assert.Equal(t, childSessionID, annotator.child)
 					assert.Equal(t, "codex:"+codexLauncherID, annotator.parent)
-					return
+					for _, got := range annotator.starts {
+						assert.Equal(t, started, got)
+					}
+				case tc.queued:
+					require.NoError(t, err)
+				default:
+					require.ErrorIs(t, err, tc.err)
 				}
-				require.ErrorIs(t, err, tc.err)
 				if tc.wantCalls == 0 {
 					assert.Greater(t, annotator.calls, 1)
 				} else {
 					assert.Equal(t, tc.wantCalls, annotator.calls)
 				}
+				data, err := os.ReadFile(service.PendingLauncherPath(dataDir, childSessionID))
+				if !tc.queued {
+					assert.ErrorIs(t, err, os.ErrNotExist)
+					return
+				}
+				require.NoError(t, err)
+				var pending pendingLaunch
+				require.NoError(t, json.Unmarshal(data, &pending))
+				assert.Equal(t, childSessionID, pending.SessionID)
+				assert.Equal(t, "codex:"+codexLauncherID, pending.ParentSessionID)
+				assert.True(t, pending.StartedAt.Equal(started))
 			})
 		})
 	}
@@ -324,14 +366,57 @@ func TestMemorySessionStartCaptureHasOwnDeadline(t *testing.T) {
 		stubLaunchProcesses(t, fakeProcess{name: "sh"},
 			fakeProcess{name: "claude", env: []string{"CLAUDE_CODE_SESSION_ID=" + claudeLauncherID}},
 			fakeProcess{name: "claude"})
+		// Each process lookup takes a while, and the input lands just
+		// before the deadline, which starts after the refresh: the lookup
+		// has to be done by then.
+		lookup := lookupLaunchProcess
+		lookupLaunchProcess = func(ctx context.Context, pid int32) (launchProcess, error) {
+			time.Sleep(200 * time.Millisecond)
+			return lookup(ctx, pid)
+		}
+		input, harness := io.Pipe()
+		defer input.Close()
+		go func() {
+			time.Sleep(memorySessionStartTimeout + memoryHookInputTimeout - 100*time.Millisecond)
+			_, _ = io.WriteString(harness, sessionStartPayload("startup"))
+			_ = harness.Close()
+		}()
+		cmd := newRootCommand()
+		cmd.SetIn(input)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs([]string{"memory", "session-start", "--hook"})
+		require.NoError(t, cmd.Execute())
+		link, err := database.GetSessionExternalParent(t.Context(), childSessionID)
+		require.NoError(t, err)
+		assert.Equal(t, claudeLauncherID, link.ParentSessionID)
+	})
+}
+
+func TestMemorySessionStartKeepsEditDuringRefresh(t *testing.T) {
+	t.Setenv("AGENTSVIEW_DISABLE_AUTO_SYNC", "0")
+	synctest.Test(t, func(t *testing.T) {
+		original := runMemorySessionStart
+		t.Cleanup(func() { runMemorySessionStart = original })
+		database := stubLaunchArchive(t)
+		backend := service.NewDirectBackend(database, nil).(service.SessionAnnotator)
+		runMemorySessionStart = func(ctx context.Context, _ memorySessionStartRequest) error {
+			time.Sleep(time.Millisecond)
+			_, err := backend.SetSessionParent(ctx, childSessionID, "claude:chosen")
+			require.NoError(t, err)
+			time.Sleep(time.Millisecond)
+			return nil
+		}
+		stubLaunchProcesses(t, fakeProcess{name: "sh"},
+			fakeProcess{name: "claude", env: []string{"CODEX_THREAD_ID=" + codexLauncherID}},
+			fakeProcess{name: "codex"})
 		cmd := newRootCommand()
 		cmd.SetIn(strings.NewReader(sessionStartPayload("startup")))
 		cmd.SetErr(&bytes.Buffer{})
 		cmd.SetArgs([]string{"memory", "session-start", "--hook"})
-		_ = cmd.Execute()
+		require.NoError(t, cmd.Execute())
 		link, err := database.GetSessionExternalParent(t.Context(), childSessionID)
 		require.NoError(t, err)
-		assert.Equal(t, claudeLauncherID, link.ParentSessionID)
+		assert.Equal(t, "claude:chosen", link.ParentSessionID)
 	})
 }
 

@@ -67,6 +67,7 @@ var hostedTables = append([]HostedTable{
 	{Name: "session_plan_usage", Key: []string{"session_id"}, ForeignKeys: sessionHostedFK()},
 	{Name: "session_usage_totals", Key: []string{"session_id"}, ForeignKeys: sessionHostedFK()},
 	{Name: "cursor_usage_events", Key: []string{"id"}},
+	{Name: "cursor_usage_conversations", Key: []string{"id"}},
 	{Name: "starred_sessions", Key: []string{"session_id"}, ForeignKeys: sessionHostedFK()},
 	{Name: "session_end_marks", Key: []string{"session_id"}, ForeignKeys: sessionHostedFK()},
 	{Name: "excluded_sessions", Key: []string{"id"}},
@@ -113,6 +114,7 @@ var hostedTables = append([]HostedTable{
 // hostedCoreUpgradeTables are inventoried core tables added after hosted
 // schemas were first provisioned, with the DDL that creates each one.
 var hostedCoreUpgradeTables = []struct{ name, ddl string }{
+	{"cursor_usage_conversations", cursorUsageConversationsDDL},
 	{"session_plan_usage", sessionPlanUsageDDL},
 	{"session_usage_totals", sessionUsageTotalsDDL},
 	{"commit_links", commitLinksDDL},

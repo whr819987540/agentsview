@@ -61,47 +61,7 @@ func (p *claudeProvider) DiscoverEach(ctx context.Context, yield func(SourceRef)
 }
 
 func (p *claudeProvider) DiscoverScopesEach(ctx context.Context, scopes []ReconciliationScope, yield func(SourceRef) error) error {
-	paths := make(map[string][]string)
-	for _, scope := range scopes {
-		for _, root := range scope.TraversalRoots {
-			for _, proof := range scope.PhysicalProofScopes {
-				paths[root] = append(paths[root], filepath.Clean(proof.Path))
-			}
-		}
-	}
-	var incomplete error
-	emit := func(source SourceRef) error {
-		if err := yield(source); err != nil {
-			return discoveryYieldError{cause: err}
-		}
-		return nil
-	}
-	for _, root := range slices.Sorted(maps.Keys(paths)) {
-		slices.Sort(paths[root])
-		var covered []string
-		for _, path := range paths[root] {
-			if slices.ContainsFunc(covered, func(parent string) bool {
-				return reconciliationScopeWithinOrSame(path, parent)
-			}) {
-				continue
-			}
-			covered = append(covered, path)
-			var err error
-			if reconciliationScopeSamePath(cleanReconciliationScopeRoot(root), cleanReconciliationScopeRoot(path)) {
-				err = p.sources.discoverEachRoot(ctx, root, emit)
-			} else {
-				err = p.sources.streamLocalSubtree(ctx, root, path, true, yield)
-			}
-			if cause, ok := discoveryYieldCause(err); ok {
-				return cause
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			incomplete = errors.Join(incomplete, err)
-		}
-	}
-	return incomplete
+	return p.sources.DiscoverScopesEach(ctx, scopes, yield)
 }
 
 func (p *claudeProvider) DiscoverRawCaptureSourcesEach(
@@ -316,11 +276,13 @@ func (p *claudeProvider) Parse(
 			return req.StoredPathResolver(machine + ":" + path)
 		}
 	}
+	_, materialized := req.Source.Opaque.(MaterializedFileSource)
 	opts := claudeParseOptions{
 		siblingLineage:              claudeSourceIsProjectLevel(req.Source, path),
+		recordedLineage:             materialized,
 		persistedOutputPathResolver: persistedOutputPathResolver,
 		aiTitleFallback:             true,
-		subagentMetaTitle:           true,
+		subagentMetaTitle:           true, claudeCode: true,
 	}
 	results, excludedIDs, err := claudeParseFile(ctx, path, project, machine, opts)
 	if err != nil {
@@ -381,13 +343,33 @@ func (p *claudeProvider) ParseUploadedTranscript(
 ) ([]ParseResult, error) {
 	machine = firstNonEmptyJSONLString(machine, p.Config.Machine)
 	results, _, err := claudeParseFile(ctx, path, project, machine, claudeParseOptions{
-		uploadIdentity: true,
+		uploadIdentity:  true,
+		recordedLineage: true, claudeCode: true,
 	})
 	if err != nil {
 		return nil, err
 	}
 	InferRelationshipTypes(results)
 	return results, nil
+}
+
+func claudeIncrementalScanFor(req IncrementalRequest) claudeIncrementalScan {
+	return claudeIncrementalScan{
+		limit:         req.Fingerprint.Size,
+		startOrdinal:  req.StartOrdinal,
+		lastEntryUUID: req.LastEntryUUID,
+		stored: claudeStoredIdentity{
+			agentLabel:  req.StoredAgentLabel,
+			entrypoint:  req.StoredEntrypoint,
+			sessionKind: req.StoredSessionKind,
+		},
+		storedLinearParse:         req.StoredClaudeLinearParse,
+		storedTailClaudeMessageID: req.StoredLastClaudeMessageID,
+		storedTailTimestamp:       req.StoredTailTimestamp,
+		storedSessionName:         req.StoredSessionName,
+		storedPRLinks:             req.StoredPRLinks,
+		persistedSizes:            req.PersistedToolResultSizes,
+	}
 }
 
 func (p *claudeProvider) ParseIncremental(
@@ -403,7 +385,7 @@ func (p *claudeProvider) ParseIncremental(
 			errors.New("claude source path unavailable")
 	}
 	if req.Offset > 0 && req.Fingerprint.Size < req.Offset {
-		return IncrementalOutcome{ForceReplace: true},
+		return IncrementalOutcome{ForceReplace: true, FullParseReason: "file truncated"},
 			IncrementalNeedsFullParse, nil
 	}
 	if req.Fingerprint.Size == req.Offset {
@@ -420,27 +402,14 @@ func (p *claudeProvider) ParseIncremental(
 		// carry later ordinals. The session rebuilds authoritatively. The check
 		// sits after the no-new-data arm so an unchanged transcript never pays
 		// for the companion lookup.
-		return IncrementalOutcome{ForceReplace: true},
+		return IncrementalOutcome{ForceReplace: true, FullParseReason: "sibling subagent transcript"},
 			IncrementalNeedsFullParse, nil
 	}
 	newMsgs, links, endedAt, consumed, err := claudeParseSessionFrom(
 		ctx,
 		path,
 		req.Offset,
-		claudeIncrementalScan{
-			startOrdinal:  req.StartOrdinal,
-			lastEntryUUID: req.LastEntryUUID,
-			stored: claudeStoredIdentity{
-				agentLabel:  req.StoredAgentLabel,
-				entrypoint:  req.StoredEntrypoint,
-				sessionKind: req.StoredSessionKind,
-			},
-			storedLinearParse:         req.StoredClaudeLinearParse,
-			storedTailClaudeMessageID: req.StoredLastClaudeMessageID,
-			storedTailTimestamp:       req.StoredTailTimestamp,
-			storedSessionName:         req.StoredSessionName,
-			storedPRLinks:             req.StoredPRLinks,
-		},
+		claudeIncrementalScanFor(req),
 	)
 	if err != nil {
 		if IsIncrementalFullParseFallback(err) || errorsIsClaudeDAG(err) {
@@ -449,39 +418,62 @@ func (p *claudeProvider) ParseIncremental(
 			// fork means the full parse may drop or re-branch stored
 			// messages (small-gap retries follow the latest child),
 			// which the append-only write path would silently retain.
-			return IncrementalOutcome{ForceReplace: true},
+			return IncrementalOutcome{ForceReplace: true, FullParseReason: FullParseReason(err)},
 				IncrementalNeedsFullParse, nil
 		}
 		return IncrementalOutcome{}, IncrementalNeedsFullParse, err
 	}
 	if len(newMsgs) == 0 {
 		if consumed > 0 {
-			return IncrementalOutcome{
+			outcome := IncrementalOutcome{
 				SessionID:     req.SessionID,
 				SubagentLinks: links,
 				EndedAt:       endedAt,
 				ConsumedBytes: consumed,
-			}, IncrementalApplied, nil
+			}
+			if req.Offset+consumed < req.Fingerprint.Size {
+				// A half-written record follows; the stored status can't be kept.
+				outcome.TerminationStatus = new(TerminationStatus)
+			}
+			return outcome, IncrementalApplied, nil
 		}
 		return IncrementalOutcome{}, IncrementalNoNewData, nil
 	}
 	if req.StoredUserMessageCount == 0 && req.StoredSessionKind == "" && req.StoredEntrypoint == "sdk-cli" && slices.ContainsFunc(newMsgs, isRealClaudeUserMessage) {
-		return IncrementalOutcome{ForceReplace: true}, IncrementalNeedsFullParse, nil
+		return IncrementalOutcome{ForceReplace: true, FullParseReason: "first real prompt"}, IncrementalNeedsFullParse, nil
 	}
+	outcome := claudeAppendOutcome(newMsgs)
+	outcome.SessionID, outcome.SubagentLinks = req.SessionID, links
+	outcome.EndedAt, outcome.ConsumedBytes = endedAt, consumed
+	return outcome, IncrementalApplied, nil
+}
+
+// claudeAppendOutcome reports what appended messages add to a session.
+// An assistant message with a stop reason says how the last turn stopped; one
+// without is still being written, so only a pending tool call is known. Tool results or a new
+// prompt without one make the status unknown, since the append may not show
+// whether every tool call has finished. Other system rows keep the stored status.
+func claudeAppendOutcome(newMsgs []ParsedMessage) IncrementalOutcome {
 	totalOut, peakCtx, hasTotalOut, hasPeakCtx := claudeProviderTokenTotals(newMsgs)
-	return IncrementalOutcome{
-		SessionID:            req.SessionID,
+	outcome := IncrementalOutcome{
 		Messages:             newMsgs,
-		SubagentLinks:        links,
-		EndedAt:              endedAt,
-		ConsumedBytes:        consumed,
 		MessageCount:         len(newMsgs),
 		UserMessageCount:     claudeProviderUserMessageCount(newMsgs),
 		TotalOutputTokens:    totalOut,
 		PeakContextTokens:    peakCtx,
 		HasTotalOutputTokens: hasTotalOut,
 		HasPeakContextTokens: hasPeakCtx,
-	}, IncrementalApplied, nil
+	}
+	if slices.ContainsFunc(newMsgs, func(m ParsedMessage) bool { return !m.IsSystem }) {
+		var status TerminationStatus
+		if stop := claudeStopReason(newMsgs); stop != "" {
+			status = Classify(newMsgs, stop, false)
+		} else if hasOrphanedToolCall(newMsgs) {
+			status = TerminationToolCallPending
+		}
+		outcome.TerminationStatus = &status
+	}
+	return outcome
 }
 
 type claudeSource struct {
@@ -608,6 +600,71 @@ func (s claudeSourceSet) DiscoverEach(
 		}
 	}
 	return nil
+}
+
+func (s claudeSourceSet) DiscoverScopesEach(
+	ctx context.Context, scopes []ReconciliationScope, yield func(SourceRef) error,
+) error {
+	paths := make(map[string][]string)
+	for _, scope := range scopes {
+		for _, root := range scope.TraversalRoots {
+			configuredRoot, ok := s.matchingScopeRoot(root)
+			if !ok {
+				continue
+			}
+			cleanRoot := cleanReconciliationScopeRoot(configuredRoot)
+			for _, proof := range scope.PhysicalProofScopes {
+				path := filepath.Clean(proof.Path)
+				if !reconciliationScopeWithinOrSame(cleanReconciliationScopeRoot(path), cleanRoot) {
+					continue
+				}
+				paths[configuredRoot] = append(paths[configuredRoot], path)
+			}
+		}
+	}
+	var incomplete error
+	emit := func(source SourceRef) error {
+		if err := yield(source); err != nil {
+			return discoveryYieldError{cause: err}
+		}
+		return nil
+	}
+	for _, root := range slices.Sorted(maps.Keys(paths)) {
+		slices.Sort(paths[root])
+		var covered []string
+		for _, path := range paths[root] {
+			if slices.ContainsFunc(covered, func(parent string) bool {
+				return reconciliationScopeWithinOrSame(path, parent)
+			}) {
+				continue
+			}
+			covered = append(covered, path)
+			var err error
+			if reconciliationScopeSamePath(cleanReconciliationScopeRoot(root), cleanReconciliationScopeRoot(path)) {
+				err = s.discoverEachRoot(ctx, root, emit)
+			} else {
+				err = s.streamLocalSubtree(ctx, root, path, true, yield)
+			}
+			if cause, ok := discoveryYieldCause(err); ok {
+				return cause
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			incomplete = errors.Join(incomplete, err)
+		}
+	}
+	return incomplete
+}
+
+func (s claudeSourceSet) matchingScopeRoot(candidate string) (string, bool) {
+	cleanCandidate := cleanReconciliationScopeRoot(candidate)
+	for _, root := range s.roots {
+		if reconciliationScopeSamePath(cleanReconciliationScopeRoot(root), cleanCandidate) {
+			return root, true
+		}
+	}
+	return "", false
 }
 
 func (s claudeSourceSet) discoverEachRoot(

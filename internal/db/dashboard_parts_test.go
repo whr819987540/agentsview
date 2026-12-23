@@ -8,12 +8,11 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -354,10 +353,7 @@ func TestDashboardPartsReleasesScanPermitBeforeFill(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	dashboardPartsReadObserver = func([]string) {
 		entered <- struct{}{}
-		select {
-		case <-unblock:
-		case <-ctx.Done():
-		}
+		<-unblock
 	}
 	t.Cleanup(func() { dashboardPartsReadObserver = nil })
 	results := make(chan error, 2)
@@ -370,23 +366,37 @@ func TestDashboardPartsReleasesScanPermitBeforeFill(t *testing.T) {
 	guard, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
 	count := 0
-	for count < 2 {
+	waiting := true
+	for count < 2 && waiting {
 		select {
 		case <-entered:
 			count++
 		case <-guard.Done():
-			cancel()
-			close(unblock)
-			for range 2 {
-				require.ErrorIs(t, <-results, context.Canceled)
-			}
-			require.Fail(t, "fills could not both start")
+			waiting = false
 		}
 	}
+	// Keep the fills blocked until both callers observe cancellation; otherwise
+	// a completed fill can win the race against the canceled context.
 	cancel()
-	close(unblock)
-	for range 2 {
-		require.ErrorIs(t, <-results, context.Canceled)
+	resultTimer := time.NewTimer(5 * time.Second)
+	defer resultTimer.Stop()
+	var errs []error
+	timedOut := false
+	for len(errs) < 2 {
+		select {
+		case err := <-results:
+			errs = append(errs, err)
+		case <-resultTimer.C:
+			if timedOut {
+				require.FailNow(t, "requests did not finish after releasing the fills")
+			}
+			timedOut = true
+			close(unblock)
+			resultTimer.Reset(5 * time.Second)
+		}
+	}
+	if !timedOut {
+		close(unblock)
 	}
 	permitCtx, stopPermits := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stopPermits()
@@ -394,6 +404,11 @@ func TestDashboardPartsReleasesScanPermitBeforeFill(t *testing.T) {
 		release, err := d.acquireBulkRead(permitCtx)
 		require.NoError(t, err)
 		t.Cleanup(release)
+	}
+	require.False(t, timedOut, "canceled requests did not finish while fills were blocked")
+	require.Equal(t, 2, count, "fills could not both start")
+	for _, err := range errs {
+		require.ErrorIs(t, err, context.Canceled)
 	}
 }
 
@@ -562,40 +577,69 @@ func TestDashboardPartsMemoEvictsLeastRecentlyUsed(t *testing.T) {
 	})
 }
 
-func TestDashboardPartsMemoRetainedHeap(t *testing.T) {
-	const childEnv = "AGENTSVIEW_TEST_DASHBOARD_HEAP"
-	if os.Getenv(childEnv) == "" {
-		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestDashboardPartsMemoRetainedHeap$")
-		cmd.Env = append(os.Environ(), childEnv+"=1")
-		output, err := cmd.CombinedOutput()
-		require.NoError(t, err, "%s", output)
-		return
+func TestDashboardPartBytesCoversStructuralPayload(t *testing.T) {
+	t.Parallel()
+	small := kept.Part[dashboardPart]{
+		ID:          "session-00000001",
+		Fingerprint: "version",
+		Value: dashboardPart{
+			Hours:    map[int]int{0: 1},
+			Velocity: SessionVelocity{TurnCycles: []float64{1.0}, FirstResponse: new(float64)},
+		},
+	}
+	large := kept.Part[dashboardPart]{
+		ID:          "session-00000002",
+		Fingerprint: "version",
+		Value: dashboardPart{
+			Hours:    make(map[int]int, 168),
+			Velocity: SessionVelocity{TurnCycles: make([]float64, 8), FirstResponse: new(float64)},
+		},
+	}
+	for hour := range 168 {
+		large.Value.Hours[hour] = hour
 	}
 
-	const count = 5000
-	runtime.GC()
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	memo := dashboardPartsMemo{maxBytes: 1 << 30}
-	for i := range count {
-		id := fmt.Sprintf("session-%08d", i)
-		p := kept.Part[dashboardPart]{ID: id, Fingerprint: "version", Value: dashboardPart{
-			Hours:    make(map[int]int, 168),
-			Velocity: SessionVelocity{TurnCycles: make([]float64, 1, 8), FirstResponse: new(float64)},
-		}}
-		for hour := range 168 {
-			p.Value.Hours[hour] = hour
-		}
-		parts := map[string]kept.Part[dashboardPart]{id: p}
-		memo.storeParts("UTC", "version", parts)
+	minPayload := func(p kept.Part[dashboardPart]) int64 {
+		return int64(unsafe.Sizeof(p)) +
+			int64(len(p.ID)+len(p.Fingerprint)) +
+			int64(len(p.Value.Hours))*int64(unsafe.Sizeof(int(0))*2) +
+			int64(len(p.Value.Velocity.TurnCycles))*int64(unsafe.Sizeof(float64(0)))
 	}
-	runtime.GC()
-	runtime.ReadMemStats(&after)
-	retained := int64(after.HeapAlloc) - int64(before.HeapAlloc)
-	t.Logf("retained=%d estimated=%d", retained, memo.bytes)
-	require.Equal(t, count, memo.Len())
-	assert.GreaterOrEqual(t, memo.bytes, retained)
-	runtime.KeepAlive(&memo)
+	assert.GreaterOrEqual(t, dashboardPartBytes(small), minPayload(small))
+	assert.GreaterOrEqual(t, dashboardPartBytes(large), minPayload(large))
+	assert.Greater(t, dashboardPartBytes(large), dashboardPartBytes(small))
+
+	memo := dashboardPartsMemo{maxBytes: 1 << 20}
+	memo.storeParts("UTC", "version", map[string]kept.Part[dashboardPart]{small.ID: small, large.ID: large})
+	assert.Equal(t, dashboardPartBytes(small)+dashboardPartBytes(large), memo.bytes)
+}
+
+func BenchmarkDashboardPartsMemoStore(b *testing.B) {
+	const count = 500
+	ids := make([]string, count)
+	for i := range count {
+		ids[i] = fmt.Sprintf("session-%08d", i)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	var memo dashboardPartsMemo
+	for b.Loop() {
+		memo = dashboardPartsMemo{maxBytes: 1 << 30}
+		for _, id := range ids {
+			p := kept.Part[dashboardPart]{ID: id, Fingerprint: "version", Value: dashboardPart{
+				Hours:    make(map[int]int, 168),
+				Velocity: SessionVelocity{TurnCycles: make([]float64, 1, 8), FirstResponse: new(float64)},
+			}}
+			for hour := range 168 {
+				p.Value.Hours[hour] = hour
+			}
+			memo.storeParts("UTC", "version", map[string]kept.Part[dashboardPart]{id: p})
+		}
+	}
+	b.StopTimer()
+	require.Equal(b, count, memo.Len())
+	b.ReportMetric(float64(memo.bytes), "estimated-B/op")
 }
 
 func TestDashboardPartsWorksWhenWriterClosed(t *testing.T) {
@@ -860,4 +904,22 @@ func TestDashboardPartsFreshArchiveTracksWrites(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, handled)
 	assert.Equal(t, 1, parts["s"].Value.Tools)
+}
+
+func TestVelocitySameByteReplacement(t *testing.T) {
+	t.Setenv("CACHE_DIRECTORY", t.TempDir())
+	d := testDB(t)
+	ctx := t.Context()
+	insertSession(t, d, "s", "project", func(s *Session) { s.StartedAt = new("2024-06-01T09:00:00Z"); s.MessageCount = 2 })
+	messages := []Message{userMsgAt("s", 0, "hello", "2024-06-01T09:00:00Z"), asstMsgAt("s", 1, "abc", "2024-06-01T09:01:00Z")}
+	insertMessages(t, d, messages...)
+	f := AnalyticsFilter{Timezone: "UTC"}
+	before, err := d.GetAnalyticsVelocity(ctx, f)
+	require.NoError(t, err)
+	require.InDelta(t, 3, before.Overall.CharsPerActiveMin, 0)
+	messages[1].Content = "晴"
+	require.NoError(t, d.ReplaceSessionContent(ctx, "s", messages, SessionSignalUpdate{}, nil))
+	after, err := d.GetAnalyticsVelocity(ctx, f)
+	require.NoError(t, err)
+	assert.InDelta(t, 1, after.Overall.CharsPerActiveMin, 0)
 }

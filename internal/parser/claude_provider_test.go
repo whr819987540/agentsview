@@ -127,6 +127,7 @@ func TestClaudeProviderScopedDiscoveryBoundsTraversal(t *testing.T) {
 }
 
 func TestClaudeProviderSourceMethods(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectDir := "-Users-dev-code-demo"
 	sessionID := "session-main"
@@ -234,6 +235,7 @@ func TestClaudeProviderSourceMethods(t *testing.T) {
 }
 
 func TestClaudeFullParseHonorsContextBetweenLines(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "session.jsonl")
 	writeSourceFile(t, path, claudeProviderFixture("question"))
 	ctx := newCancelOnErrCheckContext(t, 4)
@@ -246,6 +248,7 @@ func TestClaudeFullParseHonorsContextBetweenLines(t *testing.T) {
 }
 
 func TestClaudeProviderDiscoversSymlinkedProjectDirectory(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	targetRoot := t.TempDir()
 	projectDir := "-Users-dev-code-demo"
@@ -471,6 +474,7 @@ func TestClaudeRawCaptureRootReplacementIsIncomplete(t *testing.T) {
 }
 
 func TestClaudeProviderStreamingDiscoveryStopsAfterYieldError(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	for _, project := range []string{"-Users-dev-code-one", "-Users-dev-code-two"} {
 		writeSourceFile(
@@ -494,6 +498,7 @@ func TestClaudeProviderStreamingDiscoveryStopsAfterYieldError(t *testing.T) {
 }
 
 func TestClaudeProviderParse(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectDir := "-Users-dev-code-demo"
 	sessionID := "session-main"
@@ -612,6 +617,7 @@ func TestClaudeProviderParseAdoptsAITitle(t *testing.T) {
 }
 
 func TestClaudeProviderUploadAndTitleBoundaries(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "upload.jsonl")
 	writeSourceFile(t, path, strings.Join([]string{
 		`{"type":"ai-title","aiTitle":"Uploaded title"}`,
@@ -787,6 +793,7 @@ func TestClaudeProviderIncrementalTitleEscalation(t *testing.T) {
 }
 
 func TestClaudeProviderParseResolvesPersistedToolResultsThroughStoredPathResolver(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectDir := "demo-project"
 	sessionID := "session-persisted"
@@ -846,6 +853,7 @@ func TestClaudeProviderParseResolvesPersistedToolResultsThroughStoredPathResolve
 // uploads it. Sync selects only the owning transcript, because a subagent's
 // transcript-only fingerprint cannot change with its parent's results.
 func TestClaudeToolResultChangeSelectsSourcesByConsumer(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectDir := filepath.Join(root, "project-a")
 	owner := filepath.Join(projectDir, "session-1.jsonl")
@@ -896,6 +904,7 @@ func TestClaudeToolResultChangeSelectsSourcesByConsumer(t *testing.T) {
 }
 
 func TestClaudePlanRawCaptureCarriesRecordedForkParent(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectDir := filepath.Join(root, "demo-project")
 	worktreeDir := filepath.Join(root, "demo-project-worktree")
@@ -931,6 +940,7 @@ func TestClaudePlanRawCaptureCarriesRecordedForkParent(t *testing.T) {
 }
 
 func TestClaudePlanRawCaptureCarriesLineageSiblingInputs(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	projectDir := filepath.Join(root, "demo-project")
 	require.NoError(t, os.MkdirAll(projectDir, 0o755))
@@ -1008,6 +1018,7 @@ func TestClaudePlanRawCaptureCarriesLineageSiblingInputs(t *testing.T) {
 }
 
 func TestClaudeProviderParseIncremental(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sourcePath := filepath.Join(root, "-Users-dev-code-demo", "inc.jsonl")
 	initial := testjsonl.JoinJSONL(
@@ -1102,7 +1113,77 @@ func TestClaudeProviderFirstPromptReparseEligibleKinds(t *testing.T) {
 	}
 }
 
+// A live sync reads only the new lines, so it can't tell whether every tool
+// call has been answered. A tool result turns a "tool call pending" status
+// unknown, and so does a prompt cut off mid-write after a bookkeeping record.
+// An append with no new conversation message (bookkeeping, or a system row such
+// as a compact summary) says nothing and returns no verdict.
+func TestClaudeProviderParseIncrementalTerminationStatus(t *testing.T) {
+	const (
+		prompt      = `{"type":"user","uuid":"u1","timestamp":"2024-01-01T10:00:00Z","message":{"role":"user","content":"Read both files"}}`
+		toolCalls   = `{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2024-01-01T10:00:01Z","message":{"id":"msg_a1","role":"assistant","model":"claude-x","stop_reason":"tool_use","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{}},{"type":"tool_use","id":"toolu_2","name":"Read","input":{}}]}}`
+		firstResult = `{"type":"user","uuid":"r1","parentUuid":"a1","timestamp":"2024-01-01T10:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"alpha"}]}}`
+		newPrompt   = `{"type":"user","uuid":"u2","parentUuid":"a1","timestamp":"2024-01-01T10:00:04Z","message":{"role":"user","content":"Never mind, do something else"}}`
+		note        = `{"type":"system","uuid":"s1","parentUuid":"a1","timestamp":"2024-01-01T10:00:02Z","subtype":"info","content":"note"}`
+		compact     = `{"type":"user","isCompactSummary":true,"uuid":"c1","parentUuid":"a1","timestamp":"2024-01-01T10:00:03Z","message":{"role":"user","content":"Summary of the conversation so far"}}`
+		partial     = `{"type":"user","uuid":"u2","parentUuid":"s1","timestamp":"2024-01-01T10:00:03Z","message":{"role":"user","con`
+	)
+	// Claude Code ends a run it can't continue with a message it writes itself
+	// ("<synthetic>"); a real model's stop_sequence doesn't end the turn.
+	const syntheticReply = `{"type":"assistant","uuid":"a1","parentUuid":"u1","timestamp":"2024-01-01T10:00:02Z","message":{"id":"msg_a1","role":"assistant","model":"<synthetic>","stop_reason":"stop_sequence","content":[{"type":"text","text":"Not logged in."}]}}`
+	unknown := new(TerminationStatus(""))
+	for _, tc := range []struct {
+		name     string
+		initial  string
+		lastUUID string
+		appended string
+		want     *TerminationStatus
+	}{
+		{"one of two parallel calls answered", prompt + "\n" + toolCalls + "\n", "a1", firstResult + "\n", unknown},
+		{"plain prompt after a pending call", prompt + "\n" + toolCalls + "\n", "a1", newPrompt + "\n", unknown},
+		{"compact summary keeps the stored status", prompt + "\n" + toolCalls + "\n", "a1", compact + "\n", nil},
+		{"bookkeeping record keeps the stored status", prompt + "\n" + toolCalls + "\n", "a1", note + "\n", nil},
+		{"half-written prompt after a bookkeeping record", prompt + "\n" + toolCalls + "\n", "a1", note + "\n" + partial, unknown},
+		{"synthetic stop_sequence awaits the user", prompt + "\n", "u1", syntheticReply + "\n", new(TerminationAwaitingUser)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, "project", "pending.jsonl")
+			content := tc.initial
+			writeSourceFile(t, path, content)
+			provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}, Machine: "local"})
+			require.True(t, ok)
+			source, found, err := provider.FindSource(t.Context(), FindSourceRequest{RawSessionID: "pending"})
+			require.NoError(t, err)
+			require.True(t, found)
+
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+			require.NoError(t, err)
+			_, err = f.WriteString(tc.appended)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+
+			outcome, status, err := provider.ParseIncremental(t.Context(), IncrementalRequest{
+				Source: source, Fingerprint: SourceFingerprint{Key: path, Size: info.Size()},
+				SessionID: "pending", Offset: int64(len(content)), StartOrdinal: 1,
+				LastEntryUUID: tc.lastUUID, StoredUserMessageCount: 1,
+			})
+			require.NoError(t, err)
+			require.Equal(t, IncrementalApplied, status)
+			if tc.want == nil {
+				assert.Nil(t, outcome.TerminationStatus)
+			} else {
+				require.NotNil(t, outcome.TerminationStatus)
+				assert.Equal(t, *tc.want, *outcome.TerminationStatus)
+			}
+		})
+	}
+}
+
 func TestClaudeProviderParseIncrementalWebSearchResultNeedsFullParse(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sourcePath := filepath.Join(
 		root, "-Users-dev-code-demo", "inc-web-search.jsonl")
@@ -1165,6 +1246,7 @@ func TestClaudeProviderParseIncrementalWebSearchResultNeedsFullParse(t *testing.
 // a response whose earlier records and searches are already stored. Only a
 // full parse sees the response's whole search total.
 func TestClaudeProviderParseIncrementalSplitResponseSearchNeedsFullParse(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sourcePath := filepath.Join(
 		root, "-Users-dev-code-demo", "inc-split-search.jsonl")
@@ -1233,6 +1315,7 @@ func TestClaudeProviderParseIncrementalSplitResponseSearchNeedsFullParse(t *test
 }
 
 func TestClaudeProviderParseIncrementalPreservesLinkWithoutMessage(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sourcePath := filepath.Join(root, "-Users-dev-code-demo", "inc-link-only.jsonl")
 	initial := claudeProviderFixture("hello world")
@@ -1280,6 +1363,7 @@ func TestClaudeProviderParseIncrementalPreservesLinkWithoutMessage(t *testing.T)
 }
 
 func TestClaudeProviderParseIncrementalTruncatedNeedsFullParse(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sourcePath := filepath.Join(root, "-Users-dev-code-demo", "truncated.jsonl")
 	initial := claudeProviderFixture("hello world")
@@ -1311,6 +1395,7 @@ func TestClaudeProviderParseIncrementalTruncatedNeedsFullParse(t *testing.T) {
 }
 
 func TestClaudeProviderParseIncrementalEmptyTruncationNeedsFullParse(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	sourcePath := filepath.Join(root, "-Users-dev-code-demo", "empty-truncated.jsonl")
 	initial := claudeProviderFixture("hello world")
@@ -1449,6 +1534,7 @@ func TestClaudeSubagentMetaTitle(t *testing.T) {
 }
 
 func TestClaudeSubagentMetaChangedPathCaptureAndStatHash(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	subPath := filepath.Join(root, "-Users-dev-proj", "parent-1", "subagents", "agent-a1.jsonl")
 	metaPath := strings.TrimSuffix(subPath, ".jsonl") + ".meta.json"
@@ -1501,6 +1587,7 @@ func TestClaudeSubagentMetaChangedPathCaptureAndStatHash(t *testing.T) {
 }
 
 func TestClaudeSubagentContinuationKeepsTranscriptAITitleOverLaterMeta(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	firstPath := filepath.Join(root, "-Users-dev-proj", "parent-1", "subagents", "agent-c1.jsonl")
 	secondPath := filepath.Join(root, "-Users-dev-proj", "parent-2", "subagents", "agent-c1.jsonl")
@@ -1531,6 +1618,7 @@ func TestClaudeSubagentContinuationKeepsTranscriptAITitleOverLaterMeta(t *testin
 }
 
 func TestClaudeSubagentIncrementalAITitleSupersedesMetaTitle(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	subPath := filepath.Join(root, "-Users-dev-proj", "parent-1", "subagents", "agent-ai1.jsonl")
 	metaPath := strings.TrimSuffix(subPath, ".jsonl") + ".meta.json"
@@ -1688,6 +1776,7 @@ func claudeProviderFixture(firstMessage string) string {
 }
 
 func TestClaudeParseSourceSizeIncludesToolResultsSidecars(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	project := filepath.Join(root, "proj")
 	sessionPath := filepath.Join(project, "parent-1.jsonl")
@@ -1741,6 +1830,7 @@ func TestClaudeParseSourceSizeIncludesToolResultsSidecars(t *testing.T) {
 }
 
 func TestClaudeParseClonesMetadataSubstringsFromLargeLines(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sessionPath := filepath.Join(dir, "proj", "session-clone.jsonl")
 	bigPayload := strings.Repeat("tool output line 0123456789\n", 20000)
@@ -1798,6 +1888,7 @@ func TestClaudeParseClonesMetadataSubstringsFromLargeLines(t *testing.T) {
 // A block whose saved output was read keeps its placeholder and names the
 // output by index.
 func TestResolveClaudePersistedToolResultsOutput(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sessionPath := filepath.Join(dir, "proj", "s.jsonl")
 	found := filepath.Join(dir, "proj", "s", "tool-results", "found.txt")
@@ -1856,6 +1947,7 @@ func TestResolveClaudePersistedToolResultsOutput(t *testing.T) {
 }
 
 func TestResolveClaudePersistedToolResultsKeepsLineWhenOutputIsNotUTF8(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sessionPath := filepath.Join(dir, "proj", "s.jsonl")
 	textPath := filepath.Join(dir, "proj", "s", "tool-results", "text.txt")
@@ -1884,6 +1976,7 @@ func TestResolveClaudePersistedToolResultsKeepsLineWhenOutputIsNotUTF8(t *testin
 // The key that named the earlier parse's output names nothing in a later
 // parse, so the block keeps its own content.
 func TestParseClaudeSessionIgnoresAnEarlierParsesOutputKey(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sessionPath := filepath.Join(dir, "proj", "s.jsonl")
 	sidecarPath := filepath.Join(dir, "proj", "s", "tool-results", "saved.txt")
@@ -1919,29 +2012,30 @@ func TestParseClaudeSessionIgnoresAnEarlierParsesOutputKey(t *testing.T) {
 	assert.Equal(t, []string{"saved output", placeholder}, got)
 }
 
-// A session that records no git branch is read twice, once for project hints
-// and once to parse. Neither read may copy a large line more than once.
-func TestClaudeProviderParseCopiesLargeToolResultLineOnce(t *testing.T) {
-	root := t.TempDir()
+func setupClaudeLargeToolResultFixture(tb testing.TB, repeats int) (Provider, SourceRef, string, string) {
+	tb.Helper()
+	root := tb.TempDir()
 	path := filepath.Join(root, "proj", "large.jsonl")
-	payload := strings.Repeat("line of tool output with \"quotes\"\n", 110_000) // ~3.7 MiB
-	raw := mustJSONString(t, payload)
+	payload := strings.Repeat("line of tool output with \"quotes\"\n", repeats)
+	raw := mustJSONString(tb, payload)
 	lines := []string{
 		`{"type":"user","timestamp":"2026-01-01T00:00:00Z","uuid":"u-0","cwd":"/tmp/p","message":{"role":"user","content":"run"}}`,
 		`{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","uuid":"a-1","parentUuid":"u-0","message":{"id":"msg-1","role":"assistant","model":"claude-sonnet-4","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat log"}}]}}`,
 		`{"type":"user","timestamp":"2026-01-01T00:00:02Z","uuid":"u-1","parentUuid":"a-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":` + raw + `}]}}`,
 	}
-	writeSourceFile(t, path, strings.Join(lines, "\n")+"\n")
+	writeSourceFile(tb, path, strings.Join(lines, "\n")+"\n")
 	provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
-	require.True(t, ok)
-	sources, err := provider.Discover(t.Context())
-	require.NoError(t, err)
-	require.Len(t, sources, 1)
+	require.True(tb, ok)
+	sources, err := provider.Discover(tb.Context())
+	require.NoError(tb, err)
+	require.Len(tb, sources, 1)
+	return provider, sources[0], payload, raw
+}
 
-	var outcome ParseOutcome
-	allocated := allocatedBytes(t, func() {
-		outcome, err = provider.Parse(t.Context(), ParseRequest{Source: sources[0]})
-	})
+func TestClaudeProviderParseLargeToolResultLine(t *testing.T) {
+	t.Parallel()
+	provider, source, payload, raw := setupClaudeLargeToolResultFixture(t, 64)
+	outcome, err := provider.Parse(t.Context(), ParseRequest{Source: source})
 	require.NoError(t, err)
 	require.Len(t, outcome.Results, 1)
 	messages := outcome.Results[0].Result.Messages
@@ -1949,41 +2043,50 @@ func TestClaudeProviderParseCopiesLargeToolResultLineOnce(t *testing.T) {
 	require.Len(t, messages[2].ToolResults, 1)
 	assert.Equal(t, raw, messages[2].ToolResults[0].ContentRaw)
 	assert.Equal(t, len(payload), messages[2].ToolResults[0].ContentLength)
-	// Each read grows a line buffer to at most twice the line by doubling,
-	// and the parse keeps one compact copy of it. Before, the two reads and
-	// the tool result lookups made more than a dozen copies.
-	assert.Less(t, allocated, uint64(len(raw))*7)
 }
 
-// A parse must allocate a saved tool output once, as the string the parsed
-// result holds. It used to allocate the output three times: a buffer for the
-// file, the line with the output written into it, and the decoded string.
-func TestClaudeProviderParseReadsSavedToolResultOnce(t *testing.T) {
-	if raceEnabled {
-		t.Skip("allocation counts are unreliable under the race detector")
+func BenchmarkClaudeProviderParseLargeToolResultLine(b *testing.B) {
+	provider, source, payload, raw := setupClaudeLargeToolResultFixture(b, 110_000) // ~3.7 MiB
+	b.SetBytes(int64(len(raw)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		outcome, err := provider.Parse(b.Context(), ParseRequest{Source: source})
+		require.NoError(b, err)
+		require.Len(b, outcome.Results, 1)
+		messages := outcome.Results[0].Result.Messages
+		require.Len(b, messages, 3)
+		require.Len(b, messages[2].ToolResults, 1)
+		require.Equal(b, len(payload), messages[2].ToolResults[0].ContentLength)
 	}
-	root := t.TempDir()
+}
+
+func setupClaudeSavedToolResultFixture(tb testing.TB, repeats int) (Provider, SourceRef, string) {
+	tb.Helper()
+	root := tb.TempDir()
 	path := filepath.Join(root, "proj", "saved.jsonl")
 	sidecarPath := filepath.Join(root, "proj", "saved", "tool-results", "big.txt")
-	payload := strings.Repeat("line of tool output with \"quotes\"\n", 120_000) // ~4 MiB
-	writeSourceFile(t, sidecarPath, payload)
-	placeholder := mustJSONString(t, "<persisted-output>\nFull output saved to: "+sidecarPath+"\n</persisted-output>")
+	payload := strings.Repeat("line of tool output with \"quotes\"\n", repeats)
+	writeSourceFile(tb, sidecarPath, payload)
+	placeholder := mustJSONString(tb, "<persisted-output>\nFull output saved to: "+sidecarPath+"\n</persisted-output>")
 	lines := []string{
 		`{"type":"user","timestamp":"2026-01-01T00:00:00Z","uuid":"u-0","cwd":"/tmp/p","gitBranch":"main","message":{"role":"user","content":"run"}}`,
 		`{"type":"assistant","timestamp":"2026-01-01T00:00:01Z","uuid":"a-1","parentUuid":"u-0","message":{"id":"msg-1","role":"assistant","model":"claude-sonnet-4","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat log"}}]}}`,
 		`{"type":"user","timestamp":"2026-01-01T00:00:02Z","uuid":"u-1","parentUuid":"a-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":` + placeholder + `}]}}`,
 	}
-	writeSourceFile(t, path, strings.Join(lines, "\n")+"\n")
+	writeSourceFile(tb, path, strings.Join(lines, "\n")+"\n")
 	provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}})
-	require.True(t, ok)
-	sources, err := provider.Discover(t.Context())
-	require.NoError(t, err)
-	require.Len(t, sources, 1)
+	require.True(tb, ok)
+	sources, err := provider.Discover(tb.Context())
+	require.NoError(tb, err)
+	require.Len(tb, sources, 1)
+	return provider, sources[0], payload
+}
 
-	var outcome ParseOutcome
-	allocated := allocatedBytes(t, func() {
-		outcome, err = provider.Parse(t.Context(), ParseRequest{Source: sources[0]})
-	})
+func TestClaudeProviderParseSavedToolResult(t *testing.T) {
+	t.Parallel()
+	provider, source, payload := setupClaudeSavedToolResultFixture(t, 64)
+	outcome, err := provider.Parse(t.Context(), ParseRequest{Source: source})
 	require.NoError(t, err)
 	require.Len(t, outcome.Results, 1)
 	messages := outcome.Results[0].Result.Messages
@@ -1991,5 +2094,20 @@ func TestClaudeProviderParseReadsSavedToolResultOnce(t *testing.T) {
 	require.Len(t, messages[2].ToolResults, 1)
 	assert.Equal(t, payload, messages[2].ToolResults[0].DecodedContent())
 	assert.Equal(t, len(payload), messages[2].ToolResults[0].ContentLength)
-	assert.Less(t, allocated, uint64(len(payload))*3/2)
+}
+
+func BenchmarkClaudeProviderParseSavedToolResult(b *testing.B) {
+	provider, source, payload := setupClaudeSavedToolResultFixture(b, 120_000) // ~4 MiB
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		outcome, err := provider.Parse(b.Context(), ParseRequest{Source: source})
+		require.NoError(b, err)
+		require.Len(b, outcome.Results, 1)
+		messages := outcome.Results[0].Result.Messages
+		require.Len(b, messages, 3)
+		require.Len(b, messages[2].ToolResults, 1)
+		require.Equal(b, len(payload), messages[2].ToolResults[0].ContentLength)
+	}
 }

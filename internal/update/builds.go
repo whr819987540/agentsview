@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -14,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/kit/consolewindow"
 )
 
 // ErrNotRollingBuild reports that the running binary follows the upstream
@@ -81,7 +82,7 @@ type BinaryReport struct {
 func ReportBinary(ctx context.Context, path string) (BinaryReport, error) {
 	ctx, cancel := context.WithTimeout(ctx, binaryReportTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, path, "version", "--json").Output()
+	out, err := consolewindow.CommandContext(ctx, path, "version", "--json").Output()
 	if err != nil {
 		return BinaryReport{}, fmt.Errorf("%s version --json: %w", path, err)
 	}
@@ -98,7 +99,7 @@ func ReportBinary(ctx context.Context, path string) (BinaryReport, error) {
 func SupportsSwitch(ctx context.Context, path string) bool {
 	ctx, cancel := context.WithTimeout(ctx, binaryReportTimeout)
 	defer cancel()
-	return exec.CommandContext(ctx, path, "switch", "--list").Run() == nil
+	return consolewindow.CommandContext(ctx, path, "switch", "--list").Run() == nil
 }
 
 // BuildCommit returns the commit hash a build identifies itself by: commit

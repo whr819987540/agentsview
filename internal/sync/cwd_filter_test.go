@@ -676,6 +676,78 @@ func TestReconcileWatchRootsRevokesRejectedBaselineOnPageFailure(
 		"a source removed before retry must not tombstone its filtered session")
 }
 
+type removeAfterReconciliationSpool struct {
+	reconciliationSpoolStore
+	path string
+}
+
+func (spool *removeAfterReconciliationSpool) CloseAndRemove(ctx context.Context) error {
+	return errors.Join(spool.reconciliationSpoolStore.CloseAndRemove(ctx), os.Remove(spool.path))
+}
+
+func TestStartupReconciliationRevokesRejectedBaselineBeforeVanishedRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		cleanupFails bool
+	}{{name: "revokes baseline"}, {name: "cleanup failure", cleanupFails: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fx := newEngineFixture(t)
+			filteredPath := fx.writeClaudeSession(t, "project", "filtered.jsonl", "first")
+			vanishedPath := fx.writeClaudeSession(t, "project", "vanished.jsonl", "first")
+			require.Equal(t, 2, fx.engine.SyncAll(t.Context(), nil).Synced)
+			filteredID := fx.sessionIDFor(t, filteredPath)
+			if tc.cleanupFails {
+				require.NoError(t, fx.db.Update(t.Context(), func(tx *sql.Tx) error {
+					_, err := tx.ExecContext(t.Context(), `CREATE TRIGGER fail_baseline_cleanup BEFORE DELETE ON local_session_source_baselines BEGIN SELECT RAISE(FAIL, 'baseline cleanup failed'); END`)
+					return err
+				}))
+			}
+			fx.appendClaudeMessage(t, filteredPath, "changed")
+			fx.appendClaudeMessage(t, vanishedPath, "changed")
+			fx.engine.Close()
+			factory, ok := parser.ProviderFactoryByType(parser.AgentClaude)
+			require.True(t, ok)
+			fx.engine = NewEngine(t.Context(), fx.db, EngineConfig{
+				AgentDirs: map[parser.AgentType][]string{parser.AgentClaude: {fx.claudeDir}},
+				Machine:   "local", IncludeCwdPrefixes: []string{"/workspace/allowed"},
+				ProviderFactories: []parser.ProviderFactory{vanishedSourceFactory{factory, t, vanishedPath, "fingerprint"}},
+			})
+			t.Cleanup(fx.engine.Close)
+			defaultFactory := fx.engine.reconciliationSpoolFactory
+			fx.engine.reconciliationSpoolFactory = func(ctx context.Context, path string) (reconciliationSpoolStore, error) {
+				spool, err := defaultFactory(ctx, path)
+				if err != nil {
+					return nil, err
+				}
+				fx.engine.reconciliationSpoolFactory = defaultFactory
+				return &removeAfterReconciliationSpool{reconciliationSpoolStore: spool, path: filteredPath}, nil
+			}
+
+			err := fx.engine.ReconcileStartupWatchRoots(t.Context(), []string{fx.claudeDir}, false)
+			if tc.cleanupFails {
+				require.ErrorContains(t, err, "baseline cleanup failed")
+			} else {
+				require.NoError(t, err)
+			}
+			_, err = os.Stat(vanishedPath)
+			require.ErrorIs(t, err, os.ErrNotExist)
+			var baselineCount int
+			require.NoError(t, fx.db.Reader().QueryRow(t.Context(), "SELECT count(*) FROM local_session_source_baselines WHERE session_id = ?", filteredID).Scan(&baselineCount))
+			if tc.cleanupFails {
+				assert.Equal(t, 1, baselineCount)
+			} else {
+				assert.Zero(t, baselineCount)
+			}
+			preserved, err := fx.db.GetSessionFull(t.Context(), filteredID)
+			require.NoError(t, err)
+			require.NotNil(t, preserved)
+			assert.Nil(t, preserved.SourceMissingAt)
+		})
+	}
+}
+
 func TestReconcileWatchRootsRevokesSourceWideRejectedBaselineOnFinalizationFailure(
 	t *testing.T,
 ) {
@@ -931,6 +1003,10 @@ func TestShouldAbortResyncSwap(t *testing.T) {
 		trashedCopied   int
 		want            bool
 	}{
+		{name: "reserved and deferred sources", stats: SyncStats{TotalSessions: 3, Skipped: 3, filesOK: 2, filesDiscovered: 2, nonContainerDiscovered: 2, sessionPushReservedFiles: 1, deferredPreservedIDs: []string{"deferred"}, deferredPreservedFiles: 1}, oldFileSessions: 1},
+		{name: "unhandled source", stats: SyncStats{TotalSessions: 3, Skipped: 3, filesOK: 2, filesDiscovered: 3, nonContainerDiscovered: 2, sessionPushReservedFiles: 1, deferredPreservedIDs: []string{"deferred"}, deferredPreservedFiles: 1}, oldFileSessions: 1, want: true},
+		{name: "unrelated failure", stats: SyncStats{TotalSessions: 3, Skipped: 3, Failed: 1, filesOK: 2, filesDiscovered: 2, nonContainerDiscovered: 2, sessionPushReservedFiles: 1, deferredPreservedIDs: []string{"deferred"}, deferredPreservedFiles: 1}, oldFileSessions: 1, want: true},
+		{name: "extra deferred session cannot explain source", stats: SyncStats{TotalSessions: 3, Skipped: 3, filesOK: 2, filesDiscovered: 2, nonContainerDiscovered: 2, deferredPreservedIDs: []string{"deferred", "second"}, deferredPreservedFiles: 1}, oldFileSessions: 1, want: true},
 		{
 			name: "clean run proceeds",
 			stats: SyncStats{
@@ -997,8 +1073,8 @@ func TestShouldAbortResyncSwap(t *testing.T) {
 		{
 			name: "deferred and filtered with unaccounted OK file aborts",
 			stats: SyncStats{
-				TotalSessions: 3, filesOK: 3,
-				deferredPreservedIDs: []string{"child"}, cwdFilteredFiles: 1,
+				TotalSessions: 3, filesOK: 3, filesDiscovered: 3,
+				deferredPreservedIDs: []string{"child"}, deferredPreservedFiles: 1, cwdFilteredFiles: 1,
 				cwdFilteredSessions: 1, nonContainerDiscovered: 3,
 			},
 			oldFileSessions: 3,
@@ -1007,7 +1083,7 @@ func TestShouldAbortResyncSwap(t *testing.T) {
 		{
 			name: "preserved fallback failure proceeds",
 			stats: SyncStats{
-				TotalSessions: 1, filesOK: 1, Failed: 1,
+				TotalSessions: 1, filesOK: 1, filesDiscovered: 1, Failed: 1, deferredPreservedFiles: 1,
 				deferredPreservedIDs:   []string{"antigravity"},
 				preservedRetryFailures: 1, nonContainerDiscovered: 1,
 			},
@@ -1016,7 +1092,7 @@ func TestShouldAbortResyncSwap(t *testing.T) {
 		{
 			name: "failure beyond preserved fallbacks aborts",
 			stats: SyncStats{
-				TotalSessions: 2, filesOK: 2, Failed: 2,
+				TotalSessions: 2, filesOK: 2, filesDiscovered: 2, Failed: 2, deferredPreservedFiles: 2,
 				deferredPreservedIDs:   []string{"antigravity", "child"},
 				preservedRetryFailures: 1, nonContainerDiscovered: 2,
 			},

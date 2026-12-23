@@ -4,7 +4,7 @@
   import { sessions } from "../../stores/sessions.svelte.js";
   import { getSessionStatus } from "../../stores/sessionStatus.svelte.js";
   import { router } from "../../stores/router.svelte.js";
-  import { formatTokenCount } from "@kenn-io/kit-ui/utils/format";
+  import { formatTokenCount } from "../../utils/format.js";
   import { normalizeMessagePreview } from "../../utils/messages.js";
   import { StatusDot } from "@kenn-io/kit-ui";
   import { sessionStatusLabel } from "../../utils/sessionStatus.js";

@@ -34,6 +34,7 @@ func upsertPricingForTest(
 // the bare snapshot version) re-seeds on startup, picking up the
 // supplemental flat K3 aliases without a resync.
 func TestSeedFallbackPricing_UpgradesExistingDBWithSupplementals(t *testing.T) {
+	t.Parallel()
 	database := newTestDB(t)
 
 	// Simulate a DB seeded by the pre-supplemental binary: meta holds
@@ -70,6 +71,7 @@ func TestSeedFallbackPricing_UpgradesExistingDBWithSupplementals(t *testing.T) {
 // DB whose meta holds the prior seed version re-seeds on startup and
 // gains the step-5-preview row without a resync.
 func TestSeedFallbackPricing_UpgradesExistingDBWithStepFunRow(t *testing.T) {
+	t.Parallel()
 	database := newTestDB(t)
 	require.NoError(t, database.SetPricingMeta("_fallback_version",
 		pricing.FallbackVersion+"+supplemental-4"))
@@ -93,6 +95,7 @@ func TestSeedFallbackPricing_UpgradesExistingDBWithStepFunRow(t *testing.T) {
 // seeded for the date-ambiguous aliases: an exact-match row would
 // otherwise shadow the date-based CanonicalModelForDate pricing path.
 func TestSeedFallbackPricing_DeletesStaleDateAliasRows(t *testing.T) {
+	t.Parallel()
 	database := newTestDB(t)
 
 	// Simulate a DB seeded by the supplemental-v1 binary: meta holds
@@ -149,6 +152,7 @@ func TestSeedFallbackPricing_DeletesStaleDateAliasRows(t *testing.T) {
 // matches SeedVersion, the seed is a no-op and must not overwrite rows
 // a refresh has since updated.
 func TestSeedFallbackPricing_SkipsWhenSeedVersionCurrent(t *testing.T) {
+	t.Parallel()
 	database := newTestDB(t)
 	require.NoError(t, pricingrefresh.SeedFallback(database))
 
@@ -173,6 +177,7 @@ func TestSeedFallbackPricing_SkipsWhenSeedVersionCurrent(t *testing.T) {
 // supplemental aliases are not pinned: a later LiteLLM upsert replaces
 // them if upstream ever lists the real models.
 func TestSeedFallbackPricing_RefreshOverwritesSupplementals(t *testing.T) {
+	t.Parallel()
 	database := newTestDB(t)
 	require.NoError(t, pricingrefresh.SeedFallback(database))
 
@@ -197,6 +202,7 @@ func TestSeedFallbackPricing_RefreshOverwritesSupplementals(t *testing.T) {
 // databases seeded before the Muse Wonder row gain it on startup without a
 // resync.
 func TestSeedFallbackPricing_UpgradesExistingDBWithMuseWonderRow(t *testing.T) {
+	t.Parallel()
 	database := newTestDB(t)
 	// Recreate a database seeded by the previous supplemental set: current
 	// storage format, no Muse Wonder row, and the old seed version.
@@ -216,4 +222,29 @@ func TestSeedFallbackPricing_UpgradesExistingDBWithMuseWonderRow(t *testing.T) {
 	assert.Equal(t, money.MustParseDollars("4.00"), row.InputPerMTok)
 	assert.Equal(t, money.MustParseDollars("20.00"), row.OutputPerMTok)
 	assert.Equal(t, money.MustParseDollars("0.20"), row.CacheReadPerMTok)
+}
+
+// TestSeedFallbackPricing_UpgradesExistingDBWithAmazonErgoRow proves
+// databases seeded before the Amazon Ergo row gain it on startup without a
+// resync.
+func TestSeedFallbackPricing_UpgradesExistingDBWithAmazonErgoRow(t *testing.T) {
+	t.Parallel()
+	database := newTestDB(t)
+	require.NoError(t, pricingrefresh.SeedFallback(database))
+	require.NoError(t, database.DeleteModelPricing([]string{"amazon/ergo-1.0"}))
+	require.NoError(t, database.SetPricingMeta("_fallback_version",
+		pricing.FallbackVersion+"+supplemental-7"))
+	row, err := database.GetModelPricing("amazon/ergo-1.0")
+	require.NoError(t, err)
+	require.Nil(t, row)
+
+	require.NoError(t, pricingrefresh.SeedFallback(database))
+
+	row, err = database.GetModelPricing("amazon/ergo-1.0")
+	require.NoError(t, err)
+	require.NotNil(t, row, "amazon/ergo-1.0 must be seeded after the version bump")
+	assert.Equal(t, money.MustParseDollars("1.00"), row.InputPerMTok)
+	assert.Equal(t, money.MustParseDollars("3.00"), row.OutputPerMTok)
+	assert.Equal(t, money.MustParseDollars("1.25"), row.CacheCreationPerMTok)
+	assert.Equal(t, money.MustParseDollars("0.03"), row.CacheReadPerMTok)
 }

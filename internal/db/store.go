@@ -78,6 +78,7 @@ type Store interface {
 	GetMachineLabels(ctx context.Context) (map[string]string, error)
 	GetMachineAliases(ctx context.Context) (map[string]string, error)
 	GetBranches(ctx context.Context, excludeOneShot, excludeAutomated bool) ([]BranchInfo, error)
+	SearchBranchNames(ctx context.Context, q BranchQuery) (BranchResult, error)
 	ListProjectIdentityObservations(ctx context.Context, labels []string) ([]export.ProjectIdentityObservation, error)
 	BuildProjectIdentityMap(ctx context.Context, labels []string) (map[string]export.ProjectMapEntry, error)
 
@@ -104,7 +105,7 @@ type Store interface {
 	GetAnalyticsSignalSessions(ctx context.Context, f AnalyticsFilter, signal string, limit int) (SignalSessionsResponse, error)
 	GetTrendsTerms(ctx context.Context, f AnalyticsFilter, terms []TrendTermInput, granularity string) (TrendsTermsResponse, error)
 	GetActivityReport(ctx context.Context, f AnalyticsFilter, q activity.Query) (activity.Report, error)
-	RecentEdits(ctx context.Context, p RecentEditsParams) (RecentEditsResult, error)
+	RecentFileActivity(ctx context.Context, p RecentFileActivityParams) (RecentFileActivityResult, error)
 
 	// Usage (token cost).
 	GetDailyUsage(ctx context.Context, f UsageFilter) (DailyUsageResult, error)
@@ -164,6 +165,7 @@ type Store interface {
 
 	// Upload (local-only; PG returns ErrReadOnly).
 	UpsertSession(ctx context.Context, s Session) error
+	UpsertSessionWithMessages(ctx context.Context, s Session, msgs []Message) error
 	ReplaceSessionMessages(ctx context.Context, sessionID string, msgs []Message) error
 	WriteSessionBatchAtomic(ctx context.Context,
 		writes []SessionBatchWrite,
@@ -172,6 +174,28 @@ type Store interface {
 
 	// ReadOnly returns true for remote/PG-backed stores.
 	ReadOnly() bool
+}
+
+// UsageDescendant holds the session fields needed to traverse delegated
+// descendants and combine their usage without loading full session rows.
+type UsageDescendant struct {
+	ID                   string
+	ParentSessionID      string
+	RelationshipType     string
+	Agent                string
+	UserMessageCount     int
+	TotalOutputTokens    int
+	PeakContextTokens    int
+	HasTotalOutputTokens bool
+	HasPeakContextTokens bool
+}
+
+// BatchChildUsageStore loads direct children for multiple parent session IDs
+// in one batched read using only the columns needed for usage rollups.
+type BatchChildUsageStore interface {
+	GetChildSessionsForUsage(
+		ctx context.Context, parentIDs []string,
+	) (map[string][]UsageDescendant, error)
 }
 
 // ActivityReportArtifactStore is the scalable Activity report extension used
@@ -188,10 +212,9 @@ type ActivityReportArtifactStore interface {
 
 // SessionEndMarkStore holds the sidebar rows users marked as ended (state
 // EndMarkDone) or as ones to come back to (state EndMarkLater). The SQLite
-// archive and PostgreSQL store marks and change them; the DuckDB mirror and
-// ClickHouse hold the archive's pushed marks read-only. Hosted PostgreSQL
-// does not implement it, so it lists no marks. kind is EndMarkRow or
-// EndMarkBranch.
+// archive and PostgreSQL store marks and change them; ClickHouse holds the
+// archive's pushed marks read-only. Hosted PostgreSQL does not implement it,
+// so it lists no marks. kind is EndMarkRow or EndMarkBranch.
 type SessionEndMarkStore interface {
 	ListSessionEndMarks(ctx context.Context) ([]SessionEndMark, error)
 	MarkSessionEnded(ctx context.Context, sessionID, kind, state string) (SessionEndMark, bool, error)
@@ -209,5 +232,8 @@ type ActivityReportTokenStore interface {
 	DecodeActivityReportToken(token string) ([]byte, error)
 }
 
-// Compile-time check: *DB satisfies Store.
-var _ Store = (*DB)(nil)
+// Compile-time checks: *DB satisfies Store and BatchChildUsageStore.
+var (
+	_ Store                = (*DB)(nil)
+	_ BatchChildUsageStore = (*DB)(nil)
+)

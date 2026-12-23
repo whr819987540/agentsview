@@ -347,6 +347,43 @@ func TestParseClaudeSession_Metadata(t *testing.T) {
 			},
 		},
 		{
+			name: "assistant first folder",
+			lines: []map[string]any{
+				{"type": "assistant", "timestamp": tsZero, "cwd": "/first", "message": map[string]any{"content": []map[string]any{{"type": "text", "text": "reply"}}}},
+				{"type": "user", "timestamp": tsZeroS1, "cwd": "/later", "message": map[string]any{"content": "next"}},
+			},
+			wantResultLen: 1,
+			wantSession: func(t *testing.T, s ParsedSession) {
+				t.Helper()
+				assert.Equal(t, "/first", s.StartCwd)
+			},
+		},
+		{
+			name: "assistant chunks retain first folder",
+			lines: []map[string]any{
+				{"type": "assistant", "timestamp": tsZero, "cwd": "/first", "message": map[string]any{"id": "m1", "content": []map[string]any{{"type": "text", "text": "reply"}}}},
+				{"type": "assistant", "timestamp": tsZeroS1, "cwd": "/later", "message": map[string]any{"id": "m1", "content": []map[string]any{{"type": "text", "text": "reply more"}}}},
+			},
+			wantResultLen: 1,
+			wantSession: func(t *testing.T, s ParsedSession) {
+				t.Helper()
+				assert.Equal(t, "/first", s.StartCwd)
+			},
+		},
+		{
+			name: "first user has no cwd",
+			lines: []map[string]any{
+				{"type": "user", "timestamp": tsZero, "message": map[string]any{"content": "first"}},
+				{"type": "user", "timestamp": tsZeroS1, "cwd": "/later", "message": map[string]any{"content": "second"}},
+			},
+			wantResultLen: 1,
+			wantSession: func(t *testing.T, s ParsedSession) {
+				t.Helper()
+				assert.Empty(t, s.StartCwd)
+				assert.Equal(t, "/later", s.Cwd)
+			},
+		},
+		{
 			name: "cwd and gitBranch from first user entry only",
 			lines: []map[string]any{
 				{
@@ -442,10 +479,13 @@ func TestParseClaudeSession_MetadataOnForkSessions(
 	}
 	content.WriteString(buildMetadataLine(base) + "\n")
 
-	// Main branch with enough user turns (>3) from fork point.
+	// First branch with enough user turns (>3) to become a fork session. This
+	// fork keeps the branch written last as the main session, so the branch
+	// that starts in another folder is this one, not the later one as upstream
+	// has it.
 	mainMsgs := []map[string]any{
 		{"type": "assistant", "timestamp": "2024-01-01T10:00:01Z", "uuid": "b", "parentUuid": "a", "message": map[string]any{"content": []map[string]any{{"type": "text", "text": "ok"}}}},
-		{"type": "user", "timestamp": "2024-01-01T10:00:02Z", "uuid": "c", "parentUuid": "b", "message": map[string]any{"content": "q1"}},
+		{"type": "user", "timestamp": "2024-01-01T10:00:02Z", "uuid": "c", "parentUuid": "b", "cwd": "/private", "message": map[string]any{"content": "q1"}},
 		{"type": "assistant", "timestamp": "2024-01-01T10:00:03Z", "uuid": "d", "parentUuid": "c", "message": map[string]any{"content": []map[string]any{{"type": "text", "text": "a1"}}}},
 		{"type": "user", "timestamp": "2024-01-01T10:00:04Z", "uuid": "e", "parentUuid": "d", "message": map[string]any{"content": "q2"}},
 		{"type": "assistant", "timestamp": "2024-01-01T10:00:05Z", "uuid": "f", "parentUuid": "e", "message": map[string]any{"content": []map[string]any{{"type": "text", "text": "a2"}}}},
@@ -474,6 +514,8 @@ func TestParseClaudeSession_MetadataOnForkSessions(
 	require.NoError(t, err)
 	require.Len(t, results, 2, "expected main + fork result")
 
+	assert.Equal(t, "/workspace", results[0].Session.StartCwd)
+	assert.Equal(t, "/private", results[1].Session.StartCwd)
 	// Both sessions should carry the same source metadata.
 	for i, r := range results {
 		s := r.Session
@@ -547,6 +589,63 @@ func TestClaudeIncrementalRenameTriggersFullParse(t *testing.T) {
 	_, _, _, parseErr := callParseClaudeSessionFrom(path, 0, 0, "")
 	require.Error(t, parseErr)
 	assert.True(t, IsIncrementalFullParseFallback(parseErr))
+}
+
+func TestClaudeIncrementalLineageRecordTriggersFullParse(t *testing.T) {
+	t.Parallel()
+
+	initial := buildMetadataLine(map[string]any{
+		"type":      "user",
+		"uuid":      "u1",
+		"timestamp": tsEarly,
+		"forkedFrom": map[string]any{
+			"sessionId":   "parent",
+			"messageUuid": "p1",
+		},
+		"message": map[string]any{"content": "copied"},
+	}) + "\n"
+	for _, tt := range []struct {
+		name     string
+		appended string
+	}{
+		{"copied fork row", buildMetadataLine(map[string]any{
+			"type":       "assistant",
+			"uuid":       "a1",
+			"parentUuid": "u1",
+			"timestamp":  tsLate,
+			"forkedFrom": map[string]any{
+				"sessionId":   "parent",
+				"messageUuid": "p2",
+			},
+			"message": map[string]any{
+				"role":    "assistant",
+				"content": []map[string]any{{"type": "text", "text": "copied reply"}},
+			},
+		})},
+		{"launcher record", buildMetadataLine(map[string]any{
+			"type": "derived-from",
+			"v":    1,
+			"sessions": []map[string]any{
+				{"id": "launcher", "via": "subprocess", "started": "child"},
+			},
+		})},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := createTestFile(t, "lineage-incremental.jsonl", initial)
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+			require.NoError(t, err)
+			_, err = f.WriteString(tt.appended + "\n")
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			_, _, _, parseErr := callParseClaudeSessionFrom(path, info.Size(), 1, "u1")
+			require.Error(t, parseErr)
+			assert.True(t, IsIncrementalFullParseFallback(parseErr))
+		})
+	}
 }
 
 func TestClaudeIncrementalSessionIdentityTriggersFullParse(t *testing.T) {
@@ -771,6 +870,33 @@ func TestClaudeRenameSetsDisplayName(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, results, 1)
 			assert.Equal(t, tc.wantDisplay, results[0].Session.SessionName)
+		})
+	}
+}
+
+func TestClaudeLocalCommandSubtype(t *testing.T) {
+	const exit = "<command-name>/exit</command-name><command-message>exit</command-message>"
+	for _, tc := range []struct{ text, want string }{
+		{exit, SourceSubtypeLocalCommand},
+		{" <system-reminder>note</system-reminder> " + exit, SourceSubtypeLocalCommand},
+		{"<command-message>pr</command-message><command-name>/pr</command-name><command-args>12</command-args>", ""},
+		{"<bash-input>git status</bash-input>", SourceSubtypeLocalCommand},
+		{"<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>", SourceSubtypeToolResult},
+		{"<ide_opened_file>main.go</ide_opened_file>" + exit, SourceSubtypeLocalCommand},
+		{"<bash-input>git status", ""},
+		{"<bash-input>pwd</bash-input> Why does this differ from <bash-input>ls</bash-input>", ""},
+		{exit + " explain this", ""},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			entries := []dagEntry{{entryType: "user", line: buildMetadataLine(map[string]any{"type": "user", "message": map[string]string{"role": "user", "content": tc.text}})}}
+			full, _, _, err := extractMessagesContext(t.Context(), entries)
+			require.NoError(t, err)
+			appended, _, _, err := extractMessagesFrom(t.Context(), entries, 1)
+			require.NoError(t, err)
+			for _, messages := range [][]ParsedMessage{full, appended} {
+				require.NotEmpty(t, messages)
+				assert.Equal(t, tc.want, messages[len(messages)-1].SourceSubtype)
+			}
 		})
 	}
 }

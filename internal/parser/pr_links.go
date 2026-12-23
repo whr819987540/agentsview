@@ -124,17 +124,40 @@ type prLinkIdentity struct {
 
 // PromptPRLinksContext extracts pull and merge request URLs from text,
 // stopping when ctx ends so callers holding locks can interrupt scanning.
+func isPromptPRTokenDelim(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("<>\"'()[]", r)
+}
+
 func PromptPRLinksContext(ctx context.Context, text string) ([]PRLink, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !strings.Contains(text, "://") {
+		return nil, nil
+	}
 	var links prLinkCollector
 	for pos := 0; pos < len(text); {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		start := pos
+		rel := strings.Index(text[pos:], "://")
+		if rel < 0 {
+			break
+		}
+		schemePos := pos + rel
+		start := schemePos
+		for start > pos {
+			r, n := utf8.DecodeLastRuneInString(text[pos:start])
+			if isPromptPRTokenDelim(r) {
+				break
+			}
+			start -= n
+		}
+		pos = schemePos + len("://")
 		checkAt := pos + 4096
 		for pos < len(text) {
 			r, n := utf8.DecodeRuneInString(text[pos:])
-			if unicode.IsSpace(r) || strings.ContainsRune("<>\"'()[]", r) {
+			if isPromptPRTokenDelim(r) {
 				break
 			}
 			pos += n
@@ -159,7 +182,7 @@ func PromptPRLinksContext(ctx context.Context, text string) ([]PRLink, error) {
 				if !query && len(starts) > 0 {
 					previous, err := url.Parse(token[starts[len(starts)-1]:i])
 					if err == nil {
-						repository, number, routePath, found := promptPRRoute(previous.Path)
+						repository, number, routePath, found := promptPRRoute(previous)
 						if n, parseErr := strconv.Atoi(number); found && parseErr == nil {
 							previous.Path, previous.RawPath = routePath, ""
 							_, queryCanSeparate = NewPRLink(previous.String(), repository, n)
@@ -198,7 +221,7 @@ func PromptPRLinksContext(ctx context.Context, text string) ([]PRLink, error) {
 			if err != nil {
 				continue
 			}
-			repository, num, routePath, found := promptPRRoute(u.Path)
+			repository, num, routePath, found := promptPRRoute(u)
 			if !found || strings.Trim(num, "0123456789") != "" {
 				continue
 			}
@@ -226,8 +249,8 @@ func PromptPRLinksContext(ctx context.Context, text string) ([]PRLink, error) {
 // path; GitLab reserves "-" as a path segment, so the first "-" ends the
 // project path. Any segments after the number, such as "/files", are a
 // subpage of the request.
-func promptPRRoute(path string) (repository, number, routePath string, found bool) {
-	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
+func promptPRRoute(u *url.URL) (repository, number, routePath string, found bool) {
+	segments := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
 	repoLen := slices.Index(segments, "-")
 	var numberAt int
 	switch {
@@ -235,6 +258,13 @@ func promptPRRoute(path string) (repository, number, routePath string, found boo
 		numberAt = repoLen + 2
 	case len(segments) > 3 && (segments[2] == "pull" || segments[2] == "pulls"):
 		repoLen, numberAt = 2, 3
+		// GitHub serves raw changes at the PR URL plus .diff or .patch.
+		// Keep the canonical number in both the identity and the URL.
+		if len(segments) == 4 && segments[2] == "pull" && strings.EqualFold(u.Host, "github.com") {
+			if n, ext, _ := strings.Cut(segments[numberAt], "."); ext == "diff" || ext == "patch" {
+				segments[numberAt] = n
+			}
+		}
 	default:
 		return "", "", "", false
 	}

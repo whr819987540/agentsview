@@ -32,12 +32,13 @@ func (im Importer) ImportExtracted(
 	}
 	config.ArchiveContent = im.DB.ArchiveContent()
 	config.CompleteSourceMirror = im.completeSourceMirror
+	config.OriginMetadata = im.OriginMetadata
 
 	engine := syncpkg.NewEngine(ctx, im.DB, config)
 	defer engine.Close()
 
 	if !im.Full {
-		if err := loadImportSkipCache(ctx, im.DB, im.Host, engine, layout); err != nil {
+		if err := serialize(ctx, func() error { return loadImportSkipCache(ctx, im.DB, im.Host, engine, layout) }); err != nil {
 			return stats, err
 		}
 	}
@@ -53,18 +54,19 @@ func (im Importer) ImportExtracted(
 		engineStats = engine.SyncAll(ctx, hostProgress(im.Host, im.Progress))
 	}
 	stats.SessionsSynced = engineStats.Synced + engineStats.TitlesUpdated
+	stats.ArchiveChanged = engineStats.ChangedArchive()
 	stats.SessionsTotal = engineStats.TotalSessions
 	stats.Skipped = engineStats.Skipped
 	stats.Failed = engineStats.Failed
 	stats.Deferred = engineStats.Deferred
 	stats.incomplete = !engineStats.ProcessingComplete()
-	if err := saveEngineSkipCache(ctx, im.DB, engine, layout.paths); err != nil {
+	if err := serialize(ctx, func() error { return saveEngineSkipCache(ctx, im.DB, engine, layout.paths) }); err != nil {
 		return stats, err
 	}
 	if err := ctx.Err(); err != nil {
 		return stats, err
 	}
-	if im.RequireComplete {
+	if im.RequireComplete && !tolerableFileFailures(engineStats) {
 		if err := requireCompleteProcessing(engineStats); err != nil {
 			return stats, err
 		}
@@ -72,14 +74,29 @@ func (im Importer) ImportExtracted(
 	return stats, nil
 }
 
+func tolerableFileFailures(stats syncpkg.SyncStats) bool {
+	return stats.Deferred == 0 && stats.OnlyFileFailures() &&
+		stats.AuthoritativeDiscoveryComplete() && stats.Synced > 0
+}
+
 func requireCompleteProcessing(stats syncpkg.SyncStats) error {
 	if stats.ProcessingComplete() {
 		return nil
 	}
-	return fmt.Errorf(
+	return incompleteImportError{stats}
+}
+
+type incompleteImportError struct{ stats syncpkg.SyncStats }
+
+func (e incompleteImportError) Error() string {
+	return fmt.Sprintf(
 		"remote import processing incomplete: aborted=%t failed=%d deferred=%d",
-		stats.Aborted, stats.Failed, stats.Deferred,
+		e.stats.Aborted, e.stats.Failed, e.stats.Deferred,
 	)
+}
+
+func (incompleteImportError) FailureSummary() string {
+	return "remote import processing incomplete; some sessions were not imported"
 }
 
 // importLayout maps stable remote paths to one prepared source root. Keeping

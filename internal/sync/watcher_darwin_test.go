@@ -93,6 +93,9 @@ func TestDarwinWatcherNativeSinkCollapsesBlockedConsumerOverflow(t *testing.T) {
 	consumerEntered := make(chan struct{})
 	releaseConsumer := make(chan struct{})
 	unblockConsumer := sync.OnceFunc(func() { close(releaseConsumer) })
+	// Small batch limits let a dozen events overflow both the entry and the
+	// path-byte bound.
+	const maxEntries, maxPathBytes = 8, 1024
 	watcher, err := newWatcherWithBackend(
 		0,
 		0,
@@ -105,8 +108,8 @@ func TestDarwinWatcherNativeSinkCollapsesBlockedConsumerOverflow(t *testing.T) {
 			return nil
 		},
 		backend,
-		defaultWatchBatchMaxEntries,
-		defaultWatchBatchMaxPathBytes,
+		maxEntries,
+		maxPathBytes,
 	)
 	require.NoError(t, err)
 	watcher.Start()
@@ -120,7 +123,7 @@ func TestDarwinWatcherNativeSinkCollapsesBlockedConsumerOverflow(t *testing.T) {
 	}}))
 	requireReceiveWithin(t, consumerEntered, time.Second)
 
-	const eventCount = defaultWatchBatchMaxEntries + 1024
+	const eventCount = maxEntries + 4
 	padding := strings.Repeat("x", 256)
 	events := make([]backendEvent, 0, eventCount)
 	for i := range eventCount {
@@ -145,8 +148,8 @@ func TestDarwinWatcherNativeSinkCollapsesBlockedConsumerOverflow(t *testing.T) {
 		watcher.eventSink.absorbHandoff()
 		pending := watcher.eventSink.pending
 		assert.True(t, pending.fullSync)
-		assert.LessOrEqual(t, len(pending.strings), defaultWatchBatchMaxEntries)
-		assert.LessOrEqual(t, pending.pathBytes, defaultWatchBatchMaxPathBytes)
+		assert.LessOrEqual(t, len(pending.strings), maxEntries)
+		assert.LessOrEqual(t, pending.pathBytes, maxPathBytes)
 	}()
 
 	first := requireReceiveWithin(t, batches, time.Second)
@@ -157,7 +160,7 @@ func TestDarwinWatcherNativeSinkCollapsesBlockedConsumerOverflow(t *testing.T) {
 	}, first)
 	unblockConsumer()
 	second := requireReceiveWithin(t, batches, time.Second)
-	assert.Equal(t, WatchBatch{FullSync: true, LostEvents: true}, second)
+	assert.Equal(t, WatchBatch{FullSync: true, LostEvents: true, Reasons: watchReasonPendingBytes}, second)
 	assert.Never(t, func() bool { return len(batches) != 0 }, 100*time.Millisecond, 10*time.Millisecond)
 }
 
@@ -306,19 +309,34 @@ func TestDarwinWatcherFilteredNativeDeliveryPreservesShallowTimer(t *testing.T) 
 
 func TestDarwinWatcherFileLifecycleAndNativeLatency(t *testing.T) {
 	root := t.TempDir()
-	watcher, batches := newDarwinTestWatcher(t, root, nil, darwinFSEventsLatency)
+	backend, err := newDarwinWatchBackend(nil, darwinFSEventsLatency)
+	require.NoError(t, err)
+	batches := make(chan WatchBatch, 32)
+	// The Go batch delay outlasts waitForDarwinBatch, so a native delivery
+	// that waited for it would never arrive in time.
+	watcher, err := newWatcherWithBackend(
+		time.Minute,
+		20*time.Millisecond,
+		func(_ context.Context, batch WatchBatch) error {
+			batches <- batch
+			return nil
+		},
+		backend,
+		defaultWatchBatchMaxEntries,
+		defaultWatchBatchMaxPathBytes,
+	)
+	require.NoError(t, err)
+	t.Cleanup(watcher.Stop)
+	result := watcher.WatchRecursiveBudgeted(root, 1)
+	require.NoError(t, result.Err)
+	require.Equal(t, 1, result.Watched)
 	watcher.Start()
 
 	path := filepath.Join(root, "session.jsonl")
-	createdAt := time.Now()
 	require.NoError(t, os.WriteFile(path, []byte("created"), 0o600))
 	created := waitForDarwinBatch(t, batches, func(batch WatchBatch) bool {
 		return slices.Contains(batch.Paths, path)
 	})
-	deliveryElapsed := time.Since(createdAt)
-	t.Logf("500ms FSEvents create delivery elapsed: %s", deliveryElapsed.Round(time.Millisecond))
-	assert.Less(t, deliveryElapsed, 900*time.Millisecond,
-		"native latency must not be followed by the configured 500ms Go batch delay")
 	assert.False(t, created.FullSync)
 
 	require.NoError(t, os.WriteFile(path, []byte("modified"), 0o600))
@@ -773,7 +791,7 @@ func (s *recordingDirectSink) TryAccumulate(fn func(func(backendEvent) bool) boo
 	return true
 }
 
-func (*recordingDirectSink) RetainAuthoritative(backendLifecycleToken) {}
+func (*recordingDirectSink) RetainAuthoritative(backendLifecycleToken, WatchSyncReasons) {}
 
 type noopDarwinStream struct{}
 
@@ -1790,7 +1808,10 @@ func TestDarwinWatcherFallbackRecoversNativeStreamsAndReleasesPolling(t *testing
 		Scopes: []PollingScope{{Agent: "agent-a", Root: root}},
 		Probe:  root,
 	}, requireReceiveWithin(t, polling, time.Second))
-	waitForDarwinBatch(t, batches, func(batch WatchBatch) bool { return batch.FullSync })
+	fallback := waitForDarwinBatch(t, batches, func(batch WatchBatch) bool { return batch.FullSync })
+	assert.Equal(t, watchReasonFallbackStarted|watchReasonNativeDrop, fallback.Reasons)
+	recovery := waitForDarwinBatch(t, batches, func(batch WatchBatch) bool { return batch.FullSync })
+	assert.Equal(t, watchReasonNativeRecovery, recovery.Reasons)
 	assert.Equal(t, darwinFallbackPollingObligationKey(root),
 		requireReceiveWithin(t, released, time.Second))
 	require.Eventually(t, func() bool {
@@ -2159,7 +2180,8 @@ func TestDarwinWatcherStartupStreamStartFailureFallsBack(t *testing.T) {
 	require.Equal(t, []RecursiveWatchResult{{Watched: 1}}, results)
 
 	watcher.Start()
-	waitForDarwinBatch(t, batches, func(batch WatchBatch) bool { return batch.FullSync })
+	fallback := waitForDarwinBatch(t, batches, func(batch WatchBatch) bool { return batch.FullSync })
+	assert.Equal(t, watchReasonFallbackStarted|watchReasonStreamStart, fallback.Reasons)
 	require.Eventually(t, func() bool {
 		return backend.fallbackPhaseValue() == darwinFallbackOpen
 	}, time.Second, time.Millisecond)
@@ -2744,7 +2766,8 @@ func TestDarwinWatcherShallowStartFailureFallbackPollsBeforeInvalidation(t *test
 	assert.Equal(t, []string{root, shallow}, requireReceiveWithin(t, coverage, time.Second))
 	requireReceiveWithin(t, invalidated, time.Second)
 	assert.True(t, requireReceiveWithin(t, invalidatedWithPolling, time.Second))
-	waitForDarwinBatch(t, batches, func(batch WatchBatch) bool { return batch.FullSync })
+	batch := waitForDarwinBatch(t, batches, func(batch WatchBatch) bool { return batch.FullSync })
+	assert.Equal(t, "fallback_started,shallow_start_failed", batch.Reasons.String())
 	require.Eventually(t, func() bool {
 		return backend.fallbackPhaseValue() == darwinFallbackOpen
 	}, time.Second, time.Millisecond)
@@ -3035,9 +3058,9 @@ func (s *stopAfterOneDirectSink) TryAccumulate(
 	return true
 }
 
-func (s *stopAfterOneDirectSink) RetainAuthoritative(token backendLifecycleToken) {
+func (s *stopAfterOneDirectSink) RetainAuthoritative(token backendLifecycleToken, reasons WatchSyncReasons) {
 	s.added++
-	s.event = backendEvent{Op: backendOpFullSync, Lifecycle: token}
+	s.event = backendEvent{Op: backendOpFullSync, Lifecycle: token, Reasons: reasons}
 	s.meaningful = true
 }
 

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -54,6 +55,7 @@ func engineWithDispatchHandler(
 // gap reconciliation and acknowledges startup, which must fire
 // OnStartupReconciled and open watcher dispatch.
 func TestStartupWorkerPathOpensWatcherDispatch(t *testing.T) {
+	t.Parallel()
 	cfg := testConfigWithClaudeFixture(t)
 	opened := make(chan struct{}, 1)
 	engine := engineWithDispatchHandler(t, cfg, opened)
@@ -77,22 +79,39 @@ func TestStartupWorkerPathOpensWatcherDispatch(t *testing.T) {
 	}
 }
 
+type startupReconcilerFunc func(context.Context, []string, bool) error
+
+func (f startupReconcilerFunc) ReconcileStartupWatchRoots(ctx context.Context, roots []string, full bool) error {
+	return f(ctx, roots, full)
+}
+
+type yieldOnlyGapError struct{}
+
+func (yieldOnlyGapError) Error() string                      { return "yielded" }
+func (yieldOnlyGapError) ReconciliationRetryYieldOnly() bool { return true }
+
 func TestCompleteWorkerStartupReconciliationLogsLifecycle(t *testing.T) {
 	tests := []struct {
-		name        string
-		roots       []string
-		err         error
-		wantOutcome string
-		wantQueued  bool
+		name          string
+		roots         []string
+		err           error
+		wantOutcome   string
+		wantQueued    bool
+		retryRetained bool
+		wantErr       error
 	}{
 		{name: "no roots", wantOutcome: "completed"},
 		{
-			name:        "failed reconciliation",
-			roots:       []string{"/sessions"},
-			err:         errors.New("reconciliation failed"),
-			wantOutcome: "failed",
-			wantQueued:  true,
+			name:          "failed reconciliation",
+			roots:         []string{"/sessions"},
+			err:           errors.New("reconciliation failed"),
+			wantOutcome:   "failed",
+			wantQueued:    true,
+			retryRetained: true,
+			wantErr:       errors.New("reconciliation failed"),
 		},
+		{name: "yield retained", roots: []string{"/sessions"}, err: yieldOnlyGapError{}, wantOutcome: "completed", wantQueued: true, retryRetained: true},
+		{name: "yield unavailable", roots: []string{"/sessions"}, err: yieldOnlyGapError{}, wantOutcome: "failed", wantQueued: true, wantErr: yieldOnlyGapError{}},
 	}
 
 	for _, tc := range tests {
@@ -103,11 +122,11 @@ func TestCompleteWorkerStartupReconciliationLogsLifecycle(t *testing.T) {
 			var recordedErr error
 			completeWorkerStartupReconciliation(
 				t.Context(), tc.roots, syncpkg.SyncStats{}, func(bool) {},
-				func(context.Context, []string, bool) error {
+				startupReconcilerFunc(func(context.Context, []string, bool) error {
 					reconcileCalls++
 					return tc.err
-				},
-				func(syncpkg.WatchBatch) { queued = true },
+				}),
+				func(syncpkg.WatchBatch) bool { queued = true; return tc.retryRetained },
 				func(_ syncpkg.SyncStats, errorValue error) { recordedErr = errorValue },
 			)
 
@@ -119,7 +138,7 @@ func TestCompleteWorkerStartupReconciliationLogsLifecycle(t *testing.T) {
 			assert.Contains(t, output, "outcome="+tc.wantOutcome)
 			assert.Equal(t, len(tc.roots) > 0, reconcileCalls > 0)
 			assert.Equal(t, tc.wantQueued, queued)
-			assert.Equal(t, tc.err, recordedErr)
+			assert.Equal(t, tc.wantErr, recordedErr)
 		})
 	}
 }
@@ -130,6 +149,7 @@ func TestCompleteWorkerStartupReconciliationLogsLifecycle(t *testing.T) {
 // maintenance must not acquire the sync mutex before that reconciliation.
 // The gate opens only through RecordStartupReconciled.
 func TestStartupWorkerPathDefersMaintenanceUntilReconciled(t *testing.T) {
+	t.Parallel()
 	cfg := testConfigWithClaudeFixture(t)
 	database := dbtest.OpenTestDBAt(t, cfg.DBPath)
 	engine := syncpkg.NewEngine(t.Context(), database, syncpkg.EngineConfig{
@@ -372,6 +392,13 @@ func TestStartupWorkerOutcomeDiscriminatesSpawnFromRanFailed(t *testing.T) {
 			wantDone: false,
 		},
 		{
+			name:       "completed discovery with file failures",
+			result:     workerResult{Status: "failed", Synced: 1, Failed: 1, OnlyFileFailures: true, DiscoveryComplete: true},
+			err:        &workerReportedError{detail: "worker failed"},
+			wantDone:   true,
+			wantSynced: 1,
+		},
+		{
 			name: "ran and failed carries aborted result",
 			result: workerResult{
 				Status: "aborted", Synced: 1, DiscoveryComplete: false,
@@ -405,6 +432,7 @@ func TestStartupWorkerOutcomeDiscriminatesSpawnFromRanFailed(t *testing.T) {
 }
 
 func TestFormatStartupWorkerIncompleteMessage(t *testing.T) {
+	t.Parallel()
 	syncErr := errors.New("startup worker: sync worker emitted 0 terminal results, want exactly 1")
 
 	inPlace := formatStartupWorkerIncompleteMessage(syncErr, false)
@@ -511,7 +539,7 @@ func TestStartupWorkerLostResultRetriesParentLinks(t *testing.T) {
 	require.NotNil(t, child)
 	require.Nil(t, child.ParentSessionID)
 	completeWorkerStartupReconciliation(t.Context(), reconcileRootPaths(cfg), statsFromWorkerResult(carried),
-		engine.RetainSubagentLinkRetry, engine.ReconcileWatchRoots, func(syncpkg.WatchBatch) { assert.Fail(t, "unchanged gap should succeed") },
+		engine.RetainSubagentLinkRetry, engine, func(syncpkg.WatchBatch) bool { assert.Fail(t, "unchanged gap should succeed"); return false },
 		engine.RecordStartupReconciled)
 	child, err = database.GetSession(t.Context(), "startup-child")
 	require.NoError(t, err)
@@ -526,6 +554,7 @@ func TestStartupWorkerLostResultRetriesParentLinks(t *testing.T) {
 }
 
 func TestStatsFromWorkerResultMapsDiscoveryOntoAborted(t *testing.T) {
+	t.Parallel()
 	complete := statsFromWorkerResult(workerResult{
 		Status: "ok", Synced: 5, Skipped: 1, Failed: 0, DiscoveryComplete: true,
 	})
@@ -540,15 +569,17 @@ func TestStatsFromWorkerResultMapsDiscoveryOntoAborted(t *testing.T) {
 	assert.False(t, incomplete.AuthoritativeDiscoveryComplete())
 }
 
-func TestSyncWorkerChildArgsForwardsServeConfigFlags(t *testing.T) {
+func TestSyncWorkerChildArgsForwardsStartupAndServeConfigFlags(t *testing.T) {
+	t.Parallel()
 	parent := []string{
 		"serve", "--host", "0.0.0.0", "--port", "9999",
 		"--background", "--pprof",
 	}
-	args := syncWorkerChildArgs(parent, syncWorkerRequest{Mode: "startup"})
+	args := syncWorkerChildArgs(parent, syncWorkerRequest{Mode: "startup", Startup: true})
 
 	require.Equal(t, "sync-worker", args[0])
 	assert.Equal(t, []string{"--mode", "startup"}, args[1:3])
+	assert.Contains(t, args, "--startup")
 	assert.Contains(t, args, "--host=0.0.0.0", "serve config flag forwarded")
 	assert.Contains(t, args, "--port=9999", "serve config flag forwarded")
 	for _, a := range args {
@@ -684,4 +715,70 @@ func TestSyncWorkerMainHelperProcess(t *testing.T) {
 		}
 	}
 	require.FailNow(t, "missing helper args")
+}
+
+func TestStartDeferredArchiveTaskAfterWaitsForStartupWorker(t *testing.T) {
+	t.Run("waits until ready closes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ready := make(chan struct{})
+			started := make(chan struct{}, 1)
+			done := startDeferredArchiveTaskAfter(t.Context(), ready, nil, "test task", func(context.Context) error {
+				started <- struct{}{}
+				return nil
+			})
+			synctest.Wait()
+			select {
+			case <-started:
+				require.FailNow(t, "deferred archive task started before startup worker completed")
+			default:
+			}
+			close(ready)
+			<-started
+			<-done
+		})
+	})
+
+	t.Run("stops cleanly on context cancel before ready", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			ready := make(chan struct{})
+			ran := false
+			done := startDeferredArchiveTaskAfter(ctx, ready, nil, "test task", func(context.Context) error {
+				ran = true
+				return nil
+			})
+			synctest.Wait()
+			cancel()
+			<-done
+			assert.False(t, ran)
+		})
+	})
+}
+
+func TestUnavailableWatcherQueueRetainsUpgrade(t *testing.T) {
+	t.Setenv("T3CODE_HOME", t.TempDir())
+	original := newFileWatcher
+	t.Cleanup(func() { newFileWatcher = original })
+	newFileWatcher = func(time.Duration, time.Duration, syncpkg.WatchCallback, []string, syncpkg.WatcherOptions) (*syncpkg.Watcher, error) {
+		return nil, errors.New("unavailable")
+	}
+	watcher := startFileWatcher(config.Config{}, time.Second, nil, nil, syncpkg.WatcherOptions{})
+	assert.Nil(t, watcher.queueRetry)
+	cfg := testConfigWithClaudeFixture(t)
+	database, _ := openTestWriteDB(t, cfg)
+	require.NoError(t, database.Update(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(t.Context(), "INSERT OR REPLACE INTO stats(key, value) VALUES ('scoped_upgrade_pending', 1)")
+		return err
+	}))
+	ingestion := &daemonIngestion{watchers: &ingestionWatchers{queueRetry: watcher.queueRetry}}
+	ecfg := workerEngineConfig(cfg)
+	ecfg.OnRebuildDeferred = ingestion.QueueWatchRetry
+	engine := syncpkg.NewEngine(t.Context(), database, ecfg)
+	t.Cleanup(engine.Close)
+	result := workerResult{Status: "failed", DiscoveryComplete: true, Failed: 1, OnlyFileFailures: true, FileRetry: syncpkg.WatchBatch{Paths: []string{"/unreadable"}}}
+	stats := statsFromWorkerResult(result)
+	assert.False(t, queueWorkerRetries(t.Context(), engine, database, result, &stats, &workerReportedError{detail: "unreadable"}, true))
+	pending, err := database.ScopedUpgradePending(t.Context())
+	require.NoError(t, err)
+	assert.True(t, pending)
 }

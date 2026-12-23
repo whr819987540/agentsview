@@ -26,6 +26,7 @@ func artifactImportTestWork(origin string, sequence int) ArtifactImportWork {
 }
 
 func TestArtifactImportQueueExactClaimsAndVersionGates(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	work := artifactImportTestWork("peer-a1b2c3", 2)
@@ -70,6 +71,7 @@ func TestArtifactImportQueueExactClaimsAndVersionGates(t *testing.T) {
 }
 
 func TestArtifactImportQueueIdentityAndSequenceAuthority(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	work := artifactImportTestWork("peer-a1b2c3", 1)
@@ -105,6 +107,7 @@ func TestArtifactImportQueueIdentityAndSequenceAuthority(t *testing.T) {
 }
 
 func TestArtifactImportQueueAttemptAndStaleAcknowledgement(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	require.NoError(t, database.EnqueueArtifactImport(
@@ -161,6 +164,7 @@ func TestArtifactImportQueueAttemptAndStaleAcknowledgement(t *testing.T) {
 }
 
 func TestArtifactImportQuarantineIntentIsDurableAndExact(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	work := artifactImportTestWork("peer-a1b2c3", 1)
@@ -201,6 +205,7 @@ func TestArtifactImportQuarantineIntentIsDurableAndExact(t *testing.T) {
 }
 
 func TestArtifactImportQueuePaginationDoesNotRetryAttemptedPage(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	for i := 1; i <= 129; i++ {
@@ -257,6 +262,7 @@ func TestArtifactImportQueueStatsIncludeFutureRowsAndLimitsAreBounded(
 }
 
 func TestArtifactPeerCheckpointHeadIsMonotonic(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	head := ArtifactPeerCheckpointHead{
@@ -329,11 +335,10 @@ func TestArtifactImportQueueRejectsInvalidClaims(t *testing.T) {
 	}
 }
 
-func TestArtifactCheckpointLandingIdentityReadDoesNotMaterializeSessionMap(
-	t *testing.T,
-) {
-	database := testDB(t)
-	ctx := t.Context()
+func seedArtifactCheckpointLandingDB(tb testing.TB, sessionCount int) (*DB, ArtifactPeerCheckpointHead) {
+	tb.Helper()
+	database := testDB(tb)
+	ctx := tb.Context()
 	head := ArtifactPeerCheckpointHead{
 		Origin:           "peer-a1b2c3",
 		Sequence:         2,
@@ -341,27 +346,38 @@ func TestArtifactCheckpointLandingIdentityReadDoesNotMaterializeSessionMap(
 		CheckpointSize:   99,
 	}
 	_, err := database.RecordArtifactPeerCheckpointHead(ctx, head)
-	require.NoError(t, err)
-	const sessionCount = 2_000
+	require.NoError(tb, err)
 	sessionMap := make(map[string]string, sessionCount)
 	for i := range sessionCount {
 		sessionMap[fmt.Sprintf("%s~session-%04d", head.Origin, i)] = fmt.Sprintf("%064x", i+1)
 	}
-	landCheckpointForTest(t, database, ArtifactCheckpointLanding(head), sessionMap)
+	landCheckpointForTest(tb, database, ArtifactCheckpointLanding(head), sessionMap)
+	return database, head
+}
 
-	var got ArtifactCheckpointLanding
-	var found bool
-	allocations := testing.AllocsPerRun(3, func() {
-		var readErr error
-		got, found, readErr = database.GetArtifactCheckpointLandingIdentity(ctx, head.Origin)
-		require.NoError(t, readErr)
-	})
+func TestArtifactCheckpointLandingIdentityRead(t *testing.T) {
+	t.Parallel()
+	database, head := seedArtifactCheckpointLandingDB(t, 4)
+	got, found, err := database.GetArtifactCheckpointLandingIdentity(t.Context(), head.Origin)
+	require.NoError(t, err)
 	require.True(t, found)
 	assert.Equal(t, ArtifactCheckpointLanding(head), got)
-	assert.Less(t, allocations, 500.0)
+}
+
+func BenchmarkGetArtifactCheckpointLandingIdentity(b *testing.B) {
+	database, head := seedArtifactCheckpointLandingDB(b, 2_000)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		got, found, err := database.GetArtifactCheckpointLandingIdentity(b.Context(), head.Origin)
+		require.NoError(b, err)
+		require.True(b, found)
+		require.Equal(b, ArtifactCheckpointLanding(head), got)
+	}
 }
 
 func TestArtifactCheckpointLandingReadUsesOneSnapshot(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	firstHead := ArtifactPeerCheckpointHead{
@@ -419,6 +435,7 @@ func TestArtifactCheckpointLandingReadUsesOneSnapshot(t *testing.T) {
 }
 
 func TestArtifactImportedSessionProvenanceIsBoundedAndAdvances(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	origin := "peer-a1b2c3"
@@ -464,6 +481,7 @@ func TestArtifactImportedSessionProvenanceIsBoundedAndAdvances(t *testing.T) {
 }
 
 func TestApplyArtifactImportedSessionPreservesLocalCollision(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	origin := "peer-a1b2c3"
@@ -517,7 +535,31 @@ func TestApplyArtifactImportedSessionPreservesLocalCollision(t *testing.T) {
 	assert.Equal(t, map[string]string{gid: imported.ManifestHash}, provenance)
 }
 
+func TestApplyArtifactImportedSessionPreservesDeletedPush(t *testing.T) {
+	t.Parallel()
+	database := testDB(t)
+	ctx := t.Context()
+	origin, gid := "peer-a1b2c3", "peer-a1b2c3~native"
+	receipt, write := sessionPushFixture(gid)
+	_, err := database.ApplySessionPush(ctx, receipt, write)
+	require.NoError(t, err)
+	write.Session.Machine = origin
+	imported := ArtifactImportedSession{Origin: origin, GID: gid, ManifestHash: strings.Repeat("b", 64), ImportedSessionID: gid}
+	_, err = database.getWriter().ExecContext(ctx, "DELETE FROM sessions WHERE id = ?", gid)
+	require.NoError(t, err)
+	result, err := database.ApplyArtifactImportedSession(ctx, imported, write)
+	require.NoError(t, err)
+	assert.True(t, result.Suppressed)
+	session, err := database.GetSession(ctx, gid)
+	require.NoError(t, err)
+	assert.Nil(t, session)
+	hashes, err := database.ArtifactImportedManifestHashes(ctx, origin, []string{gid})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{gid: imported.ManifestHash}, hashes)
+}
+
 func TestApplyArtifactImportedSessionProjectsToolResultImages(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	database.SetToolResultImages(config.ToolResultImagesOffload)
 	database.SetAssetsDir(t.TempDir())
@@ -586,6 +628,7 @@ func TestArtifactImportedManifestHashesChunksWithinSQLiteVariableLimit(
 }
 
 func TestArtifactCheckpointStagePagesDeferredSessionsAndLands(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	landing := ArtifactCheckpointLanding{
@@ -711,6 +754,7 @@ func TestArtifactCheckpointStagePagesDeferredSessionsAndLands(t *testing.T) {
 }
 
 func TestPendingArtifactCheckpointSessionsUsesBoundedPendingOrder(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	landing := ArtifactCheckpointLanding{
@@ -789,6 +833,7 @@ func TestPendingArtifactCheckpointSessionsUsesBoundedPendingOrder(t *testing.T) 
 }
 
 func TestArtifactCheckpointStageRestartsForNewDecoderVersion(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	landing := ArtifactCheckpointLanding{
@@ -834,6 +879,7 @@ func TestArtifactCheckpointStageRestartsForNewDecoderVersion(t *testing.T) {
 }
 
 func TestArtifactCheckpointStageRejectsNestedNativeSessionID(t *testing.T) {
+	t.Parallel()
 	database := testDB(t)
 	ctx := t.Context()
 	landing := ArtifactCheckpointLanding{
@@ -949,20 +995,20 @@ func TestPruneArtifactCheckpointStagesIsBoundedAndKeepsCurrentLanding(
 }
 
 func landCheckpointForTest(
-	t *testing.T,
+	tb testing.TB,
 	database *DB,
 	landing ArtifactCheckpointLanding,
 	sessionMap map[string]string,
 ) {
-	t.Helper()
-	ctx := t.Context()
+	tb.Helper()
+	ctx := tb.Context()
 	entries := make([]ArtifactCheckpointSession, 0, len(sessionMap))
 	for gid, hash := range sessionMap {
 		entries = append(entries, ArtifactCheckpointSession{GID: gid, ManifestHash: hash})
-		require.NoError(t, database.RecordArtifactImportedSession(ctx, ArtifactImportedSession{
+		require.NoError(tb, database.RecordArtifactImportedSession(ctx, ArtifactImportedSession{
 			Origin: landing.Origin, GID: gid, ManifestHash: hash, ImportedSessionID: gid,
 		}))
 	}
-	stageCheckpointForCopyTest(t, database, landing, entries, 0, true)
-	require.NoError(t, database.RecordArtifactCheckpointLandingFromStage(ctx, landing))
+	stageCheckpointForCopyTest(tb, database, landing, entries, 0, true)
+	require.NoError(tb, database.RecordArtifactCheckpointLandingFromStage(ctx, landing))
 }

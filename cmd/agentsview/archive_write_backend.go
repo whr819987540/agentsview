@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/pricingrefresh"
+	"go.kenn.io/agentsview/internal/remotesync"
 	"go.kenn.io/agentsview/internal/storage"
 	syncpkg "go.kenn.io/agentsview/internal/sync"
 )
@@ -312,6 +313,9 @@ func resolveArchiveWriteBackend(
 	appCfg config.Config,
 	intent transportIntent,
 ) (archiveWriteBackend, func(), error) {
+	if appCfg.HostedRawMode() {
+		return nil, nil, config.ErrHostedRawMode
+	}
 	tr, err := ensureTransportContext(
 		ctx, &appCfg, intent, 0,
 	)
@@ -471,8 +475,16 @@ func (b daemonArchiveWriteBackend) ReplicaPush(
 	if err != nil {
 		return storage.PushResult{}, err
 	}
+	renderProgress := newReplicaPushProgressPrinter()
+	if cfg.Health != nil {
+		baseRender := renderProgress
+		renderProgress = func(p storage.PushProgress) {
+			cfg.Health.progress(p)
+			baseRender(p)
+		}
+	}
 	onProgress, finish := daemonPushProgress(
-		backend.DisplayName(), newReplicaPushProgressPrinter(),
+		backend.DisplayName(), renderProgress,
 	)
 	defer finish()
 	request := apiclient.DaemonPushRequest{
@@ -651,19 +663,6 @@ func (b *localArchiveWriteBackend) ReplicaPush(
 			return storage.PushResult{}, err
 		}
 	}
-	didResync, err := runLocalSyncAuthoritative(
-		ctx, b.appCfg, b.database, cfg.Full,
-	)
-	if err != nil {
-		return storage.PushResult{}, err
-	}
-	if storage.StoresFriction(backend) {
-		backfillFrictionBeforePush(ctx, b.appCfg, b.database)
-	}
-	if err := ctx.Err(); err != nil {
-		return storage.PushResult{}, err
-	}
-
 	var vectorSource storage.VectorPushSource
 	if embedder != nil {
 		vectorSource = embedder
@@ -683,12 +682,34 @@ func (b *localArchiveWriteBackend) ReplicaPush(
 		OnStage:       printReplicaPushStage(backend.DisplayName()),
 	}
 	defer session.Close()
+	// Connect before the local sync so an unreachable replica fails before
+	// discovery and the file scan. The push reuses this connection.
+	if err := session.Open(ctx); err != nil {
+		return storage.PushResult{}, storage.PushNotStartedError{Err: err}
+	}
+
+	didResync, err := runLocalSyncAuthoritative(
+		ctx, b.appCfg, b.database, cfg.Full,
+	)
+	if err != nil {
+		return storage.PushResult{}, err
+	}
+	if storage.StoresFriction(backend) {
+		backfillFrictionBeforePush(ctx, b.appCfg, b.database)
+	}
+	if err := ctx.Err(); err != nil {
+		return storage.PushResult{}, err
+	}
+	printer := newReplicaPushProgressPrinter()
 	result, err := session.Push(ctx, storage.PushOptions{
 		Full:                           cfg.Full || didResync,
 		RewriteUnchanged:               cfg.Full,
 		ScopeVectorsToChangedSessions:  cfg.ScopeVectorsToChangedSessions,
 		LastReconciledVectorGeneration: cfg.LastReconciledVectorGeneration,
-	}, newReplicaPushProgressPrinter())
+	}, func(p storage.PushProgress) {
+		cfg.Health.progress(p)
+		printer(p)
+	})
 	fmt.Print("\r\033[K")
 	return result, err
 }
@@ -730,6 +751,17 @@ func (b *localArchiveWriteBackend) ReplicaPushWatch(
 	interval time.Duration,
 ) error {
 	debounce, interval = watchTimings(debounce, interval)
+	var hosts []config.RemoteHost
+	if backend.Name() == "pg" {
+		if err := b.appCfg.ValidateAutomaticRemoteHosts(); err != nil {
+			return err
+		}
+		for _, host := range b.appCfg.RemoteHosts {
+			if host.Interval > 0 {
+				hosts = append(hosts, host)
+			}
+		}
+	}
 	var embedder *replicaEmbedder
 	var emitter syncpkg.Emitter
 	if cfg.Embed {
@@ -785,6 +817,9 @@ func (b *localArchiveWriteBackend) ReplicaPushWatch(
 	}
 	pusher.vectors.fullPending = cfg.Full
 	pusher.vectors.rewritePending = cfg.Full
+	if cfg.Health != nil {
+		pusher.onProgress = cfg.Health.progress
+	}
 	defer pusher.session.Close()
 
 	fmt.Printf(
@@ -807,7 +842,7 @@ func (b *localArchiveWriteBackend) ReplicaPushWatch(
 		}
 		return err
 	}
-	return archivePushWatch{
+	watch := archivePushWatch{
 		hooks:    b.watchHooks,
 		appCfg:   b.appCfg,
 		engine:   engine,
@@ -818,7 +853,76 @@ func (b *localArchiveWriteBackend) ReplicaPushWatch(
 		full:     cfg.Full,
 		push:     ignoreWatchBatch(push),
 		wake:     cfg.LifecycleWake,
-	}.run(ctx)
+	}
+	if len(hosts) > 0 {
+		fullPulls := new(remoteFullPulls)
+		watch.startupSync = pgWatchStartupSync(b.appCfg, b.database, hosts, fullPulls)
+		watch.startRemotes = func(ctx context.Context, loop *pushLoop) {
+			emitter := syncpkg.NotifyTeeEmitter{Notify: loop.NotifyDirty}
+			if embedder != nil {
+				emitter.Primary = embedder
+			}
+			var workers stdsync.WaitGroup
+			for _, host := range hosts {
+				workers.Go(func() {
+					attempt := scheduledRemoteAttempt(ctx, b.appCfg, b.database, engine, host, fullPulls)
+					runRemoteHostSyncLoop(ctx, host.Host, host.Interval, notifyPartialRemote(attempt, emitter), emitter, nil, nil)
+				})
+			}
+			workers.Wait()
+		}
+	}
+	return watch.run(ctx)
+}
+
+// scheduledRemoteAttempt is one watcher pull of host: the HTTP cleanup registry
+// first, then the host's fixed timeout, so waiting for other pulls is never
+// charged. The pull is full while fullPulls still holds a request for host.
+func scheduledRemoteAttempt(ctx context.Context, cfg config.Config, database *db.DB, engine *syncpkg.Engine, host config.RemoteHost, fullPulls *remoteFullPulls) func() (bool, error) {
+	return remoteHostSyncFunc(ctx, cfg, database, engine, host, fullPulls.run(runRemoteHostSync))
+}
+
+func notifyPartialRemote(attempt func() (bool, error), emitter syncpkg.Emitter) func() (bool, error) {
+	return func() (bool, error) {
+		changed, err := attempt()
+		if changed && err != nil {
+			emitter.Emit("sessions")
+		}
+		return changed, err
+	}
+}
+
+// remoteFullPulls tracks push-watcher hosts that still owe a full pull after a
+// rebuild until that full pull succeeds.
+type remoteFullPulls struct {
+	mu      stdsync.Mutex
+	pending map[string]bool
+}
+
+func (p *remoteFullPulls) request(hosts []config.RemoteHost) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pending == nil {
+		p.pending = make(map[string]bool, len(hosts))
+	}
+	for _, host := range hosts {
+		p.pending[host.Host] = true
+	}
+}
+
+func (p *remoteFullPulls) run(run remoteSyncRunner) remoteSyncRunner {
+	return func(ctx context.Context, cfg config.Config, database *db.DB, host config.RemoteHost, full bool) (remotesync.SyncStats, error) {
+		p.mu.Lock()
+		full = full || p.pending[host.Host]
+		p.mu.Unlock()
+		stats, err := run(ctx, cfg, database, host, full)
+		if err == nil && full {
+			p.mu.Lock()
+			delete(p.pending, host.Host)
+			p.mu.Unlock()
+		}
+		return stats, err
+	}
 }
 
 // startWatchEngine prepares a watch that owns the archive and returns the sync

@@ -81,25 +81,11 @@ describe("ArchiveContentSettings", () => {
     expect(getByRole("radio", { name: "Offload" }).getAttribute("aria-checked")).toBe("true");
   });
 
-  it("shows the restart notice while the server reports the saved policy as pending", async () => {
-    settingsService.putApiV1Settings
-      .mockResolvedValueOnce(makeSettingsResponse("drop"))
-      .mockResolvedValueOnce(makeSettingsResponse("keep"));
-    const { getByRole, findByRole, queryByRole } = render(ArchiveContentSettings);
-
-    await fireEvent.click(getByRole("radio", { name: "Drop" }));
-    expect(await findByRole("button", { name: "Restart now" })).toBeTruthy();
-    expect(getByRole("status").textContent).toContain("after AgentsView restarts");
-
-    await fireEvent.click(getByRole("radio", { name: "Keep" }));
-    await vi.waitFor(() => expect(queryByRole("status")).toBeNull());
-  });
-
-  it("keeps the pending restart notice when the save fails", async () => {
+  it("keeps the saved policy selected when the save fails", async () => {
     settingsService.putApiV1Settings
       .mockResolvedValueOnce(makeSettingsResponse("drop"))
       .mockRejectedValueOnce(new Error("write refused"));
-    const { getByRole, queryByRole } = render(ArchiveContentSettings);
+    const { getByRole } = render(ArchiveContentSettings);
 
     await fireEvent.click(getByRole("radio", { name: "Drop" }));
     await fireEvent.click(getByRole("radio", { name: "Offload" }));
@@ -111,21 +97,7 @@ describe("ArchiveContentSettings", () => {
     // The rejected write leaves the stored policy alone, so the control stays
     // on the value the daemon still holds.
     expect(getByRole("radio", { name: "Drop" }).getAttribute("aria-checked")).toBe("true");
-    expect(queryByRole("status")).toBeTruthy();
     expect(settings.saveError).toBe("write refused");
-  });
-
-  // The fork keeps the hint as one plain sentence; upstream's #2767 set the
-  // command inside it as code.
-  it("shows the whole hint sentence, migrate command included", () => {
-    const { container } = render(ArchiveContentSettings);
-
-    const hint = container.querySelector(".setting-hint");
-    expect(hint?.textContent?.replace(/\s+/g, " ").trim()).toBe(
-      "Saved results keep the image setting they had when saved. Switching back to " +
-        "Keep won't restore images already removed. Run agentsview db migrate " +
-        "--images to move stored images to separate files.",
-    );
   });
 
   it("disables all radios when settings are read-only", () => {

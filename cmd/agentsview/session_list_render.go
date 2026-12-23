@@ -25,9 +25,7 @@ const activeMarker = "●"
 // sessionActivityTime returns a session's last-activity time: EndedAt if
 // present and parseable, else StartedAt, else CreatedAt, else the zero time.
 // Timestamps are stored as RFC3339/RFC3339Nano strings, so both layouts are
-// accepted. CreatedAt is the final fallback so AGE and the in-flight marker
-// agree with the backend active_since filter and recent sort, which fall back
-// to COALESCE(ended_at, started_at, created_at).
+// accepted.
 func sessionActivityTime(s db.Session) time.Time {
 	for _, ts := range []*string{s.EndedAt, s.StartedAt} {
 		if ts == nil {
@@ -119,6 +117,15 @@ func sessionDisplayName(s db.Session) string {
 // emDash stands in for empty optional fields (codex sessions have no cwd
 // or branch) so a column reads as intentionally-absent, not blank.
 const emDash = "—"
+
+// sessionModelsCell shows "n/a" when the server cannot report models, so a
+// session that used models is not shown as having none.
+func sessionModelsCell(models []string, unavailable bool) string {
+	if unavailable {
+		return "n/a"
+	}
+	return orEmDash(strings.Join(models, ","))
+}
 
 // orEmDash returns s, or an em dash when s is blank.
 func orEmDash(s string) string {

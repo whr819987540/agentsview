@@ -66,6 +66,7 @@ func (s *Store) searchContentSemanticPG(
 			Relationship:       info.relationshipType,
 			ParentSessionID:    info.parentSessionID,
 			Sidechain:          info.isSidechain,
+			System:             info.isSystem,
 			Timestamp:          info.timestamp,
 			Snippet:            f.SemanticSnippet(info.content, h.Snippet),
 			Score:              &score,
@@ -154,7 +155,7 @@ type pgSemanticHitInfo struct {
 	deletedAt                                *string
 	transcriptRevision                       string
 	relationshipType, parentSessionID        string
-	isSidechain                              bool
+	isSidechain, isSystem                    bool
 }
 
 // enrichSemanticHitsPG looks up session/message metadata for hits' anchor
@@ -183,7 +184,7 @@ SELECT m.session_id, s.project, s.agent, s.machine, COALESCE(s.display_name, s.s
        m.timestamp, m.content, COALESCE(m.dialogue_text, m.content),
        s.transcript_revision,
        s.relationship_type, COALESCE(s.parent_session_id, ''),
-       m.is_sidechain
+       m.is_sidechain, m.is_system
   FROM (SELECT unnest($1::text[]) AS session_id,
                unnest($2::int[]) AS ordinal) h
   JOIN messages m ON m.session_id = h.session_id AND m.ordinal = h.ordinal
@@ -204,7 +205,7 @@ SELECT m.session_id, s.project, s.agent, s.machine, COALESCE(s.display_name, s.s
 			&info.role, &ref.Ordinal, &ts, &info.content, &info.dialogueContent,
 			&info.transcriptRevision,
 			&info.relationshipType, &info.parentSessionID,
-			&info.isSidechain); err != nil {
+			&info.isSidechain, &info.isSystem); err != nil {
 			return nil, fmt.Errorf("scan pg semantic hit: %w", err)
 		}
 		if ts != nil {

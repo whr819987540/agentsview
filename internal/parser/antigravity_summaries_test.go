@@ -21,6 +21,7 @@ const (
 )
 
 func TestAntigravityProviderAppliesSummaryStore(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dbPath := filepath.Join(root, "conversations", summaryTestID+".db")
 	writeAntigravityIDEProviderFixture(t, root, summaryTestID)
@@ -167,7 +168,7 @@ func TestAntigravityProviderSummaryResolutionStates(t *testing.T) {
 	}
 }
 
-func TestAntigravityProviderMarksRemoteWorkspace(t *testing.T) {
+func TestAntigravityProviderPreservesRemoteWorkspace(t *testing.T) {
 	tests := map[string]func(string) ProviderConfig{
 		"path rewriter": func(root string) ProviderConfig {
 			return ProviderConfig{
@@ -201,13 +202,13 @@ func TestAntigravityProviderMarksRemoteWorkspace(t *testing.T) {
 			source, ok, err := provider.FindSource(t.Context(), FindSourceRequest{RawSessionID: summaryTestID})
 			require.NoError(t, err)
 			require.True(t, ok)
-			assert.Equal(t, SourceCwdResolution{State: SourceCwdRemote}, source.CwdResolution)
+			assert.Equal(t, SourceCwdResolution{State: SourceCwdResolved, Path: workspace}, source.CwdResolution)
 			assert.Equal(t, workspace, source.ProjectHint)
 
 			outcome, err := provider.Parse(t.Context(), ParseRequest{Source: source})
 			require.NoError(t, err)
 			require.Len(t, outcome.Results, 1)
-			assert.Empty(t, outcome.Results[0].Result.Session.Cwd)
+			assert.Equal(t, workspace, outcome.Results[0].Result.Session.Cwd)
 			assert.Equal(t, "recorded_project", outcome.Results[0].Result.Session.Project)
 		})
 	}

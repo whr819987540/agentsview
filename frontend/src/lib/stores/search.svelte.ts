@@ -1,9 +1,10 @@
-import { debounce } from "@kenn-io/kit-ui";
+import { debounce, Setting } from "@kenn-io/kit-ui";
 import { SearchService, SessionsService } from "../api/generated/index.js";
 import { ApiError, getServerUrl, isAbortError, isTransient } from "../api/runtime.js";
 import type { DbSearchResult as SearchResult, DbSession } from "../api/generated/index.js";
 import type { GetApiV1SearchParams } from "../api/generated/models/getApiV1SearchParams.js";
 import { resolveRange, type RangeSelection } from "../components/shared/rangeSelection.js";
+import { oneOf } from "../utils/settings.js";
 import { reportErrorShown, reportTelemetry } from "../utils/telemetry.js";
 import { isSessionIdQuery, sessionIdsParam, sessionLookupPartial } from "../utils/go-to-session.js";
 
@@ -47,31 +48,12 @@ interface ContentSearchMatch {
   deleted_at?: string;
 }
 
-type SearchModeStorage = Pick<Storage, "getItem" | "setItem">;
-
 export const SEARCH_MODE_STORAGE_KEY = "agentsview-search-mode";
 const SEARCH_DEBOUNCE_MS = 300;
 const PALETTE_RESULT_LIMIT = 30;
 const CONTENT_SEARCH_LIMIT = 120;
 const SESSION_ID_MATCH_LIMIT = 5;
 const SEARCH_MODES: readonly SearchMode[] = ["fulltext", "semantic", "hybrid"];
-
-function availableStorage(): SearchModeStorage | null {
-  try {
-    return typeof localStorage === "undefined" ? null : localStorage;
-  } catch {
-    return null;
-  }
-}
-
-function loadMode(storage: SearchModeStorage | null): SearchMode {
-  try {
-    const value = storage?.getItem(SEARCH_MODE_STORAGE_KEY);
-    return SEARCH_MODES.includes(value as SearchMode) ? (value as SearchMode) : "fulltext";
-  } catch {
-    return "fulltext";
-  }
-}
 
 function normalizeFullText(results: SearchResult[]): PaletteSearchResult[] {
   return results.map((result) => ({
@@ -172,13 +154,22 @@ export class SearchStore {
   // and search mode, because an ID names one session wherever it lives.
   idMatches: DbSession[] = $state([]);
   isSearching: boolean = $state(false);
+  next = $state(0);
+  isLoadingMore = $state(false);
+  moreFailed = $state(false);
   error: SearchFailure | null = $state(null);
+  // Keep relative date bounds and the selected archive fixed across pages.
+  private firstPage: { params: GetApiV1SearchParams; server: string } | null = null;
   // Telemetry counts per palette open: search_run once per mode, and search_empty
   // once when the open ends on an accepted empty result. endSession() closes it.
   private reportedModes = new Set<SearchMode>();
   private endedEmpty = false;
 
-  private storage: SearchModeStorage | null;
+  private modeSetting = new Setting<SearchMode>(
+    SEARCH_MODE_STORAGE_KEY,
+    "fulltext",
+    oneOf(SEARCH_MODES),
+  );
   private abortController: AbortController | null = null;
   private idLookupController: AbortController | null = null;
   private requestVersion = 0;
@@ -188,15 +179,15 @@ export class SearchStore {
   private retained: RetainedSearch | null = null;
   // The retained results belong to an earlier query than the retained one.
   private retainedStale = false;
+  private includeAutomated = false;
 
   private debouncedSearch = debounce((query: string, project: string) => {
     this.queued = false;
     void this.executeSearch(query, project);
   }, SEARCH_DEBOUNCE_MS);
 
-  constructor(storage: SearchModeStorage | null = availableStorage()) {
-    this.storage = storage;
-    this.mode = loadMode(storage);
+  constructor() {
+    this.mode = this.modeSetting.value;
   }
 
   search(query: string, project?: string) {
@@ -208,6 +199,7 @@ export class SearchStore {
     if (project !== undefined) this.project = project;
 
     this.cancelInFlight();
+    this.clearContinuation();
     if (!query.trim()) {
       this.cancelQueued();
       this.results = [];
@@ -222,14 +214,42 @@ export class SearchStore {
     this.debouncedSearch(query, this.project);
   }
 
+  async loadMore() {
+    if (!this.firstPage || this.next <= 0 || this.isLoadingMore) return;
+    const { params, server } = this.firstPage;
+    if (getServerUrl() !== server) {
+      void this.executeSearch(this.query, this.project);
+      return;
+    }
+    const requestVersion = this.requestVersion;
+    this.abortController = new AbortController();
+    const { signal } = this.abortController;
+    this.isLoadingMore = true;
+    this.moreFailed = false;
+    try {
+      const response = await searchFullText({ ...params, cursor: this.next }, signal);
+      if (requestVersion !== this.requestVersion || signal.aborted) return;
+      if (getServerUrl() !== server) {
+        void this.executeSearch(this.query, this.project);
+        return;
+      }
+      this.results.push(...normalizeFullText(response.results ?? []));
+      this.next = response.next;
+    } catch (error: unknown) {
+      if (requestVersion !== this.requestVersion || signal.aborted || isAbortError(error)) return;
+      this.moreFailed = true;
+    } finally {
+      if (requestVersion === this.requestVersion && !signal.aborted) {
+        this.isLoadingMore = false;
+        this.abortController = null;
+      }
+    }
+  }
+
   setMode(mode: SearchMode) {
     if (mode === this.mode) return;
     this.mode = mode;
-    try {
-      this.storage?.setItem(SEARCH_MODE_STORAGE_KEY, mode);
-    } catch {
-      // Storage can be disabled; the in-memory preference still applies.
-    }
+    this.modeSetting.set(mode);
 
     this.cancelQueued();
     this.cancelInFlight();
@@ -308,6 +328,7 @@ export class SearchStore {
     this.retainedStale = false;
     this.cancelQueued();
     this.cancelInFlight();
+    this.clearContinuation();
   }
 
   /**
@@ -329,12 +350,14 @@ export class SearchStore {
 
   /**
    * Hands the retained search to a new palette open, once. Returns null when
-   * nothing was retained. When the retained results predate the query, the
-   * query runs again and the selection starts from the top.
+   * nothing was retained. A pending query or changed hybrid filter reruns
+   * the search and starts the selection from the top.
    */
-  restore(): RetainedSearch | null {
+  restore(includeAutomated = false): RetainedSearch | null {
     const search = this.retained;
-    const stale = this.retainedStale;
+    const stale =
+      this.retainedStale || (this.mode === "hybrid" && this.includeAutomated !== includeAutomated);
+    this.includeAutomated = includeAutomated;
     this.retained = null;
     this.retainedStale = false;
     if (search === null) return null;
@@ -364,6 +387,7 @@ export class SearchStore {
 
   private cancelInFlight() {
     this.endedEmpty = false;
+    this.isLoadingMore = false;
     this.requestVersion += 1;
     this.abortController?.abort();
     this.abortController = null;
@@ -412,8 +436,15 @@ export class SearchStore {
     }
   }
 
+  private clearContinuation() {
+    this.next = 0;
+    this.firstPage = null;
+    this.moreFailed = false;
+  }
+
   private async executeSearch(query: string, project: string) {
     this.cancelInFlight();
+    this.clearContinuation();
     const requestVersion = this.requestVersion;
     const controller = new AbortController();
     const { signal } = controller;
@@ -434,13 +465,18 @@ export class SearchStore {
     // start date when the earliest archived session is unknown.
     const range =
       this.range.mode === "relative" && this.range.days === 0 ? null : resolveRange(this.range);
-    const dates = range ? { date_from: range.from, date_to: range.to } : {};
     // The ID lookup above ignores this and the hidden session directories,
     // as it ignores the other filters, so an exact ID still finds its session.
     const subagents = this.includeSubagents ? {} : { exclude_subagents: true };
     const trashed = this.includeTrashed ? { include_trashed: true } : {};
-
     try {
+      const dates = range
+        ? {
+            date_from: range.from,
+            date_to: range.to,
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          }
+        : {};
       let results: PaletteSearchResult[];
       if (mode === "fulltext") {
         const params = {
@@ -453,8 +489,12 @@ export class SearchStore {
           ...trashed,
           ...dates,
         };
+        const server = getServerUrl();
         const response = await searchFullText(params, signal);
+        if (requestVersion !== this.requestVersion || signal.aborted) return;
         results = normalizeFullText(response.results ?? []);
+        this.firstPage = { params, server };
+        this.next = response.next;
       } else {
         const response = await SearchService.getApiV1SearchContent(
           {
@@ -463,22 +503,21 @@ export class SearchStore {
             project: project || undefined,
             limit: CONTENT_SEARCH_LIMIT,
             include_one_shot: true,
-            include_automated: true,
+            include_automated: mode === "semantic" || this.includeAutomated,
             apply_hidden_dirs: true,
             ...subagents,
             ...trashed,
             ...dates,
-            ...(range ? { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
           },
           {
             signal,
             headers: { "X-AgentsView-Search-Intent": "semantic" },
           },
         );
+        if (requestVersion !== this.requestVersion || signal.aborted) return;
         results = normalizeContent(response.matches ?? []);
       }
 
-      if (requestVersion !== this.requestVersion || signal.aborted) return;
       this.results = results;
       this.endedEmpty = results.length === 0;
       this.error = null;
@@ -499,10 +538,8 @@ export class SearchStore {
   }
 }
 
-export function createSearchStore(
-  storage: SearchModeStorage | null = availableStorage(),
-): SearchStore {
-  return new SearchStore(storage);
+export function createSearchStore(): SearchStore {
+  return new SearchStore();
 }
 
 export const searchStore = createSearchStore();

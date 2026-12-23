@@ -181,7 +181,7 @@ describe("InputTreeModal", () => {
 
     expect(mocks.fetchSessionInputTree).toHaveBeenCalledWith(
       "child",
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) as AbortSignal }),
     );
     expect(document.body.textContent).toContain(
       m.session_input_graph_sessions({ count: 2, countLabel: "2" }),

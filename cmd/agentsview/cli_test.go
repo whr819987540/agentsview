@@ -12,13 +12,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/agentsview/internal/apiclient"
 	"go.kenn.io/agentsview/internal/db"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestCLIArchiveStaleWarning(t *testing.T) {
@@ -41,11 +42,11 @@ func TestCLIArchiveStaleWarning(t *testing.T) {
 			require.NoError(t, executeCLIWithLegacyFlagCompat([]string{"session", "list", "--server", ts.URL, "--json"}, &stdout, &stderr))
 			decodeCLIJSON[cliSessionList](t, stdout.String())
 			assert.NotContains(t, stdout.String(), apiclient.ArchiveStaleWarning)
-			wantWarnings := 0
+			wantWarning := ""
 			if stale {
-				wantWarnings = 1
+				wantWarning = "Archive results may be stale.\n"
 			}
-			assert.Equal(t, wantWarnings, strings.Count(stderr.String(), apiclient.ArchiveStaleWarning))
+			assert.Equal(t, wantWarning, stderr.String())
 		})
 	}
 }
@@ -66,6 +67,7 @@ func executeCommandC(root *cobra.Command, args ...string) (*cobra.Command, strin
 }
 
 func TestRootHelpShowsKeySectionsAndCommands(t *testing.T) {
+	t.Parallel()
 	help, err := executeCommand(newRootCommand(), "--help")
 	require.NoError(t, err, "Execute")
 	for _, want := range []string{
@@ -98,17 +100,18 @@ func TestRootHelpShowsKeySectionsAndCommands(t *testing.T) {
 	}
 }
 
-func TestPruneCommandAgentFilter(t *testing.T) {
+func TestPruneCommandFilters(t *testing.T) {
+	t.Parallel()
 	var got []PruneConfig
 	cmd := newPruneCommandWithRunner(func(ctx context.Context, cfg PruneConfig) {
 		got = append(got, cfg)
 	})
 	_, err := executeCommand(cmd,
-		"--agent", "mimocode", "--project", "project-a", "--max-messages", "0",
+		"--id", "a", "--id", "b", "--agent", "mimocode", "--project", "project-a", "--max-messages", "0",
 		"--before", "2025-01-01", "--first-message", "hello", "--dry-run", "--yes")
 	require.NoError(t, err)
 	assert.Equal(t, []PruneConfig{{
-		Filter: db.PruneFilter{Agent: "mimocode", Project: "project-a", MaxMessages: new(0), Before: "2025-01-01", FirstMessage: "hello"},
+		Filter: db.PruneFilter{IDs: []string{"a", "b"}, Agent: "mimocode", Project: "project-a", MaxMessages: new(0), Before: "2025-01-01", FirstMessage: "hello"},
 		DryRun: true, Yes: true,
 	}}, got)
 }
@@ -129,6 +132,35 @@ func TestPruneCommandRejectsEmptyAgent(t *testing.T) {
 			_, err := executeCommand(cmd, tt.args...)
 			require.EqualError(t, err, "--agent must not be empty")
 			assert.False(t, called, "runner must not be called")
+		})
+	}
+}
+
+func TestPruneCommandRejectsInvalidBefore(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		args   []string
+		before string
+	}{
+		{"relative duration", []string{"--before", "30d", "--yes"}, "30d"},
+		{"slash date", []string{"--before", "6/1/2025", "--yes"}, "6/1/2025"},
+		{"nonsense dry run", []string{"--before", "nonsense", "--dry-run"}, "nonsense"},
+		{"non-leap feb 29", []string{"--before", "2026-02-29", "--yes"}, "2026-02-29"},
+		{"timestamp", []string{"--before", "2025-06-01T00:00:00Z"}, "2025-06-01T00:00:00Z"},
+		{"empty before alone", []string{"--before="}, ""},
+		{"empty before with project", []string{"--before=", "--project", "project-a", "--yes"}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			called := false
+			cmd := newPruneCommandWithRunner(func(context.Context, PruneConfig) {
+				called = true
+			})
+			_, err := executeCommand(cmd, tt.args...)
+			require.EqualError(t, err, fmt.Sprintf("invalid --before %q", tt.before))
+			assert.False(t, called, "runner must not be called")
+			assert.Equal(t, cliValidationExitCode, exitCodeFromError(err))
 		})
 	}
 }
@@ -155,6 +187,7 @@ func TestRawSyncCommandsKeepCredentialOutOfArguments(t *testing.T) {
 }
 
 func TestOpenAPICommandEmitsSpec(t *testing.T) {
+	t.Parallel()
 	out, err := executeCommand(newRootCommand(), "openapi")
 	require.NoError(t, err, "Execute")
 
@@ -171,6 +204,7 @@ func TestOpenAPICommandEmitsSpec(t *testing.T) {
 }
 
 func TestOpenAPICommandEmitsYAML(t *testing.T) {
+	t.Parallel()
 	out, err := executeCommand(newRootCommand(), "openapi", "--yaml")
 	require.NoError(t, err)
 	var spec struct {
@@ -226,6 +260,7 @@ func TestServeCheckDataVersionDoesNotCreateConfig(t *testing.T) {
 }
 
 func TestRootNoArgsShowsHelp(t *testing.T) {
+	t.Parallel()
 	out, err := executeCommand(newRootCommand())
 	require.NoError(t, err, "Execute")
 	for _, want := range []string{
@@ -238,6 +273,7 @@ func TestRootNoArgsShowsHelp(t *testing.T) {
 }
 
 func TestRootHelpKeepsSummaryClean(t *testing.T) {
+	t.Parallel()
 	help, err := executeCommand(newRootCommand(), "--help")
 	require.NoError(t, err, "Execute")
 	for _, unwanted := range []string{
@@ -254,6 +290,7 @@ func TestRootHelpKeepsSummaryClean(t *testing.T) {
 }
 
 func TestNormalizeFlagHelpWidth(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		in   int
 		want int
@@ -283,6 +320,7 @@ func TestFlagHelpWidthFallback(t *testing.T) {
 }
 
 func TestRootVersionFlag(t *testing.T) {
+	t.Parallel()
 	got, err := executeCommand(newRootCommand(), "--version")
 	require.NoError(t, err, "Execute")
 	assert.Contains(t, got, "agentsview ", "version output = %q", got)
@@ -322,6 +360,7 @@ func TestVersionJSONContractDoesNotRequireRuntimeState(t *testing.T) {
 }
 
 func TestNormalizeLegacyLongFlags(t *testing.T) {
+	t.Parallel()
 	flags := collectLongFlags(newRootCommand())
 	got, rewrites := normalizeLegacyLongFlags([]string{
 		"-host", "0.0.0.0",
@@ -349,6 +388,7 @@ func TestNormalizeLegacyLongFlags(t *testing.T) {
 }
 
 func TestNormalizeLegacyLongFlagsSkipsShortFlagsAndNumbers(t *testing.T) {
+	t.Parallel()
 	flags := collectLongFlags(newRootCommand())
 	got, rewrites := normalizeLegacyLongFlags([]string{
 		"-h",
@@ -363,6 +403,7 @@ func TestNormalizeLegacyLongFlagsSkipsShortFlagsAndNumbers(t *testing.T) {
 }
 
 func TestLegacyLongFlagWarning(t *testing.T) {
+	t.Parallel()
 	got := legacyLongFlagWarning([]string{
 		"-host -> --host",
 		"-port -> --port",
@@ -372,6 +413,7 @@ func TestLegacyLongFlagWarning(t *testing.T) {
 }
 
 func TestExecuteCLIWithLegacyFlagCompatWarnsOnce(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	require.NoError(t,
 		executeCLIWithLegacyFlagCompat([]string{"-version"}, &stdout, &stderr),
@@ -403,5 +445,63 @@ func TestServeCommandsAcceptHiddenPprofFlag(t *testing.T) {
 			assert.True(t, cmd.Flags().Lookup("pprof").Hidden,
 				"--pprof is a developer flag and stays out of help")
 		})
+	}
+}
+
+func TestCLICollectionOffMissing(t *testing.T) {
+	newAgentDataDir(t)
+	ts := sessionUsageRuntimeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(apiclient.NotCollectingHeader, "true")
+		http.NotFound(w, r)
+	})
+	var stdout, stderr bytes.Buffer
+	err := executeCLIWithLegacyFlagCompat([]string{"session", "get", "codex:missing", "--server", ts.URL, "--json"}, &stdout, &stderr)
+	require.Error(t, err)
+	writeCLIDiagnostic(&stderr, err)
+	lines := strings.SplitN(strings.TrimSpace(stderr.String()), "\n", 2)
+	require.Len(t, lines, 2)
+	assert.Equal(t, "Warning: "+apiclient.NotCollectingWarning, lines[0])
+	var diagnostic map[string]any
+	require.NoError(t, json.Unmarshal([]byte(lines[1]), &diagnostic))
+}
+
+func TestCLICollectionOffWatchLookupWarnsBeforeEnd(t *testing.T) {
+	newAgentDataDir(t)
+	release := make(chan struct{})
+	ts := sessionUsageRuntimeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/sessions/codex:watch":
+			w.Header().Set(apiclient.NotCollectingHeader, "true")
+			writeJSONResponse(w, `{"id":"codex:watch"}`)
+		case "/api/v1/sessions/codex:watch/watch":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.(http.Flusher).Flush()
+			<-release
+		default:
+			assert.Fail(t, "unexpected request", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	started := make(chan string, 1)
+	var stdout, stderr bytes.Buffer
+	previous := sessionWatchStarted
+	sessionWatchStarted = func() { started <- stderr.String() }
+	t.Cleanup(func() { sessionWatchStarted = previous })
+	done := make(chan error, 1)
+	go func() {
+		done <- executeCLIWithLegacyFlagCompat([]string{"session", "watch", "codex:watch", "--server", ts.URL}, &stdout, &stderr)
+	}()
+	select {
+	case warning := <-started:
+		assert.Equal(t, 1, strings.Count(warning, "Warning: "+apiclient.NotCollectingWarning))
+	case <-time.After(10 * time.Second):
+		assert.Fail(t, "watch did not start")
+	}
+	close(release)
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "watch did not stop")
 	}
 }

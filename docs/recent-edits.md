@@ -36,7 +36,14 @@ for that file. Older edits appear as a "showing latest N of M" summary. Each
 edit shows the tool, the session it ran in, and when it happened. Select an edit
 to open that session and scroll to the message that made the change.
 
+If the edit changed after the list loaded, a notice appears instead. Select
+**Refresh** and choose the edit again.
+
 ## Filter and page
+
+Enter any part of a directory or filename in **Filter by file path**. The
+filter ignores case, so `CAFÉ` finds `café.md` in a local archive. It treats
+`%` and `_` as literal characters.
 
 The feed honors the header's **project filter**. Pick a project to limit the
 feed to files in that project, or clear the filter to see files across all
@@ -50,7 +57,11 @@ in the latest edits.
 
 ## API
 
-The `GET /api/v1/recent-edits` endpoint backs this page. It accepts `limit`,
-`offset`, and `project` query parameters and returns the grouped files with
-their inlined edits. The local SQLite store and the PostgreSQL and ClickHouse
-read backends serve it identically.
+The page uses `GET /api/v1/recent-edits` with `limit`, `offset`, `project`, and
+`search`. The endpoint defaults to Edit and Write calls. Pass `category=Read`
+to list reads instead.
+
+In API version 77, each file reports `call_count`, `session_count`, and
+`last_activity_at` when a timestamp is available. The `calls` list includes
+up to 20 matching calls. When `calls_truncated` is true, both counts still
+cover all matching calls for that project and path.

@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"fmt"
 	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 )
 
 func TestReportingExportCompletedEmptyDayHas24QuietHours(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	day, err := d.ExportReportingDay(t.Context(), ReportingExportOptions{
@@ -42,6 +44,7 @@ func TestReportingExportCompletedEmptyDayHas24QuietHours(t *testing.T) {
 }
 
 func TestReportingExportSplitsActivityAndAssignsFirstSeenOnce(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "cross-hour", "project-a", func(s *Session) {
 		s.Agent = "claude"
@@ -98,6 +101,7 @@ func TestReportingExportSplitsActivityAndAssignsFirstSeenOnce(t *testing.T) {
 }
 
 func TestReportingExportPreservesPriorModelsAcrossHourWindows(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "carry", "project-a", func(s *Session) {
 		s.Agent = "claude"
@@ -142,6 +146,7 @@ func TestReportingExportPreservesPriorModelsAcrossHourWindows(t *testing.T) {
 }
 
 func TestReportingExportCurrentDayOmitsOpenHour(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	day, err := d.ExportReportingDay(t.Context(), ReportingExportOptions{
@@ -157,6 +162,7 @@ func TestReportingExportCurrentDayOmitsOpenHour(t *testing.T) {
 }
 
 func TestReportingExportSeparatesSubagentsAndIndependentPeaks(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	require.NoError(t, d.UpsertModelPricing([]ModelPricing{{
 		ModelPattern: "model-a", OutputPerMTok: money.MustParseDollars("1"),
@@ -245,6 +251,7 @@ func TestReportingExportSeparatesSubagentsAndIndependentPeaks(t *testing.T) {
 }
 
 func TestReportingUsageBreakdownsIgnoreNilAccumulators(t *testing.T) {
+	t.Parallel()
 	values := map[string]*reportingUsageAccum{"missing": nil}
 
 	assert.Empty(t, reportingUsageBreakdowns(values))
@@ -465,6 +472,7 @@ func TestReportingExportPreservesZeroWeightAuthoritativeBreakdownKeys(
 }
 
 func TestReportingExportPreservesStandaloneUsageTokens(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	require.NoError(t, d.InsertCursorUsageEvents(t.Context(), []CursorUsageEvent{
 		{
@@ -548,6 +556,7 @@ func TestReportingExportPreservesStandaloneUsageTokens(t *testing.T) {
 }
 
 func TestReportingExportUsesOneCoherentReadSnapshot(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	opts := ReportingExportOptions{
 		Date: time.Date(2026, 7, 28, 0, 0, 0, 0, time.UTC),
@@ -581,6 +590,7 @@ func TestReportingExportUsesOneCoherentReadSnapshot(t *testing.T) {
 }
 
 func TestReportingExportIncludesStandaloneRowsOnlyInUsage(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "session-linked", "project-a", func(s *Session) {
 		s.Agent = "agent-a"
@@ -843,6 +853,7 @@ func TestReportingExportDeduplicatesMergedUsageInputs(t *testing.T) {
 }
 
 func TestReportingExportPreservesMessageOrdinalForDedup(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "fixture-ordinal", "", func(s *Session) {
 		s.Agent = "agent ordinal"
@@ -996,6 +1007,7 @@ func TestFinalizeReportingUsageOrdering(t *testing.T) {
 }
 
 func TestFinalizeReportingUsageCopiesMetadataAndAddsWebSearchFee(t *testing.T) {
+	t.Parallel()
 	query := activity.Query{
 		RangeStart:   time.Date(2026, 7, 28, 9, 0, 0, 0, time.UTC),
 		RangeEnd:     time.Date(2026, 7, 28, 10, 0, 0, 0, time.UTC),
@@ -1056,6 +1068,7 @@ func reportingUsageBreakdownKeys(
 }
 
 func TestReportingExportIsIndependentOfArchiveLayout(t *testing.T) {
+	t.Parallel()
 	first := testDB(t)
 	second := testDB(t)
 	seedReportingLayoutArchive(t, first, false)
@@ -1167,6 +1180,7 @@ func seedReportingLayoutArchive(t *testing.T, d *DB, reverse bool) {
 }
 
 func TestReportingHourDerivesAgentMinutes(t *testing.T) {
+	t.Parallel()
 	report := activity.Report{
 		Totals: activity.Totals{
 			AgentMinutes:            0.500000001,
@@ -1324,6 +1338,7 @@ func TestReportingHourRejectsInvalidAgentMinutes(t *testing.T) {
 }
 
 func TestReportingFirstSeenUsesEffectiveIntervals(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "cross-day-gap", "project-a", func(s *Session) {
 		s.Agent = "agent-a"
@@ -1355,4 +1370,78 @@ func TestReportingFirstSeenUsesEffectiveIntervals(t *testing.T) {
 	assert.Equal(t, 1, hour10.Activity.Totals.NewInteractiveSessions)
 	assert.Equal(t, 1, hour10.Activity.Totals.NewUntimedSessions)
 	assert.Equal(t, 1, hour10.Activity.Totals.NewProjects)
+}
+
+func TestReportingExportCopilotCostAcrossDays(t *testing.T) {
+	for _, days := range []int{2, 15, 40} {
+		t.Run(strconv.Itoa(days), func(t *testing.T) {
+			d := testDB(t)
+			start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+			end := start.AddDate(0, 0, days-1)
+			insertSession(t, d, "copilot:multi-day", "project-a", func(s *Session) {
+				s.Agent = "copilot"
+				s.StartedAt = Ptr(start.Format(time.RFC3339))
+				s.EndedAt = Ptr(end.Add(time.Hour).Format(time.RFC3339))
+			})
+			require.NoError(t, d.UpsertModelPricing([]ModelPricing{{ModelPattern: "model-a", InputPerMTok: money.MustParseDollars("10")}}))
+			events := make([]UsageEvent, 0, days+1)
+			for i := range days {
+				events = append(events, UsageEvent{Source: "usage-record", Model: "model-a", InputTokens: 1_000_000, OccurredAt: start.AddDate(0, 0, i).Add(time.Hour).Format(time.RFC3339), DedupKey: strconv.Itoa(i)})
+			}
+			require.NoError(t, d.ReplaceSessionUsageEvents(t.Context(), "copilot:multi-day", events))
+			now := end.AddDate(0, 0, 2)
+			before, err := d.ExportReportingDigest(t.Context(), ReportingDigestExportOptions{From: start, To: start, Now: now})
+			require.NoError(t, err)
+			first, err := d.ExportReportingDay(t.Context(), ReportingExportOptions{Date: start, Now: now})
+			require.NoError(t, err)
+			assert.Equal(t, money.MustParseDollars("10"), first.Hours[1].Usage.Totals.Cost)
+			cost := money.MustParseDollars("40")
+			events = append(events, UsageEvent{Source: "shutdown", Model: "copilot", Cost: &cost, CostStatus: "exact", CostSource: CopilotReportedCostSource, OccurredAt: end.Add(time.Hour + time.Minute).Format(time.RFC3339), DedupKey: "total"})
+			require.NoError(t, d.ReplaceSessionUsageEvents(t.Context(), "copilot:multi-day", events))
+			after, err := d.ExportReportingDigest(t.Context(), ReportingDigestExportOptions{From: start, To: start, Now: now})
+			require.NoError(t, err)
+			assert.NotEqual(t, before[0], after[0])
+			daily, err := d.GetDailyUsage(t.Context(), UsageFilter{From: start.Format("2006-01-02"), To: end.Format("2006-01-02"), Timezone: "UTC"})
+			require.NoError(t, err)
+			require.Len(t, daily.Daily, days)
+			digests, err := d.ExportReportingDigest(t.Context(), ReportingDigestExportOptions{From: start, To: end, Now: now})
+			require.NoError(t, err)
+			require.Len(t, digests, days)
+			var total money.Money
+			for i := range days {
+				day, err := d.ExportReportingDay(t.Context(), ReportingExportOptions{Date: start.AddDate(0, 0, i), Now: now})
+				require.NoError(t, err)
+				assert.Equal(t, daily.Daily[i].TotalCost, day.Hours[1].Usage.Totals.Cost)
+				assert.Equal(t, reportingDigestDayFromDay(day), digests[i])
+				total = money.MustAdd(total, day.Hours[1].Usage.Totals.Cost)
+			}
+			assert.Equal(t, cost, total)
+		})
+	}
+}
+
+func TestReportingExportReportedCostByMachine(t *testing.T) {
+	t.Parallel()
+	d := testDB(t)
+	start := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, d.ConfigureArtifactLocalMachine(t.Context(), testLocalInstallation))
+	insertSession(t, d, "reported", "project-a", func(s *Session) {
+		s.Agent = "copilot"
+		s.Machine = "remote"
+		s.StartedAt = Ptr(start.Format(time.RFC3339))
+	})
+	require.NoError(t, d.UpsertModelPricing([]ModelPricing{{ModelPattern: "model-a", InputPerMTok: money.MustParseDollars("10")}}))
+	cost := money.MustParseDollars("40")
+	require.NoError(t, d.ReplaceSessionUsageEvents(t.Context(), "reported", []UsageEvent{
+		{Source: "usage-record", DedupKey: "first", Model: "model-a", InputTokens: 1_000_000, OccurredAt: start.Add(time.Hour).Format(time.RFC3339)},
+		{Source: "usage-record", DedupKey: "second", Model: "model-a", InputTokens: 1_000_000, OccurredAt: start.AddDate(0, 0, 1).Add(time.Hour).Format(time.RFC3339)},
+		{Source: "shutdown", DedupKey: "total", Model: "copilot", Cost: &cost, CostSource: CopilotReportedCostSource, CostStatus: "exact", OccurredAt: start.AddDate(0, 0, 1).Add(2 * time.Hour).Format(time.RFC3339)},
+	}))
+	for i := range 2 {
+		day, err := d.ExportReportingDay(t.Context(), ReportingExportOptions{Date: start.AddDate(0, 0, i), Now: start.AddDate(0, 0, 3), SchemaVersion: 5, ByMachine: true})
+		require.NoError(t, err)
+		require.Contains(t, day.Hours[1].Machines, "remote")
+		assert.Equal(t, money.MustParseDollars("20"), day.Hours[1].Machines["remote"].Usage.Totals.Cost)
+		assert.Zero(t, day.Hours[1].Machines[testLocalInstallation].Usage.Totals.Cost.Microdollars)
+	}
 }

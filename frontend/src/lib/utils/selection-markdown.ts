@@ -131,6 +131,11 @@ function serializeTable(table: Element): string {
   return lines.join("\n");
 }
 
+function formatLink(label: string, href: string): string {
+  const trimmed = label.trim();
+  return !trimmed || trimmed === href ? href : `[${trimmed}](${href})`;
+}
+
 function serializeInlineNode(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) {
     return normalizeInlineSpaces(node.textContent ?? "");
@@ -151,6 +156,16 @@ function serializeInlineNode(node: Node): string {
     return src ? `![${alt}](${src})` : alt;
   }
 
+  // A link that names a file renders as code plus its path; copy the link.
+  const fileLink = el.getAttribute("data-file-link");
+  if (fileLink !== null) {
+    const label = Array.from(el.childNodes)
+      .filter((child) => !(child instanceof Element && child.matches(".file-link-target")))
+      .map((child) => child.textContent ?? "")
+      .join("");
+    return formatLink(label, fileLink);
+  }
+
   const inner = Array.from(el.childNodes)
     .map((child) => serializeInlineNode(child))
     .join("");
@@ -168,10 +183,7 @@ function serializeInlineNode(node: Node): string {
       return wrapInline("~~", inner);
     case "A": {
       const href = el.getAttribute("href")?.trim() ?? "";
-      const trimmed = inner.trim();
-      if (!href) return inner;
-      if (!trimmed || trimmed === href) return href;
-      return `[${trimmed}](${href})`;
+      return href ? formatLink(inner, href) : inner;
     }
     default:
       return inner;

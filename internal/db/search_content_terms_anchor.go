@@ -2,15 +2,17 @@ package db
 
 import "strings"
 
-// termsAnchorTerm returns the first term the substring index lists, which
-// anchors a terms search on the messages that hold it.
-func termsAnchorTerm(terms []string, indexed map[string]string) (string, bool) {
+// termsAnchorTerm chooses the indexed term with the fewest hits.
+func termsAnchorTerm(terms []string, indexed map[string]termsIndexEntry) (string, bool) {
+	var anchor string
+	var hits int
+	found := false
 	for _, term := range terms {
-		if _, ok := indexed[term]; ok {
-			return term, true
+		if entry, ok := indexed[term]; ok && (!found || entry.hits < hits) {
+			anchor, hits, found = term, entry.hits, true
 		}
 	}
-	return "", false
+	return anchor, found
 }
 
 // buildTermsAnchorSQL renders the SQLite terms query for a search where the
@@ -27,12 +29,11 @@ func termsAnchorTerm(terms []string, indexed map[string]string) (string, bool) {
 // whitespace, so an exchange's joined body contains a term exactly when one
 // of its messages does.
 func buildTermsAnchorSQL(
-	f ContentSearchFilter, terms []string, anchor, anchorQuery string,
+	f ContentSearchFilter, terms []string, anchor, anchorQuery, sessionCondition string, sessionArgs []any, batch bool,
 ) (string, []any) {
 	dialect := SQLiteQueryDialect()
 	frag := termsSQLByDialect["sqlite"]
-	where, scopeArgs := termsScopeSQL(f, dialect)
-	b := NewQueryBuilder(dialect, len(scopeArgs))
+	b := NewQueryBuilder(dialect, 0)
 
 	text := func(alias string) string {
 		return "COALESCE(" + alias + ".dialogue_text, " + alias + ".content)"
@@ -40,7 +41,7 @@ func buildTermsAnchorSQL(
 	// member and turn test role first, so rows of other roles are rejected
 	// before SQLite reads the columns stored after the message body.
 	member := func(alias string) string {
-		return alias + ".role IN ('user','assistant') AND " + alias + ".is_system = 0 AND " +
+		return "(" + alias + ".role IN ('user','assistant') OR (" + alias + ".role = 'tool' AND " + alias + ".source_subtype = 'tool_result')) AND " + alias + ".is_system = 0 AND " +
 			frag.systemPrefix(alias+".content", alias+".role")
 	}
 	turn := func(alias string) string {
@@ -55,13 +56,18 @@ func buildTermsAnchorSQL(
 	}
 
 	// Placeholders are added in the order they appear in the SQL text.
+	indexCondition := ""
+	if !batch {
+		indexCondition = "m.id IN (SELECT rowid FROM message_trigram_fts WHERE message_trigram_fts MATCH " + b.Add(anchorQuery) + ") AND "
+	}
+	for _, arg := range sessionArgs {
+		b.Add(arg)
+	}
 	hitSQL := `SELECT DISTINCT m.session_id, m.is_sidechain, m.ordinal
 			FROM messages m
-			WHERE m.id IN (SELECT rowid FROM message_trigram_fts WHERE message_trigram_fts MATCH ` +
-		b.Add(anchorQuery) + `)
-			  AND m.session_id IN (SELECT id FROM scoped)
+			WHERE ` + indexCondition + sessionCondition + `
 			  AND ` + member("m") + `
-			  AND ` + b.ContainsPredicate(text("m"), anchor)
+			  AND ` + termsContainsPredicate(b, text("m"), anchor)
 	predicates := make([]string, 0, len(terms))
 	for _, term := range terms {
 		if term == anchor {
@@ -69,7 +75,10 @@ func buildTermsAnchorSQL(
 		}
 		predicates = append(predicates, "EXISTS (SELECT 1 FROM messages x WHERE "+
 			within("x", "c")+" AND "+member("x")+" AND "+
-			b.ContainsPredicate(text("x"), term)+")")
+			termsContainsPredicate(b, text("x"), term)+")")
+	}
+	if batch && f.Scope != "top" && f.Scope != "subordinate" {
+		predicates = append(predicates, "c.subordinate = "+dialect.falseLiteral)
 	}
 	switch f.Scope {
 	case "top":
@@ -83,9 +92,7 @@ func buildTermsAnchorSQL(
 	order := "subordinate ASC, julianday(sort_ts) DESC, session_id ASC, start_ordinal ASC"
 
 	query := `
-		WITH scoped AS (
-			SELECT id FROM sessions WHERE ` + where + `
-		), hit AS (
+		WITH hit AS (
 			` + hitSQL + `
 		), started AS (
 			SELECT DISTINCT h.session_id, h.is_sidechain, (
@@ -129,5 +136,5 @@ func buildTermsAnchorSQL(
 		JOIN messages m ON ` + within("m", "p") + ` AND ` + member("m") + `
 		GROUP BY p.session_id, p.start_ordinal
 		ORDER BY p.subordinate ASC, julianday(p.sort_ts) DESC, p.session_id ASC, p.start_ordinal ASC`
-	return query, append(scopeArgs, b.Args()...)
+	return query, b.Args()
 }

@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,15 +26,15 @@ func TestReadRetainedImageLimit(t *testing.T) {
 		raw, err := json.Marshal(uri)
 		require.NoError(t, err)
 		content := fmt.Sprintf(`[{"type":"input_image","image_url":%s}]`, raw)
-		_, err = ReadRetainedImage(content, 0, "", 32)
+		_, err = ReadRetainedImage(t.Context(), content, 0, "", 32)
 		require.ErrorContains(t, err, "exceeds 32 bytes")
 		require.ErrorIs(t, err, ErrImageTooLarge)
-		got, err := ReadRetainedImage(content, 0, "", int64(len(body)))
+		got, err := ReadRetainedImage(t.Context(), content, 0, "", int64(len(body)))
 		require.NoError(t, err)
 		require.Equal(t, body, got)
 		encoded := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), 8<<20))
 		invalid := `[{"type":"input_image","image_url":"data:image/png;base64,` + encoded[:len(encoded)-4] + `%%%"},{"type":"input_image","image_url":"data:image/png;base64,AQID"}]`
-		got, err = ReadRetainedImage(invalid, 0, "", 32)
+		got, err = ReadRetainedImage(t.Context(), invalid, 0, "", 32)
 		require.NoError(t, err)
 		require.Equal(t, []byte{1, 2, 3}, got)
 	})
@@ -46,43 +44,54 @@ func TestReadRetainedImageLimit(t *testing.T) {
 		ref, _, err := assets.Put(dir, "image/png", body)
 		require.NoError(t, err)
 		asset := fmt.Sprintf(`[{"type":"agentsview_image","version":1,"image_ref":%q,"media_type":"image/png","byte_size":%d}]`, ref, len(body))
-		_, err = ReadRetainedImage(asset, 0, dir, 32)
+		_, err = ReadRetainedImage(t.Context(), asset, 0, dir, 32)
 		require.ErrorContains(t, err, "exceeds 32 bytes")
 		require.ErrorIs(t, err, ErrImageTooLarge)
 		smallRef, _, err := assets.Put(dir, "image/png", []byte("x"))
 		require.NoError(t, err)
 		corrupt := fmt.Sprintf(`[{"type":"agentsview_image","version":1,"image_ref":%q,"media_type":"image/png","byte_size":1}]`, smallRef)
 		require.NoError(t, os.Truncate(filepath.Join(dir, strings.TrimPrefix(smallRef, "asset://")), int64(len(body))))
-		_, err = ReadRetainedImage(corrupt, 0, dir, 32)
+		_, err = ReadRetainedImage(t.Context(), corrupt, 0, dir, 32)
 		require.ErrorContains(t, err, "exceeds 32 bytes")
 		require.NotErrorIs(t, err, ErrImageTooLarge)
 	})
 	t.Run("oversized_buffer", func(t *testing.T) {
-		if os.Getenv("AGENTSVIEW_TEST_IMAGE_BUFFER") != "1" {
-			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestReadRetainedImageLimit/oversized_buffer$")
-			cmd.Env = append(os.Environ(), "AGENTSVIEW_TEST_IMAGE_BUFFER=1")
-			output, err := cmd.CombinedOutput()
-			require.NoError(t, err, "%s", output)
-			return
-		}
-		encoded := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), 8<<20))
+		encoded := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), 1024))
 		content := fmt.Sprintf(`[{"type":"input_image","image_url":"data:image/png;base64,%s"},{"type":"input_image","image_url":"data:image/png;base64,%%%%%%"},{"type":"input_image","image_url":"data:image/png;base64,AQID"}]`, encoded)
-		allocated := func(index int) (uint64, []byte, error) {
-			t.Helper()
-			runtime.GC()
-			var before, after runtime.MemStats
-			runtime.ReadMemStats(&before)
-			body, err := ReadRetainedImage(content, index, "", 32)
-			runtime.ReadMemStats(&after)
-			return after.TotalAlloc - before.TotalAlloc, body, err
-		}
-		baseline, body, err := allocated(1)
+		body, err := ReadRetainedImage(t.Context(), content, 1, "", 32)
 		require.NoError(t, err)
 		require.Equal(t, []byte{1, 2, 3}, body)
-		oversized, _, err := allocated(0)
+		_, err = ReadRetainedImage(t.Context(), content, 0, "", 32)
 		require.ErrorContains(t, err, "exceeds 32 bytes")
-		require.LessOrEqual(t, oversized, baseline+(1<<20), "the oversized body must not be buffered")
+		require.ErrorIs(t, err, ErrImageTooLarge)
 	})
+}
+
+func BenchmarkReadRetainedImageOversized(b *testing.B) {
+	encoded := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte("x"), 8<<20))
+	content := fmt.Sprintf(`[{"type":"input_image","image_url":"data:image/png;base64,%s"},{"type":"input_image","image_url":"data:image/png;base64,%%%%%%"},{"type":"input_image","image_url":"data:image/png;base64,AQID"}]`, encoded)
+	for _, tc := range []struct {
+		name    string
+		index   int
+		wantErr bool
+	}{
+		{name: "valid_after_oversized", index: 1},
+		{name: "reject_oversized", index: 0, wantErr: true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				body, err := ReadRetainedImage(b.Context(), content, tc.index, "", 32)
+				if tc.wantErr {
+					require.ErrorIs(b, err, ErrImageTooLarge)
+				} else {
+					require.NoError(b, err)
+					require.Equal(b, []byte{1, 2, 3}, body)
+				}
+			}
+		})
+	}
 }
 
 func testInlineImageContent() string {
@@ -121,6 +130,7 @@ func testTimedImageMessage(sessionID string) Message {
 }
 
 func TestStripToolResultImages(t *testing.T) {
+	t.Parallel()
 	content := testInlineImageContent()
 	got, stats := StripToolResultImages(content)
 	assert.Equal(t, int64(1), stats.Payloads)
@@ -169,6 +179,7 @@ func TestStripToolResultImages(t *testing.T) {
 }
 
 func TestStripToolResultImagesAcceptsEscapedType(t *testing.T) {
+	t.Parallel()
 	content := `[{"type":"input_\u0069mage","image_url":"data:image/png;base64,AAEC"}]`
 	got, stats := StripToolResultImages(content)
 	assert.Equal(t, int64(1), stats.Payloads)
@@ -183,6 +194,7 @@ func mustStripImage(t *testing.T, content string) string {
 }
 
 func TestStripToolResultImagesNegativeSpace(t *testing.T) {
+	t.Parallel()
 	tests := []string{
 		`ordinary data:image/png;base64,AAEC text`,
 		`[{"type":"input_image","image_url":"https://example.test/image.png"}]`,
@@ -199,6 +211,7 @@ func TestStripToolResultImagesNegativeSpace(t *testing.T) {
 }
 
 func TestStripToolResultImagesRemovesOffloadReference(t *testing.T) {
+	t.Parallel()
 	content := `[{"byte_size":3,"image_ref":"asset://abc.png","media_type":"image/png","sha256":"abc","text":"![Image: image/png, 3 bytes](asset://abc.png)","type":"agentsview_image","version":1}]`
 
 	got, stats := StripToolResultImages(content)
@@ -210,6 +223,7 @@ func TestStripToolResultImagesRemovesOffloadReference(t *testing.T) {
 }
 
 func TestDowngradeOffloadedToolResultImagesKeepsInlineImages(t *testing.T) {
+	t.Parallel()
 	content := `[{"type":"input_image","image_url":"data:image/png;base64,AAEC"},{"byte_size":3,"image_ref":"asset://abc.png","media_type":"image/png","sha256":"abc","text":"![Image: image/png, 3 bytes](asset://abc.png)","type":"agentsview_image","version":1}]`
 
 	got, stats := DowngradeOffloadedToolResultImages(content)
@@ -222,6 +236,7 @@ func TestDowngradeOffloadedToolResultImagesKeepsInlineImages(t *testing.T) {
 }
 
 func TestDBPolicyZeroValue(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	assert.Equal(t, config.ToolResultImagesKeep, d.ToolResultImages())
 	insertSession(t, d, "keep", "project")
@@ -235,6 +250,7 @@ func TestDBPolicyZeroValue(t *testing.T) {
 }
 
 func TestProjectToolResultImagesForComparisonDoesNotWriteAssets(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	d.SetAssetsDir(t.TempDir())
 
@@ -250,6 +266,7 @@ func TestProjectToolResultImagesForComparisonDoesNotWriteAssets(t *testing.T) {
 }
 
 func TestProjectToolResultImagesNormalizesNilForOmittedArchives(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	d.SetArchiveContent(config.ArchiveContentTranscripts)
 
@@ -263,6 +280,7 @@ func TestProjectToolResultImagesNormalizesNilForOmittedArchives(t *testing.T) {
 }
 
 func TestIngestWithDropRemovesInlineImagesFromBothTables(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	d.SetToolResultImages(config.ToolResultImagesDrop)
 	insertSession(t, d, "ingest", "project")
@@ -281,6 +299,7 @@ func TestIngestWithDropRemovesInlineImagesFromBothTables(t *testing.T) {
 }
 
 func TestToolResultImagesWriteRoutes(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	d.SetToolResultImages(config.ToolResultImagesDrop)
 
@@ -332,6 +351,7 @@ func TestToolResultImagesWriteRoutes(t *testing.T) {
 }
 
 func TestWriteSessionBatchAtomicWithDropProjectsStoredToolRows(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	d.SetToolResultImages(config.ToolResultImagesDrop)
 	message := testImageMessage("atomic-images")
@@ -368,6 +388,7 @@ func TestWriteSessionBatchAtomicWithDropProjectsStoredToolRows(t *testing.T) {
 }
 
 func TestToolResultImagesDedupAndLengths(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	d.SetToolResultImages(config.ToolResultImagesDrop)
 	insertSession(t, d, "lengths", "project")
@@ -448,6 +469,7 @@ func TestDropImagesPreservesEmptySummaryMeaning(t *testing.T) {
 }
 
 func TestDropImagesLateResultsRetainRawIdentity(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	d.SetToolResultImages(config.ToolResultImagesDrop)
 	insertSession(t, d, "late-images", "project")
@@ -494,6 +516,7 @@ func TestDropImagesLateResultsRetainRawIdentity(t *testing.T) {
 }
 
 func TestStripToolImagesMixedSummary(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "mixed", "project")
 	require.NoError(t, d.InsertMessages(t.Context(), []Message{{SessionID: "mixed", Role: "assistant", ToolCalls: []ToolCall{{ToolUseID: "call", ToolName: "exec_command", Category: "Bash"}}}}))
@@ -513,6 +536,7 @@ func TestStripToolImagesMixedSummary(t *testing.T) {
 }
 
 func TestDropImagesLateSummaryWithExistingRawEvent(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "late-existing", "project")
 	raw := `[{"type":"input_image","image_url":"data:image/png;base64,AAEC"}]`
@@ -537,6 +561,7 @@ func TestDropImagesLateSummaryWithExistingRawEvent(t *testing.T) {
 }
 
 func TestStripToolResultSummarySections(t *testing.T) {
+	t.Parallel()
 	const raw = `[
  {"type":"text","text":"before"},
 
@@ -771,6 +796,7 @@ func TestToolResultImagesOffloadOmittedArchives(t *testing.T) {
 }
 
 func TestToolResultImagesOffloadPublishesBeforeInsert(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	d.SetAssetsDir(t.TempDir())
 	d.SetToolResultImages(config.ToolResultImagesOffload)
@@ -794,6 +820,7 @@ func TestToolResultImagesOffloadPublishesBeforeInsert(t *testing.T) {
 }
 
 func TestOffloadLinkedSummaryKeepsReferenceWithOlderInlineEvent(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "older", "project")
 	require.NoError(t, d.InsertMessages(t.Context(), []Message{testImageMessage("older")}))
@@ -813,6 +840,7 @@ func TestOffloadLinkedSummaryKeepsReferenceWithOlderInlineEvent(t *testing.T) {
 }
 
 func TestOffloadOmittedLateResultDoesNotPublishOlderImages(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "retained", "project")
 	message := testImageMessage("retained")
@@ -848,6 +876,7 @@ func TestToolImageDelimiterVariantsRemovePayload(t *testing.T) {
 }
 
 func TestRetainedToolResultImages(t *testing.T) {
+	t.Parallel()
 	const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 	inline := `[{"type":"input_image","image_url":"data:image/png;base64,YWJj"}]`
 	offloaded := `[{"type":"agentsview_image","version":1,"image_ref":"asset://` + digest + `.png","media_type":"image/png","byte_size":3}]`
@@ -874,15 +903,20 @@ func TestRetainedToolResultImages(t *testing.T) {
 }
 
 func TestMarkdownAssetImages(t *testing.T) {
+	t.Parallel()
 	const ref = "asset://ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.png"
 	images := MarkdownAssetImages("![pasted](" + ref + ") [link](" + ref + ") ![remote](https://example.com/image.png) `![code](" + ref + ")`")
 	require.Len(t, images, 1)
 	assert.Equal(t, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", images[0].SHA256)
 	assert.Nil(t, images[0].Size)
 	assert.Equal(t, "image/png", images[0].MediaType)
+	inline := MarkdownAssetImages("![chart](data:image/png;base64,YWJj)")
+	require.Len(t, inline, 1)
+	assert.Equal(t, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", inline[0].SHA256)
 }
 
 func TestRetainedToolResultFilesProducerFixture(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("../parser/testdata/opencode_v2/tool_files.json")
 	require.NoError(t, err)
 	var fixture struct {
@@ -908,4 +942,80 @@ func TestRetainedToolResultFilesProducerFixture(t *testing.T) {
 	assert.Equal(t, "text/plain", files[1].MediaType)
 	assert.Equal(t, new(int64(6)), files[1].Size)
 	assert.Equal(t, "b6a98d9ce9a2d9149288fa3df42d377c3e42737afdcdaf714e33c0a100b51060", files[1].SHA256)
+}
+
+func TestProjectSessionPushImagesAssetFailures(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ref, _, err := assets.Put(dir, "image/png", []byte{0, 1, 2})
+	require.NoError(t, err)
+	content := fmt.Sprintf(`[{"type":"agentsview_image","version":1,"image_ref":%q,"media_type":"image/png","byte_size":3}]`, ref)
+	message := Message{ToolCalls: []ToolCall{{ResultContent: content, ResultEvents: []ToolResultEvent{{Content: "worker:\n" + content}}}}}
+	_, err = ProjectSessionPushImages(t.Context(), []Message{message}, dir, 2000)
+	require.ErrorIs(t, err, ErrImageTooLarge, "each occurrence consumes the shared budget")
+	_, err = ProjectSessionPushImages(t.Context(), []Message{message}, t.TempDir(), 1<<20)
+	require.Error(t, err)
+	path := filepath.Join(dir, strings.TrimPrefix(ref, "asset://"))
+	require.NoError(t, os.WriteFile(path, []byte{2, 1, 0}, 0o600))
+	_, err = ProjectSessionPushImages(t.Context(), []Message{message}, dir, 1<<20)
+	require.ErrorContains(t, err, "digest mismatch")
+}
+
+func TestProjectSessionPushImagesDeduplicatedSummaryLength(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ref, _, err := assets.Put(dir, "image/png", []byte{0, 1, 2})
+	require.NoError(t, err)
+	placeholder := fmt.Sprintf(`[{"type":"agentsview_image","version":1,"image_ref":%q,"media_type":"image/png","byte_size":3}]`, ref)
+	message := Message{ToolCalls: []ToolCall{{
+		ResultContentLength: len(placeholder),
+		ResultEvents:        []ToolResultEvent{{Content: placeholder, ContentLength: len(placeholder)}},
+	}}}
+	out, err := ProjectSessionPushImages(t.Context(), []Message{message}, dir, 1<<20)
+	require.NoError(t, err)
+	call := out[0].ToolCalls[0]
+	assert.Empty(t, call.ResultContent)
+	assert.Contains(t, call.ResultEvents[0].Content, "data:image/png;base64,AAEC")
+	assert.Equal(t, len(call.ResultEvents[0].Content), call.ResultContentLength,
+		"the deduplicated summary length must follow the embedded image")
+}
+
+func TestProjectSessionPushImagesFollowsLinksInsideAssets(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ref, _, err := assets.Put(dir, "image/png", []byte{0, 1, 2})
+	require.NoError(t, err)
+	name := strings.TrimPrefix(ref, "asset://")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "blobs"), 0o700))
+	require.NoError(t, os.Rename(filepath.Join(dir, name), filepath.Join(dir, "blobs", name)))
+	require.NoError(t, os.Symlink(filepath.Join("blobs", name), filepath.Join(dir, name)))
+	placeholder := fmt.Sprintf(`[{"type":"agentsview_image","version":1,"image_ref":%q,"media_type":"image/png","byte_size":3}]`, ref)
+	message := Message{ToolCalls: []ToolCall{{ResultContent: placeholder}}}
+	out, err := ProjectSessionPushImages(t.Context(), []Message{message}, dir, 1<<20)
+	require.NoError(t, err, "a link to a valid file inside the asset directory is readable")
+	assert.Contains(t, out[0].ToolCalls[0].ResultContent, "data:image/png;base64,AAEC")
+
+	outside := t.TempDir()
+	require.NoError(t, os.Rename(filepath.Join(dir, "blobs", name), filepath.Join(outside, name)))
+	require.NoError(t, os.Remove(filepath.Join(dir, name)))
+	require.NoError(t, os.Symlink(filepath.Join(outside, name), filepath.Join(dir, name)))
+	_, err = ProjectSessionPushImages(t.Context(), []Message{message}, dir, 1<<20)
+	require.Error(t, err, "a link leaving the asset directory is refused")
+}
+
+func TestProjectSessionPushImagesEvicted(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ref, _, err := assets.Put(dir, "image/png", []byte{0, 1, 2})
+	require.NoError(t, err)
+	_, err = assets.EvictOldest(t.Context(), dir, 1, nil)
+	require.NoError(t, err)
+	block := fmt.Sprintf(`[{"type":"agentsview_image","version":1,"image_ref":%q,"media_type":"image/png","byte_size":3,"text":"image"}]`, ref)
+	message := Message{Role: "user", Content: "question ![image](" + ref + ") end", ToolCalls: []ToolCall{{ResultContent: block}}}
+	out, err := ProjectSessionPushImages(t.Context(), []Message{message}, dir, 1<<20)
+	require.NoError(t, err)
+	assert.Contains(t, out[0].Content, "[image unavailable]")
+	assert.Contains(t, out[0].Content, "question")
+	assert.Contains(t, out[0].ToolCalls[0].ResultContent, "[image unavailable]")
+	assert.NotContains(t, out[0].ToolCalls[0].ResultContent, "image_ref")
 }

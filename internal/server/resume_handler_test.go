@@ -41,6 +41,12 @@ type resumeCountsOnlyStore struct {
 	readOnlyTestStore
 }
 
+type resumeIdentityStore struct{ readOnlyTestStore }
+
+func (resumeIdentityStore) GetProviderResumeID(context.Context, string) (string, error) {
+	return "implicit-abc", nil
+}
+
 func (resumeCountsOnlyStore) GetAllMessages(
 	context.Context, string,
 ) ([]db.Message, error) {
@@ -172,6 +178,7 @@ func powerShellSingleQuoteForTest(s string) string {
 }
 
 func TestResumeRemoteCommandOnly(t *testing.T) {
+	t.Parallel()
 	te := setup(t)
 	te.seedSession(t, "devbox1~claude:abc-123", "remote-project", 1, func(s *db.Session) {
 		s.Agent = "claude"
@@ -192,7 +199,182 @@ func TestResumeRemoteCommandOnly(t *testing.T) {
 	assert.NotContains(t, resp.Command, "~")
 }
 
+func TestResumeRemotePiWindowsCommandOnly(t *testing.T) {
+	t.Parallel()
+	te := setup(t)
+	te.seedSession(t, "devbox1~pi:session-1", "remote-project", 1, func(s *db.Session) {
+		s.Agent = "pi"
+		s.Cwd = `C:\work\app`
+		path := `devbox1:C:\Users\O'Brien\.pi\s.jsonl`
+		s.FilePath = &path
+	})
+	te.seedSession(t, "devbox1~pi:session-2", "remote-project", 1, func(s *db.Session) {
+		s.Agent = "pi"
+		path := `devbox1:C:\Users\O'Brien\.pi\t.jsonl`
+		s.FilePath = &path
+	})
+	for id, want := range map[string]string{
+		"devbox1~pi:session-1": `Set-Location -LiteralPath 'C:\work\app' -ErrorAction Stop; pi --session 'C:\Users\O''Brien\.pi\s.jsonl'`,
+		"devbox1~pi:session-2": `pi --session 'C:\Users\O''Brien\.pi\t.jsonl'`,
+	} {
+		w := te.post(t, "/api/v1/sessions/"+id+"/resume", `{"command_only":true}`)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp struct {
+			Command string `json:"command"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, want, resp.Command, id)
+	}
+}
+
+func TestAntigravityResume(t *testing.T) {
+	te := setup(t)
+	w := te.post(t, "/api/v1/config/terminal", `{"mode":"custom","custom_bin":"agentsview-test-terminal-missing"}`)
+	assertStatus(t, w, http.StatusOK)
+	for _, tc := range []struct{ name, cwd string }{
+		{"empty", ""},
+		{"deleted", filepath.Join(t.TempDir(), "deleted")},
+	} {
+		for _, request := range []struct{ name, body string }{
+			{"command", `{"command_only":true}`},
+			{"launch", `{}`},
+		} {
+			t.Run(tc.name+"/"+request.name, func(t *testing.T) {
+				id := "antigravity-cli:" + tc.name + "-" + request.name
+				te.seedSession(t, id, "project", 1, func(s *db.Session) { s.Agent = "antigravity-cli"; s.Cwd = tc.cwd })
+				w := te.post(t, "/api/v1/sessions/"+id+"/resume", request.body)
+				assertStatus(t, w, http.StatusConflict)
+			})
+		}
+	}
+	t.Run("remote empty workspace", func(t *testing.T) {
+		id := "host~antigravity-cli:empty"
+		te.seedSession(t, id, "project", 1, func(s *db.Session) { s.Agent = "antigravity-cli"; s.Cwd = "" })
+		w := te.post(t, "/api/v1/sessions/"+id+"/resume", `{"command_only":true}`)
+		assertStatus(t, w, http.StatusConflict)
+	})
+	for _, id := range []string{"antigravity-cli:implicit-abc", "host~antigravity-cli:implicit-abc"} {
+		t.Run(id, func(t *testing.T) {
+			te.seedSession(t, id, "project", 1, func(s *db.Session) { s.Agent = "antigravity-cli" })
+			w := te.post(t, "/api/v1/sessions/"+id+"/resume", `{"command_only":true}`)
+			assertStatus(t, w, http.StatusBadRequest)
+		})
+	}
+	t.Run("hosted implicit variant", func(t *testing.T) {
+		te := setup(t)
+		id := "antigravity-cli:implicit-abc~cohort"
+		te.seedSession(t, id, "project", 1, func(s *db.Session) { s.Agent = "antigravity-cli" })
+		cfg := config.Config{Host: "127.0.0.1", DataDir: te.dataDir, WriteTimeout: 30 * time.Second}
+		srv := server.New(cfg, resumeIdentityStore{readOnlyTestStore{Store: te.db}}, nil)
+		te.handler = wrapTestHandler(cfg, srv.Handler())
+		w := te.post(t, "/api/v1/sessions/"+id+"/resume", `{"command_only":true}`)
+		assertStatus(t, w, http.StatusBadRequest)
+	})
+	t.Run("copied command uses selected directory", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("POSIX shell command")
+		}
+		workspace := filepath.Join(t.TempDir(), "workspace's folder")
+		require.NoError(t, os.Mkdir(workspace, 0o755))
+		bin := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\npwd\nprintf '%s\\n' \"$@\"\n"), 0o755))
+		id := "11111111-2222-4333-8444-555555555555"
+		te.seedSession(t, "antigravity-cli:"+id, "project", 1, func(s *db.Session) {
+			s.Agent = "antigravity-cli"
+			s.Cwd = workspace
+		})
+		w := te.post(t, "/api/v1/sessions/antigravity-cli:"+id+"/resume", `{"command_only":true}`)
+		assertStatus(t, w, http.StatusOK)
+		var resp struct {
+			Command string `json:"command"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		cmd := exec.CommandContext(t.Context(), "sh", "-c", resp.Command)
+		cmd.Dir = t.TempDir()
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		out, err := cmd.Output()
+		require.NoError(t, err)
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		require.Len(t, lines, 3)
+		assertSamePath(t, "working directory", lines[0], workspace)
+		assert.Equal(t, []string{"--conversation", id}, lines[1:])
+	})
+	t.Run("remote Windows workspace with apostrophe", func(t *testing.T) {
+		te.seedSession(t, "host~antigravity-cli:windows", "project", 1, func(s *db.Session) {
+			s.Agent = "antigravity-cli"
+			s.Cwd = `C:\work\it's project`
+		})
+		w := te.post(t, "/api/v1/sessions/host~antigravity-cli:windows/resume", `{"command_only":true}`)
+		assertStatus(t, w, http.StatusOK)
+		var resp struct {
+			Command string `json:"command"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		assert.Equal(t, `Set-Location -LiteralPath 'C:\work\it''s project' -ErrorAction Stop; agy --conversation windows`, resp.Command)
+	})
+}
+
+func TestAntigravityResumeSourceAndWorkspace(t *testing.T) {
+	te := setup(t)
+	w := te.post(t, "/api/v1/config/terminal", `{"mode":"custom","custom_bin":"agentsview-test-terminal-missing"}`)
+	assertStatus(t, w, http.StatusOK)
+	workspace := t.TempDir()
+	assertWorkspace := func(t *testing.T, body []byte, workspace string) {
+		t.Helper()
+		var resp struct {
+			Cwd     string `json:"cwd"`
+			Command string `json:"command"`
+		}
+		require.NoError(t, json.Unmarshal(body, &resp))
+		assert.Equal(t, workspace, resp.Cwd)
+		assert.Contains(t, resp.Command, workspace)
+	}
+	const conversation = "11111111-2222-4333-8444-555555555555.db"
+	for _, tc := range []struct {
+		name, path, body string
+		status           int
+	}{
+		{"copy default profile", "/home/example/.gemini/antigravity-cli/conversations/" + conversation, `{"command_only":true}`, http.StatusOK},
+		{"copy windows profile", `C:\Users\example\.gemini\antigravity-cli\conversations\` + conversation, `{"command_only":true}`, http.StatusOK},
+		{"copy isolated profile", "/home/example/.t3/userdata/providers/antigravity/instance/antigravity-acp/conversations/" + conversation, `{"command_only":true}`, http.StatusConflict},
+		{"launch isolated profile", "/home/example/.t3/userdata/providers/antigravity/instance/antigravity-acp/conversations/" + conversation, `{}`, http.StatusConflict},
+		{"copy isolated windows profile", `C:\Users\example\.t3\userdata\providers\antigravity\instance\antigravity-acp\conversations\` + conversation, `{"command_only":true}`, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := "antigravity-cli:" + strings.ReplaceAll(tc.name, " ", "-")
+			te.seedSession(t, id, "project", 1, func(s *db.Session) {
+				s.Agent = "antigravity-cli"
+				s.Cwd = workspace
+				s.FilePath = &tc.path
+			})
+			w := te.post(t, "/api/v1/sessions/"+id+"/resume", tc.body)
+			assertStatus(t, w, tc.status)
+			if tc.status == http.StatusOK {
+				assertWorkspace(t, w.Body.Bytes(), workspace)
+			} else if strings.Contains(tc.name, "isolated") {
+				assert.Contains(t, w.Body.String(), "isolated profiles")
+			}
+		})
+	}
+	t.Run("copy from mirror", func(t *testing.T) {
+		workspace := filepath.Join(t.TempDir(), "remote-workspace")
+		id := "antigravity-cli:mirror"
+		te.seedSession(t, id, "project", 1, func(s *db.Session) { s.Agent = "antigravity-cli"; s.Cwd = workspace })
+		cfg := config.Config{Host: "127.0.0.1", DataDir: te.dataDir, WriteTimeout: 30 * time.Second}
+		srv := server.New(cfg, readOnlyTestStore{Store: te.db}, nil)
+		te.handler = wrapTestHandler(cfg, srv.Handler())
+		w := te.post(t, "/api/v1/sessions/"+id+"/resume", `{"command_only":true}`)
+		assertStatus(t, w, http.StatusOK)
+		assertWorkspace(t, w.Body.Bytes(), workspace)
+	})
+}
+
 func TestResumeSession(t *testing.T) {
+	// Message-point forks write prompt files to os.UserCacheDir.
+	cacheHome := t.TempDir()
+	t.Setenv("HOME", cacheHome)           // macOS
+	t.Setenv("XDG_CACHE_HOME", cacheHome) // Linux
+	t.Setenv("LocalAppData", cacheHome)   // Windows
 	te := setup(t)
 
 	t.Run("remote launch guard", func(t *testing.T) {
@@ -202,6 +384,53 @@ func TestResumeSession(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, w.Code)
 			assert.JSONEq(t, `{"error":"cannot resume remote session"}`, w.Body.String())
 		}
+	})
+
+	t.Run("transcript deleted by the agent", func(t *testing.T) {
+		claudeDir := filepath.Join(te.dataDir, "claude")
+		projectA := filepath.Join(claudeDir, "project-a")
+		projectB := filepath.Join(claudeDir, "project-b")
+		require.NoError(t, os.MkdirAll(projectA, 0o755))
+		require.NoError(t, os.MkdirAll(projectB, 0o755))
+		transcript := filepath.Join(projectA, "gone-transcript.jsonl")
+		moved := filepath.Join(projectB, "gone-transcript.jsonl")
+		require.NoError(t, os.WriteFile(transcript, []byte("{}\n"), 0o600))
+		te.seedSession(t, "gone-transcript", "project", 1, func(s *db.Session) {
+			s.Agent = "claude"
+			s.FilePath = &transcript
+		})
+		te.seedMessages(t, "gone-transcript", 1)
+		assertStatus(t, te.post(t, "/api/v1/config/terminal", `{"mode":"clipboard"}`), http.StatusOK)
+		url := "/api/v1/sessions/gone-transcript/resume"
+
+		require.NoError(t, os.Rename(transcript, moved))
+		assertStatus(t, te.post(t, url, `{"command_only":true}`), http.StatusOK)
+
+		require.NoError(t, os.Remove(moved))
+		for _, body := range []string{`{}`, `{"command_only":true}`, `{"opener_id":"claude-desktop"}`} {
+			w := te.post(t, url, body)
+			assert.Equal(t, http.StatusConflict, w.Code)
+			assert.JSONEq(t, `{"code":"transcript_missing","error":"original transcript is gone"}`, w.Body.String())
+		}
+		// A message-point fork is built from the archived messages.
+		assertStatus(t, te.post(t, url, `{"command_only":true,"fork_session":true,"from_ordinal":0}`), http.StatusOK)
+	})
+
+	t.Run("transcript in an unreadable project folder", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs a folder the test user can't read")
+		}
+		project := filepath.Join(te.dataDir, "claude", "locked-project")
+		require.NoError(t, os.MkdirAll(project, 0o755))
+		transcript := filepath.Join(project, "locked-transcript.jsonl")
+		require.NoError(t, os.WriteFile(transcript, []byte("{}\n"), 0o600))
+		te.seedSession(t, "locked-transcript", "project", 1, func(s *db.Session) {
+			s.Agent = "claude"
+			s.FilePath = &transcript
+		})
+		require.NoError(t, os.Chmod(project, 0))
+		t.Cleanup(func() { require.NoError(t, os.Chmod(project, 0o755)) })
+		assertStatus(t, te.post(t, "/api/v1/sessions/locked-transcript/resume", `{"command_only":true}`), http.StatusOK)
 	})
 
 	t.Run("remote unsupported agent", func(t *testing.T) {
@@ -238,8 +467,10 @@ func TestResumeSession(t *testing.T) {
 			thread = "11111111-1111-4111-8111-111111111111"
 			pageID = "codex:" + thread + "_22222222-2222-4222-8222-222222222222"
 		)
+		deleted := filepath.Join(t.TempDir(), "deleted-rollout.jsonl")
 		te.seedSession(t, pageID, "remote-project", 1, func(s *db.Session) {
 			s.Agent = "codex"
+			s.FilePath = &deleted
 		})
 		assertStatus(t, te.post(t, "/api/v1/config/terminal", `{"mode":"clipboard"}`), http.StatusOK)
 		w := te.post(t, "/api/v1/sessions/"+pageID+"/resume", `{}`)
@@ -270,6 +501,12 @@ func TestResumeSession(t *testing.T) {
 		assert.Contains(t, resp.Command, "claude --resume claude-model --model 'claude sonnet'")
 	})
 
+	// On a Windows runner the project directory is a Windows path, so the copied command is PowerShell-quoted.
+	quotedModel := `'x'"'"'$(command)'`
+	if runtime.GOOS == "windows" {
+		quotedModel = `'x''$(command)'`
+	}
+
 	t.Run("claude_recorded_model_shell_quoted", func(t *testing.T) {
 		te.seedSession(t, "claude-model-quoted", projectDir, 3, func(s *db.Session) {
 			s.Agent = "claude"
@@ -287,7 +524,7 @@ func TestResumeSession(t *testing.T) {
 		assert.Contains(
 			t,
 			resp.Command,
-			`claude --resume claude-model-quoted --model 'x'"'"'$(command)'`,
+			"claude --resume claude-model-quoted --model "+quotedModel,
 		)
 	})
 
@@ -325,7 +562,7 @@ func TestResumeSession(t *testing.T) {
 		assert.Contains(
 			t,
 			resp.Command,
-			`codex resume codex-model-quoted -m 'x'"'"'$(command)'`,
+			"codex resume codex-model-quoted -m "+quotedModel,
 		)
 	})
 
@@ -465,15 +702,18 @@ func TestResumeSession(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 		assert.False(t, resp.Launched, "expected launched=false for command_only")
-		const cmdSuffix = "' && kiro-cli chat --resume-id sqlite-chat"
-		if !strings.HasPrefix(resp.Command, "cd '") ||
+		cmdPrefix, cmdSuffix := "cd '", "' && kiro-cli chat --resume-id sqlite-chat"
+		if runtime.GOOS == "windows" {
+			cmdPrefix, cmdSuffix = "Set-Location -LiteralPath '", "' -ErrorAction Stop; kiro-cli chat --resume-id sqlite-chat"
+		}
+		if !strings.HasPrefix(resp.Command, cmdPrefix) ||
 			!strings.HasSuffix(resp.Command, cmdSuffix) {
 			assert.Fail(t, "command shape mismatch",
-				"command = %q, want cd command ending with %q",
-				resp.Command, cmdSuffix)
+				"command = %q, want %q...%q",
+				resp.Command, cmdPrefix, cmdSuffix)
 		} else {
 			commandCwd := strings.TrimSuffix(
-				strings.TrimPrefix(resp.Command, "cd '"),
+				strings.TrimPrefix(resp.Command, cmdPrefix),
 				cmdSuffix,
 			)
 			assertSamePath(t, "command cwd", commandCwd, projectDir)
@@ -564,7 +804,7 @@ func TestResumeSession(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 				assert.False(t, resp.Launched, "expected launched=false for command_only")
-				assert.Equal(t, "cd '"+tt.wantCwd+"' && "+tt.wantSuffix, resp.Command)
+				assert.Equal(t, resumeInDir(tt.wantCwd, tt.wantSuffix), resp.Command)
 				assert.Equal(t, tt.wantCwd, resp.Cwd)
 			})
 		}
@@ -1149,7 +1389,7 @@ func TestResumeRemoteCwd(t *testing.T) {
 				require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 				want := tc.command
 				if cwd != "" && (tc.agent == "claude" || tc.agent == "kiro") {
-					want = "cd '" + cwd + "' && " + want
+					want = resumeInDir(cwd, want)
 				}
 				assert.Equal(t, want, resp.Command)
 				assert.Equal(t, cwd, resp.Cwd)
@@ -1754,11 +1994,12 @@ func TestResumeSessionDirectoryValidation(t *testing.T) {
 		t.Logf("status=%d cwd=%q command=%q", w.Code, resp.Cwd, resp.Command)
 		assert.False(t, resp.Launched)
 		assert.Equal(t, projectDir, resp.Cwd)
-		assert.Equal(t, "cd '"+projectDir+"' && claude --resume resume-existing-fallback", resp.Command)
+		assert.Equal(t, resumeInDir(projectDir, "claude --resume resume-existing-fallback"), resp.Command)
 	})
 }
 
 func TestListOpeners(t *testing.T) {
+	t.Parallel()
 	te := setup(t)
 
 	w := te.get(t, "/api/v1/openers")
@@ -1928,4 +2169,12 @@ func TestResumeTerminalSurvivesRequestCancellation(t *testing.T) {
 		_, err := os.Stat(completed)
 		return err == nil
 	}, time.Second, 5*time.Millisecond)
+}
+
+// resumeInDir is the copied command for an apostrophe-free POSIX or drive dir.
+func resumeInDir(dir, cmd string) string {
+	if len(dir) > 1 && dir[1] == ':' {
+		return "Set-Location -LiteralPath '" + dir + "' -ErrorAction Stop; " + cmd
+	}
+	return "cd '" + dir + "' && " + cmd
 }

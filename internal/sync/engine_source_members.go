@@ -422,6 +422,11 @@ func (e *Engine) claudeSourceMissingSessionOwnershipsForCompleteResult(
 	present := make(map[string]struct{}, len(results))
 	paths := make(map[string]struct{}, 1)
 	for _, result := range results {
+		// A truncated Claude parse may omit later DAG branches that have not
+		// finished writing; skip stale-fork tombstoning for both local and S3.
+		if result.Session.IsTruncated {
+			return nil, nil
+		}
 		if id := applyIDPrefixToID(e.idPrefix, result.Session.ID); id != "" {
 			present[id] = struct{}{}
 		}
@@ -677,7 +682,7 @@ func (e *Engine) claudeRowlessFreshnessCacheKey(
 	filterHash := sha256.Sum256([]byte(strings.Join(prefixes, "\x00")))
 	return providerAgentSkipCacheKey(path, parser.AgentClaude) +
 		sourceHashSkipMarker + contentHash +
-		"&data_version=" + strconv.Itoa(db.AgentDataVersion(parser.AgentClaude)) +
+		"&data_version=" + strconv.Itoa(db.AgentCacheDataVersion(parser.AgentClaude)) +
 		"&cwd_filter=" + hex.EncodeToString(filterHash[:])
 }
 

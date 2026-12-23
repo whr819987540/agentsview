@@ -16,6 +16,7 @@ import (
 )
 
 func TestImageTextBackfillAndCopy(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	insertSession(t, d, "image", "demo")
@@ -49,6 +50,7 @@ func TestImageTextBackfillAndCopy(t *testing.T) {
 }
 
 func TestImageTextDisableClearsSearchAndCache(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	require.NoError(t, d.BackfillImageTextOccurrences(ctx))
@@ -140,6 +142,7 @@ func TestImageTextIndexRebuild(t *testing.T) {
 }
 
 func TestImageTextPendingPrefersUnattempted(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	require.NoError(t, d.BackfillImageTextOccurrences(t.Context()))
@@ -167,6 +170,7 @@ func TestImageTextPendingPrefersUnattempted(t *testing.T) {
 }
 
 func TestImageTextMirrorRows(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	require.NoError(t, d.BackfillImageTextOccurrences(t.Context()))
@@ -352,6 +356,7 @@ func imageTextSharedAcrossSessionWrites(t *testing.T) {
 }
 
 func TestImageTextMigrationStrippingAndDeletion(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	require.NoError(t, d.BackfillImageTextOccurrences(t.Context()))
@@ -378,6 +383,7 @@ func TestImageTextMigrationStrippingAndDeletion(t *testing.T) {
 }
 
 func TestImageTextProcessorReplacement(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	require.NoError(t, d.BackfillImageTextOccurrences(t.Context()))
@@ -403,6 +409,7 @@ func TestImageTextProcessorReplacement(t *testing.T) {
 }
 
 func TestImageTextSearchQuotedAndColumnFiltered(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	require.NoError(t, d.BackfillImageTextOccurrences(t.Context()))
@@ -434,6 +441,7 @@ func TestImageTextSearchQuotedAndColumnFiltered(t *testing.T) {
 }
 
 func TestImageTextSearchContent(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	require.NoError(t, d.BackfillImageTextOccurrences(t.Context()))
@@ -486,6 +494,7 @@ func TestImageTextSearchContent(t *testing.T) {
 }
 
 func TestImageTextSearchUsesCurrentResultEvents(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	require.NoError(t, d.BackfillImageTextOccurrences(t.Context()))
@@ -509,6 +518,7 @@ func TestImageTextSearchUsesCurrentResultEvents(t *testing.T) {
 }
 
 func TestImageTextSearchRespectsMessageVisibility(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d := testDB(t)
 	require.NoError(t, d.BackfillImageTextOccurrences(t.Context()))
@@ -548,11 +558,12 @@ func TestImageTextSearchRespectsMessageVisibility(t *testing.T) {
 }
 
 func TestMirrorImageTextDataVersion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		version int
 		hasText bool
 		want    int
-	}{{169, false, 169}, {169, true, ImageTextDataVersion}, {172, true, ImageTextDataVersion}, {174, true, 174}} {
+	}{{169, false, 169}, {169, true, ImageTextDataVersion}, {172, true, ImageTextDataVersion}, {174, true, 174}, {203, false, 203}, {204, false, 204}, {207, false, 206}} {
 		require.Equal(t, tc.want, MirrorDataVersion(tc.version, tc.hasText))
 	}
 }
@@ -657,18 +668,33 @@ func TestImageTextAppendKeepsUntouchedOccurrences(t *testing.T) {
 }
 
 func TestImageTextBatchFillsStoredResult(t *testing.T) {
-	ctx := t.Context()
-	d := testDB(t)
-	require.NoError(t, d.BackfillImageTextOccurrences(ctx))
-	insertSession(t, d, "image", "demo")
-	msg := Message{SessionID: "image", Ordinal: 0, Role: "assistant", ToolCalls: []ToolCall{{ToolName: "Read", ToolUseID: "call"}}}
-	require.NoError(t, d.InsertMessages(ctx, []Message{msg}))
-	msg.ToolCalls[0].ResultContent = testInlineImageContent()
-	_, err := d.WriteSessionBatchAtomic(ctx, []SessionBatchWrite{{Session: Session{ID: "image", Project: "demo", Agent: defaultAgent, Machine: defaultMachine}, Messages: []Message{msg}, CompleteStoredRows: true}})
-	require.NoError(t, err)
-	pending, err := d.PendingImageText(ctx, "processor", time.Now(), 10)
-	require.NoError(t, err)
-	require.Equal(t, []string{RetainedToolResultImages(msg.ToolCalls[0].ResultContent)[0].SHA256}, pending)
+	for _, kind := range []string{"tool result", "prompt"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			d := testDB(t)
+			require.NoError(t, d.BackfillImageTextOccurrences(ctx))
+			insertSession(t, d, "image", "demo")
+			msg := Message{SessionID: "image", Ordinal: 0, Role: "assistant", ToolCalls: []ToolCall{{ToolName: "Read", ToolUseID: "call"}}}
+			if kind == "prompt" {
+				msg = Message{SessionID: "image", Ordinal: 0, Role: "user", Content: "[image unavailable]\nquestion"}
+			}
+			require.NoError(t, d.InsertMessages(ctx, []Message{msg}))
+			var hash string
+			if kind == "prompt" {
+				msg.PriorContent = msg.Content
+				msg.Content = "![image](data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nrestored")) + ")\nquestion"
+				hash = MarkdownAssetImages(msg.Content)[0].SHA256
+			} else {
+				msg.ToolCalls[0].ResultContent = testInlineImageContent()
+				hash = RetainedToolResultImages(msg.ToolCalls[0].ResultContent)[0].SHA256
+			}
+			_, err := d.WriteSessionBatchAtomic(ctx, []SessionBatchWrite{{Session: Session{ID: "image", Project: "demo", Agent: defaultAgent, Machine: defaultMachine}, Messages: []Message{msg}, CompleteStoredRows: true}})
+			require.NoError(t, err)
+			pending, err := d.PendingImageText(ctx, "processor", time.Now(), 10)
+			require.NoError(t, err)
+			require.Equal(t, []string{hash}, pending)
+		})
+	}
 }
 
 func TestOpenRepairsPreMergeImageText(t *testing.T) {
@@ -730,4 +756,176 @@ func TestOpenRepairsPreMergeImageText(t *testing.T) {
 			require.Equal(t, "legacy-image", page.Results[0].SessionID)
 		})
 	}
+}
+
+func TestPromptImageTextBackfillAndLifecycle(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "archive.db")
+	d, err := Open(ctx, path)
+	require.NoError(t, err)
+	insertSession(t, d, "prompt", "demo")
+	data := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nshared"))
+	content := "![image](data:image/png;base64," + data + ")\nquestion"
+	tool := `[{"type":"input_image","image_url":"data:image/png;base64,` + data + `"}]`
+	require.NoError(t, d.InsertMessages(ctx, []Message{{SessionID: "prompt", Ordinal: 0, Role: "user", Content: content}, {SessionID: "prompt", Ordinal: 1, Role: "assistant", ToolCalls: []ToolCall{{ToolName: "Read", ResultContent: tool}}}}))
+	require.NoError(t, d.BackfillImageTextOccurrences(ctx))
+	hash := MarkdownAssetImages(content)[0].SHA256
+	identity, err := ocr.NewIdentity("test", "model", "revision")
+	require.NoError(t, err)
+	require.NoError(t, d.SaveImageText(ctx, hash, identity, "shared words", false))
+	_, err = d.getWriter().ExecContext(ctx, `DELETE FROM image_text_occurrences WHERE message_id IS NOT NULL; UPDATE stats SET value=1 WHERE key=?; ALTER TABLE image_text_occurrences DROP COLUMN message_id`, imageTextBackfillKey)
+	require.NoError(t, err)
+	require.NoError(t, d.Close())
+	d, err = Open(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, d.Close()) })
+	require.NoError(t, d.BackfillImageTextOccurrences(ctx))
+	rows, err := d.SessionImageTextRows(ctx, "prompt")
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.NoError(t, d.InsertMessages(ctx, []Message{{SessionID: "prompt", Ordinal: 2, Role: "user", Content: content}}))
+	rows, err = d.SessionImageTextRows(ctx, "prompt")
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	require.NoError(t, d.ReplaceSessionMessages(ctx, "prompt", []Message{{SessionID: "prompt", Ordinal: 0, Role: "user", Content: "edited"}, {SessionID: "prompt", Ordinal: 1, Role: "assistant", ToolCalls: []ToolCall{{ToolName: "Read", ResultContent: tool}}}}))
+	rows, err = d.SessionImageTextRows(ctx, "prompt")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "tool_call", rows[0].SourceKind)
+	require.NoError(t, d.ReplaceSessionMessages(ctx, "prompt", []Message{{SessionID: "prompt", Ordinal: 0, Role: "user", Content: content}}))
+	page, err := d.Search(ctx, SearchFilter{Query: "shared words"})
+	require.NoError(t, err)
+	require.Len(t, page.Results, 1)
+	rows, err = d.SessionImageTextRows(ctx, "prompt")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, "message", rows[0].SourceKind)
+	require.Equal(t, 0, rows[0].MessageOrdinal)
+	for _, mode := range []string{"", "substring", "regex"} {
+		filter := ContentSearchFilter{Pattern: "shared words", Mode: mode, Sources: []string{"messages"}, IncludeOneShot: true, IncludeAutomated: true}
+		matches, err := d.SearchContent(ctx, filter)
+		require.NoError(t, err)
+		require.Len(t, matches.Matches, 1)
+		require.Equal(t, 0, matches.Matches[0].Ordinal)
+		require.Contains(t, matches.Matches[0].Snippet, "shared words")
+		filter.Project = "missing"
+		matches, err = d.SearchContent(ctx, filter)
+		require.NoError(t, err)
+		require.Empty(t, matches.Matches)
+		filter.Project = ""
+		filter.Sources = []string{"tool_result"}
+		matches, err = d.SearchContent(ctx, filter)
+		require.NoError(t, err)
+		require.Empty(t, matches.Matches)
+	}
+}
+
+func TestPromptImageTextOnlyIndexesAttachments(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	d := testDB(t)
+	require.NoError(t, d.BackfillImageTextOccurrences(ctx))
+	insertSession(t, d, "prompt", "demo")
+	image := "![image](data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nimage")) + ")"
+	require.NoError(t, d.InsertMessages(ctx, []Message{{SessionID: "prompt", Ordinal: 0, Role: "user", Content: "text\n" + image}, {SessionID: "prompt", Ordinal: 1, Role: "assistant", Content: image}, {SessionID: "prompt", Ordinal: 2, Role: "user", Content: image + "\nquestion"}}))
+	pending, err := d.PendingImageText(ctx, "processor", time.Now(), 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	sources, err := d.ImageTextSources(ctx, pending[0])
+	require.NoError(t, err)
+	require.Len(t, sources, 2)
+	source, err := d.ImageTextSource(ctx, pending[0], sources[0])
+	require.NoError(t, err)
+	require.Equal(t, "text\n"+image, source.Content)
+	_, err = ReadPromptImage(ctx, source.Content, 0, "", 1)
+	require.ErrorIs(t, err, ErrImageTooLarge)
+}
+
+func TestImageTextSourcesOrder(t *testing.T) {
+	ctx := t.Context()
+	d := testDB(t)
+	require.NoError(t, d.BackfillImageTextOccurrences(ctx))
+	uri := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nimage"))
+	prompt := "![image](" + uri + ")"
+	result := func(text string) string {
+		return fmt.Sprintf(`[{"type":"input_text","text":%q},{"type":"input_image","image_url":%q}]`, text, uri)
+	}
+	for _, id := range []string{"b", "a"} {
+		insertSession(t, d, id, "demo")
+		require.NoError(t, d.InsertMessages(ctx, []Message{
+			{SessionID: id, Ordinal: 0, Role: "assistant", ToolCalls: []ToolCall{
+				{ToolName: "Read", ResultContent: result(id + " call")},
+				{ToolName: "Read", ToolUseID: "use", ResultEvents: []ToolResultEvent{{ToolUseID: "use", Source: "tool", Status: "completed", Content: result(id + " event")}}},
+			}},
+			{SessionID: id, Ordinal: 1, Role: "user", Content: id + " prompt\n" + prompt},
+		}))
+	}
+	pending, err := d.PendingImageText(ctx, "processor", time.Now(), 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	sources, err := d.ImageTextSources(ctx, pending[0])
+	require.NoError(t, err)
+	var got []string
+	for _, id := range sources {
+		source, err := d.ImageTextSource(ctx, pending[0], id)
+		require.NoError(t, err)
+		got = append(got, source.Content)
+	}
+	require.Equal(t, []string{
+		"a prompt\n" + prompt, result("a event"), result("a call"),
+		"b prompt\n" + prompt, result("b event"), result("b call"),
+	}, got)
+}
+
+func TestImageTextSourceSkipsReplacedImage(t *testing.T) {
+	ctx := t.Context()
+	d := testDB(t)
+	require.NoError(t, d.BackfillImageTextOccurrences(ctx))
+	prompt := func(name string) string {
+		return "![image](data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n"+name)) + ")"
+	}
+	for _, id := range []string{"kept", "replaced"} {
+		insertSession(t, d, id, "demo")
+		require.NoError(t, d.InsertMessages(ctx, []Message{{SessionID: id, Role: "user", Content: prompt("original")}}))
+	}
+	pending, err := d.PendingImageText(ctx, "processor", time.Now(), 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	sources, err := d.ImageTextSources(ctx, pending[0])
+	require.NoError(t, err)
+	require.Len(t, sources, 2)
+
+	require.NoError(t, d.ReplaceSessionMessages(ctx, "replaced", []Message{{SessionID: "replaced", Role: "user", Content: prompt("other")}}))
+	kept, err := d.ImageTextSource(ctx, pending[0], sources[0])
+	require.NoError(t, err)
+	require.Equal(t, prompt("original"), kept.Content)
+	_, err = d.ImageTextSource(ctx, pending[0], sources[1])
+	require.ErrorIs(t, err, sql.ErrNoRows)
+}
+
+func TestPromptImagesAfterText(t *testing.T) {
+	ctx := t.Context()
+	first := []byte("\x89PNG\r\n\x1a\nfirst")
+	second := []byte("\x89PNG\r\n\x1a\nsecond")
+	image := func(b []byte) string {
+		return "![image](data:image/png;base64," + base64.StdEncoding.EncodeToString(b) + ")"
+	}
+	content := "Hello\n![remote](https://example.com/image.png)\n" + image(first) + "\n```\n" + image([]byte("ignored")) + "\n```\n" + image(second)
+	t.Run("index", func(t *testing.T) {
+		d := testDB(t)
+		require.NoError(t, d.BackfillImageTextOccurrences(ctx))
+		insertSession(t, d, "prompt-after-text", "demo")
+		require.NoError(t, d.InsertMessages(ctx, []Message{{SessionID: "prompt-after-text", Role: "user", Content: content}}))
+		pending, err := d.PendingImageText(ctx, "processor", time.Now(), 10)
+		require.NoError(t, err)
+		require.Len(t, pending, 2)
+	})
+	t.Run("read", func(t *testing.T) {
+		for i, want := range [][]byte{first, second} {
+			got, err := ReadPromptImage(ctx, content, i, "", 1024)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+		}
+	})
 }

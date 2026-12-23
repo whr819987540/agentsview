@@ -78,6 +78,7 @@ func (s *RawProjectionStore) Project(ctx context.Context, lease rawderive.JobLea
 		if err != nil {
 			return err
 		}
+		c.Messages = db.PublishUserImages(c.Messages, "")
 		if slices.Contains(parsed.Outcome.ExcludedSessionIDs, c.Session.ID) {
 			continue
 		}
@@ -85,6 +86,11 @@ func (s *RawProjectionStore) Project(ctx context.Context, lease rawderive.JobLea
 			return errors.New("raw projection member identity missing")
 		}
 		group, key := rawGroupID(m, c.Session)
+		if c.Parsed.Session.HasOpenClawStrippedNavigation && len(c.Messages) == 0 {
+			if _, exists := priorByGroup[group]; !exists {
+				continue
+			}
+		}
 		if _, duplicate := candidates[group]; duplicate {
 			return errors.New("duplicate raw projection member")
 		}
@@ -233,6 +239,9 @@ func (s *RawProjectionStore) Project(ctx context.Context, lease rawderive.JobLea
 				return err
 			}
 		} else {
+			if c.Parsed.Session.HasOpenClawStrippedNavigation && len(decision.Candidate.Messages) == 0 {
+				continue
+			}
 			prepared, err = ingest.Finalize(ctx, decision.Candidate, s.options.Content)
 			if err != nil {
 				return err

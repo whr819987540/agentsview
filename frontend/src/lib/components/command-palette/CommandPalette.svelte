@@ -2,6 +2,8 @@
   import { m } from "../../i18n/index.js";
   import {
     Button,
+    CopyValue,
+    EmptyState,
     IconButton,
     KbdBadge,
     overlayScrollbars,
@@ -15,6 +17,9 @@
   import { ui } from "../../stores/ui.svelte.js";
   import { sessions } from "../../stores/sessions.svelte.js";
   import { searchStore } from "../../stores/search.svelte.js";
+  import { sync } from "../../stores/sync.svelte.js";
+  import { supportsLocalDateSearch } from "../../api/remoteVersion.js";
+  import StateNotice from "../shared/StateNotice.svelte";
   import { router } from "../../stores/router.svelte.js";
   import {
     formatRelativeTime,
@@ -22,7 +27,6 @@
     sanitizeSnippet, highlightTerms,
   } from "../../utils/format.js";
   import { agentInk, agentLabel } from "../../utils/agents.js";
-  import { copyToClipboard } from "../../utils/clipboard.js";
   import { stripIdPrefix } from "../../utils/resume.js";
   import { normalizeMessagePreview } from "../../utils/messages.js";
   import { EmbeddingsService, type VectorBuildStatus } from "../../api/generated/index.js";
@@ -63,7 +67,7 @@
   ];
   // An open after a picked result reopens that search, with the picked
   // result selected. Any other open searches across all projects by default.
-  const restored = searchStore.restore();
+  const restored = searchStore.restore(sessions.filters.includeAutomated);
   let project = $state(restored?.project ?? "");
   let selectedIndex: number = $state(restored?.selectedIndex ?? 0);
   // 0: the result itself; 1: its copy-session-ID cell.
@@ -147,15 +151,46 @@
   function currentListedTextResults(): PaletteSearchResult[] {
     return searchStore.isSearching || searchStore.error ? [] : currentTextResults();
   }
-  function itemCount(): number {
-    return showSearchResults
-      ? currentIdMatches().length + currentListedTextResults().length
-      : recentSessions.length;
-  }
   let idMatches = $derived(currentIdMatches());
   let textResults = $derived(currentTextResults());
   let listedTextResults = $derived(currentListedTextResults());
 
+  // A bounded Full text search sends the browser timezone. A server known to
+  // predate local-day filtering ignores it and filters by UTC; the search still
+  // runs, so only warn. An unknown version (not yet loaded) stays quiet.
+  let utcDateFilter = $derived(
+    showSearchResults &&
+      searchStore.mode === "fulltext" &&
+      !(searchStore.range.mode === "relative" && searchStore.range.days === 0) &&
+      sync.serverVersion !== null &&
+      !supportsLocalDateSearch(sync.serverVersion.api_version),
+  );
+
+  // Rows that open a session: ID matches, then text results. Each has a
+  // copy cell; the more row after them does not.
+  function resultCount(): number {
+    return currentIdMatches().length + currentListedTextResults().length;
+  }
+
+  // A Full text search with more matches than it loaded ends in a row that
+  // loads the next page. It is a grid row after the results, so selection
+  // reaches it by arrow keys or the pointer like any result. ID matches stay
+  // listed while the text search runs, but the more row waits for it.
+  function isMoreRowShown(): boolean {
+    return (
+      areResultsListed() &&
+      showSearchResults &&
+      !searchStore.isSearching &&
+      !searchStore.error &&
+      searchStore.next > 0
+    );
+  }
+  let hasMore = $derived(isMoreRowShown());
+  let moreIndex = $derived(resultCount());
+
+  function itemCount(): number {
+    return showSearchResults ? resultCount() + (isMoreRowShown() ? 1 : 0) : recentSessions.length;
+  }
   let totalItems = $derived(itemCount());
 
   // Whether the results grid is on screen; the input names it only then.
@@ -173,7 +208,7 @@
       showSearchResults &&
       resultsListed &&
       selectedIndex >= 0 &&
-      selectedIndex < totalItems
+      selectedIndex < resultCount()
       ? 1
       : 0,
   );
@@ -229,10 +264,19 @@
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       selectedIndex = Math.max(0, Math.min(selectedIndex + 1, itemCount() - 1));
+      // The more row has one cell. A copy-cell column carried onto it would
+      // return, once its rows load, on the first new result's copy cell.
+      if (isMoreRowShown() && selectedIndex === resultCount()) selectedColumn = 0;
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       selectedIndex = Math.max(selectedIndex - 1, 0);
-    } else if (e.key === "ArrowRight" && activeColumn === 0 && showSearchResults && listed) {
+    } else if (
+      e.key === "ArrowRight" &&
+      activeColumn === 0 &&
+      showSearchResults &&
+      listed &&
+      selectedIndex < resultCount()
+    ) {
       // Only past the end of the text, so the caret still moves within it.
       const input = e.currentTarget as HTMLInputElement;
       const end = input.value.length;
@@ -246,22 +290,21 @@
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (activeColumn === 1) {
-        const id = rowSessionId(selectedIndex);
-        if (id) copySessionId(id);
+        document
+          .getElementById(cellId(selectedIndex, 1))
+          ?.querySelector<HTMLElement>('[role="button"]')
+          ?.click();
       } else {
         selectCurrent();
       }
     }
   }
 
-  // The session behind a search row: an ID match, then a text result.
-  function rowSessionId(index: number): string | undefined {
-    const matches = currentIdMatches();
-    return matches[index]?.id ?? currentListedTextResults()[index - matches.length]?.session_id;
-  }
-
-  function copySessionId(id: string) {
-    copyToClipboard(id);
+  // The copy control inside a cell stays out of the tab order, like the
+  // cells themselves: the input drives the grid.
+  function untabbable(cell: HTMLElement) {
+    const button = cell.querySelector<HTMLElement>('[role="button"]');
+    if (button) button.tabIndex = -1;
   }
 
   // The range picker claims Escape at document level. Handle the outer
@@ -274,12 +317,24 @@
     }
   }
 
+  // Selects the more row's single cell before loading, so a click without a
+  // hover still lands on the first new result's open cell.
+  function loadMore() {
+    selectedIndex = moreIndex;
+    selectedColumn = 0;
+    void searchStore.loadMore();
+  }
+
   function selectCurrent() {
     if (showSearchResults) {
       const matches = currentIdMatches();
       const idMatch = matches[selectedIndex];
       if (idMatch) {
         selectIdMatch(idMatch);
+        return;
+      }
+      if (isMoreRowShown() && selectedIndex === resultCount()) {
+        loadMore();
         return;
       }
       const result = currentListedTextResults()[selectedIndex - matches.length];
@@ -508,10 +563,18 @@
       {/if}
     </div>
 
+    {#if utcDateFilter}
+      <div class="palette-date-note">
+        <StateNotice role="status" description={m.command_palette_local_date_unsupported()} />
+      </div>
+    {/if}
+
     <!-- Always mounted and outside the busy results, so screen readers
          announce "Searching..." when the text appears. -->
     <div class="kit-sr-only palette-search-status" role="status">
-      {showSearchResults && searchStore.isSearching ? m.command_palette_searching() : ""}
+      {showSearchResults && (searchStore.isSearching || searchStore.isLoadingMore)
+        ? m.command_palette_searching()
+        : ""}
     </div>
 
     <div
@@ -520,22 +583,60 @@
       {@attach overlayScrollbars({ axis: "y", host: paletteEl })}
     >
       {#if showSearchResults}
+        <!-- Shows the eight characters after any agent prefix and copies
+             the canonical ID; the indent scrolls the prefix out of view. -->
         {#snippet copyCell(row: number, sessionId: string, agent: string)}
-          {@const shortId = stripIdPrefix(sessionId, agent).slice(0, 8)}
-          <button
-            type="button"
+          {@const displayId = stripIdPrefix(sessionId, agent)}
+          <div
             role="gridcell"
             id={cellId(row, 1)}
             tabindex="-1"
             class="item-id"
             class:active={row === selectedIndex && activeColumn === 1}
             aria-selected={row === selectedIndex && activeColumn === 1}
-            aria-label={m.command_palette_copy_session_id_value({ id: shortId })}
-            title={m.command_palette_copy_session_id()}
+            aria-label={m.command_palette_copy_session_id_value({ id: sessionId })}
+            style:--id-prefix="{sessionId.length - displayId.length}ch"
             onmousedown={(e) => e.preventDefault()}
-            onclick={() => copySessionId(sessionId)}
             onmouseenter={() => (selectedIndex = row)}
-          >{shortId}</button>
+            {@attach untabbable}
+          >
+            <CopyValue
+              value={sessionId}
+              label={m.command_palette_copy_session_id()}
+              ariaLabel={m.command_palette_copy_session_id_value({ id: sessionId })}
+              copiedLabel={m.common_copied()}
+              failedLabel={m.common_copy_failed()}
+            />
+          </div>
+        {/snippet}
+        {#snippet moreRow()}
+          {@const moreSelected = selectedIndex === moreIndex}
+          <div class="palette-row" role="row">
+            <button
+              type="button"
+              role="gridcell"
+              id={cellId(moreIndex, 0)}
+              tabindex="-1"
+              class="palette-item palette-more"
+              class:selected={moreSelected}
+              aria-selected={moreSelected}
+              aria-disabled={searchStore.isLoadingMore}
+              onmousedown={(e) => e.preventDefault()}
+              onclick={loadMore}
+              onmouseenter={() => {
+                selectedIndex = moreIndex;
+                selectedColumn = 0;
+              }}
+            >
+              {#if searchStore.isLoadingMore}
+                {m.command_palette_searching()}
+              {:else if searchStore.moreFailed}
+                {m.command_palette_search_failed()}
+              {:else}
+                {m.command_palette_show_more()}
+              {/if}
+            </button>
+          </div>
         {/snippet}
         {#snippet idMatchRows()}
           {#each idMatches as session, i (session.id)}
@@ -635,14 +736,16 @@
               <div role="rowgroup" aria-label={m.command_palette_session_id_matches()}>
                 {@render idMatchRows()}
               </div>
-              {#if listedTextResults.length > 0}
+              {#if listedTextResults.length > 0 || hasMore}
                 <div class="palette-section-label" aria-hidden="true">{m.command_palette_content_matches()}</div>
                 <div role="rowgroup" aria-label={m.command_palette_content_matches()}>
                   {@render textResultRows()}
+                  {#if hasMore}{@render moreRow()}{/if}
                 </div>
               {/if}
             {:else}
               {@render textResultRows()}
+              {#if hasMore}{@render moreRow()}{/if}
             {/if}
           </div>
         {/if}
@@ -691,7 +794,12 @@
             </div>
           </div>
         {:else if textResults.length === 0 && idMatches.length === 0}
-          <div class="palette-empty">{m.command_palette_no_results()}</div>
+          <EmptyState
+            align="top"
+            class="palette-empty"
+            title={m.command_palette_no_results()}
+            description={m.command_palette_no_results_hint()}
+          />
         {/if}
       {:else}
         <div class="palette-section-label" id="{uid}-recent-label">{m.command_palette_recent_sessions()}</div>
@@ -736,6 +844,12 @@
 
 <style>
   .meaning-hint { padding: 8px 16px; }
+  .palette-date-note {
+    padding: 6px 14px;
+    border-bottom: 1px solid var(--border-default);
+    font-size: 12px;
+  }
+  .palette-date-note :global(.state-notice__body) { font-size: 12px; }
 
   /* The palette keeps upstream's look (V12), including kit-ui e5a51a6's
      token values, which app.css pins back to the fork's on every other
@@ -828,7 +942,9 @@
      scroll-padding keeps keyboard selection out of it. */
   .palette-results {
     --palette-fade: 28px;
-    --palette-id-width: 72px;
+    /* The eight-character ID box with its copy icon showing (touch screens
+       and the keyboard-selected cell). */
+    --palette-id-width: 90px;
     overflow-y: auto;
     flex: 1;
     padding: 4px 0 var(--palette-fade);
@@ -915,6 +1031,11 @@
     padding-right: calc(14px + var(--palette-id-width) + var(--space-4));
   }
 
+  .palette-more {
+    font-size: 12.5px;
+    color: var(--text-secondary);
+  }
+
 :global(:root.dark) .item-snippet :global(mark) {
     background: color-mix(in srgb, var(--accent-amber) 35%, transparent);
     color: var(--text-primary);
@@ -925,8 +1046,7 @@
   }
 
   /* Muted ink sits just under 4.5:1 on the stronger dark selection tint. */
-  :global(:root.dark) .palette-item.selected .item-snippet,
-  :global(:root.dark) .palette-row:has(.palette-item.selected) .item-id {
+  :global(:root.dark) .palette-item.selected .item-snippet {
     color: var(--text-secondary);
   }
 
@@ -1077,11 +1197,9 @@
     }
   }
 
-  .palette-empty {
-    padding: 16px;
-    text-align: center;
-    color: var(--text-muted);
-    font-size: 13px;
+  /* The meaning-search hint follows, so kit-ui's page-sized top gap is too big. */
+  :global(.kit-empty-state.palette-empty) {
+    padding: var(--space-6) var(--space-4);
   }
 
   .palette-error {
@@ -1153,24 +1271,25 @@
 
   .item-id {
     position: absolute;
-    top: 8px;
+    top: 5px;
     right: 14px;
-    width: var(--palette-id-width);
-    text-align: right;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--text-muted);
-    white-space: nowrap;
-    flex-shrink: 0;
-    cursor: pointer;
-    padding: 1px 3px;
-    border-radius: var(--radius-sm);
+    display: flex;
+    justify-content: flex-end;
+    min-width: var(--palette-id-width);
   }
 
-  .item-id:hover,
-  .item-id.active {
-    background: var(--bg-inset);
-    color: var(--text-primary);
+  .item-id :global(.kit-copy-value__value) {
+    max-width: 8ch;
+    text-overflow: clip;
+    text-indent: calc(-1 * var(--id-prefix, 0ch));
+  }
+
+  .item-id.active :global(.kit-copy-value) {
+    background: var(--bg-surface-hover);
+  }
+
+  .item-id.active :global(.kit-copy-value__icon) {
+    visibility: visible;
   }
 
   /* Phones: the agent, metadata, and ID would leave the title and snippet

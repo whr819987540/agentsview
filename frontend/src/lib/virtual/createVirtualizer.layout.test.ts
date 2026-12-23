@@ -24,11 +24,13 @@ describe("createVirtualizer layout after an options update", () => {
         props: {
           type,
           options: options(10),
-          onInstanceChange: (inst: Virtualizer<Element | Window, Element> | undefined) => {
-            if (inst) renderedTotals.push(inst.getTotalSize());
+          onInstanceChange: (inst: unknown) => {
+            if (inst) {
+              renderedTotals.push((inst as Virtualizer<Element | Window, Element>).getTotalSize());
+            }
           },
         },
-      });
+      }) as { setOptions: (next: ReturnType<typeof options>) => void };
       await tick();
       expect(renderedTotals.at(-1)).toBe(500);
 

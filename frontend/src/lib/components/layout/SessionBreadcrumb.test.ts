@@ -11,7 +11,8 @@ import {
   type DbSessionTiming,
   type SessionToolSequencesResponse,
 } from "../../api/generated/index";
-import { ApiError } from "../../api/runtime.js";
+import * as kit from "@kenn-io/kit-ui";
+import { ApiError, setServerUrl } from "../../api/runtime.js";
 import { messages } from "../../stores/messages.svelte.js";
 import { sessionTiming } from "../../stores/sessionTiming.svelte.js";
 import { sessions } from "../../stores/sessions.svelte.js";
@@ -416,6 +417,22 @@ afterEach(() => {
 });
 
 describe("SessionBreadcrumb", () => {
+  // The fork's header keeps its own ID button instead of kit-ui's CopyValue.
+  it("copies the session ID", async () => {
+    vi.mocked(copyToClipboard).mockClear();
+    mount(SessionBreadcrumb, {
+      target: document.body,
+      props: { session: makeSession("claude"), onBack: () => {} },
+    });
+    await tick();
+    const button = document.querySelector<HTMLButtonElement>("button.session-id")!;
+    expect(button.textContent?.trim()).toBe("12345678");
+    button.click();
+    await flushPromises();
+    expect(copyToClipboard).toHaveBeenCalledExactlyOnceWith("123456789abcdef");
+    expect(button.textContent).toContain("Copied!");
+  });
+
   it("keeps a rejected rename for retry", async () => {
     const rename = vi
       .spyOn(sessions, "renameSession")
@@ -1119,6 +1136,44 @@ describe("SessionBreadcrumb", () => {
     messages.clear();
   });
 
+  it.each(["Copy command", "Default terminal", "Test Terminal"])(
+    "says the transcript is gone instead of building a resume command from %s",
+    async (item) => {
+      vi.mocked(copyToClipboard).mockClear();
+      const flash = vi.spyOn(kit, "showFlash");
+      onTestFinished(() => flash.mockRestore());
+      openersService.getApiV1Openers.mockResolvedValue({
+        openers: [{ id: "test-terminal", name: "Test Terminal", kind: "terminal", bin: "wt.exe" }],
+      });
+      sessionsService.postApiV1SessionsByIdResume.mockRejectedValue(
+        new ApiError(409, "original transcript is gone", "transcript_missing"),
+      );
+
+      const component = mount(SessionBreadcrumb, {
+        target: document.body,
+        props: {
+          session: makeSession("claude"),
+          onBack: () => {},
+        },
+      });
+
+      await flushPromises();
+      document.querySelector<HTMLButtonElement>(".resume-btn")?.click();
+      await tick();
+      Array.from(document.querySelectorAll<HTMLButtonElement>(".open-menu-item"))
+        .find((button) => button.textContent?.includes(item))!
+        .click();
+      await vi.waitFor(() => {
+        expect(flash).toHaveBeenCalledWith("Can't resume: original transcript is gone", {
+          tone: "danger",
+        });
+      });
+      expect(copyToClipboard).not.toHaveBeenCalled();
+
+      unmount(component);
+    },
+  );
+
   it("keeps backend command-only responses authoritative when a local model exists", async () => {
     vi.mocked(copyToClipboard).mockClear();
     messages.sessionId = "run:123456789abcdef";
@@ -1152,32 +1207,76 @@ describe("SessionBreadcrumb", () => {
     messages.clear();
   });
 
-  it("offers a Codex Desktop deep link for a local terminal-created session", async () => {
+  it("hides Resume when the Antigravity workspace is missing", async () => {
     const component = mount(SessionBreadcrumb, {
       target: document.body,
       props: {
-        session: makeSession("codex", {
-          id: "codex:terminal-session-123",
+        session: makeSession("antigravity-cli", {
+          id: "antigravity-cli:abc",
+          cwd: "",
         }),
         onBack: () => {},
       },
     });
+    await flushPromises();
+    await tick();
+    const trigger = document.querySelector<HTMLButtonElement>(".resume-btn");
+    expect(trigger?.textContent ?? "").not.toContain("Resume");
+    trigger?.click();
+    await tick();
+    expect(document.querySelector(".open-menu")?.textContent ?? "").not.toContain("Copy command");
+    await unmount(component);
+  });
 
+  it("shows failure when an Antigravity workspace has been deleted", async () => {
+    sessionsService.postApiV1SessionsByIdResume.mockRejectedValue(
+      new ApiError(409, "workspace unavailable"),
+    );
+    const component = mount(SessionBreadcrumb, {
+      target: document.body,
+      props: {
+        session: makeSession("antigravity-cli", {
+          id: "antigravity-cli:abc",
+          cwd: "/work/deleted",
+        }),
+        onBack: () => {},
+      },
+    });
     await tick();
     document.querySelector<HTMLButtonElement>(".resume-btn")?.click();
     await tick();
-
-    const link = document.querySelector<HTMLAnchorElement>('[data-testid="codex-desktop-link"]');
-    expect(link).toBeTruthy();
-    expect(link?.getAttribute("href")).toBe("codex://threads/terminal-session-123");
-    expect(link?.textContent).toContain("Codex Desktop");
-
-    const menuLabels = Array.from(document.querySelectorAll(".open-menu-name")).map((node) =>
-      node.textContent?.trim(),
+    Array.from(document.querySelectorAll<HTMLButtonElement>(".open-menu-item"))
+      .find((button) => button.textContent?.includes("Copy command"))
+      ?.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector(".resume-btn")?.textContent).toContain("Failed"),
     );
-    const codexMenuIndex = menuLabels.findIndex((label) => label?.includes("Codex Desktop"));
-    expect(codexMenuIndex).toBeLessThan(menuLabels.indexOf("Copy command"));
+    expect(copyToClipboard).not.toHaveBeenCalled();
+    await unmount(component);
+  });
 
+  it("keeps file actions for an implicit Antigravity session without resume actions", async () => {
+    sessionsService.getApiV1SessionsByIdDirectory.mockResolvedValue({ path: "/work/project" });
+    const component = mount(SessionBreadcrumb, {
+      target: document.body,
+      props: {
+        session: makeSession("antigravity-cli", {
+          id: "antigravity-cli:implicit-abc",
+          cwd: "/work/project",
+          file_path: "/work/project/session.jsonl",
+        }),
+        onBack: () => {},
+      },
+    });
+    await flushPromises();
+    await tick();
+    const trigger = document.querySelector<HTMLButtonElement>(".resume-btn");
+    expect(trigger?.textContent).toContain("Open");
+    trigger?.click();
+    await tick();
+    expect(document.querySelector(".open-menu")?.textContent).toContain("Copy directory path");
+    expect(document.querySelector(".open-menu")?.textContent).not.toContain("Copy command");
+    expect(document.querySelector(".open-menu")?.textContent).not.toContain("Default terminal");
     await unmount(component);
   });
 
@@ -1201,6 +1300,9 @@ describe("SessionBreadcrumb", () => {
   });
 
   it("offers a Codex Desktop deep link for a local terminal-created session", async () => {
+    openersService.getApiV1Openers.mockResolvedValue({
+      openers: [{ id: "codex-desktop", name: "Codex Desktop", kind: "action", bin: "" }],
+    });
     const component = mount(SessionBreadcrumb, {
       target: document.body,
       props: {
@@ -1211,6 +1313,7 @@ describe("SessionBreadcrumb", () => {
       },
     });
 
+    await flushPromises();
     await tick();
     document.querySelector<HTMLButtonElement>(".resume-btn")?.click();
     await tick();
@@ -1226,6 +1329,21 @@ describe("SessionBreadcrumb", () => {
     const codexMenuIndex = menuLabels.findIndex((label) => label?.includes("Codex Desktop"));
     expect(codexMenuIndex).toBeLessThan(menuLabels.indexOf("Copy command"));
 
+    await unmount(component);
+  });
+
+  it("hides the Codex Desktop link when the opener is unavailable", async () => {
+    const component = mount(SessionBreadcrumb, {
+      target: document.body,
+      props: {
+        session: makeSession("codex", { id: "codex:terminal-session-123" }),
+        onBack: () => {},
+      },
+    });
+    await flushPromises();
+    document.querySelector<HTMLButtonElement>(".resume-btn")!.click();
+    await tick();
+    expect(document.querySelector('[data-testid="codex-desktop-link"]')).toBeNull();
     await unmount(component);
   });
 
@@ -1366,6 +1484,58 @@ describe("SessionBreadcrumb", () => {
     expect(document.querySelector(".entrypoint-badge")).toBeNull();
 
     unmount(component);
+  });
+
+  describe("Copy link to session", () => {
+    const flag = "__KIT_UI_HOST_APP_LINK_BASE__";
+
+    const id = "run:123456789abcdef";
+
+    async function copyLink(): Promise<string | undefined> {
+      const component = mount(SessionBreadcrumb, {
+        target: document.body,
+        props: {
+          session: makeSession("claude", { id }),
+          onBack: () => {},
+        },
+      });
+      await tick();
+      document
+        .querySelector(".link-btn")!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await tick();
+      unmount(component);
+      return vi.mocked(copyToClipboard).mock.calls.at(-1)?.[0];
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(window, flag);
+      setServerUrl("");
+      router.replace("sessions", {});
+      window.history.replaceState(null, "", "/");
+    });
+
+    it.each([
+      { name: "flag set on this computer", flagged: true, remote: false },
+      { name: "flag missing", flagged: false, remote: false },
+      { name: "flag set with a remote server", flagged: true, remote: true },
+    ])("copies the router href with the host base only for $name", async ({ flagged, remote }) => {
+      if (flagged) {
+        Object.defineProperty(window, flag, {
+          configurable: true,
+          value: "host://app/",
+        });
+      }
+      if (remote) setServerUrl("https://other.example");
+      router.replace("sessions", { project: "app" });
+      const href = router.buildSessionHref(id);
+      expect(href).toBe("/sessions/run/123456789abcdef?project=app");
+      expect(await copyLink()).toBe(
+        flagged && !remote
+          ? "host://app/sessions/run/123456789abcdef?project=app"
+          : window.location.origin + href,
+      );
+    });
   });
 
   describe("copy-link timer", () => {
@@ -1904,6 +2074,50 @@ describe("SessionBreadcrumb", () => {
             id: "claude:abc-123",
           },
           { opener_id: "kitty" },
+        ),
+      );
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("offers Windows Terminal under Open in and opens the session folder", async () => {
+    openersService.getApiV1Openers.mockResolvedValue({
+      openers: [
+        { id: "windows-terminal", name: "Windows Terminal", kind: "editor", bin: "wt.exe" },
+      ],
+    });
+    sessionsService.getApiV1SessionsByIdDirectory.mockResolvedValue({ path: "C:\\project" });
+    vi.mocked(SessionsService.postApiV1SessionsByIdOpen).mockResolvedValueOnce({
+      launched: true,
+      opener: "Windows Terminal",
+      path: "C:\\project",
+    });
+    const component = mount(SessionBreadcrumb, {
+      target: document.body,
+      props: { session: makeSession("claude", { id: "claude:abc-123" }), onBack: () => {} },
+    });
+    try {
+      await flushPromises();
+      document.querySelector<HTMLButtonElement>(".resume-btn")!.click();
+      await tick();
+      const section = Array.from(document.querySelectorAll(".open-menu-section")).find(
+        (el) => el.textContent === "Open in",
+      );
+      expect(section).toBeTruthy();
+      expect(
+        Array.from(document.querySelectorAll(".open-menu-item")).filter((el) =>
+          el.textContent?.includes("Windows Terminal"),
+        ),
+      ).toHaveLength(1);
+      const opener = section!.nextElementSibling as HTMLButtonElement;
+      expect(opener.textContent).toContain("Windows Terminal");
+      expect(opener.querySelector("svg")?.classList.contains("lucide-square-terminal")).toBe(true);
+      opener.click();
+      await vi.waitFor(() =>
+        expect(SessionsService.postApiV1SessionsByIdOpen).toHaveBeenCalledWith(
+          { id: "claude:abc-123" },
+          { opener_id: "windows-terminal" },
         ),
       );
     } finally {

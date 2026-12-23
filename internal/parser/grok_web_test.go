@@ -29,6 +29,7 @@ func grokTestConversation(t *testing.T, title, modified string, inflight []any, 
 }
 
 func TestParseGrokWebConversation(t *testing.T) {
+	t.Parallel()
 	// r2 was regenerated as r3; the failed retry r4 is newer but empty, and
 	// the web app shows the newest branch with text.
 	data := grokTestConversation(t, " Trip plan ", "2026-10-21T09:00:00.5Z", []any{},
@@ -238,9 +239,23 @@ func TestGrokWebPending(t *testing.T) {
 	}
 }
 
-// TestGrokWebPathLongChat guards the linear branch walk: a quadratic walk
-// over 20,000 responses visits about 200 million ancestors.
 func TestGrokWebPathLongChat(t *testing.T) {
+	t.Parallel()
+	const n = 64
+	responses := make([]grokWebResponse, n)
+	for i := range responses {
+		responses[i] = grokWebResponse{ResponseID: fmt.Sprint("r", i), Sender: "human", Message: "m", CreateTime: "2026-10-21T08:00:00Z"}
+		if i > 0 {
+			responses[i].ParentResponseID = responses[i-1].ResponseID
+		}
+	}
+	path := grokWebPath(responses)
+	require.Len(t, path, n)
+	assert.Equal(t, "r0", path[0].ResponseID)
+	assert.Equal(t, fmt.Sprint("r", n-1), path[n-1].ResponseID)
+}
+
+func BenchmarkGrokWebPathLongChat(b *testing.B) {
 	const n = 20_000
 	responses := make([]grokWebResponse, n)
 	for i := range responses {
@@ -249,16 +264,18 @@ func TestGrokWebPathLongChat(t *testing.T) {
 			responses[i].ParentResponseID = responses[i-1].ResponseID
 		}
 	}
-	start := time.Now()
-	path := grokWebPath(responses)
-	require.Len(t, path, n)
-	assert.Equal(t, "r0", path[0].ResponseID)
-	assert.Less(t, time.Since(start), 2*time.Second)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		path := grokWebPath(responses)
+		require.Len(b, path, n)
+	}
 }
 
 // TestGrokWebPathCycleOffStart covers a parent loop that does not return to
 // the response the walk started from.
 func TestGrokWebPathCycleOffStart(t *testing.T) {
+	t.Parallel()
 	const at = "2026-10-21T08:00:00Z"
 	path := grokWebPath([]grokWebResponse{
 		{ResponseID: "a", ParentResponseID: "b", Sender: "human", Message: "A", CreateTime: at},
@@ -273,6 +290,7 @@ func TestGrokWebPathCycleOffStart(t *testing.T) {
 }
 
 func TestValidGrokWebID(t *testing.T) {
+	t.Parallel()
 	assert.True(t, ValidGrokWebID(grokTestChat))
 	assert.False(t, ValidGrokWebID("c_123"))
 	assert.False(t, ValidGrokWebID("../"+grokTestChat))

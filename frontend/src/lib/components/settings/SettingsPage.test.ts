@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { mount, tick, unmount } from "svelte";
+import { screen } from "@testing-library/svelte";
 import { dismissFlash } from "@kenn-io/kit-ui";
 // @ts-ignore
 import SettingsPage from "./SettingsPage.svelte";
@@ -8,18 +9,10 @@ import { SettingsService } from "../../api/generated/index";
 import { settings } from "../../stores/settings.svelte.js";
 import { sync } from "../../stores/sync.svelte.js";
 import { router } from "../../stores/router.svelte.js";
+import { remoteChange } from "../../stores/remoteChange.svelte.js";
+import { stubPendingDesktopSave } from "../../test-support/desktop-save.js";
 import { initI18n, LOCALE_STORAGE_KEY, setLocale } from "../../i18n/index.js";
-
-vi.mock("../../api/runtime.js", async (importOriginal) => {
-  const orig = await importOriginal<typeof import("../../api/runtime.js")>();
-  return {
-    ...orig,
-    getAuthToken: vi.fn(() => ""),
-    isRemoteConnection: vi.fn(() => false),
-    setAuthToken: vi.fn(),
-    setServerUrl: vi.fn(),
-  };
-});
+import { ApiError, getAuthToken, setAuthToken } from "../../api/runtime.js";
 
 vi.mock("../../api/generated/index", async (importOriginal) => {
   const orig = await importOriginal<typeof import("../../api/generated/index")>();
@@ -40,6 +33,7 @@ const settingsService = SettingsService as unknown as {
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
+  remoteChange.pending = false;
   initI18n();
   settings.loading = false;
   settings.loaded = false;
@@ -58,6 +52,55 @@ afterEach(() => {
 });
 
 describe("SettingsPage", () => {
+  it.each(["language", "date-ranges", "terminal"])(
+    "opens the destination for an old %s link",
+    async (panel) => {
+      router.params = { panel };
+      settingsService.getApiV1Settings.mockResolvedValue({
+        agent_dirs: {},
+        chart_palette: "agentsview",
+        github_configured: false,
+        host: "127.0.0.1",
+        port: 8080,
+        read_only: false,
+        require_auth: false,
+        terminal: { mode: "auto" },
+      });
+      const component = mount(SettingsPage, { target: document.body });
+      await tick();
+      await tick();
+      const visible = document.querySelector<HTMLElement>(".settings-panel:not([hidden])")!;
+      expect(visible.textContent).toContain("Interface language");
+      expect(visible.textContent).toContain("Link date ranges across pages");
+      expect(visible.textContent).toContain("Launch mode");
+      unmount(component);
+    },
+  );
+
+  // The fork's Archive content panel is now part of Privacy & storage.
+  it("opens Privacy & storage for an old archive-content link", async () => {
+    router.params = { panel: "archive-content" };
+    settingsService.getApiV1Settings.mockResolvedValue({
+      agent_dirs: {},
+      chart_palette: "agentsview",
+      github_configured: false,
+      host: "127.0.0.1",
+      port: 8080,
+      read_only: false,
+      require_auth: false,
+      terminal: { mode: "auto" },
+      tool_result_images: "drop",
+    });
+    const component = mount(SettingsPage, { target: document.body });
+    await tick();
+    await tick();
+    const visible = document.querySelector<HTMLElement>(".settings-panel:not([hidden])")!;
+    const policy = visible.querySelector('[role="radiogroup"][aria-label="When saving"]');
+    expect(policy?.querySelector('[aria-checked="true"]')?.textContent?.trim()).toBe("Drop");
+    expect(visible.querySelector(".tool-image-cleanup")).not.toBeNull();
+    unmount(component);
+  });
+
   it("writes the selected panel while preserving other parameters", async () => {
     router.route = "settings";
     router.params = { source: "example" };
@@ -77,7 +120,7 @@ describe("SettingsPage", () => {
       await tick();
       const nav = document.querySelector(".kit-settings__nav")!;
       const button = [...nav.querySelectorAll("button")].find((item) =>
-        item.textContent?.includes("Tool-result images"),
+        item.textContent?.includes("Privacy & storage"),
       )!;
       button.click();
       await tick();
@@ -87,12 +130,15 @@ describe("SettingsPage", () => {
     }
   });
 
-  it("follows browser navigation between settings panels", async () => {
+  it("follows browser navigation and shows image and cleanup controls", async () => {
     window.history.replaceState(null, "", "/settings?panel=appearance");
     window.dispatchEvent(new PopStateEvent("popstate"));
     settingsService.getApiV1Settings.mockResolvedValue({
       agent_dirs: {},
       chart_palette: "agentsview",
+      archive_content: "full",
+      result_content_blocked_categories: ["Read", "Glob"],
+      sync_include_cwd_prefixes: [],
       github_configured: false,
       host: "127.0.0.1",
       port: 8080,
@@ -108,8 +154,10 @@ describe("SettingsPage", () => {
       window.dispatchEvent(new PopStateEvent("popstate"));
       await tick();
       expect(document.querySelector(".settings-panel:not([hidden])")?.textContent).toContain(
-        "Tool-result images",
+        "Session content",
       );
+      const panel = document.querySelector<HTMLElement>(".settings-panel:not([hidden])")!;
+      expect(panel.querySelector(".tool-image-cleanup")).not.toBeNull();
     } finally {
       unmount(component);
     }
@@ -196,7 +244,7 @@ describe("SettingsPage", () => {
     await tick();
     await tick();
 
-    expect(document.body.textContent).toContain("Date ranges");
+    expect(document.body.textContent).toContain("General");
     expect(document.body.textContent).toContain("Link date ranges across pages");
     // The mapping manager moved to Data; Settings keeps only a pointer.
     expect(document.body.textContent).toContain("Worktree mappings");
@@ -285,14 +333,26 @@ describe("SettingsPage", () => {
     expect(nav!.textContent).toContain("Connections");
     expect(nav!.textContent).toContain("Session Providers");
     expect(nav!.textContent).not.toContain("Agent Directories");
+    const dataGroup = Array.from(nav!.querySelectorAll<HTMLElement>(".kit-settings__nav-item")).map(
+      (item) =>
+        item.querySelector(".kit-settings__nav-label")?.textContent?.trim() ??
+        item.textContent?.trim(),
+    );
+    const providers = dataGroup.findIndex((label) => label?.startsWith("Session Providers"));
+    expect(dataGroup[providers + 1]).toMatch(/^Sync/);
 
-    // The fork's nav lists its twelve panels as text, without upstream's
-    // per-item icons (#2767).
+    // The fork's nav keeps each panel's description under its name, and its
+    // panel cards keep the description too; upstream (#3905) shows names only.
     const navItems = Array.from(nav!.querySelectorAll<HTMLElement>(".kit-settings__nav-item"));
-    expect(navItems).toHaveLength(12);
+    expect(navItems).toHaveLength(11);
     for (const item of navItems) {
       expect(item.querySelector(".kit-settings__nav-icon"), item.textContent ?? "").toBeNull();
+      expect(
+        item.querySelector(".kit-settings__nav-summary")?.textContent,
+        item.textContent ?? "",
+      ).toBeTruthy();
     }
+    expect(document.body.querySelectorAll(".kit-settings-section__description")).toHaveLength(11);
 
     const visiblePanel = () =>
       document.body.querySelector<HTMLElement>(".settings-panel:not([hidden])");
@@ -302,7 +362,7 @@ describe("SettingsPage", () => {
     scroller.scrollTop = 240;
 
     const terminal = Array.from(nav!.querySelectorAll("button")).find((button) =>
-      button.textContent?.includes("Terminal"),
+      button.textContent?.includes("General"),
     );
     expect(terminal).toBeTruthy();
     terminal!.click();
@@ -336,10 +396,17 @@ describe("SettingsPage", () => {
     const search = document.body.querySelector<HTMLInputElement>(
       'input[type="search"][aria-label="Search settings"]',
     )!;
+    // "migrate" also finds Privacy & storage, which moves images to files.
     search.value = "migrate";
     search.dispatchEvent(new Event("input", { bubbles: true }));
     await tick();
+    expect(
+      Array.from(nav.querySelectorAll(".kit-settings__nav-label"), (label) => label.textContent),
+    ).toEqual(["Privacy & storage", "Move stars and folders"]);
 
+    search.value = "starred";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
     const buttons = Array.from(nav.querySelectorAll("button"));
     expect(buttons).toHaveLength(1);
     expect(buttons[0]!.textContent).toContain("Move stars and folders");
@@ -353,9 +420,13 @@ describe("SettingsPage", () => {
     unmount(component);
   });
 
-  it.each(["Reading width", "message layout"])(
-    "finds Appearance by the %s label it shows",
-    async (query) => {
+  it.each([
+    ["en", "Activity", "General"],
+    ["zh-TW", "語意嵌入", "依含義搜尋"],
+  ] as const)(
+    "finds the moved settings for the old %s query %s",
+    async (locale, query, expected) => {
+      setLocale(locale);
       settingsService.getApiV1Settings.mockResolvedValue({
         agent_dirs: {},
         chart_palette: "agentsview",
@@ -369,27 +440,67 @@ describe("SettingsPage", () => {
       const component = mount(SettingsPage, { target: document.body });
       await tick();
       await tick();
-
-      const search = document.body.querySelector<HTMLInputElement>(
-        'input[type="search"][aria-label="Search settings"]',
-      )!;
+      const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
       search.value = query;
       search.dispatchEvent(new Event("input", { bubbles: true }));
       await tick();
-
-      const nav = document.body.querySelector('nav[aria-label="Settings"]')!;
-      // With no match the nav still shows the active panel (Appearance by
-      // default), so the no-results state is what tells a miss apart.
-      expect(
-        document.body.querySelector(".settings-page")?.classList.contains("settings-no-results"),
-      ).toBe(false);
-      const found = nav.querySelectorAll("button");
+      const found = document.querySelectorAll(".kit-settings__nav button");
       expect(found).toHaveLength(1);
-      expect(found[0]?.textContent).toContain("Appearance");
-
+      expect(found[0]?.textContent).toContain(expected);
+      expect(
+        document.querySelector(".settings-page")?.classList.contains("settings-no-results"),
+      ).toBe(false);
       unmount(component);
     },
   );
+
+  it.each([
+    { query: "Reading width", panel: "Appearance", content: null },
+    { query: "message layout", panel: "Appearance", content: null },
+    { query: "sync interval", panel: "Sync", content: "While open" },
+    { query: "nobody is watching", panel: "Sync", content: "While open" },
+  ])("finds $panel by $query", async ({ query, panel, content }) => {
+    settingsService.getApiV1Settings.mockResolvedValue({
+      agent_dirs: {},
+      chart_palette: "agentsview",
+      github_configured: false,
+      host: "127.0.0.1",
+      port: 8080,
+      read_only: false,
+      require_auth: false,
+      terminal: { mode: "auto" },
+      sync_interval: "5s",
+      background_sync_interval: "10m0s",
+      sync_idle_after: "30m0s",
+    });
+    const component = mount(SettingsPage, { target: document.body });
+    await tick();
+    await tick();
+
+    const search = document.body.querySelector<HTMLInputElement>(
+      'input[type="search"][aria-label="Search settings"]',
+    )!;
+    search.value = query;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+
+    const nav = document.body.querySelector('nav[aria-label="Settings"]')!;
+    // With no match the nav still shows the active panel (Appearance by
+    // default), so the no-results state is what tells a miss apart.
+    expect(
+      document.body.querySelector(".settings-page")?.classList.contains("settings-no-results"),
+    ).toBe(false);
+    const found = nav.querySelectorAll("button");
+    expect(found).toHaveLength(1);
+    expect(found[0]?.textContent).toContain(panel);
+    if (content) {
+      expect(
+        document.body.querySelector<HTMLElement>(".settings-panel:not([hidden])")?.textContent,
+      ).toContain(content);
+    }
+
+    unmount(component);
+  });
 
   it("filters settings by keywords and restores the selected panel", async () => {
     settingsService.getApiV1Settings.mockResolvedValue({
@@ -410,7 +521,7 @@ describe("SettingsPage", () => {
 
     const nav = document.body.querySelector('nav[aria-label="Settings"]')!;
     const terminal = Array.from(nav.querySelectorAll("button")).find((button) =>
-      button.textContent?.includes("Terminal"),
+      button.textContent?.includes("General"),
     )!;
     terminal.click();
     await tick();
@@ -420,12 +531,12 @@ describe("SettingsPage", () => {
     );
     expect(search).not.toBeNull();
 
-    search!.value = "vectors";
+    search!.value = "embeddings";
     search!.dispatchEvent(new Event("input", { bubbles: true }));
     await tick();
 
     expect(nav.querySelectorAll("button")).toHaveLength(1);
-    expect(nav.textContent).toContain("Embeddings");
+    expect(nav.textContent).toContain("Search by meaning");
 
     search!.value = "no such setting";
     search!.dispatchEvent(new Event("input", { bubbles: true }));
@@ -455,18 +566,51 @@ describe("SettingsPage", () => {
     restoredSearch.dispatchEvent(new Event("input", { bubbles: true }));
     await tick();
 
-    expect(restoredNav.querySelectorAll("button")).toHaveLength(12);
+    expect(restoredNav.querySelectorAll("button")).toHaveLength(11);
     expect(
       document.body.querySelector(".settings-page")?.classList.contains("settings-no-results"),
     ).toBe(false);
-    expect(restoredNav.querySelector('[aria-current="true"]')?.textContent).toContain("Terminal");
+    expect(restoredNav.querySelector('[aria-current="true"]')?.textContent).toContain("General");
 
     unmount(component);
   });
 
-  // The fork keeps its separate Archive content panel for the ingest policy;
-  // upstream folded it into Tool-result images (#2767).
-  it("keeps the image ingest policy in Archive content and the cleanup in Tool-result images", async () => {
+  it("finds Privacy & storage by its search keywords", async () => {
+    settingsService.getApiV1Settings.mockResolvedValue({
+      agent_dirs: {},
+      chart_palette: "agentsview",
+      github_configured: false,
+      host: "127.0.0.1",
+      port: 8080,
+      read_only: false,
+      require_auth: false,
+      terminal: { mode: "auto" },
+      tool_result_images: "keep",
+    });
+    const component = mount(SettingsPage, { target: document.body });
+    await tick();
+    await tick();
+
+    // The words that found the image and archive settings find this panel.
+    const nav = document.body.querySelector('nav[aria-label="Settings"]')!;
+    const search = document.body.querySelector<HTMLInputElement>(
+      'input[type="search"][aria-label="Search settings"]',
+    )!;
+    for (const word of ["archive", "retention", "placeholders", "images", "folders"]) {
+      search.value = word;
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+      await tick();
+      const labels = Array.from(nav.querySelectorAll("button")).map((b) => b.textContent ?? "");
+      expect(
+        labels.some((label) => label.includes("Privacy & storage")),
+        word,
+      ).toBe(true);
+    }
+
+    unmount(component);
+  });
+
+  it("lists Recall after Search by meaning and finds it by keyword", async () => {
     settingsService.getApiV1Settings.mockResolvedValue({
       agent_dirs: {},
       chart_palette: "agentsview",
@@ -483,35 +627,24 @@ describe("SettingsPage", () => {
     await tick();
 
     const nav = document.body.querySelector('nav[aria-label="Settings"]')!;
+    const labels = () =>
+      Array.from(nav.querySelectorAll<HTMLElement>(".kit-settings__nav-item")).map(
+        (item) =>
+          item.querySelector(".kit-settings__nav-label")?.textContent?.trim() ??
+          item.textContent?.trim() ??
+          "",
+      );
+    const all = labels();
+    const meaning = all.findIndex((label) => label.startsWith("Search by meaning"));
+    expect(all[meaning + 1]).toMatch(/^Recall/);
+
     const search = document.body.querySelector<HTMLInputElement>(
       'input[type="search"][aria-label="Search settings"]',
     )!;
-    search.value = "retention";
+    search.value = "ollama";
     search.dispatchEvent(new Event("input", { bubbles: true }));
     await tick();
-    const labels = Array.from(nav.querySelectorAll("button")).map((b) => b.textContent ?? "");
-    expect(labels.some((label) => label.includes("Archive content"))).toBe(true);
-
-    search.value = "";
-    search.dispatchEvent(new Event("input", { bubbles: true }));
-    await tick();
-    const openPanel = async (label: string) => {
-      Array.from(nav.querySelectorAll<HTMLButtonElement>("button"))
-        .find((button) => button.textContent?.includes(label))!
-        .click();
-      await tick();
-      return document.body.querySelector<HTMLElement>(".settings-panel:not([hidden])")!;
-    };
-
-    const archive = await openPanel("Archive content");
-    expect(
-      archive.querySelector('[role="radiogroup"][aria-label="Tool-result images"]'),
-    ).not.toBeNull();
-    expect(archive.querySelector(".tool-image-cleanup")).toBeNull();
-
-    const images = await openPanel("Tool-result images");
-    expect(images.querySelector(".tool-image-cleanup")).not.toBeNull();
-    expect(images.querySelector('[role="radiogroup"][aria-label="Tool-result images"]')).toBeNull();
+    expect(labels().some((label) => label.startsWith("Recall"))).toBe(true);
 
     unmount(component);
   });
@@ -535,7 +668,7 @@ describe("SettingsPage", () => {
 
     const nav = document.body.querySelector('nav[aria-label="Settings"]')!;
     const terminal = Array.from(nav.querySelectorAll("button")).find((button) =>
-      button.textContent?.includes("Terminal"),
+      button.textContent?.includes("General"),
     )!;
     terminal.click();
     await tick();
@@ -610,7 +743,7 @@ describe("SettingsPage", () => {
 
     const nav = document.body.querySelector('nav[aria-label="设置"]')!;
     expect(nav.querySelectorAll("button")).toHaveLength(1);
-    expect(nav.textContent).toContain("语义嵌入");
+    expect(nav.textContent).toContain("按含义搜索");
     expect(document.body.querySelector('button[aria-label="清除搜索"]')).not.toBeNull();
 
     search.value = "vectors";
@@ -618,8 +751,10 @@ describe("SettingsPage", () => {
     await tick();
 
     expect(nav.querySelectorAll("button")).toHaveLength(1);
-    expect(nav.textContent).toContain("语义嵌入");
-    expect(document.body.querySelector('[role="status"]')?.textContent).toContain("显示：语义嵌入");
+    expect(nav.textContent).toContain("按含义搜索");
+    expect(document.body.querySelector('[role="status"]')?.textContent).toContain(
+      "显示：按含义搜索",
+    );
 
     unmount(component);
   });
@@ -651,7 +786,7 @@ describe("SettingsPage", () => {
 
     const nav = document.body.querySelector('nav[aria-label="Paramètres"]')!;
     expect(nav.querySelectorAll("button")).toHaveLength(1);
-    expect(nav.textContent).toContain("Langue");
+    expect(nav.textContent).toContain("Général");
 
     unmount(component);
   });
@@ -693,8 +828,48 @@ describe("SettingsPage in Spanish", () => {
 
     const nav = document.body.querySelector('nav[aria-label="Configuración"]')!;
     expect(nav.querySelectorAll("button")).toHaveLength(1);
-    expect(nav.textContent).toContain("Idioma");
+    expect(nav.textContent).toContain("General");
 
     unmount(component);
   });
+});
+
+it("shows local settings after disconnect even when the WebView cannot cache the local token", async () => {
+  settingsService.getApiV1Settings.mockResolvedValue({
+    agent_dirs: {},
+    chart_palette: "agentsview",
+    terminal: { mode: "auto" },
+    auth_token: "example-local",
+  });
+  const write = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("full", "QuotaExceededError");
+  });
+  try {
+    await settings.load();
+    expect(settings.error).toBeNull();
+    expect(getAuthToken()).toBe("example-local");
+    expect(localStorage.getItem("agentsview-auth-token")).toBeNull();
+  } finally {
+    write.mockRestore();
+    setAuthToken("");
+  }
+});
+
+it("clears the rejected local token before retrying Settings and leaves the next prompt empty", async () => {
+  localStorage.setItem("agentsview-auth-token", "rejected-local");
+  settingsService.getApiV1Settings.mockRejectedValue(new ApiError(401, "unauthorized"));
+  const { invoke, reload } = stubPendingDesktopSave();
+  const component = mount(SettingsPage, { target: document.body });
+  try {
+    const input = () => screen.queryByLabelText<HTMLInputElement>("Paste auth token");
+    await vi.waitFor(() => expect(input()?.value).toBe("rejected-local"));
+    screen.getByRole("button", { name: "Disconnect and reset" }).click();
+    await vi.waitFor(() => expect(input()?.value).toBe(""));
+    expect(settingsService.getApiV1Settings).toHaveBeenCalledTimes(2);
+    expect(getAuthToken()).toBe("");
+    expect(invoke).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    unmount(component);
+  }
 });

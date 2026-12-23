@@ -14,6 +14,7 @@
     TimeSeriesGranularity,
     TimeSeriesView,
   } from "../../stores/usagePreferences.js";
+  import { branchLabel, branchFilterToken } from "../../branchFilters.js";
   import { formatDateTime, m } from "../../i18n/index.js";
   import { formatMoney, moneyFromMicrodollars } from "../../money.js";
   import { sumSelectedTokens } from "../../stores/usageTokenTypes.js";
@@ -73,6 +74,7 @@
     projectBreakdowns?: DbDailyUsageEntry["projectBreakdowns"];
     modelBreakdowns?: DbDailyUsageEntry["modelBreakdowns"];
     agentBreakdowns?: DbDailyUsageEntry["agentBreakdowns"];
+    branchBreakdowns?: DbDailyUsageEntry["branchBreakdowns"];
   }
 
   function dateTime(date: string): number {
@@ -99,10 +101,72 @@
     return sumSelectedTokens(b, usage.selectedTokenTypes);
   }
 
+  const noBranchLabel = $derived(m.shared_no_branch());
+
+  // key is the stable series identity (opaque project key or branch
+  // token); label is the human-readable name shown in the legend.
+  function breakdownItems(
+    entry: BucketInput,
+    groupBy: GroupBy,
+  ): Array<{ key: string; label: string; value: number }> {
+    switch (groupBy) {
+      case "project":
+        return (entry.projectBreakdowns ?? []).map((b) => ({
+          key: b.project_key,
+          label: b.project,
+          value: isTokenMode
+            ? breakdownTokens(b)
+            : b.cost.microdollars,
+        }));
+      case "model":
+        return (entry.modelBreakdowns ?? []).map((b) => ({
+          key: b.modelName,
+          label: b.modelName,
+          value: isTokenMode
+            ? breakdownTokens(b)
+            : b.cost.microdollars,
+        }));
+      case "agent":
+        return (entry.agentBreakdowns ?? []).map((b) => ({
+          key: b.agent,
+          label: b.agent,
+          value: isTokenMode
+            ? breakdownTokens(b)
+            : b.cost.microdollars,
+        }));
+      case "branch":
+        return (entry.branchBreakdowns ?? []).map((b) => {
+          const token = branchFilterToken(b.project_key, b.branch);
+          return {
+            key: token,
+            label: branchLabel(
+              b.project || m.insights_page_unassigned_project(),
+              b.branch,
+              noBranchLabel,
+            ),
+            value: isTokenMode
+              ? breakdownTokens(b)
+              : b.cost.microdollars,
+          };
+        });
+    }
+  }
+
+  // Usage in a bucket that no branch accounts for.
+  function unattributedValue(entry: BucketInput): number {
+    const attributed = breakdownItems(entry, "branch")
+      .reduce((sum, item) => sum + item.value, 0);
+    const total = isTokenMode
+      ? breakdownTokens(entry)
+      : entry.totalCost.microdollars;
+    return Math.max(0, total - attributed);
+  }
+
   function isSeriesVisible(key: string): boolean {
     if (groupBy === "project") return !usage.isProjectKeyExcluded(key);
     if (groupBy === "agent") return !usage.isAgentExcluded(key);
-    return !usage.isModelExcluded(key);
+    if (groupBy === "model") return !usage.isModelExcluded(key);
+    return true;
   }
 
   function fillMissingDailyEntries(
@@ -125,6 +189,7 @@
         modelBreakdowns: [],
         agentBreakdowns: [],
         machineBreakdowns: [],
+        branchBreakdowns: [],
       });
       const nextDate = addDays(date, 1);
       if (!nextDate) break;
@@ -196,49 +261,29 @@
     const labels: Record<string, string> = Object.create(null);
     let hasBreakdownData = false;
     for (const entry of entries) {
-      if (groupBy === "project" && entry.projectBreakdowns) {
-        hasBreakdownData ||= entry.projectBreakdowns.length > 0;
-        for (const b of entry.projectBreakdowns) {
-          if (!isSeriesVisible(b.project_key)) continue;
-          labels[b.project_key] = b.project;
-          const value = isTokenMode
-            ? breakdownTokens(b)
-            : b.cost.microdollars;
-          totals.set(
-            b.project_key,
-            (totals.get(b.project_key) ?? 0) + value,
-          );
-        }
-      } else if (groupBy === "model" && entry.modelBreakdowns) {
-        hasBreakdownData ||= entry.modelBreakdowns.length > 0;
-        for (const b of entry.modelBreakdowns) {
-          if (!isSeriesVisible(b.modelName)) continue;
-          const value = isTokenMode
-            ? breakdownTokens(b)
-            : b.cost.microdollars;
-          totals.set(
-            b.modelName,
-            (totals.get(b.modelName) ?? 0) + value,
-          );
-          labels[b.modelName] = b.modelName;
-        }
-      } else if (groupBy === "agent" && entry.agentBreakdowns) {
-        hasBreakdownData ||= entry.agentBreakdowns.length > 0;
-        for (const b of entry.agentBreakdowns) {
-          if (!isSeriesVisible(b.agent)) continue;
-          const value = isTokenMode
-            ? breakdownTokens(b)
-            : b.cost.microdollars;
-          totals.set(
-            b.agent,
-            (totals.get(b.agent) ?? 0) + value,
-          );
-          labels[b.agent] = b.agent;
-        }
+      const items = breakdownItems(entry, groupBy);
+      hasBreakdownData ||= items.length > 0;
+      for (const { key, label, value } of items) {
+        if (!isSeriesVisible(key)) continue;
+        labels[key] = label;
+        totals.set(key, (totals.get(key) ?? 0) + value);
       }
     }
 
-    // If only one key or few keys, no need for "Other".
+    if (groupBy === "branch") {
+      // Branch breakdowns contain only session-attributable usage. Keep the
+      // chart honest by making the remainder explicit instead of silently
+      // plotting partial totals as if they were complete.
+      const unattributedTotal = entries.reduce(
+        (sum, entry) => sum + unattributedValue(entry),
+        0,
+      );
+      if (unattributedTotal > 0) {
+        totals.set("__unattributed__", unattributedTotal);
+        labels["__unattributed__"] = m.usage_unattributed();
+      }
+    }
+
     if (totals.size === 0) {
       if (hasBreakdownData) {
         return { points: [], keys: [], maxY: 0, labels };
@@ -258,7 +303,7 @@
       for (const pt of points) {
         if (pt.values.total > maxY) maxY = pt.values.total;
       }
-      return { points, keys: ["total"], maxY: maxY || 1, labels };
+      return { points, keys: ["total"], maxY, labels };
     }
 
     // Keep visible shares up to the series limit, then group the remainder.
@@ -275,30 +320,9 @@
     const points: Point[] = [];
     for (const entry of entries) {
       const values: Record<string, number> = Object.create(null);
-      let items: Array<{ key: string; value: number }> = [];
-
-      if (groupBy === "project" && entry.projectBreakdowns) {
-        items = entry.projectBreakdowns
-          .filter((b) => isSeriesVisible(b.project_key))
-          .map((b) => ({
-            key: b.project_key,
-            value: isTokenMode ? breakdownTokens(b) : b.cost.microdollars,
-          }));
-      } else if (groupBy === "model" && entry.modelBreakdowns) {
-        items = entry.modelBreakdowns
-          .filter((b) => isSeriesVisible(b.modelName))
-          .map((b) => ({
-            key: b.modelName,
-            value: isTokenMode ? breakdownTokens(b) : b.cost.microdollars,
-          }));
-      } else if (groupBy === "agent" && entry.agentBreakdowns) {
-        items = entry.agentBreakdowns
-          .filter((b) => isSeriesVisible(b.agent))
-          .map((b) => ({
-            key: b.agent,
-            value: isTokenMode ? breakdownTokens(b) : b.cost.microdollars,
-          }));
-      }
+      const items = breakdownItems(entry, groupBy).filter(({ key }) =>
+        isSeriesVisible(key)
+      );
 
       for (const { key, value } of items) {
         if (topKeys.has(key)) {
@@ -306,6 +330,15 @@
         } else {
           values["__other__"] =
             (values["__other__"] ?? 0) + value;
+        }
+      }
+      if (groupBy === "branch") {
+        const remainder = unattributedValue(entry);
+        if (remainder > 0) {
+          const key = topKeys.has("__unattributed__")
+            ? "__unattributed__"
+            : "__other__";
+          values[key] = (values[key] ?? 0) + remainder;
         }
       }
       points.push({
@@ -331,7 +364,7 @@
       if (stack > maxY) maxY = stack;
     }
 
-    return { points, keys, maxY: maxY || 1, labels };
+    return { points, keys, maxY, labels };
   }
 
   function buildDailySeries(summary: UsageSummaryResponse | null): SeriesData {
@@ -382,15 +415,19 @@
   });
 
   const view = $derived(usage.toggles.timeSeries.view);
+  const hourlyUnavailableReason = $derived.by(() => {
+    if (!usage.hourlyRangeAllowed) {
+      return m.usage_granularity_hour_limit({ days: MAX_HOURLY_USAGE_DAYS });
+    }
+    return usage.hourlyAvailable ? undefined : m.usage_granularity_hour_no_branch();
+  });
   const granularityOptions = $derived<SegmentedControlOption[]>([
     { value: "day", label: m.usage_granularity_day() },
     {
       value: "hour",
       label: m.usage_granularity_hour(),
-      disabled: !usage.hourlyRangeAllowed,
-      title: usage.hourlyRangeAllowed
-        ? undefined
-        : m.usage_granularity_hour_limit({ days: MAX_HOURLY_USAGE_DAYS }),
+      disabled: !usage.hourlyAvailable,
+      title: hourlyUnavailableReason,
     },
   ]);
   const viewOptions = $derived<SegmentedControlOption[]>([
@@ -402,6 +439,7 @@
     { value: "project", label: m.analytics_col_project() },
     { value: "model", label: m.usage_model() },
     { value: "agent", label: m.analytics_col_agent() },
+    { value: "branch", label: m.usage_branch() },
   ]);
   // A single day has no neighbor to draw an area toward.
   const drawBars = $derived(
@@ -415,7 +453,7 @@
     maxY: number,
   ): { step: number; max: number } {
     if (!Number.isFinite(maxY) || maxY <= 0) {
-      return { step: 0.25, max: 1 };
+      return isTokenMode ? { step: 1, max: 1 } : { step: 10_000, max: 10_000 };
     }
     const rough = maxY / TICK_TARGET;
     const exp = Math.floor(Math.log10(rough));
@@ -494,7 +532,9 @@
   const OTHER_STYLE: SeriesStyle = MUTED_STYLE;
 
   function seriesStyle(key: string): SeriesStyle {
-    return key === "__other__" ? OTHER_STYLE : styleMap.get(key) ?? MUTED_STYLE;
+    if (key === "__other__") return OTHER_STYLE;
+    if (key === "__unattributed__") return MUTED_STYLE;
+    return styleMap.get(key) ?? MUTED_STYLE;
   }
 
   function seriesFill(key: string): string {
@@ -692,6 +732,10 @@
   });
 
   function fmtCostYLabel(v: number): string {
+    if (scale.step < 10_000) {
+      const digits = Math.ceil(-Math.log10(scale.step / 1_000_000));
+      return formatMoney(moneyFromMicrodollars(v), { fractionDigits: digits });
+    }
     return formatMoney(moneyFromMicrodollars(v));
   }
 
@@ -980,7 +1024,7 @@
       {:else if usage.hourly !== null}
         <div class="empty">{m.shared_no_data_for_period()}</div>
       {/if}
-    {:else if usage.timeSeriesSummary !== null && !usage.errors.summary}
+    {:else if usage.timeSeriesSummary !== null && !usage.errors.summary && !usage.catchingUp}
       <!-- Without a current summary, the summary error or refresh status says why. -->
       <div class="empty">{m.shared_no_data_for_period()}</div>
     {/if}
@@ -991,7 +1035,7 @@
         onRetry={() => void usage.fetchHourly()}
       />
     {/if}
-    {#if legendKeys.length > 1}
+    {#if legendKeys.length > 1 || legendKeys.includes("__unattributed__")}
       <div class="legend">
         {#each legendKeys as key (key)}
           <span
@@ -1082,6 +1126,7 @@
                 fill={layer.fill}
                 curve={areaCurve}
                 class="cost-area"
+                opacity={groupBy === "branch" ? 0.7 : 1}
               />
             {/each}
           {/if}
@@ -1130,7 +1175,7 @@
               aria-pressed={inRange(cell.idx)}
               aria-label={m.usage_chart_day_label({
                 date: pointTipLabel(point),
-                value: fmtYLabel(cell.total),
+                value: fmtTooltipValue(cell.total),
               })}
               onmouseenter={(event: MouseEvent) => showDayTip(event, cell.idx)}
               onmouseleave={hideTip}

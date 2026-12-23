@@ -56,15 +56,17 @@ func (s *Store) GetMessages(
 	return msgs, nil
 }
 
-const pgMessageCols = `session_id, ordinal, role, content, thinking_text,
+const pgMessageBaseCols = `session_id, ordinal, role, content, thinking_text,
 	timestamp, has_thinking, has_tool_use,
 	content_length, is_system, model, reasoning_effort, token_usage,
 	context_tokens, output_tokens, provider_id,
 	has_context_tokens, has_output_tokens,
 	claude_message_id, claude_request_id,
-	source_type, source_subtype, prompt_source, source_uuid,
+	source_type, source_subtype, prompt_source, direct_skills, source_uuid,
 	source_parent_uuid, is_sidechain,
 	is_compact_boundary`
+
+const pgMessageCols = pgMessageBaseCols + `, dialogue_text, dialogue_is_content`
 
 // pgRevisionCol selects the session transcript revision as a window
 // statement's first column. It binds $1, which every window statement
@@ -299,7 +301,7 @@ func (s *Store) SearchSession(
 		WHERE m.session_id = $1
 			AND m.is_system = FALSE
 			AND `+db.PostgresSystemPrefixSQL("m.content", "m.role")+`
-			AND (m.content ILIKE $2
+			AND ((CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END) ILIKE $2
 				OR tc.result_content ILIKE $2
 				OR tre.content ILIKE $2)
 		ORDER BY m.ordinal ASC`,
@@ -361,7 +363,7 @@ func (s *Store) Search(
 
 	runtime := s.runtimeState()
 	page, handled, err := snapshotRetained(ctx, s, "search|"+f.Slot(), &runtime.search, &runtime.standbySearch, func(ctx context.Context, view *Store, version string) (db.SearchPage, error) {
-		page, _, err := kept.LoadJSON(&s.trendsDisk, "search|"+f.Slot(), version, nil, func() (db.SearchPage, error) { return s.searchKept(ctx, view, f) })
+		page, _, err := kept.LoadJSON(&s.trendsDisk, "search-v2|"+f.Slot(), version, nil, func() (db.SearchPage, error) { return s.searchKept(ctx, view, f) })
 		return page, err
 	})
 	if handled && err == nil {
@@ -377,7 +379,7 @@ func searchOrderBy(sort string) string {
 	if sort == "recency" {
 		return "session_ended_at DESC NULLS LAST, session_id ASC"
 	}
-	return "match_priority ASC, match_pos ASC, session_ended_at DESC NULLS LAST, session_id ASC"
+	return "match_priority ASC, (match_pos < 0) ASC, ABS(match_pos) ASC, session_ended_at DESC NULLS LAST, session_id ASC"
 }
 
 func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string, []any) {
@@ -416,8 +418,8 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 
 	// $1 = escaped ILIKE pattern for the name branch (full plain term)
 	// $2 = raw first term (for POSITION — case folded in expression)
-	args := []any{escapeLike(plainTerm), firstTerm}
-	argIdx := 3
+	args := []any{escapeLike(plainTerm), firstTerm, plainTerm}
+	argIdx := 4
 
 	// Message branch matches every term (AND). Each term gets its own escaped
 	// ILIKE placeholder so a multi-word query requires all terms to be present
@@ -450,7 +452,7 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 	var msgProjectClauseSb402 strings.Builder
 	var nameProjectClauseSb402 strings.Builder
 	sessionQ := func(col string) string { return "s." + col }
-	sessionPreds := dateBuilder.SessionDateRangePredicates(f.DateFrom, f.DateTo, "", sessionQ)
+	sessionPreds := dateBuilder.SessionDateRangePredicates(f.DateFrom, f.DateTo, f.Timezone, sessionQ)
 	if pred := dateBuilder.HiddenSourcesPredicate(f.HiddenSources, sessionQ); pred != "" {
 		sessionPreds = append(sessionPreds, pred)
 	}
@@ -491,7 +493,7 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 				m.session_id,
 				COALESCE(s.ended_at, s.started_at) AS session_ended_at,
 				m.ordinal,
-				POSITION(LOWER($2) IN LOWER(m.content)) AS match_pos,
+				(POSITION(LOWER($2) IN LOWER(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END)) * CASE WHEN POSITION(LOWER($3) IN LOWER(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END)) = 0 THEN -1 ELSE 1 END) AS match_pos,
 				'message' AS kind,
 				NULL::text AS source_kind, NULL::integer AS call_index,
 				NULL::integer AS event_index, NULL::integer AS image_index, NULL::text AS processor
@@ -502,7 +504,7 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 				AND `+db.PostgresSystemPrefixSQL("m.content", "m.role")+`
 				%s
 			ORDER BY m.session_id,
-				POSITION(LOWER($2) IN LOWER(m.content)) ASC,
+				(POSITION(LOWER($2) IN LOWER(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END)) * CASE WHEN POSITION(LOWER($3) IN LOWER(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END)) = 0 THEN -1 ELSE 1 END) < 0 ASC, ABS(POSITION(LOWER($2) IN LOWER(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END))) ASC,
 				m.ordinal ASC
 		),
 		-- Image text matches sessions without a message match. It ranks with
@@ -562,7 +564,7 @@ func (s *Store) searchQuery(f db.SearchFilter, ids []string, keys bool) (string,
 		%s
 		)
 		%s`,
-		termPredicate("m.content"), deletedClause, msgProjectClause,
+		termPredicate("(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END)"), deletedClause, msgProjectClause,
 		termPredicate("it.text"), deletedClause, nameProjectClause, deletedClause, nameProjectClause,
 		outerOrderBy, limit, tail)
 	return query, args
@@ -578,11 +580,11 @@ func searchRowsTail(orderBy string) string {
 					WHEN s.first_message ILIKE '%' || $1 || '%' ESCAPE E'\\'
 					THEN COALESCE(s.first_message, '')
 					ELSE COALESCE(s.display_name, s.session_name, s.first_message, '') END
-			ELSE CASE WHEN POSITION(LOWER($2) IN LOWER(COALESCE(m.content, it.text))) > 100
-				THEN '...' || SUBSTRING(COALESCE(m.content, it.text)
-					FROM GREATEST(1, POSITION(LOWER($2) IN LOWER(COALESCE(m.content, it.text))) - 50) FOR 200) || '...'
-				ELSE SUBSTRING(COALESCE(m.content, it.text) FROM 1 FOR 200)
-					|| CASE WHEN LENGTH(COALESCE(m.content, it.text)) > 200 THEN '...' ELSE '' END
+			ELSE CASE WHEN POSITION(LOWER($2) IN LOWER(COALESCE(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END, it.text))) > 100
+				THEN '...' || SUBSTRING(COALESCE(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END, it.text)
+					FROM GREATEST(1, POSITION(LOWER($2) IN LOWER(COALESCE(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END, it.text))) - 50) FOR 200) || '...'
+				ELSE SUBSTRING(COALESCE(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END, it.text) FROM 1 FOR 200)
+					|| CASE WHEN LENGTH(COALESCE(CASE WHEN m.role = 'user' THEN COALESCE(m.dialogue_text, m.content) ELSE m.content END, it.text)) > 200 THEN '...' ELSE '' END
 			END END AS snippet, 1.0 AS rank, p.match_pos
 		FROM page p
 		JOIN sessions s ON s.id = p.session_id
@@ -829,13 +831,11 @@ func (s *Store) attachToolResultEventsBatch(
 		if !ok {
 			continue
 		}
-		if callIndex < 0 || callIndex >= len(msgs[idx].ToolCalls) {
+		tc := db.FindToolCallByIndex(msgs[idx].ToolCalls, callIndex)
+		if tc == nil {
 			continue
 		}
-		msgs[idx].ToolCalls[callIndex].ResultEvents = append(
-			msgs[idx].ToolCalls[callIndex].ResultEvents,
-			ev,
-		)
+		tc.ResultEvents = append(tc.ResultEvents, ev)
 	}
 	return rows.Err()
 }
@@ -857,6 +857,7 @@ func scanPGMessages(rows db.MessageRows) ([]db.Message, error) {
 		var m db.Message
 		var ts *time.Time
 		var tokenUsage string
+		var dialogueIsContent bool
 		if err := rows.Scan(
 			&m.SessionID, &m.Ordinal, &m.Role,
 			&m.Content, &m.ThinkingText, &ts, &m.HasThinking,
@@ -866,15 +867,18 @@ func scanPGMessages(rows db.MessageRows) ([]db.Message, error) {
 			&m.ProviderID,
 			&m.HasContextTokens, &m.HasOutputTokens,
 			&m.ClaudeMessageID, &m.ClaudeRequestID,
-			&m.SourceType, &m.SourceSubtype, &m.PromptSource, &m.SourceUUID,
+			&m.SourceType, &m.SourceSubtype, &m.PromptSource, &m.DirectSkills, &m.SourceUUID,
 			&m.SourceParentUUID, &m.IsSidechain,
-			&m.IsCompactBoundary,
+			&m.IsCompactBoundary, &m.DialogueText, &dialogueIsContent,
 		); err != nil {
 			return nil, fmt.Errorf(
 				"scanning message: %w", err,
 			)
 		}
 		m.ID = int64(m.Ordinal)
+		if m.DialogueText == nil && dialogueIsContent {
+			m.DialogueText = new(m.Content)
+		}
 		if ts != nil {
 			m.Timestamp = FormatISO8601(*ts)
 		}

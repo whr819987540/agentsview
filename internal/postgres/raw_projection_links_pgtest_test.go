@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/rawderive"
+	"go.kenn.io/agentsview/internal/rawsync"
 )
 
 func linkChildOutcome() rawderive.ParsedManifest {
@@ -180,7 +181,9 @@ func TestHostedCrossSourceLinkLookupsStayBounded(t *testing.T) {
 	require.NoError(t, f.sink.Project(t.Context(), f.lease(t, parent), parent, projectionOutcome("parent")))
 	identity, err := f.sink.Resolve(t.Context(), "codex:child")
 	require.NoError(t, err)
-	for _, size := range []int{32, 8192} {
+	parentIdentity, err := f.sink.Resolve(t.Context(), "codex:portable")
+	require.NoError(t, err)
+	for _, size := range []int{smallProofFixtureSize, largeProofFixtureSize} {
 		seedRawUnrelatedProof(t, f, rawSourceID(child), identity.SessionID, size)
 		_, err = f.runtime.ExecContext(t.Context(), `INSERT INTO raw_session_public_aliases(alias_id,group_id) SELECT base_alias,group_id FROM raw_session_groups WHERE group_id LIKE 'filler-group-%' ON CONFLICT DO NOTHING;
  INSERT INTO raw_session_links(branch_id,kind,ordinal,call_index,event_index,target_alias) SELECT branch_id,'parent',-1,-1,-1,'filler-alias-'||substr(branch_id,15) FROM raw_session_branches WHERE branch_id LIKE 'filler-branch-%' ON CONFLICT DO NOTHING`)
@@ -191,8 +194,10 @@ func TestHostedCrossSourceLinkLookupsStayBounded(t *testing.T) {
 			t.Run(fmt.Sprintf("%d/%s", size, mode), func(t *testing.T) {
 				// Include a new database session whose system catalog cache is cold.
 				f.runtime.SetMaxIdleConns(0)
-				plan := rawLookupPlan(t, f.runtime, mode, `SELECT DISTINCT target.session_id `+hostedLinkFromSQL+` AND owner.session_id=$1`, identity.SessionID, size == 32)
+				query := `SELECT DISTINCT target.session_id ` + hostedLinkFromSQL + ` AND owner.session_id=$1`
+				plan := rawLookupPlan(t, f.runtime, mode, query, identity.SessionID)
 				assert.Equal(t, float64(1), plan["Actual Rows"])
+				assert.Equal(t, [][]string{{parentIdentity.SessionID}}, rawLookupRows(t, f.runtime, query, identity.SessionID))
 				buffers := plan["Shared Hit Blocks"].(float64) + plan["Shared Read Blocks"].(float64)
 				assert.Less(t, buffers, float64(200), "targeted relation touches unrelated pages: %v", plan)
 				indexedAlias := false
@@ -210,8 +215,11 @@ func TestHostedCrossSourceLinkLookupsStayBounded(t *testing.T) {
 						}
 					}
 				}
-				visit(plan)
-				assert.True(t, indexedAlias, "alias must constrain candidate search")
+				// The small fixture checks results and pages; the large fixture checks selective indexes.
+				if size == largeProofFixtureSize {
+					visit(plan)
+					assert.True(t, indexedAlias, "alias must constrain candidate search")
+				}
 				t.Logf("size=%d %s shared buffers=%.0f", size, mode, buffers)
 			})
 		}
@@ -493,4 +501,58 @@ func TestHostedRawSpawnLinkReconcilesAutomatedWorker(t *testing.T) {
 	got, err = h.GetSessionFull(ctx, "codex:worker")
 	require.NoError(t, err)
 	assert.Empty(t, got.RelationshipType, "permanently deleting launcher via EmptyTrash returns worker to Automated")
+}
+
+// The fork source of a launched fork is not its parent, so it needs its own
+// link to resolve to a public ID.
+func TestHostedForkSource(t *testing.T) {
+	t.Parallel()
+	t.Run("resolves to the copy on the fork's device", func(t *testing.T) {
+		t.Parallel()
+		f := newProjectionFixture(t)
+		var onFork rawsync.CanonicalManifest
+		for _, device := range []string{"device-a", "device-b"} {
+			source, _ := f.acceptScoped(t, device, "source-"+device, "", parser.AgentCodex, "root-a", "source.jsonl")
+			if device == "device-a" {
+				onFork = source
+			}
+			p := projectionOutcome("source on " + device)
+			p.Outcome.Results[0].Result.Session.ID = "codex:portable"
+			p.Outcome.Results[0].Result.Session.SourceSessionID = "portable"
+			require.NoError(t, f.sink.Project(t.Context(), f.lease(t, source), source, p))
+		}
+		child, _ := f.acceptScoped(t, "device-a", "child", "", parser.AgentCodex, "root-a", "child.jsonl")
+		fork := linkChildOutcome()
+		fork.Outcome.Results[0].Result.Session.ParentSessionID = "codex:launcher"
+		fork.Outcome.Results[0].Result.Session.ForkedFromSessionID = "codex:portable"
+		require.NoError(t, f.sink.Project(t.Context(), f.lease(t, child), child, fork))
+
+		h, err := newHostedAdapter(t.Context(), f.runtime, f.tenant)
+		require.NoError(t, err)
+		got, err := h.GetSessionFull(t.Context(), "codex:child")
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		// Both devices hold the ID, so public IDs carry a branch suffix; the
+		// fork source is the suffixed ID of the copy on the fork's device.
+		group, _ := rawGroupID(onFork, db.Session{ID: "codex:portable", Agent: "codex", SourceSessionID: "portable"})
+		want := "codex:portable~" + rawDigest("branch-v1", group, rawSourceID(onFork))
+		assert.Equal(t, want, got.ForkedFromSessionID)
+	})
+
+	t.Run("keeps the stored ID when the source never synced", func(t *testing.T) {
+		t.Parallel()
+		f := newProjectionFixture(t)
+		child, _ := f.acceptScoped(t, "device-a", "child", "", parser.AgentCodex, "root-a", "child.jsonl")
+		fork := linkChildOutcome()
+		fork.Outcome.Results[0].Result.Session.ParentSessionID = "codex:launcher"
+		fork.Outcome.Results[0].Result.Session.ForkedFromSessionID = "codex:portable"
+		require.NoError(t, f.sink.Project(t.Context(), f.lease(t, child), child, fork))
+
+		h, err := newHostedAdapter(t.Context(), f.runtime, f.tenant)
+		require.NoError(t, err)
+		got, err := h.GetSessionFull(t.Context(), "codex:child")
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, "codex:portable", got.ForkedFromSessionID)
+	})
 }

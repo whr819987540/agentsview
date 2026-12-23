@@ -11,6 +11,7 @@ import (
 )
 
 func TestPruneFilterZeroValue(t *testing.T) {
+	t.Parallel()
 	f := PruneFilter{}
 
 	assert.False(t, f.HasFilters(),
@@ -29,7 +30,52 @@ func TestPruneFilterZeroValue(t *testing.T) {
 	requireErrContains(t, err, "at least one filter is required")
 }
 
+func TestFindPruneCandidatesRejectsInvalidBefore(t *testing.T) {
+	t.Parallel()
+	d := testDB(t)
+
+	insertSession(t, d, "old", "proj", func(s *Session) {
+		s.EndedAt = new("2025-01-05T12:00:00Z")
+	})
+	insertSession(t, d, "recent", "proj", func(s *Session) {
+		s.EndedAt = new("2026-12-20T12:00:00Z")
+	})
+
+	for _, tc := range []struct {
+		name   string
+		filter PruneFilter
+	}{
+		{"relative duration", PruneFilter{Before: "30d"}},
+		{"slash date", PruneFilter{Before: "6/1/2025"}},
+		{"nonsense", PruneFilter{Before: "nonsense"}},
+		{"non-leap feb 29", PruneFilter{Before: "2026-02-29"}},
+		{"unpadded date", PruneFilter{Before: "2025-6-1"}},
+		{"timestamp", PruneFilter{Before: "2025-06-01T00:00:00Z"}},
+		{"leading space", PruneFilter{Before: " 2025-06-01"}},
+		{"combined with project", PruneFilter{Before: "30d", Project: "proj"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := d.FindPruneCandidates(t.Context(), tc.filter)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.filter.Before)
+			assert.Contains(t, err.Error(), "YYYY-MM-DD")
+			assert.Empty(t, got)
+		})
+	}
+
+	got, err := d.FindPruneCandidates(t.Context(), PruneFilter{Before: "2025-06-01"})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "old", got[0].ID)
+
+	got, err = d.FindPruneCandidates(t.Context(), PruneFilter{Before: "2024-02-29"})
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
 func TestSessionFilterIncludesEmptyForProjectMapping(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "empty", "mapping", func(s *Session) { s.MessageCount = 0 })
 	insertSession(t, d, "populated", "mapping", func(s *Session) { s.MessageCount = 2 })
@@ -191,6 +237,7 @@ func TestSessionFilterActiveSince(t *testing.T) {
 }
 
 func TestSessionFilterFlatActiveChildren(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	for _, row := range []struct{ id, parent, ended string }{
 		{"active-parent", "", "2024-06-15T00:00:00Z"},
@@ -328,7 +375,25 @@ func TestSessionFilterMachineMultiSelect(t *testing.T) {
 	}
 }
 
+func TestSessionFilterStartFolders(t *testing.T) {
+	t.Parallel()
+	d := testDB(t)
+	for _, row := range []struct{ id, folder, machine string }{
+		{"match", "/home/a", "local"},
+		{"second", "/home/b", "local"},
+		{"foreign", "/home/a", "remote"},
+		{"outside", "/other", "local"},
+	} {
+		insertSession(t, d, row.id, "project", func(s *Session) {
+			s.StartCwd, s.Machine = row.folder, row.machine
+		})
+	}
+	requireSessions(t, d, SessionFilter{StartFolders: []string{"/home/a", "/home/b"}, StartFolderMachines: []string{"local"}}, []string{"match", "second"})
+	requireSessions(t, d, SessionFilter{StartFolders: []string{"/home/a"}}, nil)
+}
+
 func TestListSessionsExcludesRelationshipTypes(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	// Regular session (no relationship_type).
@@ -552,6 +617,7 @@ func TestIncludeChildrenScopesToMatchingParent(t *testing.T) {
 // its parent is loaded and also passes the filter — never on
 // its own.
 func TestIncludeChildrenExcludesOrphanSubagents(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	// Legitimate case: non-automated root with a subagent child.
@@ -690,6 +756,7 @@ func TestIncludeOrphansPromotesToRoot(t *testing.T) {
 // IncludeOrphans and ExcludeAutomated are set, automated orphans
 // are still excluded while non-automated orphans are promoted to roots.
 func TestIncludeOrphansWithExcludeAutomated(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	// Non-automated root.
@@ -733,6 +800,7 @@ func TestIncludeOrphansWithExcludeAutomated(t *testing.T) {
 // parent-side subquery must therefore drop the relationship
 // guard so depth-2+ descendants stay visible.
 func TestIncludeChildrenKeepsNestedDescendants(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	// Root: non-automated, multi-turn, claude.
@@ -778,6 +846,7 @@ func TestIncludeChildrenKeepsNestedDescendants(t *testing.T) {
 // and renders as a fake root group. The recursive CTE refuses
 // the whole subtree because nothing qualifies as a tree root.
 func TestIncludeChildrenExcludesFilteredNestedRoots(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	insertSession(t, d, "root", "proj", func(s *Session) {
@@ -816,6 +885,7 @@ func TestIncludeChildrenExcludesFilteredNestedRoots(t *testing.T) {
 // "include automated" with nothing else selected could
 // resurrect them as fake roots.
 func TestIncludeChildrenNoFiltersExcludesOrphanChildren(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	insertSession(t, d, "root", "proj", func(s *Session) {
@@ -1043,6 +1113,7 @@ func TestSessionFilterExcludeOneShot(t *testing.T) {
 }
 
 func TestGetMachinesExcludeOneShot(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	insertSession(t, d, "s1", "proj", func(s *Session) {
@@ -1065,6 +1136,7 @@ func TestGetMachinesExcludeOneShot(t *testing.T) {
 }
 
 func TestGetStatsExcludeOneShot(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	insertSession(t, d, "s1", "proj1", func(s *Session) {
@@ -1204,6 +1276,7 @@ func TestExcludeOneShotWithIncludeAutomated(t *testing.T) {
 }
 
 func TestSidebarSessionIndexExcludeAutomated(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	insertSession(t, d, "normal", "proj", func(s *Session) {
@@ -1226,6 +1299,7 @@ func TestSidebarSessionIndexExcludeAutomated(t *testing.T) {
 }
 
 func TestSidebarSessionIndexIncludeAutomated(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	insertSession(t, d, "normal", "proj", func(s *Session) {
@@ -1248,6 +1322,7 @@ func TestSidebarSessionIndexIncludeAutomated(t *testing.T) {
 }
 
 func TestSessionReadProgressRevisionUsesTranscriptContent(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "revision", "proj")
 
@@ -1291,6 +1366,7 @@ func assertJSONTranscriptRevision(t *testing.T, value any, want string) {
 }
 
 func TestSidebarSessionIndexExcludeOneShotWithAutomatedIncluded(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	insertSession(t, d, "multi", "proj", func(s *Session) {
@@ -1317,6 +1393,7 @@ func TestSidebarSessionIndexExcludeOneShotWithAutomatedIncluded(t *testing.T) {
 }
 
 func TestSidebarSessionIndexIncludesChildrenForMatchingRoot(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	insertSession(t, d, "root", "proj", func(s *Session) {
@@ -1352,6 +1429,7 @@ func TestSidebarSessionIndexIncludesChildrenForMatchingRoot(t *testing.T) {
 }
 
 func TestSidebarSessionIndexTotalCountsCanonicalRoots(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	insertSession(t, d, "root", "alpha", func(s *Session) {
@@ -1393,6 +1471,7 @@ func TestSidebarSessionIndexTotalCountsCanonicalRoots(t *testing.T) {
 }
 
 func TestSidebarSessionIndexPagedExcludesAutomatedDescendants(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	rootID := "root"
@@ -1434,6 +1513,7 @@ func TestSidebarSessionIndexPagedExcludesAutomatedDescendants(t *testing.T) {
 }
 
 func TestSidebarSessionIndexStarredIncludesStarredDescendantRoot(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	insertSession(t, d, "unstarred-newer", "proj", func(s *Session) {
@@ -1469,6 +1549,7 @@ func TestSidebarSessionIndexStarredIncludesStarredDescendantRoot(t *testing.T) {
 }
 
 func TestSidebarSessionIndexPagedPromotesNestedOrphans(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -1507,6 +1588,7 @@ func TestSidebarSessionIndexPagedPromotesNestedOrphans(t *testing.T) {
 }
 
 func TestSidebarSessionIndexPagedExcludesContinuationWithSoftDeletedParent(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -1536,6 +1618,7 @@ func TestSidebarSessionIndexPagedExcludesContinuationWithSoftDeletedParent(t *te
 }
 
 func TestSidebarSessionIndexPagedKeepsContinuationUnderLiveParent(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -1560,6 +1643,7 @@ func TestSidebarSessionIndexPagedKeepsContinuationUnderLiveParent(t *testing.T) 
 }
 
 func TestSidebarIndexDisplayNameResolvesViaCoalesce(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 
@@ -1586,6 +1670,7 @@ func TestSidebarIndexDisplayNameResolvesViaCoalesce(t *testing.T) {
 }
 
 func TestSidebarSessionIndexComputesIsTeammate(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	teammateFirstMessage := "<teammate-message from=\"reviewer\">hi"
@@ -1610,6 +1695,7 @@ func TestSidebarSessionIndexComputesIsTeammate(t *testing.T) {
 }
 
 func TestSidebarSessionIndexCarriesProjectAssignment(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	displayName := "Named sidebar session"
@@ -1657,6 +1743,7 @@ func sidebarIndexByID(
 }
 
 func TestIsAutomatedSetOnUpsert(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	// Normal session.
@@ -1714,6 +1801,7 @@ func TestIsAutomatedSetOnUpsert(t *testing.T) {
 }
 
 func TestListSessionsHasSecret(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "leaky", "proj", func(s *Session) {
 		s.MessageCount = 2
@@ -1749,6 +1837,7 @@ func TestListSessionsHasSecret(t *testing.T) {
 }
 
 func TestIncrementalUpdateClearsAutomated(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 
 	// Start as single-turn automated session.
@@ -1790,6 +1879,7 @@ func TestIncrementalUpdateClearsAutomated(t *testing.T) {
 }
 
 func TestListSessionsParentlessChildrenRespectFilters(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	for _, id := range []string{"worker", "dangling", "deleted", "other"} {
 		insertSession(t, d, id, "proj", func(s *Session) {
@@ -1818,6 +1908,7 @@ func TestListSessionsParentlessChildrenRespectFilters(t *testing.T) {
 }
 
 func TestSidebarShowsLaunchedAutomatedRun(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	insertSession(t, d, "launcher", "proj", func(s *Session) { s.MessageCount = 4; s.UserMessageCount = 2 })
 	insertSession(t, d, "run", "proj", func(s *Session) {
@@ -2161,4 +2252,18 @@ func TestSidebarSessionIndexPagesLogicalTreesWhole(t *testing.T) {
 			assert.Empty(t, filter.Cursor, "no page after the last tree")
 		})
 	}
+}
+
+func TestSessionFilterActiveSinceInstants(t *testing.T) {
+	d := testDB(t)
+	insertSession(t, d, "ongoing", "p", func(s *Session) { s.StartedAt = Ptr("2026-01-01T11:00:00Z") })
+	insertMessages(t, d, Message{SessionID: "ongoing", Role: "user", Content: "hello", Timestamp: "2026-01-01T12:30:00Z"})
+	insertSession(t, d, "ended", "p", func(s *Session) { s.EndedAt = Ptr("2026-01-01T12:15:00Z") })
+	for _, since := range []string{"2026-01-01T14:30:00+02:00", "2026-01-01T12:30:00.000Z"} {
+		assert.Equal(t, []string{"ongoing"}, listSortedIDs(t, d, SessionFilter{ActiveSince: since}))
+	}
+	const cutoff = "2026-01-01T13:00:00.1234Z"
+	insertSession(t, d, "equal", "p", func(s *Session) { s.EndedAt = Ptr(cutoff) })
+	insertSession(t, d, "before", "p", func(s *Session) { s.EndedAt = Ptr("2026-01-01T13:00:00.1231Z") })
+	assert.Equal(t, []string{"equal"}, listSortedIDs(t, d, SessionFilter{ActiveSince: cutoff}))
 }

@@ -71,6 +71,7 @@ const testExportJSON = `[
 ]`
 
 func TestParseClaudeAIExport(t *testing.T) {
+	t.Parallel()
 	var results []ParseResult
 	err := parseClaudeAIExport(
 		strings.NewReader(testExportJSON),
@@ -114,6 +115,7 @@ func TestParseClaudeAIExport(t *testing.T) {
 }
 
 func TestParseClaudeAIExport_ContentBlocks(t *testing.T) {
+	t.Parallel()
 	input := `[{
 		"uuid": "conv-blocks",
 		"name": "Block Test",
@@ -172,6 +174,7 @@ func TestParseClaudeAIExport_ContentBlocks(t *testing.T) {
 }
 
 func TestParseClaudeAIExport_AttachmentContent(t *testing.T) {
+	t.Parallel()
 	input := `[{
 		"uuid": "conv-attachments",
 		"name": "Attachment Test",
@@ -219,6 +222,7 @@ func TestParseClaudeAIExport_AttachmentContent(t *testing.T) {
 }
 
 func TestParseClaudeAIExport_AttachmentFallbackPaths(t *testing.T) {
+	t.Parallel()
 	input := `[{
 		"uuid": "conv-attachment-fallbacks",
 		"name": "Attachment Fallback Test",
@@ -279,6 +283,7 @@ func TestParseClaudeAIExport_AttachmentFallbackPaths(t *testing.T) {
 }
 
 func TestParseClaudeAIExport_IgnoredAttachments(t *testing.T) {
+	t.Parallel()
 	input := `[{
 		"uuid": "conv-attachments-ignored",
 		"name": "Attachment Ignore Test",
@@ -338,6 +343,7 @@ func TestParseClaudeAIExport_IgnoredAttachments(t *testing.T) {
 }
 
 func TestParseClaudeAIExport_TextFallbackPreservesWhitespace(t *testing.T) {
+	t.Parallel()
 	input := `[{
 		"uuid": "conv-fallback",
 		"name": "Fallback Test",
@@ -375,6 +381,7 @@ func TestParseClaudeAIExport_TextFallbackPreservesWhitespace(t *testing.T) {
 }
 
 func TestParseClaudeAIExport_EmptyArray(t *testing.T) {
+	t.Parallel()
 	var results []ParseResult
 	err := parseClaudeAIExport(
 		strings.NewReader("[]"),
@@ -388,6 +395,7 @@ func TestParseClaudeAIExport_EmptyArray(t *testing.T) {
 }
 
 func TestParseClaudeAIExport_InvalidJSON(t *testing.T) {
+	t.Parallel()
 	err := parseClaudeAIExport(
 		strings.NewReader("{not json"),
 		func(r ParseResult) error { return nil },
@@ -424,6 +432,33 @@ func TestParseClaudeAIDetail_SelectedPath(t *testing.T) {
 	}
 }
 
+func TestParseClaudeAIDetail_NullableRoot(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		parent string
+	}{
+		{"null", `,"parent_message_uuid":null`},
+		{"absent", ``},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const start = `{"uuid":"tree","created_at":"2026-03-01T10:00:00Z","updated_at":"2026-03-01T10:05:00Z",`
+			question := `{"uuid":"q","sender":"human","text":"Question"` + tc.parent + `}`
+			result, err := ParseClaudeAIDetail([]byte(start + `"current_leaf_message_uuid":"q","chat_messages":[` + question + `]}`))
+			require.NoError(t, err)
+			require.Len(t, result.Messages, 1)
+			assert.Equal(t, "Question", result.Messages[0].Content)
+
+			const other = `{"uuid":"other","sender":"human","text":"Unselected","parent_message_uuid":"00000000-0000-4000-8000-000000000000"}`
+			const reply = `{"uuid":"a","sender":"assistant","text":"Reply","parent_message_uuid":"q"}`
+			result, err = ParseClaudeAIDetail([]byte(start + `"current_leaf_message_uuid":"a","chat_messages":[` + other + `,` + question + `,` + reply + `]}`))
+			require.NoError(t, err)
+			require.Len(t, result.Messages, 2)
+			assert.Equal(t, "Question", result.Messages[0].Content)
+			assert.Equal(t, "Reply", result.Messages[1].Content)
+		})
+	}
+}
+
 func TestParseClaudeAIDetail_InvalidTree(t *testing.T) {
 	const question = `{"uuid":"q","parent_message_uuid":"00000000-0000-4000-8000-000000000000","sender":"human"}`
 	const answer = `{"uuid":"a","parent_message_uuid":"q","sender":"assistant"}`
@@ -434,8 +469,6 @@ func TestParseClaudeAIDetail_InvalidTree(t *testing.T) {
 		{"empty leaf", `"current_leaf_message_uuid":"",`, question + "," + answer, "expected current_leaf"},
 		{"root leaf", `"current_leaf_message_uuid":"00000000-0000-4000-8000-000000000000",`, question + "," + answer, "expected current_leaf"},
 		{"missing leaf message", `"current_leaf_message_uuid":"missing",`, question + "," + answer, "message missing is missing"},
-		{"null parent", `"current_leaf_message_uuid":"a",`, question + `,{"uuid":"a","parent_message_uuid":null}`, "parent must be a string"},
-		{"absent parent", `"current_leaf_message_uuid":"a",`, question + `,{"uuid":"a"}`, "parent must be a string"},
 		{"numeric parent", `"current_leaf_message_uuid":"a",`, question + `,{"uuid":"a","parent_message_uuid":42}`, "parent must be a string"},
 		{"orphan parent", `"current_leaf_message_uuid":"a",`, question + `,{"uuid":"a","parent_message_uuid":"missing"}`, "message missing is missing"},
 		{"cycle", `"current_leaf_message_uuid":"a",`, `{"uuid":"q","parent_message_uuid":"a"},` + answer, "cycle"},
@@ -454,12 +487,13 @@ func TestParseClaudeAIExport_IgnoresTreeFields(t *testing.T) {
 	for _, tt := range []struct {
 		name, messages, leaf string
 		want                 []string
+		lastUUID             string
 	}{
-		{"null leaf 1", `{"uuid":"q","sender":"human","text":"Question"},{"uuid":"a","sender":"assistant","text":"Answer"}`, "null", []string{"Question", "Answer"}},
-		{"null leaf 3", `{"sender":"human","text":"Question","parent_message_uuid":null},{"sender":"assistant","text":"Answer","parent_message_uuid":null}`, "null", []string{"Question", "Answer"}},
-		{"tree fields 1", `{"uuid":"q","parent_message_uuid":"00000000-0000-4000-8000-000000000000","sender":"human","text":"Question"},{"uuid":"a","parent_message_uuid":"q","sender":"assistant","text":"First"},{"uuid":"b","parent_message_uuid":"q","sender":"assistant","text":"Second"}`, `"a"`, []string{"Question", "First", "Second"}},
-		{"tree fields 2", `{"uuid":"same","sender":"human","text":"Question"},{"uuid":"same","sender":"assistant","text":"First"},{"uuid":"b","parent_message_uuid":"missing","sender":"assistant","text":"Second"}`, `"a"`, []string{"Question", "First", "Second"}},
-		{"tree fields 3", `{"uuid":"q","parent_message_uuid":"b","sender":"human","text":"Question"},{"uuid":"a","parent_message_uuid":"q","sender":"assistant","text":"First"},{"uuid":"b","parent_message_uuid":"a","sender":"assistant","text":"Second"}`, `"a"`, []string{"Question", "First", "Second"}},
+		{"null leaf 1", `{"uuid":"q","sender":"human","text":"Question"},{"uuid":"a","sender":"assistant","text":"Answer"}`, "null", []string{"Question", "Answer"}, "a"},
+		{"null leaf 3", `{"sender":"human","text":"Question","parent_message_uuid":null},{"sender":"assistant","text":"Answer","parent_message_uuid":null}`, "null", []string{"Question", "Answer"}, ""},
+		{"tree fields 1", `{"uuid":"q","parent_message_uuid":"00000000-0000-4000-8000-000000000000","sender":"human","text":"Question"},{"uuid":"a","parent_message_uuid":"q","sender":"assistant","text":"First"},{"uuid":"b","parent_message_uuid":"q","sender":"assistant","text":"Second"}`, `"a"`, []string{"Question", "First", "Second"}, "b"},
+		{"tree fields 2", `{"uuid":"same","sender":"human","text":"Question"},{"uuid":"same","sender":"assistant","text":"First"},{"uuid":"b","parent_message_uuid":"missing","sender":"assistant","text":"Second"}`, `"a"`, []string{"Question", "First", "Second"}, "b"},
+		{"tree fields 3", `{"uuid":"q","parent_message_uuid":"b","sender":"human","text":"Question"},{"uuid":"a","parent_message_uuid":"q","sender":"assistant","text":"First"},{"uuid":"b","parent_message_uuid":"a","sender":"assistant","text":"Second"}`, `"a"`, []string{"Question", "First", "Second"}, "b"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			input := `[null,{"uuid":"export","created_at":"2026-03-01T10:00:00Z","updated_at":"2026-03-01T10:05:00Z","current_leaf_message_uuid":` + tt.leaf + `,"chat_messages":[` + tt.messages + `]}]`
@@ -470,7 +504,138 @@ func TestParseClaudeAIExport_IgnoresTreeFields(t *testing.T) {
 			for i, want := range tt.want {
 				assert.Equal(t, want, results[0].Messages[i].Content)
 			}
-			assert.Empty(t, results[0].Messages[len(tt.want)-1].SourceUUID)
+			assert.Equal(t, tt.lastUUID, results[0].Messages[len(tt.want)-1].SourceUUID)
 		})
 	}
+}
+
+// The block shape matches the Claude Desktop cache of a merged-Claude
+// agentic chat: an assistant turn holds text, tool_use, tool_result, and
+// text blocks in order, and a tool_result names its call by tool_use_id.
+func TestParseClaudeAIDetail_ToolBlocks(t *testing.T) {
+	t.Parallel()
+	const detail = `{
+  "uuid": "agentic-chat",
+  "name": "Rename a file",
+  "created_at": "2026-12-01T09:00:00Z",
+  "updated_at": "2026-12-01T09:01:00Z",
+  "current_leaf_message_uuid": "a1",
+  "chat_messages": [
+    {"uuid": "q1", "parent_message_uuid": "00000000-0000-4000-8000-000000000000",
+     "sender": "human", "created_at": "2026-12-01T09:00:00Z",
+     "content": [{"type": "text", "text": "Rename hello.txt"}]},
+    {"uuid": "a1", "parent_message_uuid": "q1",
+     "sender": "assistant", "created_at": "2026-12-01T09:00:30Z",
+     "content": [
+       {"type": "text", "text": "Renaming it now."},
+       {"type": "tool_use", "id": "cblk_one", "name": "Bash",
+        "input": {"command": "mv hello.txt hello2.txt", "description": "Rename file"}},
+       {"type": "tool_result", "tool_use_id": "cblk_one", "name": "Bash", "is_error": false,
+        "content": [{"type": "text", "text": "renamed"}]},
+       {"type": "tool_use", "id": "cblk_two", "name": "mcp__remote-devices__device_bash",
+        "input": {"command": "cat hello3.txt"}},
+       {"type": "tool_result", "tool_use_id": "cblk_two", "is_error": true,
+        "content": [{"type": "text", "text": "No such file"}]},
+       {"type": "tool_result", "tool_use_id": "cblk_unknown",
+        "content": [{"type": "text", "text": "orphan"}]},
+       {"type": "tool_use", "id": "cblk_nameless", "input": {}},
+       {"type": "text", "text": "Done."}
+     ]}
+  ]
+}`
+	result, err := ParseClaudeAIDetail([]byte(detail))
+	require.NoError(t, err)
+	require.Len(t, result.Messages, 2)
+
+	user := result.Messages[0]
+	assert.Equal(t, "Rename hello.txt", user.Content)
+	assert.False(t, user.HasToolUse)
+	assert.Empty(t, user.ToolCalls)
+
+	asst := result.Messages[1]
+	assert.Equal(t,
+		"Renaming it now.\n\n[Bash: Rename file]\n$ mv hello.txt hello2.txt\n\n"+
+			"[Tool: mcp__remote-devices__device_bash]\n\nDone.",
+		asst.Content,
+	)
+	assert.Equal(t, len(asst.Content), asst.ContentLength)
+	assert.True(t, asst.HasToolUse)
+	assert.Equal(t, []ParsedToolCall{
+		{
+			ToolUseID: "cblk_one",
+			ToolName:  "Bash",
+			Category:  "Bash",
+			InputJSON: `{"command": "mv hello.txt hello2.txt", "description": "Rename file"}`,
+			Rendering: "[Bash: Rename file]\n$ mv hello.txt hello2.txt",
+			ResultEvents: []ParsedToolResultEvent{{
+				ToolUseID: "cblk_one", Source: "tool_result", Content: "renamed",
+			}},
+		},
+		{
+			ToolUseID: "cblk_two",
+			ToolName:  "mcp__remote-devices__device_bash",
+			Category:  "Other",
+			InputJSON: `{"command": "cat hello3.txt"}`,
+			Rendering: "[Tool: mcp__remote-devices__device_bash]",
+			ResultEvents: []ParsedToolResultEvent{{
+				ToolUseID: "cblk_two", Source: "tool_result", Status: "errored",
+				Content: "No such file",
+			}},
+		},
+	}, asst.ToolCalls)
+}
+
+// A message whose blocks hold only tool calls still shows the top-level
+// text an export carries alongside them.
+func TestParseClaudeAIExport_ToolOnlyBlocksKeepTopLevelText(t *testing.T) {
+	t.Parallel()
+	const export = `[{
+  "uuid": "tool-only",
+  "name": "Tools",
+  "created_at": "2026-12-01T09:00:00Z",
+  "updated_at": "2026-12-01T09:01:00Z",
+  "chat_messages": [
+    {"uuid": "a1", "sender": "assistant", "created_at": "2026-12-01T09:00:30Z",
+     "text": "Listing the folder.",
+     "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}
+  ]
+}]`
+	var results []ParseResult
+	p := &claudeAIImportOnlyProvider{}
+	require.NoError(t, p.ParseClaudeAIExport(strings.NewReader(export), func(r ParseResult) error {
+		results = append(results, r)
+		return nil
+	}))
+	require.Len(t, results, 1)
+	require.Len(t, results[0].Messages, 1)
+	assert.Equal(t, "Listing the folder.\n\n[Bash]\n$ ls", results[0].Messages[0].Content)
+	require.Len(t, results[0].Messages[0].ToolCalls, 1)
+	assert.Equal(t, "t1", results[0].Messages[0].ToolCalls[0].ToolUseID)
+}
+
+// Attachment text survives a message whose blocks hold only metadata and
+// whose top-level text is empty.
+func TestParseClaudeAIExport_AttachmentWithMetadataOnlyBlocks(t *testing.T) {
+	t.Parallel()
+	const export = `[{
+  "uuid": "attachment-only",
+  "name": "Config",
+  "created_at": "2026-12-01T09:00:00Z",
+  "updated_at": "2026-12-01T09:01:00Z",
+  "chat_messages": [
+    {"uuid": "q1", "sender": "human", "created_at": "2026-12-01T09:00:00Z",
+     "text": "",
+     "content": [{"type": "text", "text": ""}, {"type": "token_budget"}],
+     "attachments": [{"file_name": "agent.yaml", "extracted_content": "mode: debug"}]}
+  ]
+}]`
+	var results []ParseResult
+	p := &claudeAIImportOnlyProvider{}
+	require.NoError(t, p.ParseClaudeAIExport(strings.NewReader(export), func(r ParseResult) error {
+		results = append(results, r)
+		return nil
+	}))
+	require.Len(t, results, 1)
+	require.Len(t, results[0].Messages, 1)
+	assert.Equal(t, "[Attachment: agent.yaml]\nmode: debug", results[0].Messages[0].Content)
 }

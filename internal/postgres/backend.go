@@ -86,6 +86,13 @@ func ReplicaTarget(pg config.PGConfig) storage.ReplicaTarget {
 // negotiated by sslmode at connect time, not rejected up front.
 func (Backend) ValidateTarget(storage.ReplicaTarget) error { return nil }
 
+func rejectClickHouseTuning(t config.ClickHouseTuning) error {
+	if t != (config.ClickHouseTuning{}) {
+		return errors.New("clickhouse tuning settings are not accepted by PostgreSQL targets")
+	}
+	return nil
+}
+
 func (Backend) NewPusher(
 	ctx context.Context, target storage.ReplicaTarget, local *db.DB,
 	opts storage.PusherOptions,
@@ -97,6 +104,9 @@ func (Backend) NewPusher(
 			"push_batch_size is a ClickHouse setting; PostgreSQL push does not accept it (got %d)",
 			target.PushBatchSize,
 		)
+	}
+	if err := rejectClickHouseTuning(target.ClickHouseTuning); err != nil {
+		return nil, err
 	}
 	s, err := New(
 		ctx, target.URL, target.Schema, local,
@@ -111,6 +121,9 @@ func (Backend) NewPusher(
 func (Backend) OpenStore(
 	ctx context.Context, target storage.ReplicaTarget,
 ) (storage.ReplicaStore, error) {
+	if err := rejectClickHouseTuning(target.ClickHouseTuning); err != nil {
+		return nil, err
+	}
 	store, err := NewStore(ctx, target.URL, target.Schema, target.AllowInsecure)
 	if err != nil {
 		return nil, err
@@ -124,6 +137,9 @@ func (Backend) OpenStore(
 func (Backend) OpenServeStore(
 	ctx context.Context, target storage.ReplicaTarget,
 ) (storage.ReplicaStore, error) {
+	if err := rejectClickHouseTuning(target.ClickHouseTuning); err != nil {
+		return nil, err
+	}
 	store, err := NewStore(ctx, target.URL, target.Schema, target.AllowInsecure)
 	if err != nil {
 		return nil, err
@@ -203,10 +219,15 @@ func prepareServeStore(ctx context.Context, store *Store, schema string) error {
 	if err != nil {
 		return err
 	}
-	if err := EnsureSchema(ctx, pool, schema); err != nil {
+	readOnly := false
+	base, err := EnsureServeBaseSchema(ctx, pool, schema)
+	if err != nil {
 		if !IsReadOnlyError(err) {
 			return fmt.Errorf("schema migration failed: %w", err)
 		}
+		readOnly = true
+	} else {
+		store.scheduleServeMaintenance(schema, base)
 	}
 	if err := checkSchemaUsage(ctx, pool, schema); err != nil {
 		if errors.Is(err, errNoSchemaUsage) {
@@ -219,6 +240,15 @@ func prepareServeStore(ctx context.Context, store *Store, schema string) error {
 	}
 	if err := CheckDataVersionCompat(ctx, pool); err != nil {
 		return err
+	}
+	if readOnly {
+		pending, err := pgUsageCountersBackfillPending(ctx, pool, schema, false)
+		if err != nil {
+			return fmt.Errorf("checking PostgreSQL usage counter readiness: %w", err)
+		}
+		if pending {
+			store.scheduleReadOnlyUsageCounterWatch(schema)
+		}
 	}
 	if err := store.DetectInsightGenerationAvailability(ctx); err != nil {
 		return fmt.Errorf(

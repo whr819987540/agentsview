@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vite-plus/test";
 import { mount, tick, unmount } from "svelte";
 import type {
   DbMessage as Message,
@@ -31,10 +31,18 @@ const virtualizerMock = vi.hoisted(() => ({
 
 vi.mock("../../virtual/createVirtualizer.svelte.js", () => ({
   cancelScrollReconcile: (v: { cancelScroll(): void } | undefined) => v?.cancelScroll(),
-  createVirtualizer: (optsFn: () => { count: number }) => ({
+  createVirtualizer: (
+    optsFn: () => { count: number; getItemKey(index: number): string | number | bigint },
+  ) => ({
     get instance() {
-      virtualizerMock.options.count = optsFn().count;
-      return virtualizerMock;
+      const { count, getItemKey } = optsFn();
+      virtualizerMock.options.count = count;
+      // The list finds each row's item by the key the virtualizer gave it.
+      return {
+        ...virtualizerMock,
+        getVirtualItems: () =>
+          virtualizerMock.getVirtualItems().map((row) => ({ ...row, key: getItemKey(row.index) })),
+      };
     },
   }),
 }));
@@ -110,7 +118,7 @@ type ListExports = { scrollToOrdinal(ordinal: number): void };
 
 describe("MessageList branches", () => {
   let component: ReturnType<typeof mount> | undefined;
-  let rafSpy: ReturnType<typeof vi.spyOn>;
+  let rafSpy: MockInstance<typeof window.requestAnimationFrame>;
 
   beforeEach(() => {
     vi.clearAllMocks();

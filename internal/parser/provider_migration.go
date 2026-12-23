@@ -99,6 +99,7 @@ var providerMigrationModes = map[AgentType]ProviderMigrationMode{
 
 	AgentDeepSeekHarness: ProviderMigrationProviderAuthoritative,
 	AgentCodexCloud:      ProviderMigrationProviderAuthoritative,
+	AgentFreebuffDesktop: ProviderMigrationProviderAuthoritative,
 }
 
 // ProviderMigrationModes returns the current provider migration manifest.
@@ -219,4 +220,9 @@ func isImportOnlyAgentType(agent AgentType) bool {
 	default:
 		return false
 	}
+}
+
+// IsAccountHostedAgent reports whether an agent stores conversations in an account.
+func IsAccountHostedAgent(agent AgentType) bool {
+	return agent == AgentCodexCloud || isImportOnlyAgentType(agent)
 }

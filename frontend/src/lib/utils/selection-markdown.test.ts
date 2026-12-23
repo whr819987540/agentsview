@@ -80,6 +80,18 @@ describe("selection-markdown", () => {
     );
   });
 
+  it("copies a file link shown as code as the link it came from", () => {
+    const source =
+      "See [tip.py](/home/me/app/tip.py:12), [notes](docs/notes.md), and [web](https://example.com/).";
+    const container = document.createElement("div");
+    container.className = "text-content markdown";
+    container.innerHTML = renderMarkdown(source, { fileLinksAsText: true });
+    document.body.appendChild(container);
+    expect(container.querySelectorAll("a")).toHaveLength(1);
+
+    expect(selectionToMarkdown(selectElementContents(container))?.markdown).toBe(source);
+  });
+
   it("formats partial tbody row selections as Markdown pipe rows without fabricating headers", () => {
     const container = document.createElement("div");
     container.className = "markdown";

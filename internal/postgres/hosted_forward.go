@@ -35,6 +35,10 @@ func (h *HostedStore) GetBranches(ctx context.Context, excludeOneShot, excludeAu
 	return h.physical.GetBranches(ctx, excludeOneShot, excludeAutomated)
 }
 
+func (h *HostedStore) SearchBranchNames(ctx context.Context, query db.BranchQuery) (db.BranchResult, error) {
+	return h.physical.SearchBranchNames(ctx, query)
+}
+
 func (h *HostedStore) ListProjectIdentityObservations(ctx context.Context, labels []string) ([]export.ProjectIdentityObservation, error) {
 	return h.physical.ListProjectIdentityObservations(ctx, labels)
 }
@@ -193,6 +197,10 @@ func (h *HostedStore) IngestEvalTrajectory(
 
 func (h *HostedStore) UpsertSession(ctx context.Context, s db.Session) error {
 	return h.physical.UpsertSession(ctx, s)
+}
+
+func (h *HostedStore) UpsertSessionWithMessages(ctx context.Context, s db.Session, msgs []db.Message) error {
+	return h.physical.UpsertSessionWithMessages(ctx, s, msgs)
 }
 
 func (h *HostedStore) ReplaceSessionMessages(ctx context.Context, sessionID string, msgs []db.Message) error {

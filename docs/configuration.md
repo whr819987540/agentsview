@@ -85,8 +85,8 @@ database into its archive or push it to PostgreSQL.
 
 ### Archive content
 
-Set `archive_content` in `config.toml` to control how much of each session the
-archive keeps:
+Choose **Settings > Privacy & storage** to control how much of each session the
+archive keeps, or set `archive_content` in `config.toml`:
 
 ```toml
 # "full" (default), "transcripts", or "usage"
@@ -99,6 +99,12 @@ archive_content = "transcripts"
 | `"transcripts"` | Message text, thinking text, titles, and tool call metadata: names, categories, skill names, the file path a call targeted, result lengths, statuses, and subagent links. Tool inputs and tool results, usually most of a large archive, are dropped, and the one-line tool summaries inside message text keep only the tool name and target path. |
 | `"usage"`       | Session metadata, usage values, activity timestamps, timed, content-free Claude Code and Codex reply boundaries, repository references, opaque call-matching keys, and the identifiers needed to connect subagents. Transcript text, thinking text, original tool identifiers, paths, inputs, results, and session titles are dropped.                                                                                                                                            |
 
+Under `"transcripts"`, two more kinds of text are dropped like tool results: the
+output of `!` shell commands in Claude Code and Codex, and the text of files
+attached with `@` in Gemini, Qwen, and OpenCode when the session records it
+separately from the typed prompt. Sessions re-parsed after an upgrade lose that
+text too.
+
 The daemon reads this policy at startup, so changes take effect after you run
 `agentsview daemon restart`. Because the policy applies when rows are written,
 changing it does not rewrite rows already in the archive. To apply a narrower
@@ -106,7 +112,7 @@ policy to an existing archive:
 
 1. Back up the archive first. You cannot restore dropped content without the
    original source files.
-1. Set `archive_content` in `config.toml`.
+1. Choose a content level in **Settings > Privacy & storage**, or set `archive_content` in `config.toml`.
 1. Restart the daemon with `agentsview daemon restart`.
 1. Run `agentsview source sync --full`.
 
@@ -171,7 +177,7 @@ writes keep inline content, and archives that omit tool content write no assets.
 See [image storage](/docs/data/#ingest-time-image-offload) for retries, backups,
 and remote-backend limits.
 
-You can also pick **Offload** under **Settings > Archive content**. After you
+You can also pick **Offload** under **Settings > Privacy & storage**. After you
 save a changed policy, click **Restart now** in the notice to apply it.
 
 ![Tool-result image policy in Settings](/docs/assets/generated/screenshots/settings-archive-content.png)
@@ -306,7 +312,7 @@ cannot be watched follows the same rule: its usual pace while someone is
 watching, and the background interval otherwise. Because a read does not poll
 roots that cannot be watched, their sessions can lag by up to one background
 interval. To sync at `sync_interval` all the time, set
-`background_sync_interval` to `"0s"` and restart the server.
+`background_sync_interval` to `"0s"` in **Settings > Sync**.
 
 `sync_idle_after` defaults to `"10m"`. After that much time without a client
 request or an open event stream, local `serve` pauses local sync. It keeps
@@ -332,20 +338,24 @@ syncing while idle, set `sync_idle_after` to `"0"` and restart the server.
 | `cursor_admin_api_key_file`         | File holding the Cursor Admin API key, as an alternative to `cursor_admin_api_key`; see [Read secrets from files](#read-secrets-from-files) |
 | `cursor_admin_email`                | Optional default Cursor Admin usage filter by member email                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `cursor_admin_user_id`              | Optional default Cursor Admin usage filter by member user ID                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `assets_max_mb` | Maximum size in MiB of the image files in `assets/` (default `0`, disabled). When exceeded, AgentsView deletes images whose newest referencing message is oldest until usage reaches 90% of the limit. Tool-result images stored in the database under the default `tool_result_images = "keep"` aren't counted or deleted. Restart after changing. See [image storage](/docs/data/#ingest-time-image-offload). |
+| `cursor_max_transcript_mb` | Largest Cursor agent transcript, in MiB, that sync imports (default `10`, at most `4096`). Sync skips a larger transcript with a warning instead of failing the pass, and keeps any session it already archived from that file. Sync reads a whole transcript into memory, so a higher cap also raises memory use. After raising it, restart the daemon; the next full sync imports transcripts that now fit. |
 | `resolve_push_links` | Look up GitHub pull requests for pushed branches in full-content archives (default `false`); sends repository and branch names to GitHub using GitHub CLI 2.48 or later. See [pull request links](/docs/session-api/#pull-request-links). |
+| `disable_commit_trailer_scan` | Skip periodic `git log` commit-trailer scans across local repositories (default `false`). Previously recorded commit links remain available in `agentsview why`, `agentsview session commits`, and the commit-link API. Takes effect after a daemon restart. See [Git trailer links](/docs/session-api/#git-trailer-links). |
 | `github_token`                      | Optional saved GitHub token for Gist publishing                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `result_content_blocked_categories` | Tool categories whose result content is not stored (default: `["Read", "Glob"]`). Changes apply to new ingestion and full rebuilds; see [storage maintenance](/docs/data/#storage-maintenance) for existing source-backed sessions.                                                                                                                                                                                                                                              |
-| `tool_result_images`                | Retain supported inline tool-result image blocks with `"keep"` (default), or store readable `agentsview_image` placeholders with `"drop"`, or move supported images to the local asset store with `"offload"`. The setting affects future ingestion and full resyncs; use `db migrate --images` to move existing images or `db strip --images` to remove them from stored results; also configurable under **Settings > Archive content**, and changes require a daemon restart. |
+| `tool_result_images`                | Retain supported inline tool-result image blocks with `"keep"` (default), or store readable `agentsview_image` placeholders and drop pasted prompt images with `"drop"`, or move supported images to the local asset store with `"offload"`. The setting affects future ingestion and full resyncs; move existing images, remove them, or compact the archive in **Settings > Privacy & storage** (or use `db migrate --images`, `db strip --images`, and `db compact`). Image removal also deletes unused asset files. Policy changes require a daemon restart. |
 | `archive_content`                   | How much of each session the archive stores: `"full"` (default), `"transcripts"`, or `"usage"`; changes require a daemon restart — see [Archive content](#archive-content)                                                                                                                                                                                                                                                                                                       |
 | `host`                              | Interface the server binds to (default `127.0.0.1`); non-loopback values require `require_auth = true`                                                                                                                                                                                                                                                                                                                                                                           |
 | `require_auth`                      | Require bearer-token authentication for API access                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `accept_session_push`               | Accept explicit single-session pushes (default `false`); operator-only, requires `require_auth = true` and writable SQLite. Restart after changing. See [Push one archived session](/docs/remote-access/#push-one-archived-session).                                                                                                                                                                                                                                             |
 | `auth_token`                        | Auto-generated 256-bit bearer token for remote access; overridden by `AGENTSVIEW_AUTH_TOKEN`, or by `AGENTSVIEW_AUTH_TOKEN_FILE` under a [container deployment](#container-deployment)                                                                                                                                                                                                                                                                                           |
 | `public_url`                        | Browser URL, trusted origin, and managed Caddy site address                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `public_origins`                    | Additional trusted origins for request Host/Origin checks                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `daemon_idle_timeout`               | Idle timeout for automatically started and `serve --background` writable daemons; set to `"0s"` to keep them alive                                                                                                                                                                                                                                                                                                                                                               |
 | `sync_idle_after`                   | Pause local collection after this long without client activity; defaults to `"10m"`, with `"0"` disabling the pause                                                                                                                                                                                                                                                                                                                                                              |
-| `sync_interval`                     | Minimum time between watcher-triggered session sync starts while the web UI is open, and in archive push commands. Default `"5s"`; use `"60s"` for less frequent syncs. Zero or negative durations disable the minimum interval. While a [change stream](/docs/conversation-export/#follow-changes-live) is open, `serve` uses at most `"1s"`. Applies on restart or when provider changes rebuild watchers. Raw sync and periodic catch-up keep their own timers.               |
-| `background_sync_interval`          | Minimum time between watcher-triggered session sync starts in `serve` while nobody is watching the archive. Default `"10m"`. Antigravity CLI changes sync at `sync_interval` instead. Archive requests sync pending changes first. `"0s"` uses `sync_interval` all the time, and a longer `sync_interval` takes precedence. Applies on restart.                                                                                                                                                                                           |
+| `sync_interval`                     | Minimum time between watcher-triggered session sync starts while the web UI is open, and in archive push commands. Default `"5s"`; use `"60s"` for less frequent syncs. Zero or negative durations disable the minimum interval. While a [change stream](/docs/conversation-export/#follow-changes-live) is open, `serve` uses at most `"1s"`. Settings applies changes after the current sync finishes; config file edits take effect on restart. Raw sync and periodic catch-up keep their own timers.               |
+| `background_sync_interval`          | Minimum time between watcher-triggered session sync starts in `serve` while nobody is watching the archive. Default `"10m"`. Antigravity CLI changes sync at `sync_interval` instead. Archive requests sync pending changes first. `"0s"` uses `sync_interval` all the time, and a longer `sync_interval` takes precedence. Settings applies changes after the current sync finishes; config file edits take effect on restart.                                                                                                                               |
 | `chart_palette`                     | Server-wide categorical chart colors: `"agentsview"` (default), `"matplotlib"`, or `"colorblind"`; also configurable under **Settings > Appearance**                                                                                                                                                                                                                                                                                                                             |
 | `zoom_level`                        | Default interface zoom for clients without a local preference: `67`, `75`, `80`, `90`, `100`, `110`, `120`, `125`, `130`, `150`, `175`, or `200`. Defaults to `100` when omitted. Restart the daemon after manual edits                                                                                                                                                                                                                                                          |
 | `disabled_agents`                   | Session providers to exclude from local filesystem scanning — see [Disabling Session Providers](#disabling-session-providers)                                                                                                                                                                                                                                                                                                                                                    |
@@ -355,18 +365,21 @@ syncing while idle, set `sync_idle_after` to `"0"` and restart the server.
 | `[pg]`                              | PostgreSQL sync configuration — see [PostgreSQL Sync](/docs/pg-sync/)                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `[clickhouse]`                      | ClickHouse sync configuration — see [ClickHouse Sync](/docs/clickhouse-sync/)                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `[vector]`                          | Opt-in semantic-search index; model settings live in `[vector.embeddings]`, named endpoints in `[vector.embeddings.servers.<name>]`, embedding schedule in `[vector.embed]` — see [Semantic Search](/docs/semantic-search/#enabling-vector) for every key                                                                                                                                                                                                                        |
-| `[recall.extract]`                  | Opt-in model-backed recall extraction; named endpoints in `[recall.extract.servers.<name>]`, prompt selection in `[recall.extract.prompts]`, request overrides in `[recall.extract.request]` — see [Recall](/docs/recall/#automatic-extraction)                                                                                                                                                                                                                                  |
+| `[recall.extract]`                  | Opt-in model-backed recall extraction, set up from **Settings → Recall** or by hand; named endpoints in `[recall.extract.servers.<name>]`, prompt selection in `[recall.extract.prompts]`, request overrides in `[recall.extract.request]` — see [Recall](/docs/recall/#automatic-extraction)                                                                                                                                                                                                                                  |
 | `[integrations.docbank]` | Optional lookup of transcript image digests in Docbank; see [Find transcript images in Docbank](/docs/configuration/#find-transcript-images-in-docbank) |
-| `[image_text]` | Opt-in search of text inside tool-result images; see [Image text](/docs/configuration/#image-text) |
+| `[image_text]` | Opt-in search of text inside prompt screenshots and tool-result images; see [Image text](/docs/configuration/#image-text) |
 | `[insights]`                        | Optional generated-insights endpoint and model, plus `default_agent`, the agent CLI new reports start with; local loopback HTTP is allowed, remote plaintext requires `allow_http = true`, and endpoint failures do not retry through a CLI — see [Recall](/docs/recall/#current-surface)                                                                                                                                                                                        |
 | `[friction]`                        | Opt-in Friction Log review; set `enabled = true` to review changed sessions in the background after each sync — see [Friction Log](#friction-log)                                                                                                                                                                                                                                                                                                                                |
 | `[kata]`                            | Optional Kata issue-tracker connection; off by default; HTTPS needs `token_env` or `token_file` — see [Kata](/docs/kata/)                                         |
 | `[[remote_hosts]]`                  | Remote machines synced by a bare `agentsview source sync` — see [CLI Reference](/docs/commands/#agentsview-sync)                                                                                                                                                                                                                                                                                                                                                                 |
 | `[agents.claude-ai]`                | Organizations Claude.ai Sync imports — see [Choose which organizations Sync imports](/docs/chat-import/#choose-which-organizations-sync-imports) |
+| `[agents.chatgpt]`                  | ChatGPT Projects and regular chat lists that ChatGPT Sync reads — see [Sync ChatGPT chats](/docs/chat-import/#sync-chatgpt-chats) |
 | `[[session_sources]]`               | Additional filesystem session roots with per-root machine keys — see [Filesystem Session Sync](/docs/filesystem-sync/)                                                                                                                                                                                                                                                                                                                                                           |
+| `[[worktree_mappings]]`             | Local project rules declared in config.toml — see [Worktree Project Mappings](#declare-rules-in-configtoml)                                                                                                                                                                                                                                                                                                                                                                      |
 | `[automated]`                       | Custom automated-session patterns — see [Automated Session Detection](#automated-session-detection)                                                                                                                                                                                                                                                                                                                                                                              |
 | `[custom_model_pricing]`            | Per-model price overrides for usage reports — see [Custom Model Pricing](/docs/token-usage/#custom-model-pricing)                                                                                                                                                                                                                                                                                                                                                                |
 | `[model_aliases]`                   | Model names mapped to display groups. See [Model aliases](/docs/token-usage/#model-aliases).                                                                                                                                                                                                                                                                                                                                                                                     |
+| `[raw_sync]`                        | Hosted raw capture mode; set `hosted = true` to stop local derivation while `source raw` uploads continue — see [Hosted raw capture mode](#hosted-raw-capture-mode)                                                                                                                                                                                                                                                                                                              |
 
 AgentsView generates `cursor_secret` automatically on first run. For Gist
 publishing, it checks a saved `github_token` first. For local browser requests
@@ -480,6 +493,7 @@ with the invalid mode error instead.
 | `PG_SERVE`                           | `1`, `true`, `yes`, or `on` selects `pg serve` when `AGENTSVIEW_MODE=serve`; kept for older deployments                                                                                             |
 | `AGENTSVIEW_HOST`                    | Listener address. A non-loopback value needs `AGENTSVIEW_REQUIRE_AUTH=true` or `require_auth = true`                                                                                                |
 | `AGENTSVIEW_REQUIRE_AUTH`            | Require bearer authentication for API access                                                                                                                                                        |
+| `AGENTSVIEW_ACCEPT_SESSION_PUSH`     | Accept single-session ingest on writable SQLite (default `false`); requires bearer authentication. Applies only in deployment mode.                                                                 |
 | `AGENTSVIEW_NO_BROWSER`              | Do not open a browser on start                                                                                                                                                                      |
 | `AGENTSVIEW_AUTH_TOKEN_FILE`         | File holding the bearer token; overrides `auth_token` in `config.toml`. `~/` expands to the home directory. Cannot be combined with `AGENTSVIEW_AUTH_TOKEN`                                         |
 | `AGENTSVIEW_PG_ALLOW_INSECURE`       | Sets `allow_insecure` for the default PostgreSQL target, for a database on a private network without TLS                                                                                            |
@@ -532,6 +546,118 @@ every connection. The PostgreSQL driver ignores a missing passfile, so a missing
 mount shows up as a PostgreSQL authentication error rather than an error naming
 the file.
 
+### SSH hosts from a container
+
+The image includes an SSH client, so a containerized AgentsView can collect
+sessions from [SSH remote hosts](/docs/remote-access/#ssh-remote-sync). The
+container runs as root and reads its SSH settings from `/root/.ssh`. Give it a
+dedicated key, not your personal `~/.ssh` directory or an SSH agent socket.
+
+1. Create a directory, for example `container-ssh/`, holding only:
+
+   - `id_ed25519`: a key without a passphrase, authorized on the remote
+     account.
+   - `known_hosts`: the remote's host key.
+   - `config`: an entry for each host, such as:
+
+   ```sshconfig
+   Host devbox
+       HostName devbox.example.com
+       User collector
+       IdentityFile /root/.ssh/id_ed25519
+       IdentitiesOnly yes
+       StrictHostKeyChecking yes
+   ```
+
+1. Make the files owned by root inside the container. OpenSSH refuses a
+   `config` owned by anyone else with `Bad owner or permissions`, even on a
+   read-only mount. With rootful Docker on Linux:
+
+   ```bash
+   sudo chown -R 0:0 container-ssh
+   sudo chmod 0700 container-ssh
+   sudo chmod 0600 container-ssh/id_ed25519 container-ssh/config
+   sudo chmod 0644 container-ssh/known_hosts
+   ```
+
+   With rootless Docker or user namespace remapping, container root maps to a
+   different host user. Use that user's UID and GID in place of `0:0`.
+
+1. Add the host to the container's `config.toml`:
+
+   ```toml
+   [[remote_hosts]]
+   host = "devbox"
+   transport = "ssh"
+   ```
+
+1. Check the connection. It must exit 0 and print nothing:
+
+   ```bash
+   docker run --rm --entrypoint ssh \
+     --mount type=bind,src="$PWD/container-ssh",dst=/root/.ssh,readonly \
+     ghcr.io/kenn-io/agentsview:latest -o BatchMode=yes devbox true
+   ```
+
+1. Sync the host once, mounting the data directory that holds `config.toml`:
+
+   ```bash
+   docker run --rm \
+     --mount type=bind,src="$PWD/container-ssh",dst=/root/.ssh,readonly \
+     --mount type=bind,src="$PWD/agentsview-data",dst=/data \
+     ghcr.io/kenn-io/agentsview:latest source sync --host devbox
+   ```
+
+Add the same `/root/.ssh` mount to your long-running container and set
+`interval` on the entry to sync on a schedule.
+
+The container's key can run any command as the remote account. In
+`authorized_keys`, the options `from=`, `no-port-forwarding`,
+`no-agent-forwarding`, `no-X11-forwarding`, and `no-pty` narrow what the key can
+do, but they do not sandbox it. A forced `command=` breaks sync, because sync
+runs several different commands. Before relying on `from=`, check which source
+address the remote's `sshd` logs for the container.
+
+## Default remote reads
+
+A workstation can use a server as its default for session reads, recall,
+insight list and get, MCP, hosted-reader memory hooks, health, projects,
+usage daily, activity, and stats:
+
+```toml
+[remote]
+url = "https://hub.example.com"
+token_file = "~/.agentsview/hub-token"
+```
+
+The token file must meet the ownership and permissions checks used for secret
+files. A relative TOML path is relative to the configuration directory. Nonempty
+`AGENTSVIEW_REMOTE_URL` and `AGENTSVIEW_REMOTE_TOKEN_FILE` override those fields
+independently; a value of only spaces counts as unset. A relative environment
+path is relative to the working directory. If no token file is selected,
+`AGENTSVIEW_SERVER_TOKEN` supplies the token. HTTPS is required except for
+loopback or when `allow_insecure_http = true`. URLs cannot include credentials,
+a query, or a fragment. An unknown key under `[remote]`, such as a misspelled
+`token_file`, is an error rather than an unauthenticated read.
+
+Explicit `--server` and `--pg` selections and memory target environment values
+win over the default. For `memory session-start --mode hosted-reader`, target
+flags come first, then `AGENTSVIEW_MEMORY_SERVER` or `AGENTSVIEW_MEMORY_PG` with
+`AGENTSVIEW_MEMORY_TARGET`, then the default remote. Pass `--local` to session,
+recall, insight, MCP, or report commands to use the workstation archive;
+`--local` with `--server` or `--pg` is a usage error, and it opens no remote
+credential. While a default remote is configured, `--server-token-file` without
+`--server` is a usage error rather than a local read. `recall query` and
+`recall brief` ask the default remote not to record the query.
+
+`session usage` and `session diagnose` read the default remote's recorded usage
+without starting a sync, and warn that results may lag. `usage statusline`
+stays local so prompt renders do not block on remote requests. Writes,
+`session watch`, `session retries`, `sync`, `session export` and `label`,
+`recall import` and `extract`, `why`, friction commands, and insight generation
+keep their existing target selection. `export` and `token-use` read the local
+archive and print a notice to stderr when a remote is configured.
+
 ## Remote Hosts
 
 Add `[[remote_hosts]]` entries when you want a bare `agentsview source sync` to
@@ -559,13 +685,20 @@ destination = "user@devbox.example.com" # optional; defaults to host
 interval = "15m" # optional; zero or omitted means manual sync only
 ```
 
+An archive-owning PostgreSQL push watcher collects positive-interval hosts at
+startup and on their intervals. Each scheduled remote pull (in both the daemon
+and the push watcher) is bounded by a 1-hour timeout once it starts, excluding
+time spent waiting for other remote pulls.
+
 `destination` is the argument passed to `ssh`: a `~/.ssh/config` alias or
 `user@hostname`. When omitted, AgentsView uses `host`. Configure the port, user,
 identity, and `ProxyJump` in `~/.ssh/config`. For setup, the files placed on the
 remote, and limits, see
 [Remote Access — SSH Remote Sync](/docs/remote-access/#ssh-remote-sync).
 
-AgentsView rejects the configuration if any of these apply:
+An explicit sync or daemon rejects the configuration if any of these apply.
+The PostgreSQL watcher checks transports only for scheduled hosts, while still
+checking every host's identity, uniqueness, and intervals:
 
 - `transport` is anything other than `http` or `ssh`.
 - An HTTP entry (including one with `transport` omitted) has no `url` or no
@@ -642,6 +775,12 @@ machines that need to stay available for HTTP remote sync:
 daemon_idle_timeout = "0s"
 ```
 
+A foreground `agentsview serve` takes over a same-version automatic or
+`serve --background` daemon even with a zero timeout. If a same-version daemon
+started with `agentsview daemon start` is running, foreground `serve` reports
+its URL and exits with an error. Other versions follow the
+[replacement rules](/docs/commands/#background-mode).
+
 Supervised daemons running under systemd, launchd, Docker, or a foreground shell
 do not create the detached-daemon idle tracker, so they do not idle-exit
 regardless of this setting.
@@ -684,6 +823,8 @@ Amp support is deprecated because current Amp releases may keep full threads
 server-side and leave only local stubs, though historical local Amp thread JSON
 files can still be parsed.
 
+**Settings > Session Providers** edits each agent's primary scan folders. Alternate homes and `session_sources` remain separate. Settings applies folder changes after the current sync finishes; edits to `config.toml` take effect on restart.
+
 You can override an agent's default directories with its matching environment
 variable or `agents.<id>.dirs` in `config.toml`; environment variables take
 precedence when both are set. An explicit empty `agents.<id>.dirs` array, such
@@ -697,7 +838,7 @@ keeps the default directories.
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Aider                 | No default; opt in with `AIDER_DIR` or `agents.aider.dirs`                                                                                                       | `.aider.chat.history.md` Markdown history files                                                                                                               |
 | Amp (deprecated)      | `~/.local/share/amp/threads/`                                                                                                                                    | Historical local JSON thread files                                                                                                                            |
-| Antigravity (IDE)     | `~/.gemini/antigravity/`, `~/.gemini/antigravity-ide/`                                                                                                           | SQLite database per session, or the plaintext `brain/<uuid>/.system_generated/logs/transcript_full.jsonl` (falling back to `transcript.jsonl`) when no database exists |
+| Antigravity (IDE)     | `~/.gemini/antigravity/`, `~/.gemini/antigravity-ide/`, and Orca's Antigravity homes (see below)                                                                  | SQLite database per session, or the plaintext `brain/<uuid>/.system_generated/logs/transcript_full.jsonl` (falling back to `transcript.jsonl`) when no database exists |
 | Antigravity CLI       | `~/.gemini/antigravity-cli/`, `~/.t3/userdata/providers/antigravity/` (or `$T3CODE_HOME/userdata/providers/antigravity/`)                                        | SQLite `conversations/<uuid>.db`, `<uuid>.trajectory.json` sidecars, or encrypted `.pb` files plus `brain/` and `history.jsonl`                               |
 | Augure Code           | `~/.augure/sessions/`                                                                                                                                            | Codex-format JSONL per session                                                                                                                                |
 | Augure Desktop 3 beta | (platform-specific, see below)                                                                                                                                   | Hermes-format `state.db` and `sessions/` transcripts                                                                                                          |
@@ -720,10 +861,11 @@ keeps the default directories.
 | DeepSeek Harness      | `~/.dsh/sessions/` (or `$DSH_HOME/sessions/`)                                                                                                                    | Plain or multi-frame zstd JSONL per session                                                                                                                   |
 | Factory Droid         | `~/.factory/sessions/`                                                                                                                                           | JSONL per session plus a `<id>.settings.json` token-usage sidecar                                                                                             |
 | Forge                 | `~/.forge/`                                                                                                                                                      | SQLite database (`.forge.db`)                                                                                                                                 |
+| Freebuff Desktop      | `~/.config/freebuff-desktop/projects/`                                                                                                                           | Per-project SQLite `desktop-v2.db`, one session per thread, with per-turn token counters and recorded costs                                                   |
 | Gemini CLI            | `~/.gemini/`                                                                                                                                                     | JSONL in `tmp/` subdirectory                                                                                                                                  |
 | Goose                 | (platform-specific, see below)                                                                                                                                   | SQLite `sessions.db` with transcripts, tool activity, relationships, usage, and recorded costs                                                                |
 | gptme                 | `~/.local/share/gptme/logs/`                                                                                                                                     | JSONL logs                                                                                                                                                    |
-| Grok                  | `~/.grok/sessions/`                                                                                                                                              | `summary.json` + optional `signals.json` + `chat_history.jsonl` transcript when present                                                                       |
+| Grok                  | `~/.grok/agent-host/sessions/` and `~/.grok/sessions/`                                                                                                           | 2.x `meta.json` + `usage.json` + `session.sqlite` when present; legacy 1.x `summary.json` + `chat_history.jsonl`                                              |
 | Hermes Agent          | `~/.hermes/sessions/` (macOS and Linux), `~/AppData/Local/hermes/sessions/` (Windows)                                                                            | SQLite `state.db`; JSONL / JSON transcripts remain supported                                                                                                 |
 | iFlow                 | `~/.iflow/projects/`                                                                                                                                             | JSONL per session                                                                                                                                             |
 | IcodeMate             | `~/.local/share/icodemate/` and `~/.icodemate/cli/projects/`                                                                                                     | OpenCode-family storage, including per-session usage events                                                                                                   |
@@ -747,7 +889,7 @@ keeps the default directories.
 | OpenHands CLI         | `~/.openhands/conversations/`                                                                                                                                    | Per-conversation `base_state.json` + `events/*.json`                                                                                                          |
 | Omnigent              | `~/.omnigent/`                                                                                                                                                   | SQLite `chat.db`, one session per conversation                                                                                                                |
 | Pi                    | `~/.pi/agent/sessions/`                                                                                                                                          | JSONL per session                                                                                                                                             |
-| fx                    | `~/.fx/sessions/`                                                                                                                                                | Schema 4 session folders with `events.jsonl`, `session.json`, and optional `usage-v2.json` (older fx)                                                                           |
+| fx                    | `~/.fx/sessions/`                                                                                                                                                | `v2/<id>/log.jsonl`, or schema 4 folders with `events.jsonl`, `session.json`, and optional `usage-v2.json`                                                    |
 | Tau                   | `~/.tau/sessions/`                                                                                                                                               | JSONL transcripts under `<project>/`, with metadata `index.jsonl` excluded                                                                                    |
 | Prime Agent           | `~/.prime/agent/sessions/`                                                                                                                                       | Flat Pi-family JSONL sessions                                                                                                                                 |
 | StepCode              | `~/.stepcode/agent/sessions/`                                                                                                                                    | JSONL per session                                                                                                                                             |
@@ -770,7 +912,7 @@ keeps the default directories.
 | TraeX (TRAE CLI)      | `~/.trae/cli/sessions/` and `~/.trae/cli/archived_sessions/`                                                                                                     | Codex-compatible rollout JSONL per session                                                                                                                    |
 | Warp                  | (platform-specific, see below)                                                                                                                                   | SQLite database                                                                                                                                               |
 | WorkBuddy             | `~/.workbuddy/projects/`                                                                                                                                         | JSONL per session                                                                                                                                             |
-| CodeBuddy             | (platform-specific, see below)                                                                                                                                   | Hierarchical session JSON manifest (`index.json`) and message files (`messages/*.json`)                                                                       |
+| CodeBuddy             | (platform-specific, see below)                                                                                                                                   | CBC JSONL transcripts (`~/.codebuddy/projects/`) plus IDE 4.x manifests (`index.json`, `messages/*.json`)                                                     |
 | ZCode                 | `~/.zcode/cli/db/` or `~/.zcode/cli/`                                                                                                                            | SQLite database (`db.sqlite`) with usage rows                                                                                                                 |
 | Zed                   | (platform-specific, see below)                                                                                                                                   | SQLite database (`threads/threads.db`)                                                                                                                        |
 | Zencoder              | `~/.zencoder/sessions/`                                                                                                                                          | JSONL per session                                                                                                                                             |
@@ -861,11 +1003,15 @@ v0.7.0. That release migrates the older per-project layout when Prime Agent
 opens its session store, so open the current Prime Agent once before you sync a
 legacy archive with AgentsView.
 
-**fx.** fx sessions appear from `~/.fx/sessions/` when `session.json` uses
-schema 4, and subagent runs appear as children of their parent session. Usage
-comes from `usage-v2.json` when present (older fx only) as cumulative totals per
-model, dated at the earlier of the session's last event and the usage file's
-modification time. Tool results use larger `.txt` files from `tool-results/`
+**fx.** fx sessions appear from `~/.fx/sessions/v2/<id>/log.jsonl` or schema 4
+folders under `~/.fx/sessions/`. Subagent runs appear as children of their parent
+session. A converted session keeps its identity, with v2 taking precedence.
+Finished steps of an open turn appear as fx writes them; superseded turns are
+removed. v2 reads full results from content-addressed blobs and uses the newest
+`set usage` totals when present, alongside previously archived usage. A v1 usage
+file left beside a converted session is imported. Legacy sessions read `usage-v2.json` as
+cumulative totals per model, dated at the earlier of the session's last event and
+the usage file's modification time. Tool results use larger `.txt` files from `tool-results/`
 only when they are regular files with valid UTF-8 and match the saved byte count
 or reach the 16 MiB cap; other files keep the stored preview. Restoring a
 missing file refreshes the result on the next sync. Freshness checks cover entry
@@ -910,14 +1056,19 @@ store, and the current IDE store:
 To replace these defaults with one or more explicit roots, set
 `QODER_PROJECTS_DIR` or `agents.qoder.dirs`.
 
-**Grok.** AgentsView reads Grok sessions from `summary.json` (title, timestamps,
-and project), optional `signals.json` (token counters), and `chat_history.jsonl`
-when present for the full transcript (user turns, assistant replies, thinking,
-and tool calls). Because Grok trims `chat_history.jsonl` each time it compacts a
-session, AgentsView rebuilds the turns before each compaction from
-`updates.jsonl` and marks each compaction in the transcript. If
-`chat_history.jsonl` is missing, AgentsView falls back to summary-only mode. To
-override the default directory, set `GROK_DIR` or `agents.grok.dirs`.
+**Grok.** AgentsView reads Grok CLI 2.x sessions under
+`~/.grok/agent-host/sessions/` from `meta.json` (title, timestamps, and
+workspace), `usage.json` (per-turn token usage and models), and `session.sqlite`
+when present for the full transcript (falling back to summary-only mode when
+`session.sqlite` is absent). Legacy Grok 1.x sessions under `~/.grok/sessions/`
+remain supported from `summary.json`, optional `signals.json`,
+`chat_history.jsonl`, and `updates.jsonl` (rebuilding pre-compaction turns and
+marking compactions). For migrated sessions, AgentsView uses the 2.x
+transcript and includes pre-migration usage from the matching 1.x directory.
+Keep both directories configured for the initial import. If Grok later removes
+the 1.x usage files, refreshing the session retains the archived usage. Set
+`GROK_HOME` to relocate both defaults, or `GROK_DIR` / `agents.grok.dirs` to
+select session directories.
 
 **Goose default directories.**
 
@@ -1096,6 +1247,20 @@ parser classifies each session. Both CLIs move their config directory to
 `<FREEBUFF_CONFIG_DIR>/projects` instead of `~/.config/manicode/projects`.
 `CODEBUFF_DIR` or `agents.codebuff.dirs` take precedence over both.
 
+**Freebuff Desktop** is a separate `freebuff-desktop` agent. The app keeps one
+WAL-mode SQLite store per project under
+`~/.config/freebuff-desktop/projects/<project>/desktop-v2.db`, with one thread
+row per session. Set `FREEBUFF_DESKTOP_DIR` or `agents.freebuff-desktop.dirs` to
+the projects directory, one project directory, or a `desktop-v2.db` file.
+Per-turn token counters are stored on each assistant message with the cached
+prefix split from billable input; recorded `costUsd` values act as fallback
+pricing when a model has no catalog rate. Tool results live only in each
+thread's pruned recent run-state window, so older tool calls can appear without
+output. Opaque gateway model keys (`m-<hex>`) are reported verbatim and can be
+grouped or priced with `[model_aliases]` and `[custom_model_pricing]` in
+`config.toml`. Archived sessions stay preserved if the desktop app deletes a
+thread.
+
 **OpenHands CLI shallow watch.** OpenHands stores each conversation in its own
 subdirectory, which would use one recursive file watch per session and can
 exhaust inotify limits on Linux. AgentsView watches `~/.openhands/conversations/`
@@ -1218,6 +1383,40 @@ receiving new sessions after Kilo rebuilt the extension on OpenCode (public beta
 format and only archives older sessions, while newer Kilo VS Code activity shows
 up under `kilo`.
 
+**Orca and Antigravity IDE homes.** AgentsView automatically finds Orca's
+Antigravity chats alongside your regular Antigravity sessions. It watches
+`agy-sessions/` for new chats, including the first one, and reads older chats
+from `antigravity-chat/antigravity-acp/` under the same Orca data folder.
+
+| Orca installation | Default data folder |
+| --- | --- |
+| macOS | `~/Library/Application Support/orca/` |
+| Linux | `$XDG_CONFIG_HOME/orca/` or `~/.config/orca/` |
+| Windows | `%APPDATA%\orca\` |
+| Headless server | `$XDG_DATA_HOME/Orca/` or `~/.orca/` |
+
+An absolute `ORCA_USER_DATA_PATH` overrides the desktop folder. An absolute
+`ORCA_USER_DATA` overrides the server folder. On Windows, when the Orca data
+folder is on another drive, AgentsView also checks `~/.gemini/sessions/`.
+
+Orca can copy login files into these homes. AgentsView excludes automatically
+discovered Orca folders from raw remote sync. Explicitly listing a folder
+makes its entire contents eligible for remote sync.
+
+To choose which homes to scan, set `agents.antigravity.dirs` (formerly
+`antigravity_dirs`) or `ANTIGRAVITY_DIR`. Either replaces all defaults,
+including Orca. For example, to scan only a custom set of per-chat homes:
+
+```toml
+agents.antigravity.dirs = ["~/custom/agy-sessions"]
+```
+
+AgentsView reads each child folder that holds `conversations/` or `brain/`,
+one level deep. If the configured folder holds either one itself, AgentsView
+treats it as a single home and skips its children. For other parent folders
+that were empty at startup, restart AgentsView after the first home appears
+to watch new chats.
+
 **Antigravity CLI meta-harness containers.** Meta-harnesses such as T3 Code run
 `agy acp` with isolated per-instance directories beneath a shared container
 root (by default `~/.t3/userdata/providers/antigravity/<hash>/antigravity-acp`,
@@ -1230,6 +1429,8 @@ directory root (`<root>/<instance>/antigravity-acp`,
 single `--gemini-dir` profile containing `antigravity-acp` or
 `antigravity-cli`) can be added directly to `agents.antigravity-cli.dirs` or
 `ANTIGRAVITY_CLI_DIR`.
+
+AgentsView also reads T3 Code's state database (`~/.t3/userdata/statev2.sqlite`, or under `$T3CODE_HOME`) for delegation links, so runs T3's delegate tool started appear under their parent session. Under `--no-sync`, T3 links are written only by a manual sync. For local Claude, Codex, and Antigravity CLI sessions, sync also stores prompt screenshots referenced by T3 attachment lines when the file is in T3's attachments directory and belongs to the session's thread. Missing or refused files remain as text; already embedded images are not duplicated.
 
 **Antigravity CLI transcript sources.** Antigravity CLI has used both SQLite
 databases and AES-encrypted `.pb` files. AgentsView reads whichever source is
@@ -1251,8 +1452,8 @@ richest, in this order:
    it uses this transcript when it covers every completed database step
    (in-progress steps still streaming into SQLite do not force a fallback to
    summary mode), attaching model and token usage from the database to the
-   matching model replies. Consecutive `GENERIC` tool-result steps are paired
-   with the preceding `PLANNER_RESPONSE` tool calls, their leading timestamp
+   matching model replies. Each tool output is paired with its tool call, by
+   the call ID the database records when it has one, its leading timestamp
    lines are stripped, and JSON-encoded tool arguments are unwrapped. A
    conversation made with `/fork`, `/branch`, or `/btw` starts its transcript
    after the steps it copied from its parent (and omits the hidden `/btw`
@@ -1273,9 +1474,10 @@ richest, in this order:
    protobuf fields directly—preserving assistant replies, reasoning, tool calls,
    paired `GENERIC` and typed tool results (including tool error status), and
    system/checkpoint/error steps in full mode whenever every step the
-   conversation owns carries structured fields and timestamps. Payloads that
-   lack structured submessages or step timestamps fall back to the heuristic
-   string decode in **summary mode**. If both `conversations/<uuid>.db` and
+   conversation owns carries structured fields and timestamps. Content that
+   Antigravity cleared from the database comes back from the brain transcript
+   line of the same step. A session with a step that is still incomplete is
+   shown in **summary mode**. If both `conversations/<uuid>.db` and
    `conversations/<uuid>.pb` exist, the SQLite database wins. Change detection
    tracks data-bearing `<uuid>.db-wal` changes and ignores SQLite's temporary
    `<uuid>.db-shm` index. Changes under Antigravity CLI directories sync at
@@ -1289,6 +1491,9 @@ richest, in this order:
    decoding) before you start AgentsView so it can decrypt `.pb` payloads
    itself, mirroring the upstream Python tool
    [`antigravity_decryptor`](https://github.com/arashz/antigravity_decryptor).
+   When you first set `ANTIGRAVITY_KEY`, restart AgentsView so it retries the
+   `.pb` files it skipped. If you later change the key, restart AgentsView with
+   the new key, then run `agentsview sync --full`.
 1. **Plaintext summary mode.** Otherwise AgentsView reads only `history.jsonl`
    and the `brain/` summaries, which is enough for session metadata and a
    high-level transcript.
@@ -1303,7 +1508,7 @@ writes have been checkpointed into the database; AgentsView does not ignore
 uncheckpointed writes to make a read succeed. The 0.46.1 upgrade reprocesses
 existing Antigravity CLI sessions to recover missing repeated turns.
 
-Heuristic `.db` fallback, in-process `.pb` decryption, and plaintext summary
+Incomplete `.db` decodes, in-process `.pb` decryption, and plaintext summary
 mode all show a "Summary mode" badge in the detail header, while structured
 `.db` sessions, covering trajectory sidecars, and brain transcripts show the
 full transcript. If you need a structured trajectory sidecar for legacy `.db`
@@ -1346,6 +1551,7 @@ export DEEPSEEK_TUI_SESSIONS_DIR=~/custom/deepseek/sessions
 export DEEPSEEK_HARNESS_SESSIONS_DIR=~/custom/deepseek-harness/sessions
 export FACTORY_DIR=~/custom/factory/sessions
 export FORGE_DIR=~/custom/forge
+export FREEBUFF_DESKTOP_DIR=~/custom/freebuff-desktop/projects
 export GEMINI_DIR=~/custom/gemini
 export GOOSE_PATH_ROOT=~/custom/goose
 export GPTME_DIR=~/custom/gptme/logs
@@ -1470,17 +1676,22 @@ documents the projection's limits.
 
 ### CodeBuddy
 
-Tencent CodeBuddy CN uses the `codebuddy` agent ID and reads `history` under the
-configured `CodeBuddyExtension/Data` directory. On Windows, the default follows
-`%LOCALAPPDATA%`, falling back to `~/AppData/Local` when that variable is unset
-or not absolute. macOS uses
-`~/Library/Application Support/CodeBuddyExtension/Data`, and Linux uses
-`~/.config/CodeBuddyExtension/Data`. Set `CODEBUDDY_DIR` to replace these
-defaults.
+Tencent CodeBuddy uses the `codebuddy` agent ID and reads two layouts under the
+same provider:
 
-Session projects use the working directory when present, falling back to the
-workspace identifier. Message changes, including deletion, refresh their owning
-session, and workspace index changes refresh sessions in that workspace. See the
+- **CLI and IDE 5.x:** CBC JSONL transcripts under `~/.codebuddy/projects/`
+  (with subagents under `<session>/subagents/agent-*.jsonl`, large tool outputs
+  under `<session>/tool-results/`, and optional IDE titles and fork links from
+  `~/.codebuddy/codebuddy.db`). Set `CODEBUDDY_CONFIG_DIR` to an absolute path
+  to relocate the `~/.codebuddy` home, matching CodeBuddy itself.
+- **IDE 4.x:** `history` manifests under `CodeBuddyExtension/Data`. On Windows,
+  the default follows `%LOCALAPPDATA%` (falling back to `~/AppData/Local` when
+  unset or relative). macOS uses
+  `~/Library/Application Support/CodeBuddyExtension/Data`, and Linux checks
+  `~/.local/share/CodeBuddyExtension/Data` and
+  `~/.config/CodeBuddyExtension/Data`.
+
+Set `CODEBUDDY_DIR` to replace all default roots. See the
 [format evidence](https://github.com/kenn-io/agentsview/blob/main/docs/internal/session-format-sources.md#codebuddy)
 for usage accounting assumptions and verification limits.
 
@@ -2005,11 +2216,16 @@ machine = "0123456789abcdef0123456789abcdef" # Peer installation ID
 ```
 
 Each entry takes `agent`, `dir`, and an optional `machine`, and adds to the
-per-agent arrays, defaults, and environment variables above. AgentsView
+per-agent arrays, defaults, and environment variables above. A remote entry can
+also name `identities`, the file the peer exported with
+[`agentsview project identities`](/docs/commands/#agentsview-project-identities),
+so its sessions keep the repositories resolved on the peer (see
+[Keep repository identities](/docs/filesystem-sync/#keep-repository-identities)). AgentsView
 deduplicates equivalent roots, using the structured entry's `machine` key when
 it duplicates a shorthand root. For a remote root, pass the peer's ID from
 `telemetry-install-id`. For a local root, omit `machine` to use this
-installation's ID, and remove `machine` from any existing local source that sets
+installation's ID, or `reporting_machine_id` when it is set (see
+[reporting export](/docs/reporting-export/)), and remove `machine` from any existing local source that sets
 it to a hostname. Source keys are used literally, so filter aliases and display
 labels do not make a source local.
 
@@ -2139,18 +2355,86 @@ project's observed session folders:
     path segment under the prefix when it is named `<repo>.worktrees`, so a path
     such as `/code/agentsview.worktrees/feature/frontend` resolves to project
     `agentsview`.
+- The `pattern` layout derives the project from the folders below the prefix,
+    so one rule covers every repository that follows a naming convention. The
+    pattern is a folder path relative to the prefix. `{repo}` marks the text
+    that names the project and must appear exactly once. `*` matches one or more
+    characters within a single folder, so `**` is rejected. Within the folder
+    that holds `{repo}`, use `*` on only one side of it. Every other character
+    matches itself.
+    A session matches when the folders at the start of its `cwd` below the prefix
+    match the pattern; folders deeper inside the worktree do not matter.
+
+    | Layout on disk                    | Prefix  | Pattern                     | Example `cwd`                         | Project      |
+    | --------------------------------- | ------- | --------------------------- | ------------------------------------- | ------------ |
+    | Sibling worktrees                 | `/code` | `{repo}.*`                  | `/code/sample-app.feat-x/src`         | `sample_app` |
+    | Root folder with a folder per repo| `/wt`   | `{repo}/*`                  | `/wt/sample-app/feat-x`               | `sample_app` |
+    | Worktrees inside the repository   | `/code` | `{repo}/.claude/worktrees/*`| `/code/sample-app/.claude/worktrees/x`| `sample_app` |
+
+    `{repo}` takes the shortest text that lets the rest of the folder match, so
+    `{repo}.*` splits `sample-app.v1.2` at the first dot. Pick a pattern with a
+    separator your repository names do not contain. The `repo_dot_worktrees`
+    layout is the same as the pattern `{repo}.worktrees/*`.
 - Rules created from the **Data** mapping editor record the mislabeled project
     they replaced as the rule's **original label**. That value is informational
     and set once; to revert a reclassification manually, edit the rule's target
     back to that original label and apply again.
-- Disabling or deleting a rule does not rewrite sessions on its own. Sessions
-    whose source files still exist return to parser-derived names on a later
-    reparse or full resync, while orphaned sessions keep their stored
-    classification.
+- Disabling or deleting a rule does not rewrite sessions on its own. If no
+    other rule or session assignment applies, a later reparse or full resync can
+    restore automatic project names. A full resync can recover a name from a
+    reliable project identity snapshot or repository evidence in the archive
+    even when the source file is missing. Without usable evidence, a session
+    with a missing source keeps its stored project.
 - Excluded, trashed, and skipped session files are left alone.
 
-Mappings change only the session's `project` field, and the rest of the session
-record stays intact through the bulk-resync rebuild-and-copy path.
+Mappings change the session's project without rewriting its transcript.
+
+#### Declare rules in config.toml
+
+Add `[[worktree_mappings]]` entries to keep local rules in configuration. This
+works even when the ingest host can read the transcripts but cannot see their
+checkouts, for example in a container running `agentsview pg push --watch`.
+Set `path_prefix` to the path as recorded in the session's working directory;
+it does not have to exist on the ingest host.
+
+```toml
+[[worktree_mappings]]
+path_prefix = "/home/user/code/sample-app/.claude/worktrees"
+project = "sample-app"
+
+[[worktree_mappings]]
+path_prefix = "/home/user/code"
+pattern = "{repo}.*"
+```
+
+- `path_prefix` is required. `~/` expands to the home directory of the process
+  loading the config, which in a container is usually not the home directory
+  the agent recorded, so write the recorded path in full there. You can declare
+  each normalized prefix only once.
+- `layout` defaults to `explicit`, which requires `project`. A rule with a
+  `pattern` and no `layout` uses the `pattern` layout. Leave `project` unset or
+  empty for `pattern` and `repo_dot_worktrees`.
+- Config rules are enabled and apply to the machine key the archive records
+  for its local installation, which local sessions carry. Sessions from
+  `remote_hosts` or from a `[[session_sources]]` root with its own `machine`
+  keep only their archive rules. Until AgentsView first records a local
+  installation, commands leave the repository name repair pending rather than
+  run it without the config rules.
+- The longest matching prefix wins. An enabled archive rule owns its exact
+  prefix and replaces any config rule at that prefix. Per-session project
+  assignments take precedence over both.
+- The **Rules** view on the Data page lists config rules beside stored rules,
+  marked `config.toml`, with their governed-session counts. They are read-only
+  there and in the settings API, so edit them in the file. PostgreSQL and
+  ClickHouse receive the resulting session project names; their rule tables
+  contain only published archive rules.
+
+Restart a running daemon or push watcher after editing the file. Incremental
+sync applies the rules to sessions it writes. To apply current rules to
+already-imported sessions without reparsing, select the machine and click
+**Apply** on the Data page, even if there are no stored rules. After removing or
+narrowing a rule, run `agentsview sync --full` to recover automatic project
+names as described above.
 
 ## Automated Session Detection
 
@@ -2197,8 +2481,9 @@ user message:
 | `exact_matches` | trims the first user message, then compares the whole string |
 
 AgentsView trims and deduplicates entries, and drops any entry longer than 1024
-bytes. Entries that duplicate a built-in pattern in the same category are
-silently dropped.
+bytes. AgentsView skips every built-in pattern for sessions
+started by accepting a Claude plan, so your own copy of a built-in pattern is
+kept and still hides them.
 
 **Reclassification on config change.** AgentsView stores a hash of the active
 classifier (built-in patterns plus your configured patterns) in the database.
@@ -2255,13 +2540,22 @@ segmentation also stays off when a query mixes Han with kana or Hangul.
 
 ASCII-only searches keep using the existing Porter index, so searches such as
 `run` still use English stemming. Because `messages_cjk_fts` is derived data,
-removing the sidecar makes AgentsView drop that optional index and fall back to
-the standard FTS5 path, and reinstalling it backfills the index on the next
-writable open. AgentsView fingerprints the native library and all cppjieba
-dictionaries and rebuilds the index atomically whenever that fingerprint
-changes; writers running with a different fingerprint leave a freshness marker
-instead of mixing incompatible token streams. Pinyin expansion stays off in the
-derived index because ASCII-only queries continue to use the Porter index.
+removing the sidecar makes AgentsView drop that optional index, and reinstalling
+it backfills the index on the next writable open.
+
+Without the index, CJK searches still find words inside unspaced sentences.
+AgentsView looks for each word you type anywhere in the same message, without
+Chinese word segmentation. For example, `검색 기능` finds messages containing both
+`검색` and `기능`. Quoted phrases containing spaces and explicit FTS5 expressions
+use the standard FTS5 index, which can miss words inside unspaced text.
+When every word is under three characters, a search may read every message, which
+can take several seconds or longer on a large archive.
+
+AgentsView fingerprints the native library and all cppjieba dictionaries and
+rebuilds the index atomically whenever that fingerprint changes; writers running
+with a different fingerprint leave a freshness marker instead of mixing
+incompatible token streams. Pinyin expansion stays off in the derived index
+because ASCII-only queries continue to use the Porter index.
 
 CJK full-text search applies only to SQLite message search, including the HTTP,
 CLI, and MCP search paths. PostgreSQL/CockroachDB and ClickHouse do not load
@@ -2286,9 +2580,9 @@ successful CJK index rebuild clears it.
 
 Index maintenance relies on TEMP triggers on the writer connection. Writes made
 without those triggers or with another sidecar fingerprint leave the index
-stale, causing CJK search to fall back to standard FTS5 and log a warning once
-per database handle. Reopening the archive with the sidecar restores the index
-and its triggers.
+stale, causing CJK search to work as it does without the index and log a warning
+once per database handle. Reopening the archive with the sidecar restores the
+index and its triggers.
 
 ### Schema tables
 
@@ -2573,6 +2867,71 @@ their startup output prints phase and completion lines. While the daemon holds
 the start lock, `agentsview daemon status` shows the starting PID, elapsed time,
 current phase, progress detail, and log path.
 
+### Sync diagnostics
+
+On `main` (not yet released), `debug.log` includes `sync operation:` records
+for watcher batches, provider reconciliation, full syncs, rebuilds, startup
+fallbacks, sync-and-push coordination, and context-aware exclusive work. Only
+slow operations are logged: an operation writes a heartbeat every 30 seconds
+while it remains active, and one `finished` record with its totals if it took
+30 seconds or longer. Quicker operations, such as routine watcher batches,
+write nothing. These records use the existing logger and require no tracing
+service or extra configuration.
+
+Use `pid` and `operation` together to correlate records. Operation IDs are local
+to one process and restart from the beginning when that process restarts.
+
+| Field | Meaning |
+| --- | --- |
+| `kind`, `agent`, `roots`, `paths` | Operation type, requested provider and counts of explicitly requested roots and paths. `agent=all` means the request does not select one provider. |
+| `lost_events`, `full` | Whether the request reports lost events or explicitly requests full coverage. |
+| `phase` | The current stage, such as waiting, discovery, processing, persistence or finalization. |
+| `elapsed`, `lock_wait`, `running` | Total elapsed time, time spent waiting for the engine lock, and time holding it. A grouped pass that yields between groups counts each wait to reacquire as lock_wait; running accumulates only the time the lock was held, and includes any post-sync work within the same lock interval. |
+| `active_operation`, `active_kind`, `active_running` | The engine-lock owner observed while this operation waits: its operation ID, kind and time since it acquired the lock. Maintenance without its own records reports its Go function name as the kind, except acquisitions through a context-aware helper goroutine, which report `engine_lock` because that goroutine cannot name its caller. A pass running queued watcher work in place still reports as the pass. `active_operation=0 active_kind=none` means no owner was observed at that instant; the lock can be free or passing between owners. |
+| `pass`, `pages`, `sources_done`, `sources_total` | Cumulative reconciliation counts within the operation. Source progress does not reset at each processing page. Collected sources are not necessarily committed sessions. |
+| `total_known` | Whether the latest reconciliation pass obtained a source count from its discovery spool. During discovery, or if that diagnostic query fails, the total is unknown. Grouped operations add each pass's total as discovery completes. |
+| `updated`, `unchanged`, `errors`, `deferred` | Session outcomes from completed work. Reconciliation outcomes update after each page and include final pass errors when the pass returns. |
+| `canceled`, `error` | Whether the context ended or the operation returned an error. `state=finished` alone does not mean the operation succeeded. |
+
+The diagnostics do not log source paths, session IDs, prompts or transcript
+contents. They do not change recovery, retry or cancellation decisions. Some
+maintenance and legacy entry points write no records of their own, but still
+appear as the lock owner to waiting operations. Detailed source counters cover reconciliation; other
+operation types can report `total_known=false` throughout.
+
+### OpenTelemetry traces
+
+On `main` (not yet released), any `agentsview` command can export
+OpenTelemetry traces to a collector you run, for diagnosing AgentsView's own
+performance. Set `AGENTSVIEW_OTEL=1` to turn it on; the standard `OTEL_*`
+variables then choose the exporter and endpoint. Without `AGENTSVIEW_OTEL=1`,
+AgentsView ignores `OTEL_*` variables, so it does not export into the
+telemetry of an agent that starts it. The `console` exporter is refused,
+because it would write to standard output, which carries command output and
+the MCP protocol. The service name is `agentsview` unless `OTEL_SERVICE_NAME`
+or `service.name` in `OTEL_RESOURCE_ATTRIBUTES` sets another. This is separate
+from [usage reporting](#usage-reporting): spans go only to the endpoint you
+configure.
+
+```bash
+AGENTSVIEW_OTEL=1 \
+OTEL_TRACES_EXPORTER=otlp \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 \
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf \
+  agentsview mcp --pg
+```
+
+PostgreSQL content search emits `postgres.search_content_terms`,
+`postgres.search_content_fts` and `postgres.search_content_hybrid` spans.
+They record the page limit, cursor, database engine and match count. The
+`search.index` attribute reports when the query requests GIN or PGroonga.
+A failed search records the error's
+type and PostgreSQL error code, not its message. These spans hold no search
+text, session IDs or message contents. Libraries AgentsView uses can add their
+own spans to the same export, such as HTTP calls to a Google embedding
+endpoint, which carry the request URL. A command that exits on a fatal error can
+exit before its spans are sent.
+
 ### Friction Log
 
 The Friction Log records moments where a session went wrong: corrections, failed
@@ -2594,7 +2953,11 @@ kinds = [] # Kinds to file automatically; empty means all that can be filed.
 min_sessions = 2 # File only patterns seen in at least this many sessions.
 ```
 
-Restart the daemon after changing this setting. When enabled:
+Restart the daemon after changing this setting. On a server that can restart
+itself, you can instead run `agentsview friction run` in a terminal and answer
+yes, which sets `enabled = true` and restarts AgentsView. Edit `config.toml`
+when the server cannot restart itself. A read-only or usage-only archive cannot
+build digests either way. When enabled:
 
 - Sync stays as fast as with review off: sync marks changed sessions for review,
   and the daemon reviews them in the background afterward.
@@ -2603,11 +2966,13 @@ Restart the daemon after changing this setting. When enabled:
 - A PostgreSQL push reviews every waiting session first so the mirror receives
   current findings, holding sync until that finishes.
 - Sessions over 2,000 message, tool-call, and result-event rows or 4 MiB of
-  stored text are marked skipped instead of reviewed.
-- A daemon without automatic sync does not review in the background, including a
-  daemon started with `--no-sync` and one serving a seeded or restored
-  archive-only database. Its sessions are reviewed before a PostgreSQL push, and
-  a `--no-sync` daemon also catches up once it restarts with automatic sync.
+  stored text are marked skipped instead of reviewed. A new or rebuilt digest
+  lists these sessions separately. They do not count toward sessions scanned
+  or keep the date pending. Older digests have no skip list until rebuilt.
+- A daemon started with `--no-sync` reviews sessions in the background at
+  startup and after a manual sync or folder exchange. A daemon serving a seeded
+  or restored archive-only database does not review in the background. Its
+  sessions are reviewed before a PostgreSQL push.
 
 An hourly job builds one stored digest per completed local day, catching up
 across `backfill_days` (1 to 3650, default 7) without ever building today. Set
@@ -2625,10 +2990,11 @@ pushed findings when its serving role can write the review tables.
 You can read digests, findings, and recurring patterns with
 [`agentsview friction`](/docs/commands/#agentsview-friction), through the
 `/api/v1/friction` routes, or with the `get_friction_digest` and
-`list_friction_patterns` [MCP tools](/docs/mcp/). The web interface has no
-Friction Log page. Run `agentsview friction run` to build missing days on
-demand. Because findings are heuristics, check the session before acting on
-one.
+`list_friction_patterns` [MCP tools](/docs/mcp/). Error groups are available
+through `agentsview friction groups`, `GET /api/v1/friction/groups`, and the
+`list_friction_error_groups` MCP tool. The web interface has no Friction Log
+page. Run `agentsview friction run` to build missing days on demand. Because
+findings are heuristics, check the session before acting on one.
 
 To record a failure outside an agent session, run
 `agentsview diagnostics append` or call `POST /api/v1/diagnostics`. Friction
@@ -2675,7 +3041,7 @@ See [Hosted Raw Sync](/docs/hosted-raw-sync/).
 By default, AgentsView ingests every discovered session. To limit the archive to
 sessions from specific workspaces, for example on a machine shared across
 clients where transcripts from one workspace must stay separate from another,
-set `sync_include_cwd_prefixes` in `~/.agentsview/config.toml`:
+choose folders in **Settings > Privacy & storage**, or set `sync_include_cwd_prefixes` in `~/.agentsview/config.toml`:
 
 ```toml
 sync_include_cwd_prefixes = [
@@ -2692,7 +3058,8 @@ not match `/home/me/oss`. Matching is path-boundary aware (`/home/me/oss` matche
 `/home/me/oss/repo` but not `/home/me/oss-other`), case-sensitive, and uses your
 operating system's path separator (on Linux and macOS, a backslash is an
 ordinary filename character rather than a directory boundary). Use absolute
-paths because `~` is not expanded.
+paths or `~/` paths in the config file. AgentsView expands `~/` to the home
+directory when it loads the config or saves a folder in Settings.
 
 Keep these details in mind:
 
@@ -2913,7 +3280,15 @@ setting `CI` to any value. Restart the server after changing them.
 
 ### Disabling Update Checks
 
-You can turn off the CLI and web UI update check in any of three ways:
+To turn off automatic update checks in both the web UI and AgentsView Desktop,
+clear **Check for updates automatically** in **Settings > Privacy & storage**.
+This saves `disable_update_check = true` in `config.toml`. The web UI follows it
+right away. AgentsView Desktop reads it shortly after launch, and its **Check
+for Updates** menu item still works. While you are connected to a remote server,
+the checkbox changes that server only. Disconnect to change AgentsView on this
+computer.
+
+You can also turn the checks off outside Settings:
 
 | Method               | Value                                                        |
 | -------------------- | ------------------------------------------------------------ |
@@ -2921,8 +3296,10 @@ You can turn off the CLI and web UI update check in any of three ways:
 | Environment variable | `AGENTSVIEW_DISABLE_UPDATE_CHECK=1`                          |
 | CLI flag             | `--no-update-check`                                          |
 
-To turn off the desktop app's auto-updater separately, set
-`AGENTSVIEW_DESKTOP_AUTOUPDATE=0`.
+The environment variable and the flag affect only the web UI check. For
+AgentsView Desktop, `AGENTSVIEW_DESKTOP_AUTOUPDATE` overrides `config.toml`: `0`
+turns automatic checks off, and any other value turns them on. An empty value
+counts as unset.
 
 ## Find transcript images in Docbank
 
@@ -3010,7 +3387,28 @@ Restart the daemon after changing this setting. Images removed by the `drop`
 storage policy cannot be indexed. Disabling image text clears extracted text,
 and enabling it again extracts images from scratch. The endpoint must be an
 `http://` URL on a loopback host with an explicit port and the path
-`/glmocr/parse`. Image text needs an `archive_content` setting that keeps tool
-results; otherwise it stays off and logs a warning. See
+`/glmocr/parse`. Image text is disabled when `archive_content` is `usage`.
+With `transcripts`, it indexes retained prompt images. See
 [search text in images](commands.md#search-text-in-images) for supported images
 and search modes.
+
+## Hosted raw capture mode
+
+Set `[raw_sync]` in `config.toml` to let the writable daemon upload raw session
+sources to a hosted server without a separate background job, and optionally
+disable local derivation with `hosted = true`:
+
+```toml
+[raw_sync]
+upload = true
+hosted = true
+server = "https://agents.example.com"
+device_id = "device-id"
+credential_file = "~/.agentsview/raw-sync.credential"
+```
+
+`credential_file` must be an owner-only (`0600`) file; `AGENTSVIEW_RAW_SYNC_CREDENTIAL`
+overrides it when set. `AGENTSVIEW_RAW_SYNC_HOSTED` overrides `hosted`. Set
+`allow_insecure_http = true` only for a loopback test server. See
+[Hosted raw sync](hosted-raw-sync.md) for daemon health reporting, read-only
+behavior, blocked commands, and recovery steps.

@@ -13,6 +13,7 @@ import type {
   SyncSyncStats as SyncStats,
   DbStats as Stats,
   VersionInfo,
+  RemoteHostStatus,
 } from "../api/generated/index.js";
 import type { DbSessionTiming as SessionTiming } from "../api/generated/index.js";
 
@@ -63,11 +64,13 @@ export function commitsDisagree(a: string | undefined, b: string | undefined): b
 type SyncRead = "status" | "stats" | "version";
 
 class SyncStore {
+  collectionOff: boolean | null = $state(null);
   archiveStale: boolean = $state(false);
   syncPending: boolean = $state(false);
   upgradePending: boolean = $state(false);
   writesPaused: boolean = $state(false);
 
+  remoteHosts: RemoteHostStatus[] = $state([]);
   syncing: boolean = $state(false);
   // Message from the last sync or resync that failed, cleared when one
   // succeeds. The header Sync button has no other place to report it.
@@ -232,7 +235,9 @@ class SyncStore {
       this.statusHydrated = true;
       const changed = newLastSync !== null && newLastSync !== this.lastSync;
       this.lastSync = newLastSync;
+      this.remoteHosts = status.remote_hosts ?? [];
       this.lastSyncStats = status.stats ?? null;
+      this.collectionOff = status.collection_off ?? null;
       this.archiveStale = status.archive_stale === true;
       this.syncPending = status.sync_pending === true;
       this.upgradePending = status.upgrade_pending === true;

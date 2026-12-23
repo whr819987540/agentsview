@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"log"
@@ -105,6 +104,34 @@ CREATE INDEX IF NOT EXISTS idx_retained_commit_links_session_sha ON retained_com
 CREATE INDEX IF NOT EXISTS idx_retained_commit_links_sha ON retained_commit_links(sha);
 `
 
+const cursorUsageConversationsDDL = `
+CREATE TABLE IF NOT EXISTS cursor_usage_conversations (
+    id BIGSERIAL PRIMARY KEY,
+    agent TEXT NOT NULL DEFAULT 'cursor',
+    occurred_at TIMESTAMPTZ NOT NULL,
+    model TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT '',
+    input_tokens BIGINT NOT NULL DEFAULT 0,
+    output_tokens BIGINT NOT NULL DEFAULT 0,
+    cache_write_tokens BIGINT NOT NULL DEFAULT 0,
+    cache_read_tokens BIGINT NOT NULL DEFAULT 0,
+    charged_microdollars BIGINT NOT NULL DEFAULT 0,
+    cursor_token_fee_microdollars BIGINT NOT NULL DEFAULT 0,
+    user_id TEXT NOT NULL DEFAULT '',
+    user_email TEXT NOT NULL DEFAULT '',
+    is_headless BOOLEAN NOT NULL DEFAULT FALSE,
+    dedup_key TEXT NOT NULL DEFAULT '',
+    fingerprint TEXT NOT NULL DEFAULT ''
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cursor_usage_conversations_dedup
+    ON cursor_usage_conversations (dedup_key)
+    WHERE dedup_key != '';
+
+CREATE INDEX IF NOT EXISTS idx_cursor_usage_conversations_occurred
+    ON cursor_usage_conversations (occurred_at);
+`
+
 // coreDDL creates the tables and indexes. It uses unqualified
 // names because Open() sets search_path to the target schema.
 //
@@ -151,9 +178,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     parent_session_id  TEXT,
     parser_parent_session_id TEXT,
     external_parent_session_id TEXT,
+    forked_from_session_id TEXT NOT NULL DEFAULT '',
     parser_relationship_type TEXT,
     relationship_inferred BOOLEAN NOT NULL DEFAULT FALSE,
     spawn_linked       BOOLEAN NOT NULL DEFAULT FALSE,
+    received_by_push   BOOLEAN NOT NULL DEFAULT FALSE,
     relationship_type  TEXT NOT NULL DEFAULT '',
     total_output_tokens INT NOT NULL DEFAULT 0,
     peak_context_tokens INT NOT NULL DEFAULT 0,
@@ -205,6 +234,7 @@ CREATE TABLE IF NOT EXISTS messages (
     content        TEXT NOT NULL,
     thinking_text  TEXT NOT NULL DEFAULT '',
     dialogue_text  TEXT,
+    dialogue_is_content BOOLEAN NOT NULL DEFAULT FALSE,
     timestamp      TIMESTAMPTZ,
     has_thinking   BOOLEAN NOT NULL DEFAULT FALSE,
     has_tool_use   BOOLEAN NOT NULL DEFAULT FALSE,
@@ -225,6 +255,7 @@ CREATE TABLE IF NOT EXISTS messages (
     source_type        TEXT NOT NULL DEFAULT '',
     source_subtype     TEXT NOT NULL DEFAULT '',
     prompt_source      TEXT NOT NULL DEFAULT '',
+    direct_skills      TEXT NOT NULL DEFAULT '',
     source_uuid        TEXT NOT NULL DEFAULT '',
     source_parent_uuid TEXT NOT NULL DEFAULT '',
     is_sidechain       BOOLEAN NOT NULL DEFAULT FALSE,
@@ -300,6 +331,7 @@ CREATE INDEX IF NOT EXISTS idx_cursor_usage_events_occurred
 CREATE INDEX IF NOT EXISTS idx_cursor_usage_events_model
     ON cursor_usage_events (model);
 
+` + cursorUsageConversationsDDL + `
 CREATE TABLE IF NOT EXISTS starred_sessions (
     session_id TEXT PRIMARY KEY,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -511,6 +543,7 @@ CREATE TABLE IF NOT EXISTS source_worktree_project_mappings (
     original_project  TEXT NOT NULL DEFAULT '',
     enabled           BOOLEAN NOT NULL DEFAULT TRUE,
     updated_at        TEXT NOT NULL DEFAULT '',
+    pattern           TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (source_archive_id, machine, path_prefix)
 );
 
@@ -1150,15 +1183,24 @@ func migrateAccountUsageCountersPG(ctx context.Context, db pgProjectIdentityExec
 func EnsureSchema(
 	ctx context.Context, db *sql.DB, schema string,
 ) error {
-	_, err := ensureSchemaPG(ctx, db, schema)
+	_, err := ensureSchemaPG(ctx, db, schema, nil)
 	return err
+}
+
+func deferContentIndexesPG(ctx context.Context, db *sql.DB) (bool, error) {
+	version, err := sessionVersionColumnPG(ctx, db)
+	if err != nil || version == "crdb_internal_mvcc_timestamp" {
+		return false, err
+	}
+	hasRows, err := pgTableHasRows(ctx, db, "messages")
+	return !hasRows, err
 }
 
 // ensureSchemaPG is EnsureSchema that also reports whether every optional
 // setup step succeeded. A step that failed, for example for lack of a
 // privilege, may succeed on a later push.
 func ensureSchemaPG(
-	ctx context.Context, db *sql.DB, schema string,
+	ctx context.Context, db *sql.DB, schema string, deferred *bool,
 ) (optional bool, err error) {
 	start := time.Now()
 	optional = true
@@ -1307,9 +1349,18 @@ func ensureSchemaPG(
 		time.Since(step).Round(time.Millisecond),
 	)
 	step = time.Now()
-	if err := createContentSearchIndexesPG(ctx, db); err != nil {
-		optional = false
-		log.Printf("pg schema: content search indexes unavailable, search will scan: %v", err)
+	if deferred != nil {
+		*deferred, err = deferContentIndexesPG(ctx, db)
+		if err != nil {
+			return false, err
+		}
+	}
+	if deferred == nil || !*deferred {
+		optional = ensureKeywordIndexes(ctx, db, schema) && optional
+		if err := createContentSearchIndexesPG(ctx, db); err != nil {
+			optional = false
+			log.Printf("pg schema: content search indexes unavailable, search will scan: %v", err)
+		}
 	}
 	log.Printf(
 		"pg schema: content search index step completed in %s",
@@ -1406,58 +1457,11 @@ func createMissingPreparationIndexesPG(ctx context.Context, pg *sql.DB) error {
 // createPartialIndexesPG creates partial indexes on the PG schema.
 // Idempotent via IF NOT EXISTS.
 func createPartialIndexesPG(ctx context.Context, db pgSessionExecer) error {
-	indexes := []string{
-		`CREATE INDEX IF NOT EXISTS idx_sessions_raw_group ON sessions(raw_group_id) WHERE raw_group_id <> ''`,
-		// Match SQLite's bounded Activity terminal-event lookup, including
-		// completions that outlive a session's ended_at metadata.
-		`CREATE INDEX IF NOT EXISTS idx_tool_result_events_terminal
-		 ON tool_result_events(session_id, timestamp)
-		 WHERE source = 'tool_execution'
-		   AND status IN ('completed', 'errored')
-		   AND timestamp IS NOT NULL`,
-		`CREATE INDEX IF NOT EXISTS idx_sessions_cwd
-		 ON sessions(cwd) WHERE cwd != ''`,
-		`CREATE INDEX IF NOT EXISTS idx_sessions_project_git_branch
-		 ON sessions(project, git_branch) WHERE git_branch != ''`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_compact_boundary
-		 ON messages(session_id, ordinal) WHERE is_compact_boundary = TRUE`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_sidechain
-		 ON messages(session_id) WHERE is_sidechain = TRUE`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_source_uuid
-		 ON messages(source_uuid) WHERE source_uuid != ''`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_usage_covering
-		 ON messages(timestamp, session_id, ordinal, model,
-		             claude_message_id, claude_request_id)
-		 WHERE token_usage != ''
-		   AND model != ''
-		   AND model != '<synthetic>'`,
-		// idx_messages_usage_counters_missing finds the rows
-		// backfillMessageUsageCountersPG fills. Push writes the counters,
-		// so the index stays empty unless an older binary pushes.
-		`CREATE INDEX IF NOT EXISTS idx_messages_usage_counters_missing
-		 ON messages(session_id, ordinal)
-		 WHERE usage_output_tokens IS NULL`,
-		`CREATE INDEX IF NOT EXISTS idx_messages_activity_timestamp
-		 ON messages(timestamp, session_id, ordinal)
-		 WHERE timestamp IS NOT NULL`,
-		`CREATE INDEX IF NOT EXISTS idx_sessions_has_secret
-		 ON sessions(secret_leak_count) WHERE secret_leak_count > 0`,
-		// idx_sessions_labels backs the label filter's array containment,
-		// SQLite probes the session_labels primary key (session_id, label).
-		`CREATE INDEX IF NOT EXISTS idx_sessions_labels
-		 ON sessions USING GIN (labels)`,
-		// idx_tool_calls_file_path backs the cross-session Recent Edits feed.
-		// Created here, after the file_path column migration, mirroring the
-		// SQLite partial index so legacy schemas migrate cleanly.
-		`CREATE INDEX IF NOT EXISTS idx_tool_calls_file_path
-		 ON tool_calls(file_path) WHERE file_path IS NOT NULL`,
-		// idx_messages_session_role backs the dense-flow unit-range boundary
-		// fetch (user ordinals by session), mirroring the SQLite index.
-		`CREATE INDEX IF NOT EXISTS idx_messages_session_role
-		 ON messages(session_id, role)`,
-	}
-	for _, ddl := range indexes {
-		if _, err := db.ExecContext(ctx, ddl); err != nil {
+	for _, index := range partialIndexesPG {
+		if index.name == "idx_sessions_termination_status" {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, index.ddl); err != nil {
 			return fmt.Errorf("creating PG index: %w", err)
 		}
 	}
@@ -1486,6 +1490,12 @@ func pgTrgmSchema(ctx context.Context, pg hostedQuerier) (string, error) {
 	return quoteIdentifier(schema)
 }
 
+var contentSearchIndexesPG = []struct{ name, expression string }{
+	{"idx_messages_content_trgm", "content"},
+	{"idx_messages_dialogue_trgm", "(COALESCE(dialogue_text, content))"},
+	{"idx_messages_thinking_trgm", "thinking_text"},
+}
+
 // createContentSearchIndexesPG accelerates content, dialogue, and thinking
 // substring searches. Callers decide whether unavailable pg_trgm is fatal.
 // The opclass is qualified because the extension can live outside search_path.
@@ -1502,11 +1512,7 @@ func createContentSearchIndexesPG(ctx context.Context, pg interface {
 		return err
 	}
 	// Disable the pending list so continuous ingest cannot grow it unbounded.
-	for _, index := range []struct{ name, expression string }{
-		{"idx_messages_content_trgm", "content"},
-		{"idx_messages_dialogue_trgm", "(COALESCE(dialogue_text, content))"},
-		{"idx_messages_thinking_trgm", "thinking_text"},
-	} {
+	for _, index := range contentSearchIndexesPG {
 		if _, err := pg.ExecContext(ctx, fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON messages USING gin (%s %s.gin_trgm_ops) WITH (fastupdate = off)`, index.name, index.expression, quotedExt)); err != nil {
 			return err
 		}
@@ -1565,6 +1571,7 @@ func createMissingToolSearchIndexesPG(ctx context.Context, pg *sql.DB, schema st
 		return false, err
 	}
 	defer conn.Close()
+	cleanupDone := pgConnCleanupDone(conn)
 	const lockSQL = `hashtextextended('agentsview-tool-indexes:' || $1, 0)`
 	var locked bool
 	if err = conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(`+lockSQL+`)`, schema).Scan(&locked); err != nil {
@@ -1579,7 +1586,7 @@ func createMissingToolSearchIndexesPG(ctx context.Context, pg *sql.DB, schema st
 		var unlocked bool
 		unlockErr := conn.QueryRowContext(cleanupCtx, `SELECT pg_advisory_unlock(`+lockSQL+`)`, schema).Scan(&unlocked)
 		if unlockErr != nil || !unlocked {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			discardPGConn(cleanupCtx, conn, cleanupDone)
 			if err == nil {
 				err = fmt.Errorf("unlock tool search indexes: %w", errors.Join(unlockErr, errors.New("advisory unlock failed")))
 				complete = false
@@ -1696,16 +1703,16 @@ func runSchemaDataRepairsPG(ctx context.Context, db *sql.DB) error {
 
 // dedupeStoredDialoguePG applies db.StoredDialogue to rows pushed before it:
 // a dialogue_text that repeats content on a message without thinking text
-// becomes NULL, which search already reads as content. The marker and the
-// UPDATE share one statement, so the rewrite runs once and a failure retries
-// it whole.
+// becomes a marked NULL, which search already reads as content. Rows already
+// deduped by an older release have no classification evidence. The migration
+// key and UPDATE share one statement so any failure retries the whole rewrite.
 func dedupeStoredDialoguePG(ctx context.Context, pg pgSessionExecer) error {
 	_, err := pg.ExecContext(ctx, `
 		WITH migration AS (
 			INSERT INTO sync_metadata (key, value) VALUES ($1, '1')
 			ON CONFLICT (key) DO NOTHING RETURNING key
 		)
-		UPDATE messages SET dialogue_text = NULL
+		UPDATE messages SET dialogue_text = NULL, dialogue_is_content = TRUE
 		WHERE dialogue_text = content AND thinking_text = ''
 		  AND EXISTS (SELECT 1 FROM migration)`, dialogueDedupeMetadataKey)
 	if err != nil {
@@ -2500,6 +2507,9 @@ func pgHasIndex(ctx context.Context, db *sql.DB, name string) bool {
 func CheckSchemaCompat(
 	ctx context.Context, db *sql.DB,
 ) error {
+	if _, err := db.ExecContext(ctx, `SELECT id, agent, occurred_at, model, kind, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, charged_microdollars, cursor_token_fee_microdollars, user_id, user_email, is_headless, dedup_key, fingerprint FROM cursor_usage_conversations LIMIT 0`); err != nil {
+		return fmt.Errorf("cursor_usage_conversations table missing required columns: %w", err)
+	}
 	_, err := db.ExecContext(ctx,
 		`SELECT updated_at, `+pgSessionCols+`
 		 FROM sessions LIMIT 0`)
@@ -2511,7 +2521,7 @@ func CheckSchemaCompat(
 	}
 
 	_, err = db.ExecContext(ctx,
-		`SELECT source_display_name, source_deleted_at, deletion_cause, source_trash_includes_codex_pages, owner_marker, external_parent_session_id, parser_relationship_type, relationship_inferred, spawn_linked
+		`SELECT source_display_name, source_deleted_at, deletion_cause, source_trash_includes_codex_pages, owner_marker, external_parent_session_id, parser_relationship_type, relationship_inferred, spawn_linked, received_by_push
 		 FROM sessions LIMIT 0`)
 	if err != nil {
 		return fmt.Errorf(
@@ -2545,14 +2555,14 @@ func CheckSchemaCompat(
 	}
 
 	_, err = db.ExecContext(ctx,
-		`SELECT session_id, ordinal, role, content, thinking_text, dialogue_text,
+		`SELECT session_id, ordinal, role, content, thinking_text, dialogue_text, dialogue_is_content,
 			timestamp, has_thinking, has_tool_use,
 			content_length, is_system, model, reasoning_effort, token_usage,
 			context_tokens, output_tokens, provider_id,
 			usage_output_tokens, usage_web_search_requests,
 			has_context_tokens, has_output_tokens,
 			claude_message_id, claude_request_id,
-			source_type, source_subtype, prompt_source, source_uuid,
+			source_type, source_subtype, prompt_source, direct_skills, source_uuid,
 			source_parent_uuid, is_sidechain,
 			is_compact_boundary
 		 FROM messages LIMIT 0`)
@@ -2781,7 +2791,7 @@ func CheckSchemaCompat(
 	}
 	_, err = db.ExecContext(ctx,
 		`SELECT source_archive_id, machine, path_prefix, layout, project,
-			original_project, enabled, updated_at
+			pattern, original_project, enabled, updated_at
 		 FROM source_worktree_project_mappings LIMIT 0`)
 	if err != nil {
 		return fmt.Errorf(
@@ -2820,6 +2830,9 @@ func checkPushSchemaCompat(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf(
 			"sessions table missing friction columns: %w", err)
+	}
+	if _, err = db.ExecContext(ctx, `SELECT error_group_key FROM friction_findings LIMIT 0`); err != nil {
+		return fmt.Errorf("friction_findings table missing error group key: %w", err)
 	}
 	if _, err = db.ExecContext(ctx, `SELECT origin FROM commit_links LIMIT 0`); err != nil {
 		return fmt.Errorf("commit_links table missing origin column: %w", err)
@@ -2866,6 +2879,7 @@ func pushSchemaCurrent(ctx context.Context, db *sql.DB) bool {
 		!pgHasTable(ctx, db, "friction_issue_links") ||
 		!pgHasTable(ctx, db, "friction_filing_state") ||
 		!pgHasTable(ctx, db, "cursor_usage_events") ||
+		!pgHasTable(ctx, db, "cursor_usage_conversations") ||
 		!pgHasTable(ctx, db, "friction_findings") {
 		return false
 	}
@@ -2877,6 +2891,7 @@ func pushSchemaCurrent(ctx context.Context, db *sql.DB) bool {
 	// the Activity index so that upgrading through push installs it too.
 	return accountUsageTokensWidePG(ctx, db) &&
 		pgHasIndex(ctx, db, "idx_cursor_usage_events_dedup") &&
+		pgHasIndex(ctx, db, "idx_cursor_usage_conversations_dedup") &&
 		pgHasIndex(ctx, db, "idx_tool_result_events_terminal")
 }
 

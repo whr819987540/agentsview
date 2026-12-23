@@ -1,15 +1,23 @@
 package server
 
 import (
+	"image/color"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/agentsview/internal/db"
+	"go.kenn.io/agentsview/internal/dbtest"
 	"go.kenn.io/agentsview/internal/parser"
+	"go.kenn.io/agentsview/internal/testjsonl"
 )
 
 func TestSessionBatchWriteFromParsedPreservesSessionName(t *testing.T) {
+	t.Parallel()
 	sess := parser.ParsedSession{
 		ID:          "test-session",
 		SessionName: "My Renamed Session",
@@ -23,7 +31,61 @@ func TestSessionBatchWriteFromParsedPreservesSessionName(t *testing.T) {
 		"converter must not set DisplayName")
 }
 
+func TestUploadedPromptImageSearch(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	png := testjsonl.SolidPNGBase64(2, 2, color.RGBA{G: 150, A: 255})
+	image := `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + png + `"}}`
+	// The second prompt names the first as its parent, as Claude Code writes it.
+	// This fork reads two parentless prompts as a rewind to the start and keeps
+	// only the later one.
+	log := `{"type":"user","uuid":"one","message":{"content":[{"type":"text","text":"typedneedle"},` + image + `]}}` + "\n" +
+		`{"type":"user","uuid":"two","parentUuid":"one","message":{"content":[{"type":"image","source":{"type":"base64","data":"invalid"}}]}}` + "\n"
+	path := filepath.Join(root, "session.jsonl")
+	require.NoError(t, os.WriteFile(path, []byte(log), 0o600))
+	provider, ok := parser.NewProvider(parser.AgentClaude, parser.ProviderConfig{})
+	require.True(t, ok)
+	parsed, err := provider.(parser.ClaudeUploadParser).ParseUploadedTranscript(t.Context(), path, "project", "local")
+	require.NoError(t, err)
+	require.Len(t, parsed, 1)
+	database := dbtest.OpenTestDB(t)
+	database.SetAssetsDir(t.TempDir())
+	result, err := database.WriteSessionBatchContext(t.Context(), []db.SessionBatchWrite{sessionBatchWriteFromParsed(parsed[0].Session, parsed[0].Messages)})
+	require.NoError(t, err)
+	require.Empty(t, result.Errors)
+	stored, err := database.GetAllMessages(t.Context(), parsed[0].Session.ID)
+	require.NoError(t, err)
+	require.Len(t, stored, 2)
+	_, hash, ok := strings.Cut(stored[0].Content, "asset://")
+	require.True(t, ok)
+	hash, _, ok = strings.Cut(hash, ".png")
+	require.True(t, ok)
+	for _, tc := range []struct {
+		pattern string
+		count   int
+	}{
+		{"typedneedle", 1}, {"unavailable", 0}, {hash, 0},
+	} {
+		matches, err := database.SearchContent(t.Context(), db.ContentSearchFilter{Mode: "substring", Pattern: tc.pattern, Sources: []string{"messages"}})
+		require.NoError(t, err)
+		assert.Len(t, matches.Matches, tc.count, tc.pattern)
+	}
+}
+
+func TestSessionBatchWriteFromParsedPreservesDialogueText(t *testing.T) {
+	t.Parallel()
+	msgs := []parser.ParsedMessage{
+		{Role: parser.RoleUser, Content: "![image](asset://hash)\n\nDescribe this", DialogueText: new("Describe this")},
+		{Role: parser.RoleUser, Content: "[image unavailable]", DialogueText: new("")},
+	}
+	result := sessionBatchWriteFromParsed(parser.ParsedSession{ID: "upload"}, msgs)
+	require.Len(t, result.Messages, 2)
+	assert.Equal(t, new("Describe this"), result.Messages[0].DialogueText)
+	assert.Equal(t, new(""), result.Messages[1].DialogueText)
+}
+
 func TestSessionBatchWriteFromParsedNoSessionName(t *testing.T) {
+	t.Parallel()
 	sess := parser.ParsedSession{
 		ID: "test-session-no-name",
 	}
@@ -35,6 +97,7 @@ func TestSessionBatchWriteFromParsedNoSessionName(t *testing.T) {
 }
 
 func TestSessionBatchWriteFromParsedPreservesSessionIdentity(t *testing.T) {
+	t.Parallel()
 	sess := parser.ParsedSession{
 		ID:         "test-session-identity",
 		Agent:      parser.AgentClaude,
@@ -50,6 +113,7 @@ func TestSessionBatchWriteFromParsedPreservesSessionIdentity(t *testing.T) {
 }
 
 func TestSessionBatchWriteFromParsedPreservesClaudeProvenance(t *testing.T) {
+	t.Parallel()
 	sess := parser.ParsedSession{
 		ID:          "test-claude-provenance",
 		Agent:       parser.AgentClaude,
@@ -70,6 +134,7 @@ func TestSessionBatchWriteFromParsedPreservesClaudeProvenance(t *testing.T) {
 }
 
 func TestSessionBatchWriteFromParsedPreservesMessageIdentity(t *testing.T) {
+	t.Parallel()
 	sess := parser.ParsedSession{ID: "test-message-identity"}
 	msgs := []parser.ParsedMessage{{
 		Ordinal:          1,
@@ -95,6 +160,7 @@ func TestSessionBatchWriteFromParsedPreservesMessageIdentity(t *testing.T) {
 }
 
 func TestSessionBatchWriteFromParsedPreservesCompactBoundary(t *testing.T) {
+	t.Parallel()
 	sess := parser.ParsedSession{ID: "test-compact-boundary"}
 	msgs := []parser.ParsedMessage{{
 		Ordinal:           1,

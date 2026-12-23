@@ -27,6 +27,9 @@ type ReplicaTarget struct {
 	// the backend default. Only ClickHouse reads it; PostgreSQL rejects a
 	// nonzero value.
 	PushBatchSize int
+	// ClickHouseTuning holds optional ClickHouse connection and serve tuning
+	// settings. Only ClickHouse reads it; PostgreSQL rejects a non-zero value.
+	ClickHouseTuning config.ClickHouseTuning
 }
 
 // ReplicaTargetRef names one configured replica target before its settings
@@ -160,8 +163,8 @@ type Replica interface {
 	// sync pass.
 	ValidateTarget(target ReplicaTarget) error
 	// NewPusher prepares a push session from local into target. It
-	// validates the target and may connect; EnsureSchema must run before
-	// the first push.
+	// validates the target and connects to verify reachability; EnsureSchema
+	// must run before the first push.
 	NewPusher(
 		ctx context.Context, target ReplicaTarget, local *db.DB,
 		opts PusherOptions,

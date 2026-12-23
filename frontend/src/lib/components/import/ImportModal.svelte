@@ -1,7 +1,8 @@
 <script lang="ts">
   import { ImportService, type ChromeStatusOutputBody, type ImporterImportStats as ImportStats } from "../../api/generated/index.js";
-  import { Button, Card, Chip, CodeBlock, Modal, Notice, Spinner } from "@kenn-io/kit-ui";
+  import { Button, Card, Chip, CopyCommand, IconButton, Modal, Notice, Spinner, TextInput, Typeahead } from "@kenn-io/kit-ui";
   import { LatestRead } from "../../utils/latest-read.js";
+  import { XIcon } from "../../icons.js";
   import { m } from "../../i18n/index.js";
   import { untrack } from "svelte";
   import {
@@ -30,12 +31,16 @@
     open: boolean;
     onclose: () => void;
     onimported: () => void;
+    initialProvider?: BrowserSyncPlatform | null;
   }
+
+  type SavedProject = Awaited<ReturnType<typeof ImportService.getApiV1ImportChatgptProjects>>["projects"][number];
 
   let {
     open = $bindable(),
     onclose,
     onimported,
+    initialProvider = $bindable(null),
   }: Props = $props();
 
   let fileInput: HTMLInputElement | undefined = $state();
@@ -52,25 +57,177 @@
   let progressStats = $state<ImportStats | null>(null);
   const host = getBrowserHost();
   // The desktop app relays Claude.ai only; other platforms use Chrome there too.
-  const activeHost = $derived(relayHost(provider, host));
-  const platform = $derived(browserSyncPlatforms[provider]);
+  const syncProvider = $derived(browserSync.running || browserSync.error || browserSync.flag === "browser_sync_auth_required" ? browserSync.provider : provider);
+  const activeHost = $derived(relayHost(syncProvider, host));
+  const platform = $derived(browserSyncPlatforms[syncProvider]);
   let chromeRefused = $state(false);
   const canSync = $derived(open && !isRemoteConnection() && !syncState.readOnly && !chromeRefused);
   let chromeStatus = $state<ChromeStatusOutputBody | null>(null);
+  let chromeSetup = $state<{ running: boolean; folder?: string; error?: string }>({ running: false });
   let signInError = $state<string | null>(null);
   const chromeRead = new LatestRead();
+  const projectsRead = new LatestRead();
+  const regularScope = "regular";
+  let savedProjects = $state<SavedProject[]>([]);
+  let selectedScopes = $state<string[]>([regularScope]);
+  let savedSelection: string[] = [regularScope];
+  let queuedSelection: string[] | undefined;
+  let projectURL = $state("");
+  let projectName = $state("");
+  let loadingProjects = $state(false);
+  let savingProject = $state(false);
+  let savingSelection = $state(false);
+  let projectError = $state<string | null>(null);
+  const scopeOptions = $derived([
+    { name: regularScope, label: m.import_chatgpt_sync_regular() },
+    ...savedProjects.map(({ id, name }) => ({ name: id, label: name })),
+  ]);
   // A file import blocks the dialog; a running Sync does not.
   const busy = $derived(importing || browserSync.running);
   const shownResult = $derived(result ?? browserSync.result);
   const shownProgress = $derived(browserSync.running ? browserSync.progress : progressStats);
   const chromeState = $derived(
     browserSync.running ? "connected" :
-    browserSync.flag === "chrome_host_update_required" ? "extension-update" :
+    !activeHost && browserSync.flag === "chrome_host_update_required" ? "extension-update" :
     !activeHost && !chromeStatus ? "checking" :
     !activeHost && !chromeStatus?.connected ? "disconnected" :
     browserSync.flag === "browser_sync_auth_required" ? "signed-out" : "connected",
   );
-  const syncDisabled = $derived(busy || ["checking", "disconnected"].includes(chromeState));
+  const needsSetup = $derived(!activeHost && (chromeState === "disconnected" || chromeState === "extension-update"));
+  const syncDisabled = $derived(
+    busy ||
+      (syncProvider === "chatgpt" && (loadingProjects || savingProject || savingSelection || selectedScopes.length === 0)) ||
+      (!activeHost && !chromeStatus?.connected),
+  );
+
+  async function loadProjects() {
+    const signal = projectsRead.begin();
+    loadingProjects = true;
+    try {
+      const { projects, selected_project_ids, include_regular } = await ImportService.getApiV1ImportChatgptProjects({ signal });
+      if (projectsRead.isCurrent(signal)) {
+        savedProjects = projects;
+        const ids = (selected_project_ids ?? []).filter((id) => projects.some((project) => project.id === id));
+        savedSelection = include_regular ? [regularScope, ...ids] : ids;
+        selectedScopes = savedSelection;
+      }
+    } catch (e) {
+      if (projectsRead.isCurrent(signal)) {
+        if (e instanceof ApiError && [403, 501].includes(e.status)) {
+          chromeRefused = true;
+          return;
+        }
+        projectError = e instanceof Error ? e.message : m.import_chatgpt_projects_error();
+      }
+    } finally {
+      if (projectsRead.finish(signal)) loadingProjects = false;
+    }
+  }
+
+  $effect(() => {
+    if (!canSync || syncProvider !== "chatgpt") return;
+    untrack(() => {
+      projectError = null;
+      if (!savingProject && !savingSelection) void loadProjects();
+    });
+    return () => {
+      projectsRead.cancel();
+      loadingProjects = false;
+    };
+  });
+
+  function selectScope(id: string) {
+    if (busy || loadingProjects || savingProject) return;
+    const next = selectedScopes.includes(id)
+      ? selectedScopes.filter((selected) => selected !== id)
+      : [...selectedScopes, id];
+    if (browserSync.error && provider === "chatgpt") browserSync.dismiss();
+    void saveSelection(next);
+  }
+
+  async function saveSelection(scopes: string[]) {
+    selectedScopes = scopes;
+    queuedSelection = scopes;
+    if (savingSelection) return;
+    savingSelection = true;
+    projectError = null;
+    try {
+      // Keep only the latest pending set while one write is in flight.
+      while (queuedSelection) {
+        const next = queuedSelection;
+        queuedSelection = undefined;
+        await ImportService.putApiV1ImportChatgptProjectsSelection(
+          { project_ids: next.filter((id) => id !== regularScope), include_regular: next.includes(regularScope) },
+          { keepalive: true },
+        );
+        savedSelection = next;
+      }
+    } catch (e) {
+      queuedSelection = undefined;
+      selectedScopes = savedSelection;
+      projectError = e instanceof Error ? e.message : m.import_chatgpt_projects_error();
+    } finally {
+      savingSelection = false;
+    }
+  }
+
+  // The server saves new Projects selected; reload so the scope list shows
+  // the saved state.
+  async function saveProject(e: SubmitEvent) {
+    e.preventDefault();
+    const url = projectURL.trim();
+    const name = projectName.trim();
+    if (!url || !canSync || busy || loadingProjects || savingProject || savingSelection) return;
+    await editProjects(async () => {
+      await ImportService.postApiV1ImportChatgptProjects({ url, name: name || undefined });
+      projectURL = "";
+      projectName = "";
+    });
+  }
+
+  async function removeProject(id: string) {
+    if (!canSync || busy || loadingProjects || savingProject || savingSelection) return;
+    await editProjects(() => ImportService.deleteApiV1ImportChatgptProjectsById({ id }));
+  }
+
+  async function editProjects(edit: () => Promise<unknown>) {
+    savingProject = true;
+    projectError = null;
+    try {
+      await edit();
+      if (browserSync.error && provider === "chatgpt") browserSync.dismiss();
+    } catch (e) {
+      projectError = e instanceof Error ? e.message : m.import_chatgpt_projects_error();
+      return;
+    } finally {
+      savingProject = false;
+    }
+    await loadProjects();
+  }
+
+  $effect(() => {
+    if (!open || !initialProvider) return;
+    dismissOutcome();
+    provider = initialProvider;
+    initialProvider = null;
+  });
+
+  // A running Sync's outcome waits for the next open. Status can't detect an
+  // outdated extension, so its flag stays until Sync succeeds.
+  function dismissOutcome() {
+    if (!browserSync.running && browserSync.flag !== "chrome_host_update_required") browserSync.dismiss();
+  }
+
+  async function setUpChrome() {
+    chromeSetup = { running: true };
+    try {
+      const { folder } = await ImportService.postApiV1ImportClaudeAiChrome();
+      chromeSetup = { running: false, folder };
+      void refreshChrome();
+    } catch (e) {
+      chromeSetup = { running: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
 
   async function refreshChrome() {
     if (!canSync || activeHost || browserSync.running || document.hidden) return;
@@ -115,10 +272,7 @@
     chromeStatus = null;
     chromeRefused = false;
     signInError = null;
-    // Closing hides a running Sync; its outcome waits for the next open.
-    untrack(() => {
-      if (!browserSync.running) browserSync.dismiss();
-    });
+    untrack(dismissOutcome);
   });
 
   async function connect() {
@@ -129,12 +283,12 @@
     } catch (e) { signInError = e instanceof Error ? e.message : String(e); }
   }
 
-  function sync() {
-    if (!canSync || busy) return;
+  function sync(targetProvider: BrowserSyncPlatform = provider) {
+    if (!canSync || syncDisabled) return;
     error = null;
     signInError = null;
     result = null;
-    void browserSync.start(provider, activeHost, onimported);
+    void browserSync.start(targetProvider, relayHost(targetProvider, host), onimported);
   }
 
   const fileSize = $derived(
@@ -170,8 +324,8 @@
     untrack(() => {
       if (fileInput) fileInput.value = "";
       // Provider pills are disabled while Sync runs, so any outcome here
-      // belongs to the previous provider.
-      if (!browserSync.running) browserSync.dismiss();
+      // belongs to the previous provider; the extension flag belongs to Chrome.
+      dismissOutcome();
       signInError = null;
     });
   });
@@ -325,6 +479,39 @@
   {/if}
 {/snippet}
 
+{#snippet counts(stats: ImportStats)}
+  <div class="result-stats">
+    <div class="stat">
+      <span class="stat-num new">
+        {stats.imported}
+      </span>
+      <span class="stat-lbl">{m.import_new()}</span>
+    </div>
+    <div class="stat">
+      <span class="stat-num updated">
+        {stats.updated}
+      </span>
+      <span class="stat-lbl">{m.import_updated()}</span>
+    </div>
+    {#if stats.skipped > 0}
+      <div class="stat">
+        <span class="stat-num skipped">
+          {stats.skipped}
+        </span>
+        <span class="stat-lbl">{m.import_unchanged()}</span>
+      </div>
+    {/if}
+    {#if stats.errors > 0}
+      <div class="stat">
+        <span class="stat-num errors">
+          {stats.errors}
+        </span>
+        <span class="stat-lbl">{m.import_errors()}</span>
+      </div>
+    {/if}
+  </div>
+{/snippet}
+
 {#if open}
   <Modal
     title={m.import_title()}
@@ -347,36 +534,7 @@
           {m.import_processed({ count: totalProcessed })}
         </p>
 
-        <div class="result-stats">
-          <div class="stat">
-            <span class="stat-num new">
-              {shownResult.imported}
-            </span>
-            <span class="stat-lbl">{m.import_new()}</span>
-          </div>
-          <div class="stat">
-            <span class="stat-num updated">
-              {shownResult.updated}
-            </span>
-            <span class="stat-lbl">{m.import_updated()}</span>
-          </div>
-          {#if shownResult.skipped > 0}
-            <div class="stat">
-              <span class="stat-num skipped">
-                {shownResult.skipped}
-              </span>
-              <span class="stat-lbl">{m.import_unchanged()}</span>
-            </div>
-          {/if}
-          {#if shownResult.errors > 0}
-            <div class="stat">
-              <span class="stat-num errors">
-                {shownResult.errors}
-              </span>
-              <span class="stat-lbl">{m.import_errors()}</span>
-            </div>
-          {/if}
-        </div>
+        {@render counts(shownResult)}
       </div>
     {:else}
       <!-- ── Provider selector ── -->
@@ -419,39 +577,115 @@
               {#if activeHost || chromeState === "signed-out"}
                 <Button size="sm" label={m.import_sync_connect()} ariaLabel={activeHost ? undefined : m.import_sync_signed_out({ site: platform.site })} tone={chromeState === "signed-out" ? "info" : "neutral"} surface={chromeState === "signed-out" ? "soft" : "outline"} disabled={busy} onclick={connect} />
               {/if}
-              <Button size="sm" label={m.import_sync()} tone={chromeState === "signed-out" ? "neutral" : "info"} surface={chromeState === "signed-out" ? "outline" : "soft"} disabled={syncDisabled} onclick={sync} />
+              {#if needsSetup}
+                <Button size="sm" label={m.import_sync_setup()} tone={chromeSetup.folder ? "neutral" : "info"} surface={chromeSetup.folder ? "outline" : "soft"} busy={chromeSetup.running} onclick={setUpChrome} />
+              {/if}
+              <Button size="sm" label={m.import_sync()} tone={chromeState === "signed-out" || (needsSetup && !chromeSetup.folder) ? "neutral" : "info"} surface={chromeState === "signed-out" || (needsSetup && !chromeSetup.folder) ? "outline" : "soft"} disabled={syncDisabled} onclick={() => sync(syncProvider)} />
             {/if}
           {/snippet}
           <div class="chrome-body">
             {#if activeHost}
               <p class="hint">{m.import_claude_desktop_note()}</p>
             {:else if chromeState === "disconnected"}
-              <p class="hint">{m.import_sync_open_chrome()}</p>
+              <p class="hint">{chromeStatus?.launcher_program_missing ? m.import_sync_launcher_missing() : m.import_sync_open_chrome()}</p>
             {:else if chromeState === "connected"}
               <p class="hint">{m.import_sync_tab_note({ site: platform.site })}</p>
             {:else if chromeState === "signed-out"}
               <p class="hint">{m.import_sync_signed_out({ site: platform.site })}</p>
-            {:else if chromeState === "extension-update"}
-              <p class="hint">{m.import_sync_update_app()}</p>
+            {:else if chromeState === "extension-update" && !chromeSetup.folder}
+              <p class="hint">{chromeStatus?.launcher_program_missing ? m.import_sync_launcher_missing() : m.import_sync_update_app()}</p>
             {/if}
-            {#if !activeHost && (chromeState === "extension-update" || chromeState === "disconnected")}
-              <CodeBlock code="agentsview source chrome setup" title={m.import_sync_terminal()} wrapToggle={false} copyLabel={m.import_sync_copy_command()} copiedLabel={m.common_copied()} />
+            {#if needsSetup && chromeSetup.folder}
+              <div class="chrome-folder">
+                <p class="hint">{m.import_sync_extension_folder()}</p>
+                <CopyCommand command={chromeSetup.folder} width="fill" ariaLabel={m.import_sync_copy_folder()} copiedLabel={m.common_copied()} failedLabel={m.common_copy_failed()} />
+              </div>
               <p class="hint">
-                {chromeState === "extension-update" ? m.import_sync_reload_extension({ url: "chrome://extensions" }) : m.import_sync_setup_load({ url: "chrome://extensions" })}
+                {m.import_sync_setup_load({ url: "chrome://extensions" })}
               </p>
             {/if}
+            {#if needsSetup && chromeSetup.error}
+              <Notice tone="error" toneLabel={m.import_sync_setup_failed()} message={chromeSetup.error} />
+            {/if}
+            {#if syncProvider === "chatgpt"}
+              <div class="chatgpt-scope">
+                <span class="hint">{m.import_chatgpt_sync_scope()}</span>
+                <Typeahead
+                  options={scopeOptions}
+                  multiple
+                  values={selectedScopes}
+                  multipleLabel={m.sidebar_selected_count({ countLabel: "{count}" })}
+                  fallbackLabel={m.shared_none()}
+                  placeholder={m.import_chatgpt_sync_scope()}
+                  title={m.import_chatgpt_sync_scope()}
+                  emptyLabel={m.shared_no_matching_projects()}
+                  disabled={busy || loadingProjects || savingProject}
+                  onselect={selectScope}
+                />
+              </div>
+              <form class="chatgpt-project-form" onsubmit={saveProject}>
+                <TextInput
+                  type="url"
+                  block
+                  bind:value={projectURL}
+                  placeholder={m.import_chatgpt_project_url()}
+                  ariaLabel={m.import_chatgpt_project_url()}
+                  disabled={busy || loadingProjects || savingProject || savingSelection}
+                />
+                <div class="chatgpt-project-name">
+                  <TextInput
+                    block
+                    bind:value={projectName}
+                    placeholder={m.import_chatgpt_project_name()}
+                    ariaLabel={m.import_chatgpt_project_name()}
+                    disabled={busy || loadingProjects || savingProject || savingSelection}
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    label={m.import_chatgpt_save_project()}
+                    tone="neutral"
+                    surface="outline"
+                    disabled={busy || loadingProjects || savingProject || savingSelection || !projectURL.trim()}
+                  />
+                </div>
+              </form>
+              {#if savedProjects.length > 0}
+                <ul class="chatgpt-saved-projects">
+                  {#each savedProjects as project (project.id)}
+                    <li>
+                      <span title={project.url}>{project.name}</span>
+                      <IconButton
+                        size="sm"
+                        ariaLabel={m.import_chatgpt_remove_project({ name: project.name })}
+                        disabled={busy || loadingProjects || savingProject || savingSelection}
+                        onclick={() => void removeProject(project.id)}
+                      >
+                        <XIcon size="12" strokeWidth="2" aria-hidden="true" />
+                      </IconButton>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+              {#if projectError}
+                <Notice tone="error" toneLabel={m.import_chatgpt_projects_error()} message={projectError} />
+              {/if}
+            {/if}
             {#if browserSync.error}
-              <Notice tone="error" toneLabel={m.import_sync_failed()} message={browserSync.error} actionLabel={m.shared_retry()} onaction={sync} />
+              <Notice tone="error" toneLabel={m.import_sync_failed()} message={browserSync.error} actionLabel={m.shared_retry()} onaction={() => sync(browserSync.provider)} />
             {/if}
             {#if signInError}
               <Notice tone="error" toneLabel={m.import_sync_sign_in_failed()} message={signInError} />
             {/if}
             {#if !browserSync.running && browserSync.progress && (browserSync.error || browserSync.flag)}
               {@const p = browserSync.progress}
-              <p class="hint">{m.import_processed({ count: p.imported + p.updated + p.skipped + p.errors })}</p>
+              <p class="hint">{m.import_processed({ count: p.imported + p.updated + p.skipped })}</p>
+              {@render counts(p)}
             {/if}
           </div>
         </Card>
+      {:else if isRemoteConnection() || chromeRefused}
+        <Notice tone="info" message={isRemoteConnection() ? m.import_sync_remote_unavailable() : m.import_sync_server_unavailable()} />
       {/if}
 
       {#if !browserSync.running}
@@ -574,6 +808,69 @@
 
   .chrome-body .hint {
     margin-bottom: 0;
+  }
+
+  .chrome-folder {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  /* A folder path wraps flush left, without a command's hanging indent. */
+  .chrome-folder :global(.kit-copy-command__text),
+  .chrome-folder :global(.kit-copy-command__text span.first) {
+    width: auto;
+    padding-left: 0;
+    text-indent: 0;
+  }
+
+  /* On a phone, the status stays beside the title and the buttons wrap
+   * together onto the next row, left-aligned with the title. */
+  @media (max-width: 640px) {
+    :global(.chrome-card .kit-card__actions) {
+      display: contents;
+    }
+  }
+
+  .chatgpt-scope {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-4);
+  }
+
+  .chatgpt-project-form {
+    display: grid;
+    gap: var(--space-2);
+  }
+
+  .chatgpt-project-name {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .chatgpt-saved-projects {
+    display: grid;
+    gap: var(--space-1);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .chatgpt-saved-projects li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  .chatgpt-saved-projects span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* ── Provider strip ── */

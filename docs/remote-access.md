@@ -1,6 +1,7 @@
 ---
 title: Remote Access
 description: Access AgentsView from other devices on your network
+last_edited: 2026-12-22
 ---
 
 By default, AgentsView binds to `127.0.0.1`, so only your local machine can
@@ -8,6 +9,10 @@ reach it. To open the UI from other devices on your network, you need to listen
 on a non-loopback address or put the server behind a proxy, and require a bearer
 token for API access. In current releases, `require_auth` controls bearer-token
 auth.
+
+To use a server as the default for supported CLI reads, configure a
+[default remote read target](/docs/configuration/#default-remote-reads).
+Use `--local` when a supported read should use this workstation instead.
 
 ## Quick setup
 
@@ -84,6 +89,100 @@ token.
 
 When `require_auth` is disabled, normal local loopback use remains ungated.
 
+## Push one archived session
+
+An explicit push can copy one normalized session to another instance. The
+receiver must run normal writable SQLite `serve`. PostgreSQL,
+DuckDB and ClickHouse read servers cannot accept these pushes.
+
+On the receiver, set both operator settings and restart the daemon:
+
+```toml
+require_auth = true
+accept_session_push = true # off by default
+```
+
+On the sender, supply the receiver's bearer token through an environment
+variable or a token file, then select the exact archive ID:
+
+```bash
+agentsview push codex:example --agent codex \
+  --to https://agents.example.com --token-env TEAM_TOKEN --json
+agentsview push example --agent claude \
+  --to https://agents.example.com --token-file /path/to/token --json
+```
+
+The default token variable is `AGENTSVIEW_PUSH_TOKEN`. Tokens cannot be passed
+as literal command arguments. The destination must use HTTPS, except for
+loopback development receivers, and redirects are rejected. A URL mount prefix
+is supported, for example `https://agents.example.com/view`.
+
+Use the canonical stored ID: `codex:<ID>` for Codex, `pi:<ID>` for Pi, and the
+unprefixed ID for Claude. `--agent` verifies the selected row; it does not
+resolve a native ID or search for another session. Missing sessions fail
+without syncing or reading provider files. The sender reads only its local
+SQLite archive, selected by `AGENTSVIEW_DATA_DIR` or the usual home directory.
+
+The selected session's metadata, normalized messages, tool calls and results,
+and usage data leave the archive. Metadata includes its project, working
+directory, branch, timestamps, and derived signals. Parent and child references remain references;
+their sessions are never loaded. Images retained in the selected transcript are
+included, including images read from the source asset directory. Missing, corrupt,
+or oversized image assets stop the push. Raw files, checkpoints, archive-wide
+metadata, and embeddings aren't transferred. Receiver content and image policies
+still apply. Usage-only archives cannot send or receive transcript pushes.
+
+The first accepted transcript is immutable in this version. Retrying it returns
+`"status":"unchanged"` without rewriting the receiver's session or curation,
+even if the sender's metadata, usage, or parent link changes. Retries don't
+update the receiver's parent link.
+A sender archive with a new identity cannot retry a previously accepted ID;
+the receiver reports a conflict even when the transcript is unchanged.
+A changed transcript or an existing session with the same ID returns a conflict;
+there is no force replacement. Finish recording a session before pushing it.
+A retry while the session is in Trash returns a conflict; restore it before retrying.
+If `assets_max_mb` has since deleted an image from a pushed session, pushing it again reports a conflict; the receiver keeps its first copy, images included.
+Permanently deleting a pushed session keeps its receipt, so that ID cannot be
+accepted again, even if the transcript is unchanged.
+There is no command or API to release that receipt.
+Ordinary source ingestion cannot replace a pushed snapshot. Rebuilds reserve
+its ID before parsing and preserve the archived transcript with its receipt.
+Received pushes are not published by the receiver's artifact exchange.
+References in a pushed transcript do not grant writes to other sessions.
+They also never mark the sessions they name as launched by the pushed
+transcript, on the receiver or on its PostgreSQL replicas.
+Successful JSON output contains `session_id`, `agent`, and `status` (`created`
+or `unchanged`). Failures return nonzero and leave stdout empty.
+
+A push to an archive awaiting a required rebuild returns 503 until the rebuild
+finishes.
+The receiver accepts one push at a time, including while reading its upload;
+other pushes receive 503 and can retry after it finishes.
+
+The authenticated endpoint is `POST /api/v1/sessions/ingest`. It accepts only
+versioned, uncompressed JSON up to 64 MiB, including escaping overhead, with
+the artifact format's additional collection limits. Oversize or malformed
+input fails before insertion; sessions are never truncated to fit.
+Use the normal bearer-authenticated listener. The optional restricted signed
+listener does not permit session ingest; configuring a request-signing key
+does not grant that permission or widen its 4 MiB request limit.
+
+## Reports from a hub
+
+Health, projects, usage daily, activity report, and stats use the saved remote.
+Pass `--server` or `--server-token-file` to choose a target explicitly, or
+`--local` to read the workstation archive. An unreachable hub is an error;
+reports do not fall back to local data. For usage daily and activity,
+`--offline` selects the local archive when a remote is saved and prints a note
+to stderr; an explicit `--server` takes precedence. `--no-sync` has no effect
+on remote reads. `usage statusline` always reads the local archive.
+
+Remote stats require a server that advertises session stats. Remote stats use
+the workstation timezone for reporting buckets when `--timezone` is omitted. On
+both the hub and the local archive, a `YYYY-MM-DD` `--since` or `--until` names
+a UTC day. GitHub outcome enrichment uses the hub's credentials. Export and
+token-use remain local and print a notice to stderr when a remote is configured.
+
 ## HTTP remote sync
 
 A `[[remote_hosts]]` entry syncs a remote machine over either HTTP, described
@@ -113,6 +212,13 @@ identity, so a consumer that receives exports from both can tell they describe
 the same machine and count its activity once. A remote running an older
 AgentsView reports no identity, and its sessions keep `host` in exports too.
 
+When the remote has a local AgentsView archive, HTTP and SSH remote sync also
+fetch originating-machine session project identity snapshots (Git remote,
+worktree relationship, and repository project label) incrementally by revision
+and apply them to imported sessions without probing the collector's local
+filesystem. Remotes without an archive or running an older AgentsView continue
+syncing transcripts with unresolved project identity as before.
+
 The daemon on the remote machine must bind to a non-loopback interface by
 setting `host = "0.0.0.0"` with `require_auth = true` in its `config.toml`, or
 every sync fails with a connection-refused error. See
@@ -141,6 +247,10 @@ specific fix:
   loopback, or uses a different port than the URL.
 - DNS and timeout messages point back to the configured `url`.
 
+An HTTP remote that sends nothing for three minutes times out; transfers that
+keep making progress can take longer.
+Each HTTPS sync request opens a fresh connection, including a new TLS handshake.
+
 A bare `agentsview source sync` treats offline, unreachable, and timed-out
 configured HTTP hosts as absent fleet members. It prints a skipped-host progress
 line, continues with local and reachable remote sources, and exits with success
@@ -153,9 +263,17 @@ stop them.
 Run `agentsview source sync` on the collector to sync local sessions and every
 configured host. To have a running collector daemon sync a host periodically,
 set `interval` on its `[[remote_hosts]]` entry; omit `interval` or set it to
-`0s` for manual sync only. See
+`0s` for manual sync only. A PostgreSQL push watcher that owns the archive also
+collects scheduled hosts at startup and on their intervals. See
 [`agentsview source sync`](/docs/commands/#agentsview-sync) for single-host
 selection and failure behavior.
+
+When a remote host stops syncing, the web UI status bar highlights that host in
+red (and adds **Sync failed** on narrow screens). Click, tap, or press Enter on
+the status indicator to view the cause (such as a rejected token, an outdated
+remote, or an unreachable host) and when that host last synced successfully.
+`GET /api/v1/sync/status` exposes the same per-host status for scripts and
+monitoring.
 
 ## SSH remote sync
 
@@ -222,6 +340,18 @@ exiting, and then ends. Nothing stays running on the remote. AgentsView
 compresses responses with zstd and turns off ssh compression so the stream is
 not compressed twice.
 
+Each SSH host decides which agent directories it sends. The remote reads its
+own `agents.<id>.dirs` settings and agent environment variables, and an
+environment variable wins over the setting. Those settings live in the remote's
+`config.toml`, in `~/.agentsview/` or the directory `AGENTSVIEW_DATA_DIR` names
+on the remote. The same settings on the collector don't apply to SSH hosts.
+Write remote dirs as absolute paths or `~/...`. To see which directories a host
+offered, check the collector's log for one `advertised roots` line per agent, or
+a `no agent roots advertised` line. The log is `debug.log` in the collector's
+data directory, or `<backend>-watch.log` there when a replica push watcher runs
+the sync. The line is written before any sessions transfer, so a later error can
+leave roots listed with nothing synced.
+
 ### Where the binary comes from
 
 At the start of each sync, one `ssh` call reports the remote platform and looks
@@ -274,6 +404,8 @@ AgentsView reports that as a failure instead of skipping the host.
 
 - Remotes must run Linux or macOS on amd64 or arm64. Windows remotes are not
   supported.
+- The remote account needs `sh`, `tar`, `gzip`, `mktemp`, `find`, and `uname`
+  on its `PATH`.
 - Release Linux binaries link against glibc. On a remote with an older glibc,
   the check after install fails and the error shows its output.
 - Discovery sees the environment of a non-interactive SSH session. Variables set
@@ -418,6 +550,13 @@ sessions never enter the manifest, the archive, or the mirror:
   `workspaceStorage/<hash>/chatSessions/` and
   `globalStorage/{emptyWindowChatSessions,transferredChatSessions}/`, plus each
   exporting workspace's `workspace.json` for project attribution.
+- **Gemini CLI** exports only chat recordings under `tmp/<project>/chats/`, plus
+  `projects.json` and `trustedFolders.json` for project attribution.
+- **OpenCode** exports only its session databases, their write-ahead logs, and
+  the `storage/` directory.
+- **Antigravity** and **Antigravity CLI** export only `annotations/`,
+  `conversations/`, `brain/`, and the `conversation_summaries.db` files. The CLI
+  adds `implicit/`, `cache/`, and `history.jsonl`.
 - **Zed** exports `threads/threads.db` as a consistent SQLite snapshot taken
   with the online backup API, so committed write-ahead-log data arrives as one
   standalone database without `-wal` or `-shm` sidecars. Hermes state databases
@@ -444,8 +583,11 @@ A full HTTP transfer happens in these cases:
 
 - the per-host mirror is new or was removed
 - every manifest file is missing or changed
-- a delta request is rejected after a manifest succeeded, in which case the
-  collector retries once with a full archive
+- a remote refuses a delta request after a manifest succeeded, in which case
+  the collector retries once with a full archive
+
+A timeout (HTTP 408), rate limit (429), or server error (5xx except 501)
+fails the host's sync. The next sync retries the changed files.
 
 Windsurf's curated export is also fetched in full on every sync, independently
 of the directory-scoped archive decision.
@@ -654,8 +796,9 @@ If the UI flashes and then the dashboard or **Settings** page fails, inspect the
 | `/api/v1/settings` returns `403 Forbidden`    | The browser host or origin was rejected    | Restart with `agentsview serve --public-url <exact-browser-origin>`          |
 | `/api/v1/settings` goes to an unexpected host | The frontend has a saved remote server URL | Clear `localStorage.getItem("agentsview-server-url")` for this site          |
 
-To clear an unintended saved server URL, run this in the browser console and
-reload:
+In Desktop builds after 0.52.0, use **Settings → Remote access → Disconnect**
+to return to the local server. In a browser, you can also clear an unintended
+saved server URL in the console and reload:
 
 ```js
 localStorage.removeItem("agentsview-server-url")
@@ -671,10 +814,10 @@ returns `503` with a JSON body that has an `error` field set to
 for local archives but can be tight for large shared datasets.
 
 Long-running routes are exempt from this deadline. They include session and
-content search, session statistics, usage summaries, comparisons, and top
-sessions, activity report sessions, Kata status, single-session sync, archive
-maintenance, friction reviews, and conversation export. Cancelling a search
-request stops its search. A reverse proxy may impose its own timeout.
+content search, session statistics, usage summaries, hourly usage, comparisons,
+and top sessions, activity report sessions, Kata status, single-session sync,
+archive maintenance, friction reviews, and conversation export. Cancelling a
+search request stops its search. A reverse proxy may impose its own timeout.
 
 To raise the deadline, pass `--write-timeout` with a Go duration. Both the local
 SQLite server and the PostgreSQL read server accept this flag:
@@ -776,6 +919,17 @@ You can also configure remote access from the **Settings** page. In the
 - toggle `require_auth`
 - view the auto-generated auth token
 - connect the frontend to another AgentsView server by URL and token
+
+Desktop builds after 0.52.0 remember the selected server and token across
+local port changes. On upgrade, Desktop can only import a choice saved for the
+current address and port. If the port has changed, connect once more. Browsers
+and older desktop builds keep the choice per site. The CLI's default remote
+target is independent of this setting.
+
+If Desktop can't read the saved connection, it waits before opening an archive.
+Choose **Retry** to read the settings again or **Use local archive this time**
+to open the local archive without changing the saved connection. The next page
+load tries the saved connection again.
 
 ![Settings remote access](/docs/assets/generated/screenshots/settings-remote.png)
 

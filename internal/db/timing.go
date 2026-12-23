@@ -15,6 +15,7 @@ import (
 // All durations are in milliseconds. *int64 fields are null when the
 // underlying execution interval is unknown or incomplete.
 type SessionTiming struct {
+	PromptSkills    []PromptSkills  `json:"prompt_skills,omitempty"`
 	SessionID       string          `json:"session_id"`
 	TotalDurationMs int64           `json:"total_duration_ms"`
 	ToolDurationMs  int64           `json:"tool_duration_ms"`
@@ -45,6 +46,7 @@ type TurnTiming struct {
 }
 
 type CallTiming struct {
+	CallIndex         int     `json:"call_index"`
 	ToolUseID         string  `json:"tool_use_id"`
 	ToolName          string  `json:"tool_name"`
 	Category          string  `json:"category"`
@@ -59,6 +61,7 @@ type CallTiming struct {
 // query. Both SQLite and PG mirrors scan into this shape and pass slices
 // to AssembleTiming.
 type TurnRow struct {
+	DirectSkills     SkillInvocations
 	MessageID        int64
 	Ordinal          int64
 	Timestamp        string
@@ -75,12 +78,14 @@ type TurnRow struct {
 // All backends pass raw execution evidence to AssembleTiming.
 type CallRow struct {
 	MessageID         int64
+	CallIndex         int
 	ToolUseID         string
 	ToolName          string
 	Category          string
 	SkillName         *string
 	SubagentSessionID *string
 	InputJSON         string
+	FilePath          string
 	ExecutionStart    string
 	ExecutionEnd      string
 	SubagentStart     string
@@ -124,7 +129,7 @@ func (db *DB) queryTurnRows(
 		    ELSE m2.delta_ms
 		  END AS turn_duration_ms,
 		  m2.role, m2.is_system, m2.is_system_prefixed,
-		  m2.source_subtype, m2.content_length
+		  m2.source_subtype, m2.content_length, m2.direct_skills
 		FROM (
 		  SELECT
 		    m.*,
@@ -159,7 +164,7 @@ func (db *DB) queryTurnRows(
 		var dur sql.NullInt64
 		if err := rows.Scan(
 			&r.MessageID, &r.Ordinal, &ts, &hasFlag, &dur,
-			&r.Role, &r.IsSystem, &r.IsSystemPrefixed, &r.SourceSubtype, &r.ContentLength,
+			&r.Role, &r.IsSystem, &r.IsSystemPrefixed, &r.SourceSubtype, &r.ContentLength, &r.DirectSkills,
 		); err != nil {
 			return nil, err
 		}
@@ -211,12 +216,13 @@ func (db *DB) queryCallRows(
 	rows, err := db.getReader().QueryContext(ctx, `
 		SELECT
 		  tc.message_id,
+		  tc.call_index,
 		  tc.tool_use_id,
 		  tc.tool_name,
 		  tc.category,
 		  tc.skill_name,
 		  tc.subagent_session_id,
-		  tc.input_json,
+		  tc.input_json, COALESCE(tc.file_path, ''),
 		  `+toolExecutionStartedSQL+` AS execution_started_at,
 		  `+toolExecutionCompletedSQL+` AS execution_completed_at
 		  ,s_sub.started_at
@@ -225,7 +231,7 @@ func (db *DB) queryCallRows(
 		JOIN messages m ON m.id = tc.message_id
 		LEFT JOIN sessions s_sub ON s_sub.id = tc.subagent_session_id
 		WHERE tc.session_id = ?
-		ORDER BY tc.message_id, tc.id
+		ORDER BY tc.message_id, COALESCE(tc.call_index, 2147483647), tc.id
 	`, sessionID)
 	if err != nil {
 		return nil, err
@@ -235,14 +241,18 @@ func (db *DB) queryCallRows(
 	var out []CallRow
 	for rows.Next() {
 		var r CallRow
+		var callIndex sql.NullInt64
 		var toolUseID, inputJSON sql.NullString
 		var skill, sub, executionStarted, executionCompleted, subagentStarted, subagentEnded sql.NullString
 		if err := rows.Scan(
-			&r.MessageID, &toolUseID, &r.ToolName, &r.Category,
-			&skill, &sub, &inputJSON, &executionStarted, &executionCompleted,
+			&r.MessageID, &callIndex, &toolUseID, &r.ToolName, &r.Category,
+			&skill, &sub, &inputJSON, &r.FilePath, &executionStarted, &executionCompleted,
 			&subagentStarted, &subagentEnded,
 		); err != nil {
 			return nil, err
+		}
+		if callIndex.Valid {
+			r.CallIndex = int(callIndex.Int64)
 		}
 		if toolUseID.Valid {
 			r.ToolUseID = toolUseID.String
@@ -299,13 +309,16 @@ func AssembleTiming(
 	intervals := assembleTurnActivity(out, sess, turns, calls, now)
 	callsByMsg := map[int64][]CallTiming{}
 	for i, r := range calls {
+		pos := len(callsByMsg[r.MessageID])
+		callIndex := max(pos, r.CallIndex)
 		c := CallTiming{
+			CallIndex:         callIndex,
 			ToolUseID:         r.ToolUseID,
 			ToolName:          r.ToolName,
 			Category:          r.Category,
 			SkillName:         r.SkillName,
 			SubagentSessionID: r.SubagentSessionID,
-			InputPreview:      makeInputPreview(r.Category, r.ToolName, r.InputJSON),
+			InputPreview:      makeInputPreview(r.Category, r.ToolName, r.InputJSON, r.FilePath),
 		}
 		if interval := intervals[i]; interval != nil {
 			v := interval.end - interval.start
@@ -314,6 +327,7 @@ func AssembleTiming(
 		callsByMsg[r.MessageID] = append(callsByMsg[r.MessageID], c)
 	}
 
+	out.PromptSkills = promptSkills(turns, callsByMsg)
 	for _, t := range turns {
 		if !t.HasToolUse {
 			continue
@@ -429,7 +443,11 @@ type inputPreviewArgs struct {
 // (category Bash, args under "cmd") shares an arm with Claude's Bash
 // (args under "command"). Falls back to the raw tool name when the
 // category is too generic ("Tool", "Other") to identify arg shape.
-func makeInputPreview(category, toolName, inputJSON string) string {
+func makeInputPreview(category, toolName, inputJSON, filePath string) string {
+	const maxLen = 100
+	if filePath != "" {
+		return stringutil.TruncateRunes(filePath, maxLen, "…")
+	}
 	if inputJSON == "" {
 		return ""
 	}
@@ -474,6 +492,5 @@ func makeInputPreview(category, toolName, inputJSON string) string {
 		raw = pickStr(args.FilePath, args.Path, args.Pattern, args.Command, args.Cmd)
 	}
 
-	const maxLen = 100
 	return stringutil.TruncateRunes(raw, maxLen, "…")
 }

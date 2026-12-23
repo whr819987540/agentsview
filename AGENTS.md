@@ -1,74 +1,184 @@
 # Agent Instructions
 
-## Scope
+AgentsView is a local-first archive, daemon, CLI, and web UI (plus a Tauri
+desktop wrapper) for developers who run multiple AI coding agents. Upstream
+agents store transcripts, tool calls, and token usage in scattered,
+tool-specific formats and often prune or rotate old files. AgentsView
+continuously discovers, parses, indexes, and serves that history on the user's
+machine so developers can browse sessions, search transcripts, and track costs
+across agents, models, and projects without uploading local work to a hosted
+service.
 
-- These rules apply to all agent work in this repository.
-- Requests to review, analyze, or explain are read-only unless the user also
-  asks for changes.
-- Read every focused guide whose route matches the task before editing files.
-- More specific instructions override broader ones.
-- Keep `CLAUDE.md` as a symlink to this file. Record new durable rules here or
-  in the matching focused guide.
+## System Architecture and Boundaries
 
-## Task Routes
+- **SQLite is the durable archive (`internal/db/`):** Because upstream agent
+  logs can disappear, the local SQLite database is persistent user data, not a
+  disposable cache. Schema and parser changes must migrate in place and resync
+  selectively—never delete, drop, truncate, or recreate SQLite to handle
+  data-version changes.
+- **Single-process daemon (`cmd/agentsview/`, `internal/sync/`,
+  `internal/parser/`, `internal/server/`):** Session discovery, file watching,
+  fallback polling, incremental parsing, usage-cache backfill, and the
+  HTTP/SSE API share one process. The embedded Svelte 5 UI (`frontend/`), CLI
+  commands, MCP tools, and Tauri desktop app (`desktop/`) talk to this daemon
+  rather than maintaining competing writers.
+- **Source instances and read-only mirrors (`internal/readbase/`,
+  `internal/postgres/`, `internal/clickhouse/`):** A local source instance
+  owns ingestion and project corrections (see [domain terms](CONTEXT.md)) and
+  can replicate to PostgreSQL/CockroachDB or ClickHouse for multi-machine
+  read-only serving. Shared replica catalog, analytics, and transcript read
+  contracts live in `internal/readbase/` so mirror backends stay aligned with
+  SQLite behavior.
+- **Full-text and semantic search (`internal/db/`, `internal/vector/`):**
+  Full-text search relies on SQLite FTS5 (`-tags fts5`), with optional local
+  embeddings for semantic and hybrid search.
+- **Local-first trust and privacy:** The daemon binds loopback by default and
+  validates `Host` headers against DNS rebinding. Because real archives hold
+  private codebases, prompts, and credentials, tracked code, tests, fixtures,
+  documentation, commit messages, and PR text must use synthetic data only.
 
-| Task or path                                                                    | Read before editing                                                |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| Features, bug fixes, tests, or test helpers                                     | `docs/agents/testing.md`                                           |
-| SQLite, PostgreSQL, CockroachDB, ClickHouse, archive resync, or storage queries | `docs/agents/storage.md`                                           |
-| Database or Go backend optimizations, including read, sync, and push paths      | `docs/agents/storage.md`                                           |
-| Watchers, polling, sync scheduling, background work, or memory investigations   | `docs/agents/background-work.md`                                   |
-| Build commands, toolchains, CI build tags, or dependencies                      | `docs/agents/build.md`                                             |
-| S3 ingest, `S3Provider`, or `Source.S3Discovery`                                | `docs/agents/s3-providers.md`                                      |
-| Any frontend file                                                               | `frontend/AGENTS.md`                                               |
-| Frontend controls, styling, or reusable components                              | `frontend/AGENTS.md` and `DESIGN.md`                               |
-| Merging upstream into this fork                                                 | `docs/fork/upstream-merge.md` and `docs/fork/merge-preferences.md` |
+Requests to review, analyze, or explain are read-only unless changes are also
+requested. More specific guides override broader ones. Rely on hooks and linters
+(`prek run`, `prek run --stage pre-push`, `make lint`, `make docs-check`) for
+mechanical checks, and read every matching owning guide below before editing.
+Keep `CLAUDE.md` as a symlink to this file, record new durable rules here or in
+the matching owning guide, and treat `README.md` and `Makefile` as the sources
+for project facts, setup, and commands.
 
-The `README.md` and `Makefile` are the sources for project facts, setup, and
-commands. Do not copy their catalogues into this file.
+## Where to Read Next
 
-For CI runner selection and caching, read the
-[CI runner policy](docs/agents/build.md#ci-runner-policy).
+| When touching...                                                                        | Read first                                                                                      |
+| --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Features, bug fixes, tests, or test helpers (loopback listen, `deadlinetest`)           | [Testing rules](docs/agents/testing.md)                                                         |
+| SQLite, PostgreSQL, CockroachDB, ClickHouse, archive resync, or storage/backend tuning  | [Storage rules](docs/agents/storage.md)                                                         |
+| Watchers, polling, sync scheduling, background work, or memory investigations           | [Background work](docs/agents/background-work.md)                                               |
+| Build commands, toolchains, CI build tags, CI runner policy, merge queue, or deps       | [Build rules](docs/agents/build.md)                                                             |
+| S3 ingest, `S3Provider`, or `Source.S3Discovery`                                        | [S3 provider rules](docs/agents/s3-providers.md)                                                |
+| Any frontend file                                                                       | [Frontend instructions](frontend/AGENTS.md)                                                     |
+| Frontend controls, styling, accessibility, or reusable components                       | [Frontend instructions](frontend/AGENTS.md), [Design guide](DESIGN.md), [Product](PRODUCT.md)   |
+| Domain terminology (projects, mapping rules, observed folders, mirrors)                 | [Domain language](CONTEXT.md)                                                                   |
+| Provider formats, parsers, usage/cost accounting, or new providers (reverify in change) | [Session format sources](docs/internal/session-format-sources.md)                               |
+| Public/internal docs, writing style, changelogs, release notes, screenshots, deploy     | [Docs maintainer guide](docs/README.md), [Capture guide](docs/screenshots/README.md)            |
+| Merging upstream into this fork                                                         | [Merge guide](docs/fork/upstream-merge.md), [Merge preferences](docs/fork/merge-preferences.md) |
 
-The `CI gate` job runs on a Namespace profile that uses Namespace's
-[Restricted access level](https://namespace.so/docs/solutions/github-actions/runner-controls/access-levels),
-which disables workload access to Namespace features and APIs. GitHub fork
-approvals, token permissions, and secrets are separate controls.
+## Build and Checks
 
-Namespace profiles exist only upstream. This fork disables upstream's CI
-workflows and runs its own checks in `fork-checks.yml` and `fork-cjk-fts.yml`
-on GitHub-hosted runners; see
+Run checks and retries with the inherited `PATH`. If a tool is missing, tell the
+user which command needs it. Do not locate another executable, change `PATH`, or
+source the Go toolchain helper in your shell. The Makefile and test fixtures
+handle their own toolchain setup.
+
+Upstream's CI runs partly on Namespace runner profiles that exist only upstream.
+This fork disables upstream's CI workflows and runs its own checks in
+`fork-checks.yml` and `fork-cjk-fts.yml` on GitHub-hosted runners; see
 [CI workflow runners](docs/fork/upstream-merge.md#ci-workflow-的-runner).
 
-## Roborev
+- **Go** (Go 1.27+, `CGO_ENABLED=1`, `-tags fts5`, `-trimpath`): run focused
+  tests with
+  `make test TEST_PACKAGES=./internal/<pkg> TEST_ARGS='-run <Name>'` (or
+  `make test-short`, `make test`, `make build-go`). The `make` targets restore
+  the LiteLLM pricing snapshot and stage the SQLite header automatically;
+  direct `go` commands need `make pricing-snapshot` once in a fresh checkout.
+  After changing Go code, run `go fmt ./...` and `make vet` before committing.
+- **Test cleanup order**: stop a worker, watcher, or server and wait for it to
+  exit in a `t.Cleanup` registered after the cleanups that remove its temp
+  directory and close its database, so it runs before them. Remove that
+  directory and close that database in a `t.Cleanup` too, since a `defer` runs
+  before every cleanup.
+- **Lint, hooks, and docs**: `make lint` (`golangci-lint`, `kennlint`,
+  `nilaway`), `make docs-check`, `prek run` (pre-commit: lint config/SQL
+  checks and `mdformat`), and `prek run --stage pre-push`.
+- **Frontend**: `make test-frontend` (Node.js), `bun run --cwd frontend check`,
+  and `bun run --cwd frontend check:vp`.
+- Run relevant checks before committing when practical; state in handoff any
+  check that could not run. Preserve observable behavior and update
+  documentation when behavior changes.
 
-- Never run `roborev review` unless the user asks for it.
-- Never invoke a roborev skill, including `roborev-fix` or
-  `roborev-design-review-branch`, unless the user asks for that skill.
-- Other roborev commands may be used when they fit the task.
+## Code Conventions
 
-## Git and Delivery
+- Prefer the standard library over new dependencies, and keep emojis out of code
+  and output so CLI, logs, and UI stay technical and predictable.
+- **UTF-8 truncation**: use `internal/stringutil.SafeTruncate` for byte-limited
+  display text (add suffixes at the call site and reserve their bytes when the
+  limit includes them) and `internal/stringutil.TruncateRunes` for rune-count
+  limits (the limit excludes the suffix). Keep byte and rune limits distinct;
+  both assume valid UTF-8 and do not sanitize malformed input.
+- **Go contexts**: any function that does I/O, queries a database, calls a
+  process or service, sleeps, retries, or waits on a channel takes
+  `ctx context.Context` first and forwards it. Cobra commands start from
+  `cmd.Context()`; give callers the context-taking function rather than adding
+  `context.Background()` wrappers. Pass contexts as arguments—only interface
+  adapters (such as `internal/ctxio`) and lifetime owners (server base
+  context, background coordinators) may store one. Detach only work that must
+  outlive its caller: use `context.WithoutCancel(ctx)` for caller cleanup and
+  `t.Cleanup`, and `context.Background()` for shared work belonging to no
+  single caller (see
+  [usage cache backfill](docs/agents/background-work.md#usage-cache-backfill));
+  bound detached work and comment why. Because `make lint` compiles only
+  `fts5` files, review `pgtest`, `chtest`, and `s3test` files by hand.
+- **Provider parsers**: parse what the producer writes. Read the producer's
+  source, shipped bundle, or a recorded artifact before handling a field: a
+  NOT NULL column needs no NULL handling, a field the producer always sets
+  needs no fallback, and an enum needs only the values the producer emits. Add
+  a fallback, default, clamp, or skip only for a state that evidence shows the
+  producer writes, and cite it in the provider's
+  [format provenance](docs/internal/session-format-sources.md) entry.
+- **Session and event IDs**: treat session, thread, message, and event IDs as
+  unique. Coding agents mint them as UUIDs or other random IDs, so one ID
+  names one conversation or event across every store a provider reads. Declare
+  `SharedSessionIDs` or add ID-collision handling only when producer source
+  shows two stores holding the same ID, and record that source in the
+  provenance entry.
 
-1. Check the branch state before editing. Do not create or switch branches
-   without the user's permission. A Codex-managed detached worktree may
-   receive commits; leave branch creation to the user or app.
+## Operational Safety
+
+- **SQLite archive**: read [Storage rules](docs/agents/storage.md) before any
+  archive, database, parser-resync, or storage change.
+- **Live systems and local work**: do not revert user work or unrelated local
+  changes or run destructive git commands unless asked. Never install over a
+  live binary, run migrations against production, or write to live data
+  directories without permission; use isolated scratch data (such as
+  `make dev-snapshot`) for branch builds and profiling. For login or OAuth,
+  give the user the exact command instead of driving the interactive flow.
+- **Private data boundary**: keep private project names, hostnames, personal
+  identities, infrastructure details, and absolute user paths out of code,
+  tests, fixtures, documentation, commit messages, and pull request text, and
+  scrub private data before publishing.
+- **Roborev**: never run `roborev review` or invoke a roborev skill (including
+  `roborev-fix` or `roborev-design-review-branch`) unless the user asks for
+  it. Other `roborev` commands may be used when they fit the task.
+
+## Git and Pull Requests
+
+1. Check branch state before editing; do not create or switch branches without
+   permission (a Codex-managed detached worktree may receive commits; leave
+   branch creation to the user or app).
 1. Make every change that needs a new branch in its own git worktree under
    `.worktrees/`, which `.gitignore` excludes. Never create or switch branches
    in the main checkout, because another session may be working there. Create
    the worktree from the latest `origin/main`, for example
    `git worktree add .worktrees/<topic> -b <branch> origin/main`, and edit,
-   build, test, and commit inside it. Each worktree needs its own `npm ci` and
-   frontend build. Give its dev servers and e2e runs their own ports and
-   scratch data directories. After the pull request merges, remove the
-   worktree with `git worktree remove` and delete its local branch.
-1. Commit every turn that changes tracked files. Do not make empty commits. If a
-   turn is read-only or changes only ignored files, say that no commit was
-   made.
-1. Keep commits focused. Write commit messages and pull request titles as
-   [Commit Messages](#commit-messages) requires.
-1. Do not amend, squash, rebase, or pull unless the user asks. Push feature
-   branches as the delivery rule below describes; push anything else only when
-   the user asks.
+   build, test, and commit inside it. Each worktree needs its own
+   `bun install --frozen-lockfile` in `frontend/` and its own frontend build.
+   Give its dev servers and e2e runs their own ports and scratch data
+   directories. After the pull request merges, remove the worktree with
+   `git worktree remove` and delete its local branch.
+1. Commit every turn that changes tracked files (no empty commits; if a turn is
+   read-only or changes only ignored files, say that no commit was made). Keep
+   commits focused. Do not amend, squash, rebase, or pull unless asked. Push
+   feature branches as the delivery rule below describes; push anything else
+   only when asked.
+1. Use Conventional Commits (`type(scope): summary`; types: `feat`, `fix`,
+   `perf`, `refactor`, `test`, `docs`, `build`, `ci`, `chore`; `!` before `:`
+   plus a `BREAKING CHANGE:` footer for breaking changes) for commits and PR
+   titles. Upstream squash-merges pull requests, so the PR title becomes the
+   commit subject there; this fork merges them with a merge commit. The type
+   drives releases, version bumps, and release notes.
+1. Do not add generated-with lines, attribution blocks, validation footers, or
+   command transcripts to commit messages. Upstream's `Co-authored-by:` and
+   `Model used:` requirements in
+   [Contributing](docs/contributing.md#ai-assisted-contributions) apply only to
+   pull requests sent to upstream, not to this fork.
 1. Watch GitHub Actions runs without being asked. Start right after every
    push, and again as soon as a pull request is opened, whether you or the
    user opened it. Watch every run for the head commit: the runs its push
@@ -85,11 +195,6 @@ on GitHub-hosted runners; see
    result without waiting to be asked. When a run fails, read
    `gh run view <run-id> --log-failed`, name the cause, and fix it when the
    change caused it.
-1. Do not add generated-with lines, attribution blocks, validation footers, or
-   command transcripts to commit messages. Upstream's `Co-authored-by:` and
-   `Model used:` requirements in
-   [Contributing](docs/contributing.md#ai-assisted-contributions) apply only to
-   pull requests sent to upstream, not to this fork.
 1. Deliver every change through a pull request from its feature branch, and
    merge it without waiting to be asked: the user asks for a branch to land its
    change on `main`. Once the change is committed and its local checks pass:
@@ -109,210 +214,24 @@ on GitHub-hosted runners; see
    Stop and report instead of merging when a run fails for a reason the change
    did not cause, when the pull request has conflicts, or when the user asked to
    review it first.
-
-## Commit Messages
-
-Commit subjects must use the Conventional Commits format. Upstream
-squash-merges pull requests, so the PR title becomes the commit subject there;
-this fork merges them with a merge commit. PR titles use the same format.
-
-```text
-type(scope): summary
-```
-
-The scope is optional and names the part of the project the change touches. Use
-one of these types:
-
-- `feat`: a new capability users can see or use.
-- `fix`: a bug fix users can notice.
-- `perf`: faster or lighter behavior users can notice.
-- `refactor`, `test`, `docs`, `build`, `ci`, or `chore`: a change that leaves
-  product behavior as it was.
-
-Mark a breaking change with `!` before the colon, as in
-`feat(api)!: remove the v1 endpoints`, and describe the break in a
-`BREAKING CHANGE:` footer at the end of the commit body or PR description.
-
-This format is required. Releases and release notes are generated from these
-messages: the type decides whether a change appears in the notes and under which
-heading, and the version bump follows the largest change since the last release,
-from a breaking change to `feat` to `fix`.
-
-## Safety
-
-- Do not revert user work or unrelated local changes unless the user asks.
-- Avoid destructive git commands unless the user asks.
-- Never install over a live binary, run migrations against production, or write
-  to live data directories without permission. Use isolated scratch data for
-  branch builds and profiling.
-- For login or OAuth, give the user the exact command instead of driving the
-  interactive flow.
-- SQLite is the persistent archive. Never delete, drop, truncate, or recreate it
-  to handle data-version changes. Read `docs/agents/storage.md` before any
-  archive, database, parser-resync, or storage change.
-
-## Content and Publishing
-
-- Keep private project names, hostnames, personal identities, infrastructure
-  details, and absolute user paths out of code, tests, fixtures,
-  documentation, commit messages, and pull request text. Run the private-data
-  scrub before publishing.
-- Write changelog entries in plain language for people who do not live in the
-  codebase. Lead each entry with the outcome a user or operator will notice.
-  Put implementation details after that outcome, and include them only when
-  they help the reader act or understand a limit.
-- Keep pull request titles and descriptions in sync with the current diff.
-- Do not post pull request or issue comments unless the user asks.
-
-## Documentation
-
-- Write for the person trying to use or maintain AgentsView. Lead with the
-  outcome, name who does what, use short sentences, and explain unfamiliar
-  terms.
-- Organize around reader questions. Put purpose and current capabilities first;
-  separate limitations and future work. Use only the sections the topic needs.
-- Give each bullet one main idea. Use numbered steps for sequences, paragraphs
-  for rationale, and tables or diagrams when they clarify a comparison or
-  flow.
-- State rules directly. Preserve exact commands, field names, authorization
-  checks, limits, and failure behavior when simplifying the wording.
-- Give each fact an owning guide or reference and link to it elsewhere. Update
-  that section instead of appending a narrative of the latest change. Indexes
-  should route readers, not repeat implementation status.
-- Describe current architecture separately from approved but unbuilt work,
-  proposals, and historical decisions. Preserve rationale, approvals, and
-  active exceptions with their removal conditions. Label superseded designs
-  and keep them outside normal navigation.
-- Keep the website, its Markdown companions, README, and documentation on
-  message. Distinguish the latest release from newer `main` functionality.
-  Follow [docs/README.md](docs/README.md) for the publishing layout and
-  checks.
-- Verify release notes against the release tags and source. Credit contributors
-  from merged pull requests or commit history; do not infer contributions from
-  names or issue participation alone.
-- Regenerate the full screenshot set for every release and store it on the
-  `docs-generated-assets` orphan branch. Add captures for new visible
-  features, inspect the images, and preview the assembled website locally
-  before opening the release documentation pull request. Follow
-  `docs/screenshots/README.md`.
-
-## Definition of Done
-
-- Follow every focused guide matched by the task routes above.
-- Run relevant checks before committing when practical. If a check cannot run,
-  state that in the handoff.
-- After changing Go code, run `go fmt ./...` and `go vet ./...` before
-  committing.
-- Preserve observable behavior and update documentation when behavior changes.
-
-## Provider Format Provenance
-
-When adding a provider, changing its format or usage/cost accounting, or
-investigating a provider release, new artifact generation, parser bug, or usage
-discrepancy, consult `docs/internal/session-format-sources.md` and reverify or
-update its evidence entry in the same change.
-
-## Project Map
-
-agentsview syncs local AI agent sessions into SQLite, serves a Svelte 5 web UI,
-and can replicate data to PostgreSQL or ClickHouse.
-
-- `cmd/agentsview/`: CLI and server entry points
-- `internal/db/`: SQLite archive and search
-- `internal/readbase/`: shared replica catalog, analytics, session and
-  transcript reads, and read-only stubs
-- `internal/postgres/`: PostgreSQL sync and read store
-- `internal/clickhouse/`: ClickHouse sync and read store
-- `internal/parser/`: agent session parsers
-- `internal/server/`: HTTP API and SSE
-- `internal/sync/`: discovery, file watching, and sync
-- `internal/vector/`: semantic and hybrid search
-- `frontend/`: Svelte 5 application
-
-## Conventions
-
-- Prefer the standard library over new dependencies.
-- Use `internal/stringutil.SafeTruncate` for byte-limited display text. Add
-  truncation markers at the call site and reserve their bytes when the limit
-  includes them. Use `internal/stringutil.TruncateRunes` for rune-count
-  limits; its limit excludes the supplied suffix. Keep rune-count limits
-  distinct from byte limits. Both helpers assume valid UTF-8 and do not
-  sanitize malformed input.
-- Do not use emojis in code or output.
-- Tests must bind loopback (`127.0.0.1:0` or `[::1]:0`, or `httptest`, which
-  already does). A wildcard listen (`0.0.0.0`, `[::]`, bare `:0`) makes the
-  host firewall prompt for the test binary, and because `go test` relinks it
-  into a fresh temporary directory every run, the prompt returns every run. A
-  test that genuinely needs wildcard bind semantics must call
-  `internal/testutil.RequireWildcardListen(t)` first, which skips it on local
-  Windows runs unless `CI=true`. `AGENTSVIEW_TEST_WILDCARD_LISTEN=1` enables
-  these tests; `0` skips them on every platform.
-- Format Markdown with `mdformat --wrap 80` when `mdformat` and
-  `mdformat-tables` are available.
-
-## Go Contexts
-
-- A function that does I/O, queries a database, calls a process or service,
-  sleeps, retries, or waits on a channel takes `ctx context.Context` first and
-  passes it on. Cobra commands start from `cmd.Context()`. Do not add a
-  wrapper that calls `context.Background()` for callers without a context;
-  give them the context-taking function.
-- Pass contexts as arguments. Only types that adapt a context to another
-  interface, such as `internal/ctxio`, and owners of a lifetime, such as the
-  server's base context or a background coordinator, may store one.
-- Detach only work that must outlive its caller: shutdown, final flushes,
-  cleanup after cancellation, and shared work that one waiter must not cancel
-  (see
-  [usage cache backfill](docs/agents/background-work.md#usage-cache-backfill)).
-  Cleanup that finishes one caller's work uses `context.WithoutCancel(ctx)`.
-  Shared work that belongs to no single caller starts from
-  `context.Background()`, so it carries no caller's request values. Bound
-  detached work and say why in a comment.
-- Tests use `t.Context()`. Inside `t.Cleanup`, where `t.Context()` is already
-  canceled, use `context.WithoutCancel(t.Context())`.
-- `make lint` checks part of this with `noctx`, `usetesting`, `fatcontext`, and
-  govet `lostcancel`. It compiles only `fts5` files, so check `pgtest`,
-  `chtest`, and `s3test` files by hand.
-
-## Pull Requests
-
-- Pull requests must have a user-facing benefit or improve the developer
-  experience, and the body must say which one.
-- Write issues and pull requests in English.
-- Write summary-only pull request descriptions. Do not add test plans,
-  checklists, command transcripts, or sections named Tests, Testing,
-  Verification, or Test plan.
-- Explain what the code does now, why it changed, tradeoffs, limits, and where
-  reviewers should look.
-
-## Before opening a pull request
-
-- Build for a use you have. Run the change on your own real data, such as an
-  export, archive, or photo library, and say in the body what it did there. If
-  nothing you use needs it yet, don't open it.
-- Make it useful if nothing after it merges. Don't add code that works only once
-  a later PR lands, or a guard for something `main` can't do yet.
-- Start from what the repo already does. Find the closest command, importer,
-  query, or library it already uses, extend it, and name it in the body. If it
-  can't be extended, say why.
-- Add only what the change uses now. Leave out options, states, paging, flags,
-  and API surface until something calls them.
-- Review your diff as a maintainer would: cut what `main` already does and
-  anything without a caller.
-- When review findings keep landing in the same code, rethink the design there
-  instead of patching each one.
-- Before each push, check that your schema, API, and protocol version numbers
-  are still the next ones free on `main`.
-
-## Pull requests from a fork
-
-This section applies only to PRs opened from a fork. PRs from branches in this
-repository are not limited by it.
-
-- Keep one unreviewed PR per stack. Open the next only after a maintainer has
-  reviewed the one below, even if you were asked to open the whole plan.
-  Review usually reshapes a PR, and everything built on it then has to be
-  rebuilt.
-- Keep at most 10 PRs open. Each one waits for a maintainer, and the ones
-  nobody gets to go stale. At 10, hold the next PR and tell the user. Leave
-  open PRs as they are.
+1. Keep PR titles and descriptions in sync with the current diff, and do not
+   post PR or issue comments unless asked.
+1. Write issues and PRs in English. State whether the PR has a user-facing
+   benefit or improves developer experience. Write summary-only PR
+   descriptions explaining what the code does now, why it changed, tradeoffs,
+   limits, and where reviewers should look; do not add test plans, checklists,
+   command transcripts, or sections named `Tests`, `Testing`, `Verification`,
+   or `Test plan`.
+1. **Before opening a PR**: build for a real use and run it on real data where
+   applicable (and say in the body what it did; don't open if nothing needs it
+   yet); make the PR useful if nothing after it merges; start from and extend
+   the closest existing command, importer, query, or library and name it in
+   the body (or explain why not); add only what the change uses now (no unused
+   options, states, paging, flags, or API surface); review your diff as a
+   maintainer to cut duplicate or uncalled code; rethink the design when
+   review findings cluster in the same code; before each push, check that
+   schema, API, and protocol version numbers are still the next ones free on
+   `main`.
+1. **PRs sent to upstream only** (not PRs within this fork): keep at most one
+   unreviewed PR per stack and at most 10 open PRs total; at 10, hold the next
+   PR and tell the user.

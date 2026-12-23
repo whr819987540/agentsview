@@ -30,6 +30,7 @@ import { router } from "../../stores/router.svelte.js";
 import { browserSync } from "../../stores/browserSync.svelte.js";
 import { setLocale } from "../../i18n/index.js";
 import type { Session } from "../../api/types.js";
+import { stubMatchMediaWidth } from "../../test/media.js";
 
 // @ts-ignore
 import AppHeader from "./AppHeader.svelte";
@@ -66,8 +67,19 @@ function testSession(overrides: Partial<Session> = {}): Session {
   };
 }
 
-// The fork's top bar keeps its export dropdown instead of upstream's
-// "More actions" menu.
+function setHostOrigin(value: string | undefined): void {
+  const w = window as { __EMBED_HOST_LOCAL_ORIGIN__?: string };
+  if (value === undefined) delete w.__EMBED_HOST_LOCAL_ORIGIN__;
+  else w.__EMBED_HOST_LOCAL_ORIGIN__ = value;
+}
+
+async function openMoreActions(): Promise<void> {
+  document.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!.click();
+  await tick();
+}
+
+// The fork's desktop top bar keeps its export dropdown; upstream moved
+// these actions into the "More actions" menu.
 async function openExportMenu(): Promise<void> {
   document.querySelector<HTMLButtonElement>('button[aria-label="Export session"]')!.click();
   await tick();
@@ -77,6 +89,13 @@ function menuButton(text: string): HTMLButtonElement | undefined {
   return Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((button) =>
     button.textContent?.includes(text),
   );
+}
+
+/** A row of the open "More actions" menu. */
+function menuItem(text: string): HTMLButtonElement | undefined {
+  return Array.from(
+    document.querySelectorAll<HTMLButtonElement>(".overflow-dropdown .overflow-item"),
+  ).find((item) => item.textContent?.includes(text));
 }
 
 // jsdom has no layout, so TopBar's collapse measurement needs widths: a
@@ -129,9 +148,13 @@ describe("AppHeader export actions", () => {
     }
     restoreWidths?.();
     restoreWidths = undefined;
+    setHostOrigin(undefined);
+    mocks.getMarkdownExportUrl.mockReturnValue("/api/v1/sessions/sess-123/md");
     document.body.innerHTML = "";
     ui.isMobileViewport = false;
     ui.sidebarOpen = true;
+    ui.importOpen = false;
+    ui.importProvider = null;
     router.route = "sessions";
     settings.loaded = false;
     settings.readOnly = false;
@@ -182,6 +205,16 @@ describe("AppHeader export actions", () => {
     },
   );
 
+  it("consumes the requested export provider after opening import", async () => {
+    component = mount(AppHeader, { target: document.body });
+    ui.openImport("chatgpt");
+    await tick();
+    expect(ui.importProvider).toBeNull();
+    const buttons = [...document.querySelectorAll("button")];
+    const chatgpt = buttons.find((button) => button.textContent?.trim() === "ChatGPT");
+    expect(chatgpt?.classList.contains("selected")).toBe(true);
+  });
+
   it.each([
     ["claude-ai", "Claude.ai"],
     ["chatgpt", "ChatGPT"],
@@ -206,6 +239,17 @@ describe("AppHeader export actions", () => {
     },
   );
 
+  it.each([
+    [false, true],
+    [true, false],
+  ])("shows the logo and name only without a host app (hosted: %s)", async (hosted, shown) => {
+    document.documentElement.toggleAttribute("data-kit-host", hosted);
+    onTestFinished(() => document.documentElement.removeAttribute("data-kit-host"));
+    component = mount(AppHeader, { target: document.body });
+    await tick();
+    expect(document.querySelector(".header-home") !== null).toBe(shown);
+  });
+
   it("copies markdown export link from export menu", async () => {
     component = mount(AppHeader, { target: document.body });
     await tick();
@@ -221,6 +265,76 @@ describe("AppHeader export actions", () => {
     await vi.waitFor(() =>
       expect(mocks.reportTelemetry).toHaveBeenCalledWith("export_run", { format: "markdown_link" }),
     );
+  });
+
+  it.each([false, true])("copies a visible-blocks link with hidden blocks=%s", async (filtered) => {
+    if (filtered) {
+      ui.setBlockVisible("tool", false);
+      ui.setBlockVisible("thinking", false);
+      onTestFinished(() => ui.showAllBlocks());
+    }
+    component = mount(AppHeader, { target: document.body });
+    await tick();
+    const path = filtered
+      ? "/api/v1/sessions/sess-123/md?hide=thinking&hide=tool&visible=true"
+      : "/api/v1/sessions/sess-123/md?visible=true";
+    mocks.getMarkdownExportUrl.mockReturnValue(path);
+    await openExportMenu();
+    menuButton("Copy markdown link with block filters")!.click();
+    await tick();
+    expect(mocks.getMarkdownExportUrl).toHaveBeenCalledWith(
+      "sess-123",
+      undefined,
+      filtered ? ["thinking", "tool"] : [],
+      true,
+    );
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith(`http://localhost:3000${path}`);
+  });
+
+  it("keeps the page's link when the host app reports no local origin, as for an SSH-forwarded server", async () => {
+    vi.stubGlobal("location", new URL("https://agentsview.example.invalid/"));
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      settings.host = "";
+      settings.port = 0;
+    });
+    // The forwarded daemon listens on 8080 on the other computer; here that port is another service.
+    settings.host = "127.0.0.1";
+    settings.port = 8080;
+    component = mount(AppHeader, { target: document.body });
+    await tick();
+
+    await openExportMenu();
+    menuButton("Copy markdown export link")!.click();
+    await tick();
+
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith(
+      "https://agentsview.example.invalid/api/v1/sessions/sess-123/md",
+    );
+  });
+
+  it.each([
+    {
+      name: "puts a relative link on the host app's local origin",
+      url: "/api/v1/sessions/sess-123/md",
+      want: "http://127.0.0.1:8080/api/v1/sessions/sess-123/md",
+    },
+    {
+      name: "keeps a remote server's absolute link",
+      url: "https://remote.example/api/v1/sessions/sess-123/md",
+      want: "https://remote.example/api/v1/sessions/sess-123/md",
+    },
+  ])("when the host app sets a local origin, $name", async ({ url, want }) => {
+    setHostOrigin("http://127.0.0.1:8080");
+    mocks.getMarkdownExportUrl.mockReturnValue(url);
+    component = mount(AppHeader, { target: document.body });
+    await tick();
+
+    await openExportMenu();
+    menuButton("Copy markdown export link")!.click();
+    await tick();
+
+    expect(mocks.copyToClipboard).toHaveBeenCalledWith(want);
   });
 
   it("copies active session source path from export menu", async () => {
@@ -276,7 +390,8 @@ describe("AppHeader export actions", () => {
     expect(menuButton("Publish public Gist")).toBeUndefined();
   });
 
-  // The fork keeps the transcript controls in the top bar at every width.
+  // The fork keeps the transcript controls in the top bar; upstream moved
+  // them to the session header. On a phone they are in More actions.
   it("toggles follow latest from the top bar", async () => {
     component = mount(AppHeader, { target: document.body });
     await tick();
@@ -584,6 +699,134 @@ describe("AppHeader export actions", () => {
 
     expect(document.body.textContent).toContain("Sessions");
     expect(document.body.textContent).toContain("Recall");
+  });
+
+  describe("at phone width", () => {
+    const original = window.matchMedia;
+
+    beforeEach(() => {
+      sessions.activeSessionId = null;
+    });
+
+    afterEach(() => {
+      window.matchMedia = original;
+    });
+
+    const button = (label: string) =>
+      document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+
+    const menuOnly = ["Toggle theme", "Settings", "Keyboard shortcuts"];
+
+    // Both widths are under 760px, where the app sets the mobile viewport.
+    // The fork shows More actions above phone width only with an open session.
+    it.each([390, 700])("offers every header action at %ipx", async (width) => {
+      const phone = width <= 640;
+      stubMatchMediaWidth(width);
+      ui.isMobileViewport = true;
+      component = mount(AppHeader, { target: document.body });
+      await tick();
+
+      // On a phone, these move from the bar into More actions.
+      for (const label of menuOnly) expect(button(label) === null).toBe(phone);
+      expect(button("Sync sessions")).not.toBeNull();
+
+      onTestFinished(() => {
+        ui.activeModal = null;
+      });
+      button("Search sessions...")!.click();
+      await tick();
+      expect(ui.activeModal).toBe("commandPalette");
+
+      if (!phone) {
+        expect(button("More actions")).toBeNull();
+        return;
+      }
+      await openMoreActions();
+      for (const label of [...menuOnly, "Home", "Import conversations"]) {
+        expect(menuItem(label), label).toBeDefined();
+      }
+
+      menuItem("Keyboard shortcuts")!.click();
+      await tick();
+      expect(ui.activeModal).toBe("shortcuts");
+
+      router.navigate("usage");
+      await openMoreActions();
+      menuItem("Home")!.click();
+      await tick();
+      expect(router.route).toBe("sessions");
+
+      const theme = ui.theme;
+      onTestFinished(() => {
+        ui.theme = theme;
+      });
+      await openMoreActions();
+      menuItem("Toggle theme")!.click();
+      await tick();
+      expect(ui.theme).not.toBe(theme);
+
+      await openMoreActions();
+      menuItem("Settings")!.click();
+      await tick();
+      expect(router.route).toBe("settings");
+    });
+
+    it("moves an open session's transcript controls into More actions", async () => {
+      sessions.activeSessionId = "sess-123";
+      stubMatchMediaWidth(390);
+      ui.isMobileViewport = true;
+      ui.setTranscriptMode("normal");
+      onTestFinished(() => {
+        ui.setTranscriptMode("normal");
+        ui.sortNewestFirst = false;
+        ui.showAllBlocks();
+      });
+      component = mount(AppHeader, { target: document.body });
+      await tick();
+      expect(document.querySelector(".transcript-strip")).toBeNull();
+      expect(button("Follow latest messages")).toBeNull();
+
+      await openMoreActions();
+      menuItem("Focused transcript mode")!.click();
+      await tick();
+      expect(ui.transcriptMode).toBe("focused");
+
+      await openMoreActions();
+      expect(menuItem("Focused transcript mode")!.getAttribute("aria-pressed")).toBe("true");
+      menuItem("Follow latest messages")!.click();
+      await tick();
+      expect(ui.followLatest).toBe(true);
+
+      await openMoreActions();
+      menuItem("Toggle sort order")!.click();
+      await tick();
+      expect(ui.sortNewestFirst).toBe(true);
+
+      await openMoreActions();
+      menuItem("Filter block types")!.click();
+      await tick();
+      expect(document.querySelector(".overflow-dropdown")).toBeNull();
+      const toolToggle = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(".block-filter-item"),
+      ).find((item) => item.textContent?.includes("Tool calls"))!;
+      toolToggle.click();
+      await tick();
+      expect(ui.isBlockVisible("tool")).toBe(false);
+    });
+
+    it("shows a running browser import on More actions", async () => {
+      stubMatchMediaWidth(390);
+      mocks.syncBrowser.mockReturnValue(new Promise(() => {}));
+      component = mount(AppHeader, { target: document.body });
+      await tick();
+      void browserSync.start("claude-ai", undefined, () => {});
+      onTestFinished(() => browserSync.stop());
+      await tick();
+      const more = document.querySelector<HTMLButtonElement>(".overflow-btn")!;
+      expect(more.getAttribute("aria-label")).toContain("Claude.ai Sync is running");
+      expect(more.querySelector(".sync-spinner")).not.toBeNull();
+      expect(document.querySelector(".import-btn")).toBeNull();
+    });
   });
 
   it("renders translated shell navigation when locale is Simplified Chinese", async () => {

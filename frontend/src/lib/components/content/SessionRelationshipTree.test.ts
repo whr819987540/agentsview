@@ -593,7 +593,7 @@ describe("SessionRelationshipTree", () => {
       expect(ui.sessionTreeView).toBe("inputs");
       expect(mocks.fetchSessionInputTree).toHaveBeenCalledWith(
         "child",
-        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) as AbortSignal }),
       );
       expect(document.querySelector('a[href="/sessions/sibling"]')).toBeNull();
       expect(inputRow("shared start")?.classList.contains("branch-point")).toBe(true);
@@ -766,7 +766,7 @@ describe("SessionRelationshipTree", () => {
       expect(radio(m.session_tree_view_inputs())).not.toBeUndefined();
       expect(mocks.fetchSessionInputTree).toHaveBeenCalledWith(
         "moved",
-        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) as AbortSignal }),
       );
       expect(inputRow("moved input")?.textContent).toContain(m.session_input_tree_current());
     });
@@ -811,7 +811,7 @@ describe("SessionRelationshipTree", () => {
       ).not.toBeNull();
       expect(mocks.fetchSessionInputTree).toHaveBeenCalledWith(
         "moved",
-        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) as AbortSignal }),
       );
       expect(inputRow("root end")?.textContent).toContain(m.session_tree_relationship_root());
       expect(inputRow("moved input")?.textContent).toContain(m.session_input_tree_current());

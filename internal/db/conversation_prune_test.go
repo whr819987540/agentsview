@@ -39,6 +39,7 @@ func seedConversationTombstones(t *testing.T, d *DB) {
 }
 
 func TestPruneConversationTombstonesRestartsOlderReaders(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	require.NoError(t, d.UpsertSession(ctx, Session{ID: "chat", Project: "sample", Machine: "local", Agent: "codex"}))
@@ -106,6 +107,7 @@ func TestPruneConversationTombstonesRestartsOlderReaders(t *testing.T) {
 }
 
 func TestCompactPrunesConversationTombstones(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	seedConversationTombstones(t, d)
 	_, removed := conversationTombstoneCounts(t, d)
@@ -120,6 +122,7 @@ func TestCompactPrunesConversationTombstones(t *testing.T) {
 }
 
 func TestPruneConversationTombstonesFreshWalkPagesBelowFloor(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	require.NoError(t, d.UpsertSession(ctx, Session{ID: "long", Project: "sample", Machine: "local", Agent: "codex"}))
@@ -170,6 +173,7 @@ func TestPruneConversationTombstonesFreshWalkPagesBelowFloor(t *testing.T) {
 }
 
 func TestPruneConversationTombstonesBodyReadReportsSuperseded(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	require.NoError(t, d.UpsertSession(ctx, Session{ID: "chat", Project: "sample", Machine: "local", Agent: "codex"}))
@@ -191,6 +195,7 @@ func TestPruneConversationTombstonesBodyReadReportsSuperseded(t *testing.T) {
 }
 
 func TestPruneConversationTombstonesKeepsNativeIdentity(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	require.NoError(t, d.UpsertSession(ctx, Session{ID: "chat", Project: "sample", Machine: "local", Agent: "claude"}))
@@ -224,6 +229,7 @@ func TestPruneConversationTombstonesKeepsNativeIdentity(t *testing.T) {
 }
 
 func TestPruneExpiredConversationTombstonesKeepsRetentionWindow(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	const retention = 7 * 24 * time.Hour
@@ -310,6 +316,7 @@ func TestPruneConversationTombstonesStopsOnReplacedArchive(t *testing.T) {
 }
 
 func TestPruneChurnedConversationTombstonesHoldback(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	require.NoError(t, d.UpsertSession(ctx, Session{ID: "chat", Project: "sample", Machine: "local", Agent: "codex"}))
@@ -337,12 +344,17 @@ func TestPruneChurnedConversationTombstonesHoldback(t *testing.T) {
 }
 
 func TestConversationChurnPageCountsLiveRevisions(t *testing.T) {
+	// Mutates package-level conversationChurnPage; keep this test serial.
+	origPage := conversationChurnPage
+	conversationChurnPage = 64
+	t.Cleanup(func() { conversationChurnPage = origPage })
+
 	d := testDB(t)
 	ctx := t.Context()
 	require.NoError(t, d.UpsertSession(ctx, Session{ID: "chat", Project: "sample", Machine: "local", Agent: "codex"}))
 	_, err := d.ExportConversationChanges(ctx, ConversationExportOptions{})
 	require.NoError(t, err)
-	_, err = d.getWriter().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10001) INSERT INTO conversation_messages(session_id,message_id,ordinal,role,removed) SELECT 'chat',printf('live-%d',i),i,'user',0 FROM n`)
+	_, err = d.getWriter().ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?) INSERT INTO conversation_messages(session_id,message_id,ordinal,role,removed) SELECT 'chat',printf('live-%d',i),i,'user',0 FROM n`, conversationChurnPage+1)
 	require.NoError(t, err)
 	_, _, captured, err := d.readConversationChurnState(ctx)
 	require.NoError(t, err)
@@ -394,6 +406,7 @@ func TestPruneChurnedConversationTombstonesState(t *testing.T) {
 }
 
 func TestConversationChurnScanExcludedFromRebuild(t *testing.T) {
+	t.Parallel()
 	source := testDB(t)
 	seedConversationTombstones(t, source)
 	_, err := source.PruneChurnedConversationTombstones(t.Context())
@@ -406,6 +419,7 @@ func TestConversationChurnScanExcludedFromRebuild(t *testing.T) {
 }
 
 func TestPruneChurnedConversationTombstonesFloorFollowsCommittedBatches(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	seedConversationTombstones(t, d)
 	ctx := t.Context()
@@ -495,6 +509,7 @@ func TestConversationChurnCutoffThresholds(t *testing.T) {
 }
 
 func TestPruneChurnedConversationTombstonesNativeDeletionRechecksSession(t *testing.T) {
+	t.Parallel()
 	d := testDB(t)
 	ctx := t.Context()
 	for _, id := range []string{"mixed", "other", "native"} {
@@ -540,16 +555,21 @@ func TestPruneChurnedConversationTombstonesNativeDeletionRechecksSession(t *test
 }
 
 func TestPruneChurnedConversationTombstonesManySessionsWithinThreePasses(t *testing.T) {
+	// Mutates package-level conversationChurnBatchLimit; keep this test serial.
+	origBatchLimit := conversationChurnBatchLimit
+	conversationChurnBatchLimit = 10
+	t.Cleanup(func() { conversationChurnBatchLimit = origBatchLimit })
+
 	d := testDB(t)
 	ctx := t.Context()
 	_, err := d.ExportConversationChanges(ctx, ConversationExportOptions{})
 	require.NoError(t, err)
 	require.NoError(t, d.Update(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<2500) INSERT INTO sessions(id,project,machine,agent) SELECT printf('session-%04d',i),'sample','local','codex' FROM s`)
+		_, err := tx.ExecContext(ctx, `WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<25) INSERT INTO sessions(id,project,machine,agent) SELECT printf('session-%04d',i),'sample','local','codex' FROM s`)
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<2500), n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<11) INSERT INTO conversation_messages(session_id,message_id,ordinal,role,removed) SELECT printf('session-%04d',i),printf('m%02d',x),x,'user',x<=10 FROM s,n`)
+		_, err = tx.ExecContext(ctx, `WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM s WHERE i<25), n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<11) INSERT INTO conversation_messages(session_id,message_id,ordinal,role,removed) SELECT printf('session-%04d',i),printf('m%02d',x),x,'user',x<=10 FROM s,n`)
 		if err != nil {
 			return err
 		}
@@ -560,16 +580,16 @@ func TestPruneChurnedConversationTombstonesManySessionsWithinThreePasses(t *test
 	require.NoError(t, err)
 	assert.Zero(t, n)
 	var total int64
-	for _, want := range []int64{10_000, 10_000, 5_000} {
+	for _, want := range []int64{100, 100, 50} {
 		n, err := d.PruneChurnedConversationTombstones(ctx)
 		require.NoError(t, err)
 		assert.Equal(t, want, n)
 		total += n
 	}
-	assert.EqualValues(t, 25_000, total)
+	assert.EqualValues(t, 250, total)
 	var live, sourceLess, native int
 	require.NoError(t, d.getReader().QueryRowContext(ctx, `SELECT COALESCE(SUM(removed=0),0), COALESCE(SUM(removed=1 AND source_id=''),0), COALESCE(SUM(removed=1 AND source_id<>''),0) FROM conversation_messages`).Scan(&live, &sourceLess, &native))
-	assert.Equal(t, 2_500, live)
+	assert.Equal(t, 25, live)
 	assert.Zero(t, sourceLess)
 	assert.Equal(t, 1, native)
 }

@@ -1,3 +1,5 @@
+import { recencyKey } from "../stores/sessionStatus.svelte.js";
+
 interface PrimaryCandidate {
   id: string;
   agent?: string;
@@ -19,10 +21,6 @@ interface PrimaryCandidate {
  */
 export function isClaudeHandoff(s: PrimaryCandidate): boolean {
   return s.agent === "claude" && s.relationship_type === "continuation" && s.session_kind === "bg";
-}
-
-function recencyKey(s: PrimaryCandidate): string {
-  return s.ended_at ?? s.started_at ?? s.created_at ?? "";
 }
 
 function parentIds(s: PrimaryCandidate): string[] {

@@ -3,17 +3,20 @@ package parser
 import (
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
 
-// These step types, status codes, and field numbers come from the
-// FileDescriptorProto records embedded in the official Antigravity CLI Go
-// binary (exa.cortex_pb and exa.codeium_common_pb). Decoding structured Step
-// submessages directly preserves reasoning, tool calls, tool results, and
-// system/error events without scraping internal custom_extensions or Any type
-// URLs, while falling back to the legacy string heuristics when a payload does
-// not carry the expected submessage.
+// A step payload is a gemini_coder.Step (exa.cortex_pb.CortexStep in older
+// builds). Its type, status, and metadata sit beside a oneof that holds the
+// body for that step type. These step types, status codes, and field numbers
+// come from the FileDescriptorProto records embedded in the official
+// Antigravity CLI Go binary. Reading each body by field number preserves
+// reasoning, tool calls, tool results, and system/error events without
+// scraping internal custom_extensions or Any type URLs. A step whose body
+// this decoder does not read produces no message rather than text guessed
+// from the payload.
 const (
 	antigravityStepKindCodeAction       antigravityStepKind = 5
 	antigravityStepKindGrepSearch       antigravityStepKind = 7
@@ -31,12 +34,15 @@ const (
 	agCortexStepSourceSystem    = 5
 	agCortexStepSourceSystemSDK = 6
 
-	// Step (exa.cortex_pb.CortexStep) top-level submessage fields.
+	// Step top-level fields: its type and status, then the submessages.
+	agCortexStepTypeField             = 1
+	agCortexStepStatusField           = 4
 	agCortexStepMetadataField         = 5
 	agCortexStepCodeActionField       = 10
 	agCortexStepGrepSearchField       = 13
 	agCortexStepViewFileField         = 14
 	agCortexStepListDirectoryField    = 15
+	agCortexStepUserInputField        = 19
 	agCortexStepPlannerResponseField  = 20
 	agCortexStepErrorMessageField     = 24
 	agCortexStepRunCommandField       = 28
@@ -58,12 +64,25 @@ const (
 	agChatToolCallNameField          = 2
 	agChatToolCallArgumentsJSONField = 3
 
+	// CortexStepUserInput: user_response is the prompt exactly as the
+	// conversation recorded it, and items the TextOrScopeItem entries it was
+	// typed as.
+	agCortexStepUserInputUserResponseField = 2
+	agCortexStepUserInputItemsField        = 3
+	agTextOrScopeItemTextField             = 1
+	agTextOrScopeItemItemField             = 2
+
+	// ContextScopeItem.slash_command -> SlashCommandScopeItem.info ->
+	// SlashCommandInfo.name.
+	agContextScopeItemSlashCommandField = 27
+	agSlashCommandScopeItemInfoField    = 1
+	agSlashCommandInfoNameField         = 1
+
 	// CortexStepPlannerResponse fields.
 	agPlannerResponseTextField             = 1
 	agPlannerResponseThinkingField         = 3
 	agPlannerResponseToolCallsField        = 7
 	agPlannerResponseModifiedResponseField = 8
-	agPlannerResponseStopReasonField       = 12
 	agPlannerResponseRawThinkingField      = 16
 
 	// CortexStepGeneric & GenericStepResult fields.
@@ -100,9 +119,13 @@ const (
 	// CortexStepListDirectory fields.
 	agListDirectoryPathURIField = 1
 
-	// CortexStepCheckpoint fields.
-	agCheckpointSessionSummaryField = 5
-	agCheckpointUserRequestsField   = 19
+	// CortexStepCheckpoint fields. Older builds list the requests as plain
+	// strings in user_requests; newer ones as CapturedUserRequest messages in
+	// captured_user_requests.
+	agCheckpointSessionSummaryField       = 5
+	agCheckpointUserRequestsField         = 19
+	agCheckpointCapturedUserRequestsField = 30
+	agCapturedUserRequestTextField        = 1
 
 	// CortexStepEphemeralMessage fields.
 	agEphemeralMessageContentField             = 1
@@ -122,6 +145,26 @@ const (
 	agSideQuestionBoundaryEvent = "side_question_boundary"
 )
 
+// antigravityDecodedStep is what one step's payload decodes to.
+type antigravityDecodedStep struct {
+	msg ParsedMessage
+	// decoded reports that msg has something to show.
+	decoded bool
+	// structured reports that the decoder read what the step holds for the
+	// transcript: its typed body, or nothing yet while the step is running.
+	// It stays false for a step whose body is unknown or was cleared.
+	structured bool
+	// exactPrompt reports that msg is a prompt read from user_input, which
+	// history.jsonl must not overwrite.
+	exactPrompt bool
+	// outputMissing reports that a finished tool step holds neither output
+	// nor error, so its result is empty or a stand-in built from the call.
+	outputMissing        bool
+	sideQuestionBoundary bool
+	// ranCall is the call a tool step ran, from its metadata.
+	ranCall ParsedToolCall
+}
+
 type antigravityDecodedStepMeta struct {
 	createdAt        time.Time
 	source           uint64
@@ -134,6 +177,16 @@ type antigravityDecodedToolCall struct {
 	id            string
 	name          string
 	argumentsJSON string
+}
+
+// parsed renders the call as the transcript stores it.
+func (c antigravityDecodedToolCall) parsed() ParsedToolCall {
+	return ParsedToolCall{
+		ToolUseID: c.id,
+		ToolName:  c.name,
+		Category:  NormalizeToolCategory(c.name),
+		InputJSON: c.argumentsJSON,
+	}
 }
 
 func (m antigravityDecodedStepMeta) toolUseID() string {
@@ -151,6 +204,22 @@ func (m antigravityDecodedStepMeta) hasToolCall() bool {
 		m.toolCall.id != "" || m.toolCall.name != ""
 }
 
+// ranCall returns the call the step ran as its planner step made it, under the
+// ID the step's result carries, or the zero call when the step names none.
+func (m antigravityDecodedStepMeta) ranCall() ParsedToolCall {
+	if !m.hasToolCall() {
+		return ParsedToolCall{}
+	}
+	call := m.toolCall
+	if call.name == "" {
+		call = m.modifiedToolCall
+	}
+	call.id = m.toolUseID()
+	return call.parsed()
+}
+
+// agProtoSanitizedString returns f as a UTF-8 string with NUL runes replaced,
+// as in agProtoCollectStrings, so stored text stays valid for PostgreSQL.
 func agProtoSanitizedString(f agProtoField) (string, bool) {
 	s, ok := agProtoString(f)
 	if !ok {
@@ -181,12 +250,10 @@ func agProtoSubmessage(fields []agProtoField, num int) ([]agProtoField, bool) {
 	return nil, false
 }
 
+// isPlausibleAntigravityEpochSeconds bounds a step time to the years 2000 to
+// 2100, which a malformed payload can fall outside of.
 func isPlausibleAntigravityEpochSeconds(sec int64) bool {
 	return sec > 946_684_800 && sec < 4_102_444_800
-}
-
-func antigravityStepMetadataTimestamp(fields []agProtoField) time.Time {
-	return extractAntigravityStepMetadata(fields).createdAt
 }
 
 func extractAntigravityStepMetadata(fields []agProtoField) antigravityDecodedStepMeta {
@@ -229,306 +296,108 @@ func decodeAntigravityChatToolCall(fields []agProtoField) (antigravityDecodedToo
 	return tc, tc.name != "" || tc.id != ""
 }
 
-func looksLikeAntigravityPlannerResponse(fields []agProtoField) bool {
-	if len(fields) == 0 {
-		return true
-	}
-	for _, f := range fields {
-		switch f.Number {
-		case agPlannerResponseTextField,
-			agPlannerResponseThinkingField,
-			agPlannerResponseModifiedResponseField,
-			agPlannerResponseRawThinkingField:
-			if f.Wire == pbWireBytes {
-				if _, ok := agProtoString(f); ok {
-					return true
-				}
-			}
-		case agPlannerResponseToolCallsField:
-			if f.Wire == pbWireBytes && f.Nested != nil {
-				if tc, ok := decodeAntigravityChatToolCall(f.Nested); ok && tc.name != "" {
-					return true
-				}
-			}
-		case agPlannerResponseStopReasonField:
-			if f.Wire == pbWireVarint {
-				return true
-			}
-		}
-	}
-	return false
-}
-
+// decodeAntigravityStructuredStep renders a step by its typed body:
+//   - user_input: a user message with the prompt, or a system row when the
+//     producer wrote it.
+//   - planner_response: an assistant message with the reply, thinking, and
+//     tool calls.
+//   - a tool step: a result-only user message the sync engine pairs with the
+//     call the step names, as for the trajectory sidecar.
+//   - system_message, ephemeral_message, checkpoint (a compaction summary),
+//     and error_message: a system row.
 func decodeAntigravityStructuredStep(
 	step antigravityStep,
 	stepStatus antigravityStepStatus,
-) (
-	msg ParsedMessage,
-	decoded bool,
-	exactPrompt bool,
-	structured bool,
-	sideQuestionBoundary bool,
-) {
+) antigravityDecodedStep {
 	meta := extractAntigravityStepMetadata(step.fields)
-
 	switch step.kind {
 	case antigravityStepKindUserInput:
-		role := RoleUser
-		isSystem := false
-		if meta.source == agCortexStepSourceSystem || meta.source == agCortexStepSourceSystemSDK {
-			role = RoleSystem
-			isSystem = true
-		}
-		if prompt, ok := antigravityUserResponse(step.fields); ok {
-			return ParsedMessage{
-				Role:          role,
-				IsSystem:      isSystem,
-				Content:       prompt,
-				ContentLength: len(prompt),
-				Timestamp:     step.timestamp,
-				SourceType:    "USER_INPUT",
-			}, true, !isSystem, true, false
-		}
-		if typedPrompt := antigravityUserInputText(step.fields); typedPrompt != "" {
-			return ParsedMessage{
-				Role:                   role,
-				IsSystem:               isSystem,
-				Content:                typedPrompt,
-				ContentLength:          len(typedPrompt),
-				Timestamp:              step.timestamp,
-				SourceType:             "USER_INPUT",
-				antigravityTypedPrompt: !isSystem,
-			}, true, false, true, false
-		}
-		return ParsedMessage{}, false, false, false, false
-
+		return decodeAntigravityUserInputStep(step, meta, stepStatus)
 	case antigravityStepKindPlannerResponse:
-		prFields, ok := agProtoSubmessage(step.fields, agCortexStepPlannerResponseField)
-		if !ok || !looksLikeAntigravityPlannerResponse(prFields) {
-			return ParsedMessage{}, false, false, false, false
-		}
-		return decodeAntigravityPlannerResponseStep(step, prFields)
-
-	case antigravityStepKindGeneric:
-		genFields, hasGen := agProtoSubmessage(step.fields, agCortexStepGenericField)
-		_, hasErr := agProtoSubmessage(step.fields, agCortexStepErrorField)
-		if !hasGen && !hasErr && !meta.hasToolCall() {
-			return ParsedMessage{}, false, false, false, false
-		}
-		tuid := meta.toolUseID()
-		if tuid == "" {
-			if stepStatus.inProgress() {
-				return ParsedMessage{}, false, false, true, false
-			}
-			return ParsedMessage{}, false, false, false, false
-		}
-		var resultText string
-		if hasGen {
-			if resFields, ok := agProtoSubmessage(genFields, agGenericStepResultField); ok {
-				if text, ok := agProtoFindSanitizedString(resFields, agGenericStepResultTextField); ok {
-					resultText = stripAntigravityBrainToolResultTimestamps(text)
-				}
-			}
-		}
-		if resultText == "" {
-			resultText = formatAntigravityStepError(step.fields)
-		}
-		return buildAntigravityToolResultCarrier(
-			tuid, "GENERIC", resultText, step.timestamp, stepStatus,
-		)
-
-	case antigravityStepKindViewFile:
-		vfFields, ok := agProtoSubmessage(step.fields, agCortexStepViewFileField)
-		tuid := meta.toolUseID()
-		if !ok || tuid == "" {
-			return ParsedMessage{}, false, false, false, false
-		}
-		resultText, _ := agProtoFindSanitizedString(vfFields, agViewFileContentField)
-		if resultText == "" {
-			resultText, _ = agProtoFindSanitizedString(vfFields, agViewFileRawContentField)
-		}
-		if resultText == "" {
-			resultText = formatAntigravityStepError(step.fields)
-		}
-		return buildAntigravityToolResultCarrier(
-			tuid, "VIEW_FILE", resultText, step.timestamp, stepStatus,
-		)
-
-	case antigravityStepKindRunCommand:
-		rcFields, ok := agProtoSubmessage(step.fields, agCortexStepRunCommandField)
-		tuid := meta.toolUseID()
-		if !ok || tuid == "" {
-			return ParsedMessage{}, false, false, false, false
-		}
-		resultText := decodeAntigravityRunCommandOutput(rcFields)
-		if resultText == "" {
-			resultText = formatAntigravityStepError(step.fields)
-		}
-		return buildAntigravityToolResultCarrier(
-			tuid, "RUN_COMMAND", resultText, step.timestamp, stepStatus,
-		)
-
-	case antigravityStepKindCodeAction:
-		caFields, ok := agProtoSubmessage(step.fields, agCortexStepCodeActionField)
-		tuid := meta.toolUseID()
-		if !ok || tuid == "" {
-			return ParsedMessage{}, false, false, false, false
-		}
-		resultText := decodeAntigravityCodeActionOutput(caFields)
-		if resultText == "" {
-			resultText = formatAntigravityStepError(step.fields)
-		}
-		return buildAntigravityToolResultCarrier(
-			tuid, "CODE_ACTION", resultText, step.timestamp, stepStatus,
-		)
-
-	case antigravityStepKindGrepSearch:
-		gsFields, ok := agProtoSubmessage(step.fields, agCortexStepGrepSearchField)
-		tuid := meta.toolUseID()
-		if !ok || tuid == "" {
-			return ParsedMessage{}, false, false, false, false
-		}
-		resultText, _ := agProtoFindSanitizedString(gsFields, agGrepSearchRawOutputField)
-		if resultText == "" {
-			resultText = formatAntigravityStepError(step.fields)
-		}
-		if resultText == "" {
-			query, _ := agProtoFindSanitizedString(gsFields, agGrepSearchQueryField)
-			uri, _ := agProtoFindSanitizedString(gsFields, agGrepSearchSearchPathURIField)
-			if query != "" || uri != "" {
-				resultText = fmt.Sprintf("Search for query %q in path %s", query, uri)
-			}
-		}
-		return buildAntigravityToolResultCarrier(
-			tuid, "GREP_SEARCH", resultText, step.timestamp, stepStatus,
-		)
-
-	case antigravityStepKindListDirectory:
-		ldFields, ok := agProtoSubmessage(step.fields, agCortexStepListDirectoryField)
-		tuid := meta.toolUseID()
-		if !ok || tuid == "" {
-			return ParsedMessage{}, false, false, false, false
-		}
-		resultText := formatAntigravityStepError(step.fields)
-		if resultText == "" {
-			if uri, ok := agProtoFindSanitizedString(ldFields, agListDirectoryPathURIField); ok && uri != "" {
-				resultText = "List directory: " + uri
-			}
-		}
-		return buildAntigravityToolResultCarrier(
-			tuid, "LIST_DIRECTORY", resultText, step.timestamp, stepStatus,
-		)
-
-	case antigravityStepKindSystemMessage:
-		smFields, ok := agProtoSubmessage(step.fields, agCortexStepSystemMessageField)
+		planner, ok := agProtoSubmessage(step.fields, agCortexStepPlannerResponseField)
 		if !ok {
-			return ParsedMessage{}, false, false, false, false
+			return antigravityDecodedStep{structured: stepStatus.inProgress()}
 		}
-		text, _ := agProtoFindSanitizedString(smFields, agSystemMessageTextField)
-		eventType, _ := agProtoFindSanitizedString(smFields, agSystemMessageEventTypeField)
-		boundary := strings.TrimSpace(eventType) == agSideQuestionBoundaryEvent
-		if strings.TrimSpace(text) == "" {
-			return ParsedMessage{}, false, false, true, boundary
-		}
-		return ParsedMessage{
-			Role:          RoleSystem,
-			IsSystem:      true,
-			Content:       text,
-			ContentLength: len(text),
-			Timestamp:     step.timestamp,
-			SourceType:    "SYSTEM_MESSAGE",
-		}, true, false, true, boundary
-
-	case antigravityStepKindEphemeralMessage:
-		emFields, ok := agProtoSubmessage(step.fields, agCortexStepEphemeralMessageField)
-		if !ok {
-			return ParsedMessage{}, false, false, false, false
-		}
-		text, _ := agProtoFindSanitizedString(emFields, agEphemeralMessageContentField)
-		boundary := false
-		for _, f := range emFields {
-			if f.Number == agEphemeralMessageTriggeredHeuristicsField {
-				if h, ok := agProtoSanitizedString(f); ok && strings.TrimSpace(h) == agSideQuestionBoundaryEvent {
-					boundary = true
-				}
-			}
-		}
-		if strings.TrimSpace(text) == "" {
-			return ParsedMessage{}, false, false, true, boundary
-		}
-		return ParsedMessage{
-			Role:          RoleSystem,
-			IsSystem:      true,
-			Content:       text,
-			ContentLength: len(text),
-			Timestamp:     step.timestamp,
-			SourceType:    "EPHEMERAL_MESSAGE",
-		}, true, false, true, boundary
-
-	case antigravityStepKindCheckpoint:
-		cpFields, ok := agProtoSubmessage(step.fields, agCortexStepCheckpointField)
-		if !ok {
-			return ParsedMessage{}, false, false, false, false
-		}
-		var requests []string
-		for _, f := range cpFields {
-			if f.Number == agCheckpointUserRequestsField {
-				if req, ok := agProtoSanitizedString(f); ok && strings.TrimSpace(req) != "" {
-					requests = append(requests, req)
-				}
-			}
-		}
-		summary, _ := agProtoFindSanitizedString(cpFields, agCheckpointSessionSummaryField)
-		var parts []string
-		if len(requests) > 0 {
-			parts = append(parts, "User Requests: "+strings.Join(requests, ", "))
-		}
-		if strings.TrimSpace(summary) != "" {
-			parts = append(parts, summary)
-		}
-		if len(parts) == 0 {
-			return ParsedMessage{}, false, false, true, false
-		}
-		content := "[Checkpoint]\n" + strings.Join(parts, "\n")
-		return ParsedMessage{
-			Role:          RoleSystem,
-			IsSystem:      true,
-			Content:       content,
-			ContentLength: len(content),
-			Timestamp:     step.timestamp,
-			SourceType:    "CHECKPOINT",
-		}, true, false, true, false
-
-	case antigravityStepKindErrorMessage:
-		emFields, ok := agProtoSubmessage(step.fields, agCortexStepErrorMessageField)
-		if !ok || len(emFields) == 0 {
-			return ParsedMessage{}, false, false, false, false
-		}
-		errFields, ok := agProtoSubmessage(emFields, agErrorMessageErrorField)
-		if !ok {
-			return ParsedMessage{}, false, false, false, false
-		}
-		content := formatAntigravityErrorDetails(errFields)
-		if strings.TrimSpace(content) == "" {
-			return ParsedMessage{}, false, false, true, false
-		}
-		return ParsedMessage{
-			Role:          RoleSystem,
-			IsSystem:      true,
-			Content:       content,
-			ContentLength: len(content),
-			Timestamp:     step.timestamp,
-			SourceType:    "ERROR_MESSAGE",
-		}, true, false, true, false
+		return decodeAntigravityPlannerResponseStep(step, planner)
+	case antigravityStepKindSystemMessage,
+		antigravityStepKindEphemeralMessage,
+		antigravityStepKindCheckpoint,
+		antigravityStepKindErrorMessage:
+		return decodeAntigravitySystemStep(step, stepStatus)
+	default:
+		return decodeAntigravityToolStep(step, meta, stepStatus)
 	}
-
-	return ParsedMessage{}, false, false, false, false
 }
 
+func decodeAntigravityUserInputStep(
+	step antigravityStep,
+	meta antigravityDecodedStepMeta,
+	stepStatus antigravityStepStatus,
+) antigravityDecodedStep {
+	input, _ := agProtoSubmessage(step.fields, agCortexStepUserInputField)
+	prompt, _ := agProtoFindSanitizedString(input, agCortexStepUserInputUserResponseField)
+	if strings.TrimSpace(prompt) == "" {
+		prompt = antigravityUserInputText(input)
+	}
+	if prompt == "" {
+		return antigravityDecodedStep{structured: stepStatus.inProgress()}
+	}
+	msg := ParsedMessage{
+		Role:          RoleUser,
+		Content:       prompt,
+		DialogueText:  antigravityDialogueText(prompt),
+		ContentLength: len(prompt),
+		Timestamp:     step.timestamp,
+		SourceType:    "USER_INPUT",
+	}
+	if meta.source == agCortexStepSourceSystem || meta.source == agCortexStepSourceSystemSDK {
+		msg.Role = RoleSystem
+		msg.IsSystem = true
+		msg.DialogueText = nil
+	}
+	return antigravityDecodedStep{
+		msg: msg, decoded: true, structured: true, exactPrompt: !msg.IsSystem,
+	}
+}
+
+// antigravityUserInputText returns the prompt a user_input's items were typed
+// as: the first text item, after any slash commands picked before it. Later
+// items can contain harness metadata.
+func antigravityUserInputText(input []agProtoField) string {
+	var prefix strings.Builder
+	for _, item := range input {
+		if item.Number != agCortexStepUserInputItemsField {
+			continue
+		}
+		if name := antigravitySlashCommandName(item.Nested); name != "" {
+			prefix.WriteString("/" + name)
+			continue
+		}
+		text, _ := agProtoFindSanitizedString(item.Nested, agTextOrScopeItemTextField)
+		if strings.TrimSpace(text) != "" {
+			return strings.TrimSpace(prefix.String() + text)
+		}
+	}
+	return ""
+}
+
+// antigravitySlashCommandName returns the slash command a TextOrScopeItem
+// names, or "".
+func antigravitySlashCommandName(item []agProtoField) string {
+	scope, _ := agProtoSubmessage(item, agTextOrScopeItemItemField)
+	slash, _ := agProtoSubmessage(scope, agContextScopeItemSlashCommandField)
+	info, _ := agProtoSubmessage(slash, agSlashCommandScopeItemInfoField)
+	name, _ := agProtoFindSanitizedString(info, agSlashCommandInfoNameField)
+	return name
+}
+
+// decodeAntigravityPlannerResponseStep renders a model turn. A turn that only
+// calls tools shows the call headers as its text, as the trajectory reader
+// does.
 func decodeAntigravityPlannerResponseStep(
 	step antigravityStep,
 	prFields []agProtoField,
-) (ParsedMessage, bool, bool, bool, bool) {
+) antigravityDecodedStep {
 	response, _ := agProtoFindSanitizedString(prFields, agPlannerResponseModifiedResponseField)
 	if response == "" {
 		response, _ = agProtoFindSanitizedString(prFields, agPlannerResponseTextField)
@@ -539,7 +408,6 @@ func decodeAntigravityPlannerResponseStep(
 	}
 
 	var toolCalls []ParsedToolCall
-	var toolHeaders []string
 	for _, f := range prFields {
 		if f.Number != agPlannerResponseToolCallsField || f.Wire != pbWireBytes || f.Nested == nil {
 			continue
@@ -548,68 +416,298 @@ func decodeAntigravityPlannerResponseStep(
 		if !ok || tc.name == "" {
 			continue
 		}
-		cat := NormalizeToolCategory(tc.name)
-		header := formatToolHeader(cat, agyToolDetail(tc.name, tc.argumentsJSON))
-		toolHeaders = append(toolHeaders, header)
-		toolCalls = append(toolCalls, ParsedToolCall{
-			ToolUseID: tc.id,
-			ToolName:  tc.name,
-			Category:  cat,
-			InputJSON: tc.argumentsJSON,
-		})
+		if tc.id == "" {
+			tc.id = fmt.Sprintf("ag-step-%d-%d", step.idx, len(toolCalls))
+		}
+		toolCalls = append(toolCalls, tc.parsed())
 	}
 
 	content := response
-	if content == "" && len(toolHeaders) > 0 {
-		content = strings.Join(toolHeaders, "\n")
+	if content == "" && len(toolCalls) > 0 {
 		for i := range toolCalls {
-			toolCalls[i].Rendering = toolHeaders[i]
+			toolCalls[i].Rendering = antigravityToolHeader(toolCalls[i])
 		}
+		content = antigravityToolHeaders(toolCalls)
 	}
 
 	if strings.TrimSpace(content) == "" && strings.TrimSpace(thinking) == "" && len(toolCalls) == 0 {
-		return ParsedMessage{}, false, false, true, false
+		return antigravityDecodedStep{structured: true}
 	}
 
-	return ParsedMessage{
-		Role:          RoleAssistant,
-		Content:       content,
-		ContentLength: len(content),
-		ThinkingText:  thinking,
-		HasThinking:   thinking != "",
-		ToolCalls:     toolCalls,
-		HasToolUse:    len(toolCalls) > 0,
-		Timestamp:     step.timestamp,
-		SourceType:    "PLANNER_RESPONSE",
-	}, true, false, true, false
+	return antigravityDecodedStep{
+		msg: ParsedMessage{
+			Role:          RoleAssistant,
+			Content:       content,
+			DialogueText:  antigravityDialogueText(response),
+			ContentLength: len(content),
+			ThinkingText:  thinking,
+			HasThinking:   thinking != "",
+			ToolCalls:     toolCalls,
+			HasToolUse:    len(toolCalls) > 0,
+			Timestamp:     step.timestamp,
+			SourceType:    "PLANNER_RESPONSE",
+		},
+		decoded:    true,
+		structured: true,
+	}
 }
 
-func buildAntigravityToolResultCarrier(
-	toolUseID, sourceType, resultText string,
-	ts time.Time,
+// antigravityToolHeader is the header a call contributes to a turn without
+// prose.
+func antigravityToolHeader(call ParsedToolCall) string {
+	return formatToolHeader(
+		call.Category, agyToolDetail(call.ToolName, call.InputJSON),
+	)
+}
+
+// antigravityToolHeaders joins the call headers a turn without prose shows.
+func antigravityToolHeaders(calls []ParsedToolCall) string {
+	headers := make([]string, len(calls))
+	for i := range calls {
+		headers[i] = calls[i].Rendering
+	}
+	return strings.Join(headers, "\n")
+}
+
+// decodeAntigravitySystemStep renders a step the harness wrote. A step whose
+// body was cleared leaves structured false, so the brain transcript can supply
+// its text.
+func decodeAntigravitySystemStep(
+	step antigravityStep, stepStatus antigravityStepStatus,
+) antigravityDecodedStep {
+	var text, sourceType string
+	var hasBody, boundary bool
+	switch step.kind {
+	case antigravityStepKindSystemMessage:
+		var body []agProtoField
+		body, hasBody = agProtoSubmessage(step.fields, agCortexStepSystemMessageField)
+		text, _ = agProtoFindSanitizedString(body, agSystemMessageTextField)
+		eventType, _ := agProtoFindSanitizedString(body, agSystemMessageEventTypeField)
+		boundary = strings.TrimSpace(eventType) == agSideQuestionBoundaryEvent
+		sourceType = "SYSTEM_MESSAGE"
+	case antigravityStepKindEphemeralMessage:
+		var body []agProtoField
+		body, hasBody = agProtoSubmessage(step.fields, agCortexStepEphemeralMessageField)
+		text, _ = agProtoFindSanitizedString(body, agEphemeralMessageContentField)
+		for _, f := range body {
+			if f.Number != agEphemeralMessageTriggeredHeuristicsField {
+				continue
+			}
+			if h, ok := agProtoSanitizedString(f); ok && strings.TrimSpace(h) == agSideQuestionBoundaryEvent {
+				boundary = true
+			}
+		}
+		sourceType = "EPHEMERAL_MESSAGE"
+	case antigravityStepKindCheckpoint:
+		var body []agProtoField
+		body, hasBody = agProtoSubmessage(step.fields, agCortexStepCheckpointField)
+		text = formatAntigravityCheckpoint(body)
+		sourceType = "CHECKPOINT"
+	case antigravityStepKindErrorMessage:
+		var details []agProtoField
+		body, _ := agProtoSubmessage(step.fields, agCortexStepErrorMessageField)
+		details, hasBody = agProtoSubmessage(body, agErrorMessageErrorField)
+		text = formatAntigravityErrorDetails(details)
+		sourceType = "ERROR_MESSAGE"
+	}
+	if strings.TrimSpace(text) == "" {
+		return antigravityDecodedStep{
+			structured:           hasBody || stepStatus.inProgress(),
+			sideQuestionBoundary: boundary,
+		}
+	}
+	return antigravityDecodedStep{
+		msg: ParsedMessage{
+			Role:          RoleSystem,
+			IsSystem:      true,
+			Content:       text,
+			ContentLength: len(text),
+			Timestamp:     step.timestamp,
+			SourceType:    sourceType,
+		},
+		decoded:              true,
+		structured:           true,
+		sideQuestionBoundary: boundary,
+	}
+}
+
+// formatAntigravityCheckpoint renders the requests and the compaction summary
+// a checkpoint recorded.
+func formatAntigravityCheckpoint(checkpoint []agProtoField) string {
+	var requests []string
+	for _, f := range checkpoint {
+		var text string
+		switch f.Number {
+		case agCheckpointUserRequestsField:
+			text, _ = agProtoSanitizedString(f)
+		case agCheckpointCapturedUserRequestsField:
+			text, _ = agProtoFindSanitizedString(f.Nested, agCapturedUserRequestTextField)
+		}
+		// A build that writes both lists repeats the same requests.
+		if strings.TrimSpace(text) != "" && !slices.Contains(requests, text) {
+			requests = append(requests, text)
+		}
+	}
+	var parts []string
+	if len(requests) > 0 {
+		parts = append(parts, "User Requests: "+strings.Join(requests, ", "))
+	}
+	if summary, _ := agProtoFindSanitizedString(
+		checkpoint, agCheckpointSessionSummaryField,
+	); strings.TrimSpace(summary) != "" {
+		parts = append(parts, summary)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "[Checkpoint]\n" + strings.Join(parts, "\n")
+}
+
+// antigravityToolBody says where a tool step type keeps its output.
+type antigravityToolBody struct {
+	field      int
+	sourceType string
+	output     func([]agProtoField) string
+	// describe, when set, names the call for a step that recorded neither
+	// output nor error.
+	describe func([]agProtoField) string
+}
+
+var antigravityToolBodies = map[antigravityStepKind]antigravityToolBody{
+	antigravityStepKindGeneric: {
+		field: agCortexStepGenericField, sourceType: "GENERIC",
+		output: decodeAntigravityGenericOutput,
+	},
+	antigravityStepKindViewFile: {
+		field: agCortexStepViewFileField, sourceType: "VIEW_FILE",
+		output: decodeAntigravityViewFileOutput,
+	},
+	antigravityStepKindRunCommand: {
+		field: agCortexStepRunCommandField, sourceType: "RUN_COMMAND",
+		output: decodeAntigravityRunCommandOutput,
+	},
+	antigravityStepKindCodeAction: {
+		field: agCortexStepCodeActionField, sourceType: "CODE_ACTION",
+		output: decodeAntigravityCodeActionOutput,
+	},
+	antigravityStepKindGrepSearch: {
+		field: agCortexStepGrepSearchField, sourceType: "GREP_SEARCH",
+		output: func(body []agProtoField) string {
+			text, _ := agProtoFindSanitizedString(body, agGrepSearchRawOutputField)
+			return text
+		},
+		describe: func(body []agProtoField) string {
+			query, _ := agProtoFindSanitizedString(body, agGrepSearchQueryField)
+			uri, _ := agProtoFindSanitizedString(body, agGrepSearchSearchPathURIField)
+			if query == "" && uri == "" {
+				return ""
+			}
+			return fmt.Sprintf("Search for query %q in path %s", query, uri)
+		},
+	},
+	antigravityStepKindListDirectory: {
+		field: agCortexStepListDirectoryField, sourceType: "LIST_DIRECTORY",
+		output: func([]agProtoField) string { return "" },
+		describe: func(body []agProtoField) string {
+			uri, _ := agProtoFindSanitizedString(body, agListDirectoryPathURIField)
+			if uri == "" {
+				return ""
+			}
+			return "List directory: " + uri
+		},
+	},
+}
+
+// decodeAntigravityToolStep renders a step that ran a tool call as the call's
+// result. A step type whose body this decoder does not read still answers the
+// call its metadata names, with the step's error when it recorded one; its
+// output is then missing until the brain transcript supplies it.
+func decodeAntigravityToolStep(
+	step antigravityStep,
+	meta antigravityDecodedStepMeta,
 	stepStatus antigravityStepStatus,
-) (ParsedMessage, bool, bool, bool, bool) {
-	if resultText == "" && stepStatus != antigravityStepStatusError && stepStatus.inProgress() {
-		return ParsedMessage{}, false, false, true, false
+) antigravityDecodedStep {
+	tool, known := antigravityToolBodies[step.kind]
+	var body []agProtoField
+	hasBody := false
+	if known {
+		body, hasBody = agProtoSubmessage(step.fields, tool.field)
 	}
-	resStatus := ""
+	ranCall := meta.ranCall()
+	// Without a body, only a tool call shows that the step ran a tool.
+	toolUseID := meta.toolUseID()
+	if toolUseID == "" || (!hasBody && ranCall.ToolUseID == "") {
+		return antigravityDecodedStep{structured: stepStatus.inProgress()}
+	}
+
+	var output string
+	if hasBody {
+		output = tool.output(body)
+	}
+	if output == "" {
+		output = formatAntigravityStepError(step.fields)
+	}
+	outputMissing := output == ""
+	if outputMissing && hasBody && tool.describe != nil {
+		output = tool.describe(body)
+	}
+	if output == "" && stepStatus.inProgress() {
+		return antigravityDecodedStep{structured: true, ranCall: ranCall}
+	}
+	resultStatus := ""
 	if stepStatus == antigravityStepStatusError {
-		resStatus = "errored"
+		resultStatus = "errored"
 	}
-	resJSON, _ := json.Marshal(resultText)
+	return antigravityDecodedStep{
+		msg: antigravityToolResultCarrier(ParsedToolResult{
+			ToolUseID: toolUseID,
+			Source:    "tool_result",
+			Status:    resultStatus,
+		}, output, step.timestamp, tool.sourceType),
+		decoded: true,
+		// A generic step without a body lost its output when it was
+		// cleared; other step types hold one this decoder cannot read.
+		structured: hasBody || !outputMissing ||
+			step.kind == antigravityStepKindGeneric,
+		outputMissing: outputMissing,
+		ranCall:       ranCall,
+	}
+}
+
+// antigravityToolResultCarrier is the synthetic user message that carries a
+// tool's output to its call. ingest.PairAndFilterContext drops it after
+// pairing.
+func antigravityToolResultCarrier(
+	result ParsedToolResult, output string, ts time.Time, sourceType string,
+) ParsedMessage {
+	setAntigravityToolOutput(&result, output)
 	return ParsedMessage{
-		Role:      RoleUser,
-		Content:   "",
-		Timestamp: ts,
-		ToolResults: []ParsedToolResult{{
-			ToolUseID:     toolUseID,
-			Source:        "tool_result",
-			Status:        resStatus,
-			ContentRaw:    string(resJSON),
-			ContentLength: len(resultText),
-		}},
-		SourceType: sourceType,
-	}, true, false, true, false
+		Role:         RoleUser,
+		DialogueText: new(""),
+		Timestamp:    ts,
+		ToolResults:  []ParsedToolResult{result},
+		SourceType:   sourceType,
+	}
+}
+
+func setAntigravityToolOutput(result *ParsedToolResult, output string) {
+	raw, _ := json.Marshal(output)
+	result.ContentRaw = string(raw)
+	result.ContentLength = len(output)
+}
+
+func decodeAntigravityGenericOutput(body []agProtoField) string {
+	result, _ := agProtoSubmessage(body, agGenericStepResultField)
+	text, _ := agProtoFindSanitizedString(result, agGenericStepResultTextField)
+	return antigravityToolOutputText(text)
+}
+
+func decodeAntigravityViewFileOutput(body []agProtoField) string {
+	text, _ := agProtoFindSanitizedString(body, agViewFileContentField)
+	if text == "" {
+		text, _ = agProtoFindSanitizedString(body, agViewFileRawContentField)
+	}
+	return text
 }
 
 func decodeAntigravityRunCommandOutput(rcFields []agProtoField) string {
@@ -731,10 +829,10 @@ func formatAntigravityErrorDetails(errFields []agProtoField) string {
 }
 
 // hasFullStructuredCoverage reports whether every step the conversation owns
-// decoded via structured CortexStep protobuf fields with a step timestamp (or
-// is a structured non-emitting step such as an in-progress placeholder).
-// Heuristic loose-string fallbacks and untimed synthetic payloads return false
-// so they stay in summary mode.
+// decoded from its typed body with a creation time (or has nothing to show
+// yet, such as an in-progress placeholder). A step whose body is unknown or was
+// cleared, and that the brain transcript did not complete, or one without a
+// time returns false, so the session stays in summary mode.
 func (r *antigravityStepLoadResult) hasFullStructuredCoverage(
 	fork antigravityCLIFork,
 ) bool {

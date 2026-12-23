@@ -66,6 +66,10 @@ max_retries = 1
 func newEmbeddingsStubServer(t *testing.T, dimension int) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/ps" {
+			http.NotFound(w, r)
+			return
+		}
 		var req struct {
 			Model string   `json:"model"`
 			Input []string `json:"input"`
@@ -132,6 +136,7 @@ func seedEmbeddableArchiveWithAutomated(t *testing.T, dataDir string) {
 // be absent from the map (not present as ""), so configs written before these
 // keys existed keep their fingerprints; non-empty affixes cut a new generation.
 func TestVectorGenerationParams(t *testing.T) {
+	t.Parallel()
 	c := config.VectorEmbeddingsConfig{
 		Model:         "test-model",
 		Dimension:     3,
@@ -259,14 +264,209 @@ func TestNewVectorEncoderWiresOllamaCPUFallback(t *testing.T) {
 	}, "local", embedconfig.RoleDocument, false)
 	require.NoError(t, err)
 
-	out, err := enc(t.Context(), []string{"alpha"})
+	out, err := enc.Encode(t.Context(), []string{"alpha"})
 	require.NoError(t, err)
 	assert.Equal(t, [][]float32{{1, 2, 3}}, out)
 	assert.Equal(t, int32(3), nativeCalls.Load())
 	assert.Equal(t, int32(1), cpuCalls.Load())
 }
 
+type countingEmbeddingSource struct {
+	*db.DB
+	scans int
+}
+
+func (s *countingEmbeddingSource) ScanEmbeddableUnits(ctx context.Context, since string, automated bool, agents []string, maxRunes int, fn func(db.EmbeddableUnit) error) (string, error) {
+	s.scans++
+	return s.DB.ScanEmbeddableUnits(ctx, since, automated, agents, maxRunes, fn)
+}
+
+func TestVectorManagerRemoteOutageSkipsScan(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cfg := config.VectorEmbeddingsConfig{Model: "test-model", Dimension: 3, DefaultServer: "local", Servers: map[string]config.VectorEmbeddingsServerConfig{
+		"local": {Endpoint: srv.URL + "/v1", Timeout: "1s", MaxRetries: 1},
+	}}
+	encoders, err := vectorDocumentEncoderSet(cfg)
+	require.NoError(t, err)
+	archive := dbtest.OpenTestDB(t)
+	dbtest.SeedSessionWithMessages(t, archive, "new", "project", []db.Message{dbtest.UserMsg("new", 0, "new text")})
+	src := &countingEmbeddingSource{DB: archive}
+	ix, err := vector.Open(t.Context(), filepath.Join(t.TempDir(), "vectors.db"), false, 1000)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, ix.Close()) })
+	m := vector.NewManager(ix, src, encoders, vectorGeneration(cfg))
+	_, err = m.TryBuild(t.Context(), vector.BuildRequest{})
+	require.Error(t, err)
+	before := src.scans
+	_, err = m.TryBuild(t.Context(), vector.BuildRequest{})
+	require.Error(t, err)
+	assert.Equal(t, before, src.scans)
+}
+
+func TestVectorEncoderPrepareFailsWhileServerDown(t *testing.T) {
+	var calls atomic.Int32
+	var mode atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch mode.Load() {
+		case 1:
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+		case 2:
+			body, _ := io.ReadAll(r.Body)
+			if bytes.Contains(body, []byte(`"test"`)) {
+				http.Error(w, "bad request", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,2,3]}]}`)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,2,3]}]}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cfg := config.VectorEmbeddingsConfig{
+		Model: "test-model", Dimension: 3, DefaultServer: "local",
+		Servers: map[string]config.VectorEmbeddingsServerConfig{
+			"local": {Endpoint: srv.URL + "/v1", Timeout: "1s", MaxRetries: 1},
+		},
+	}
+	enc, err := newVectorEncoder(cfg, "local", embedconfig.RoleDocument, false)
+	require.NoError(t, err)
+	require.NoError(t, enc.Prepare(t.Context()))
+	assert.Zero(t, calls.Load())
+
+	mode.Store(1)
+	_, err = enc.Encode(t.Context(), []string{"document"})
+	require.Error(t, err)
+	err = enc.Prepare(t.Context())
+	_, ok := errors.AsType[*embedclient.TransportError](err)
+	assert.True(t, ok)
+	mode.Store(0)
+	require.NoError(t, enc.Prepare(t.Context()))
+	before := calls.Load()
+	require.NoError(t, enc.Prepare(t.Context()))
+	assert.Equal(t, before, calls.Load())
+
+	mode.Store(1)
+	_, err = enc.Encode(t.Context(), []string{"document"})
+	require.Error(t, err)
+	mode.Store(2)
+	require.NoError(t, enc.Prepare(t.Context()))
+	_, err = enc.Encode(t.Context(), []string{"document"})
+	require.NoError(t, err)
+	mode.Store(0)
+	require.NoError(t, enc.Prepare(t.Context()))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = enc.Encode(ctx, []string{"document"})
+	_, ok = errors.AsType[*embedclient.TransportError](err)
+	require.True(t, ok, "cancelled request must exercise the transport error guard")
+	before = calls.Load()
+	require.NoError(t, enc.Prepare(t.Context()))
+	assert.Equal(t, before, calls.Load())
+}
+
+func TestVectorEncoderPrepareAfterOutageAndRateLimit(t *testing.T) {
+	var unavailable atomic.Bool
+	unavailable.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if unavailable.Load() {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = conn.Close()
+			}
+			return
+		}
+		http.Error(w, "rate limited", http.StatusTooManyRequests)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := config.VectorEmbeddingsConfig{
+		Model: "test-model", Dimension: 3, DefaultServer: "local",
+		Servers: map[string]config.VectorEmbeddingsServerConfig{
+			"local": {Endpoint: srv.URL + "/v1", Timeout: "1s", MaxRetries: 1},
+		},
+	}
+	enc, err := newVectorEncoder(cfg, "local", embedconfig.RoleDocument, true)
+	require.NoError(t, err)
+	_, err = enc.Encode(t.Context(), []string{"document"})
+	require.Error(t, err)
+	unavailable.Store(false)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, enc.Prepare(ctx))
+}
+
+func TestVectorEncoderPrepareConcurrentFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		clearFirst bool
+	}{
+		{"second failure lands while probe runs", false},
+		{"second prepare clears while first probe runs", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			started := make(chan struct{})
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := calls.Add(1)
+				if n == 2 {
+					close(started)
+					<-release
+				}
+				if n == 1 || n == 3 {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err == nil {
+						_ = conn.Close()
+					}
+					return
+				}
+				_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[1,2,3]}]}`)
+			}))
+			t.Cleanup(srv.Close)
+			var releaseOnce sync.Once
+			t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+			cfg := config.VectorEmbeddingsConfig{Model: "test-model", Dimension: 3, Servers: map[string]config.VectorEmbeddingsServerConfig{
+				"local": {Endpoint: srv.URL + "/v1", Timeout: "1s", MaxRetries: 1},
+			}}
+			enc, err := newVectorEncoder(cfg, "local", embedconfig.RoleDocument, false)
+			require.NoError(t, err)
+			_, err = enc.Encode(t.Context(), []string{"first"})
+			require.Error(t, err)
+			done := make(chan error, 1)
+			go func() { done <- enc.Prepare(t.Context()) }()
+			<-started
+			_, err = enc.Encode(t.Context(), []string{"second"})
+			require.Error(t, err)
+			if tc.clearFirst {
+				require.NoError(t, enc.Prepare(t.Context()))
+			}
+			releaseOnce.Do(func() { close(release) })
+			require.NoError(t, <-done)
+			before := calls.Load()
+			require.NoError(t, enc.Prepare(t.Context()))
+			if tc.clearFirst {
+				assert.Equal(t, before, calls.Load())
+			} else {
+				assert.Greater(t, calls.Load(), before)
+			}
+		})
+	}
+}
+
 func TestVectorDocumentEncoderSetWiresBuildTokenBudget(t *testing.T) {
+	t.Parallel()
 	encoders, err := vectorDocumentEncoderSet(config.VectorEmbeddingsConfig{
 		Model:              "voyage-4-large",
 		Dimension:          1024,
@@ -293,7 +493,33 @@ func TestVectorDocumentEncoderSetWiresBuildTokenBudget(t *testing.T) {
 	}, settings)
 }
 
+func TestVectorDocumentEncoderSetFillsLoopbackOllamaCPUSized(t *testing.T) {
+	dataDir := testDataDir(t)
+	writeTestConfig(t, dataDir, `
+[vector]
+enabled = true
+
+[vector.embeddings]
+model = "test-model"
+dimension = 3
+
+[vector.embeddings.servers.local]
+endpoint = "http://localhost:11434/v1"
+`)
+	cfg, err := config.LoadMinimal()
+	require.NoError(t, err)
+
+	encoders, err := vectorDocumentEncoderSet(cfg.Vector.Embeddings)
+	require.NoError(t, err)
+
+	assert.Equal(t, vector.EncodeSettings{
+		BatchSize:   8,
+		Concurrency: 1,
+	}, encoders.ByName["local"].Settings)
+}
+
 func TestRecallVectorGenerationExtendsExtractionFingerprint(t *testing.T) {
+	t.Parallel()
 	cfg := config.VectorEmbeddingsConfig{
 		Model: "embed-model", Dimension: 3, MaxInputChars: 4000,
 	}
@@ -308,6 +534,7 @@ func TestRecallVectorGenerationExtendsExtractionFingerprint(t *testing.T) {
 }
 
 func TestVectorStoreSpecIncludesRecall(t *testing.T) {
+	t.Parallel()
 	spec, err := vectorStoreSpec("recall")
 
 	require.NoError(t, err)
@@ -426,32 +653,43 @@ func TestEmbeddingsListShowsStoreColumn(t *testing.T) {
 // wraps the generation list in the same {"generations": [...]} shape the
 // Task 14 HTTP endpoint uses.
 func TestEmbeddingsListJSONFormat(t *testing.T) {
-	dataDir := testDataDir(t)
-	writeEmbeddingsTestConfig(t, dataDir, "http://127.0.0.1:1")
-
-	cfg, err := config.LoadMinimal()
-	require.NoError(t, err)
-	ctx := t.Context()
-	ix, err := vector.Open(ctx, cfg.Vector.ResolvedDBPath(cfg.DataDir), false,
-		cfg.Vector.Embeddings.MaxInputChars)
-	require.NoError(t, err)
-	_, err = ix.EnsureGeneration(ctx, vectorGeneration(cfg.Vector.Embeddings), sqlitevec.StateActive)
-	require.NoError(t, err)
-	require.NoError(t, ix.Close())
-
-	cmd := newEmbeddingsListCommand()
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--format", "json"})
-	require.NoError(t, cmd.Execute())
-
-	var body struct {
-		Generations []vector.GenerationInfo `json:"generations"`
+	for _, tc := range []struct {
+		name     string
+		stale    bool
+		endpoint string
+	}{
+		{name: "current", endpoint: "http://127.0.0.1:1"},
+		{name: "stale", stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := testDataDir(t)
+			writeEmbeddingsTestConfig(t, dataDir, "http://127.0.0.1:1")
+			cfg, err := config.LoadMinimal()
+			require.NoError(t, err)
+			generationConfig := cfg.Vector.Embeddings
+			if tc.stale {
+				generationConfig.QueryPrefix = "old query: "
+			}
+			ix, err := vector.Open(t.Context(), cfg.Vector.ResolvedDBPath(cfg.DataDir), false, cfg.Vector.Embeddings.MaxInputChars)
+			require.NoError(t, err)
+			_, err = ix.EnsureGeneration(t.Context(), vectorGeneration(generationConfig), sqlitevec.StateActive)
+			require.NoError(t, err)
+			require.NoError(t, ix.Close())
+			cmd := newEmbeddingsListCommand()
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{"--format", "json"})
+			require.NoError(t, cmd.Execute())
+			var body struct {
+				Generations []vector.GenerationInfo `json:"generations"`
+			}
+			require.NoError(t, json.Unmarshal(out.Bytes(), &body))
+			require.Len(t, body.Generations, 1)
+			assert.Equal(t, "active", body.Generations[0].State)
+			assert.Equal(t, "messages", body.Generations[0].Store)
+			assert.Equal(t, tc.endpoint, body.Generations[0].SearchEndpoint)
+		})
 	}
-	require.NoError(t, json.Unmarshal(out.Bytes(), &body))
-	require.Len(t, body.Generations, 1)
-	assert.Equal(t, "active", body.Generations[0].State)
-	assert.Equal(t, "messages", body.Generations[0].Store)
 }
 
 // TestEmbeddingsListEmptyIndexReturnsNoRows asserts `embeddings list`
@@ -490,7 +728,7 @@ func TestDirectListGenerationsReturnsEmptyForUnbuiltSelectedStore(t *testing.T) 
 			require.NoError(t, err)
 			require.NoError(t, ix.Close())
 
-			generations, err := directListGenerations(t.Context(), cfg, tc.list)
+			generations, err := directListGenerations(t.Context(), cfg, tc.list, false)
 
 			require.NoError(t, err)
 			assert.Empty(t, generations)
@@ -907,6 +1145,7 @@ func TestPrintBuildProgressPhases(t *testing.T) {
 // polls prints nothing: a long scan renders one scan line, not one per poll,
 // and a stalled chunk counter is not repeated.
 func TestBuildProgressPrinterDeduplicates(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	var p buildProgressPrinter
 	p.print(&out, "scanning", 0, 0)
@@ -1396,7 +1635,7 @@ func TestEmbeddingsListDispatchesToDaemon(t *testing.T) {
 			_ = json.MarshalWrite(w, map[string]any{
 				"generations": []vector.GenerationInfo{{
 					ID: 1, State: "active", Model: "daemon-model", Dimension: 3,
-					Fingerprint: "abcdef0123456789", Embedded: 7,
+					Fingerprint: "abcdef0123456789", Embedded: 7, SearchEndpoint: "https://example.com/v1",
 				}},
 			})
 		},
@@ -1405,11 +1644,16 @@ func TestEmbeddingsListDispatchesToDaemon(t *testing.T) {
 	cmd := newEmbeddingsListCommand()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	cmd.SetArgs(nil)
+	cmd.SetArgs([]string{"--format", "json"})
 	require.NoError(t, cmd.Execute())
 
 	assert.True(t, listCalled.Load(), "list must route through the daemon endpoint")
 	assert.Contains(t, out.String(), "daemon-model")
+	assert.Contains(t, out.String(), `"search_endpoint":"https://example.com/v1"`)
+	cmd = newEmbeddingsListCommand()
+	out.Reset()
+	cmd.SetOut(&out)
+	require.NoError(t, cmd.Execute())
 	assert.Contains(t, out.String(), "abcdef012345")
 	assert.NoFileExists(t, filepath.Join(dataDir, "vectors.db"),
 		"daemon-dispatched list must not open vectors.db directly")
@@ -1636,7 +1880,7 @@ func TestEmbeddingsSwitchKitResetRecipe(t *testing.T) {
 	assert.Empty(t, cfg.Vector.Embeddings.InputSuffix)
 	document, err := newVectorEncoder(cfg.Vector.Embeddings, "", embedconfig.RoleDocument, false)
 	require.NoError(t, err)
-	_, err = document(t.Context(), []string{"hello"})
+	_, err = document.Encode(t.Context(), []string{"hello"})
 	require.NoError(t, err)
 	require.Len(t, inputs, 2)
 	assert.Equal(t, embedconfig.RoleQuery, inputs[0].Role)
@@ -2007,6 +2251,94 @@ func TestEmbeddingsSwitchStartsStoppedDaemon(t *testing.T) {
 	assert.Equal(t, []string{"messages", "recall"}, stores)
 }
 
+func TestEmbeddingsSwitchWaitsForDeferredStartupAfterRestart(t *testing.T) {
+	t.Run("retries build after deferred startup completes", func(t *testing.T) {
+		setTestHome(t, t.TempDir())
+		dataDir := testDataDir(t)
+		writeTestConfig(t, dataDir, "[vector]\nenabled = false\n[vector.embed]\nrecall = true\n")
+		endpoint := newEmbeddingsStubServer(t, 3).URL + "/v1"
+
+		origPoll := embeddingsPollInterval
+		embeddingsPollInterval = time.Millisecond
+		t.Cleanup(func() { embeddingsPollInterval = origPoll })
+
+		var statusCalls atomic.Int32
+		var ready atomic.Bool
+		var mu sync.Mutex
+		var stores []string
+		oldRestart := restartEmbeddingsDaemon
+		restartEmbeddingsDaemon = func(context.Context, io.Writer) error {
+			startEmbeddingsTestDaemon(t, dataDir, map[string]http.HandlerFunc{
+				"GET /api/v1/embeddings/status": func(w http.ResponseWriter, _ *http.Request) {
+					n := statusCalls.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					if n == 1 {
+						_, _ = io.WriteString(w, `{"running":false,"setup":{"enabled":true,"busy":true}}`)
+						return
+					}
+					ready.Store(true)
+					_, _ = io.WriteString(w, `{"running":false,"setup":{"enabled":true,"busy":false}}`)
+				},
+				"POST /api/v1/embeddings/build": func(w http.ResponseWriter, r *http.Request) {
+					if !ready.Load() {
+						http.Error(w, "search by meaning is still starting; try again in a few seconds", http.StatusNotImplemented)
+						return
+					}
+					var req vector.BuildRequest
+					if !assert.NoError(t, json.UnmarshalRead(r.Body, &req)) {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					mu.Lock()
+					stores = append(stores, req.Store)
+					mu.Unlock()
+					w.WriteHeader(http.StatusAccepted)
+				},
+			})
+			return nil
+		}
+		t.Cleanup(func() { restartEmbeddingsDaemon = oldRestart })
+
+		var out bytes.Buffer
+		require.NoError(t, runEmbeddingsSwitch(t.Context(), &out, endpoint, "new-model", 3, "", "", false))
+		assert.Equal(t, []string{"messages", "recall"}, stores)
+		assert.GreaterOrEqual(t, statusCalls.Load(), int32(2))
+		assert.Contains(t, out.String(), "Waiting for the current embedding build or setup to finish")
+	})
+
+	t.Run("surfaces deferred startup failure instead of 501", func(t *testing.T) {
+		setTestHome(t, t.TempDir())
+		dataDir := testDataDir(t)
+		writeTestConfig(t, dataDir, "[vector]\nenabled = false\n")
+		endpoint := newEmbeddingsStubServer(t, 3).URL + "/v1"
+
+		origPoll := embeddingsPollInterval
+		embeddingsPollInterval = time.Millisecond
+		t.Cleanup(func() { embeddingsPollInterval = origPoll })
+
+		oldRestart := restartEmbeddingsDaemon
+		restartEmbeddingsDaemon = func(context.Context, io.Writer) error {
+			startEmbeddingsTestDaemon(t, dataDir, map[string]http.HandlerFunc{
+				"GET /api/v1/embeddings/status": func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"running":false,"setup":{"enabled":true,"busy":false,"error":"vector index failed to open"}}`)
+				},
+				"POST /api/v1/embeddings/build": func(w http.ResponseWriter, _ *http.Request) {
+					http.Error(w, "search by meaning could not start", http.StatusNotImplemented)
+				},
+			})
+			return nil
+		}
+		t.Cleanup(func() { restartEmbeddingsDaemon = oldRestart })
+
+		err := runEmbeddingsSwitch(t.Context(), io.Discard, endpoint, "new-model", 3, "", "", false)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "embedding server saved")
+		require.ErrorContains(t, err, "vector index failed to open")
+		require.ErrorContains(t, err, "agentsview index embeddings switch")
+	})
+}
+
 func TestEmbeddingsSwitchRelativeKey(t *testing.T) {
 	home := testutil.PrivateTempDir(t)
 	require.NoError(t, os.Chmod(home, 0o700))
@@ -2103,6 +2435,7 @@ func TestEmbeddingsBuildRejectsRepairWithFullRebuild(t *testing.T) {
 }
 
 func TestPrintBuildSummaryReportsCleanRepairScan(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	printBuildSummary(&out, vector.BuildResult{
 		Repair: vector.RepairStats{
@@ -2114,6 +2447,7 @@ func TestPrintBuildSummaryReportsCleanRepairScan(t *testing.T) {
 }
 
 func TestPrintBuildSummaryReportsUnknownRemainingCount(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	printBuildSummary(&out, vector.BuildResult{
 		Repair: vector.RepairStats{
@@ -2293,7 +2627,7 @@ func TestDirectListGenerationsVersionMismatchSurfacesRebuildRequired(t *testing.
 	require.NoError(t, err)
 	require.NoError(t, raw.Close())
 
-	_, err = directListGenerations(t.Context(), cfg, vector.MessageIndexSpec())
+	_, err = directListGenerations(t.Context(), cfg, vector.MessageIndexSpec(), false)
 	require.Error(t, err)
 	require.ErrorIs(t, err, vector.ErrMirrorVersionMismatch,
 		"a stale-shape vectors.db must not be listed as if it were current")
@@ -2302,6 +2636,7 @@ func TestDirectListGenerationsVersionMismatchSurfacesRebuildRequired(t *testing.
 }
 
 func TestCountEmbeddingStoreUnitsRoles(t *testing.T) {
+	t.Parallel()
 	dataDir := t.TempDir()
 	database := dbtest.OpenTestDBAt(t, filepath.Join(dataDir, "sessions.db"))
 	dbtest.SeedSessionWithMessages(t, database, "s", "project", []db.Message{dbtest.UserMsg("s", 0, "question"), dbtest.AsstMsg("s", 1, "answer")})

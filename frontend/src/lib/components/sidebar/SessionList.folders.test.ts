@@ -175,7 +175,9 @@ describe("SessionList folders", () => {
     sessions.selectedIds = new Set();
     sessions.filters = { ...sessions.filters, project: "alpha" };
     sessions.sidebarIndexVersion++;
-    sessions.hydratedSessionsByVersion = new Map([[sessions.sidebarIndexVersion, new Map()]]);
+    sessions.hydratedSessionsByVersion = new Map([
+      [sessions.sidebarIndexVersion, new Map<string, Session>()],
+    ]);
 
     const initial = { folders: [folder(1, "Docs", ["a2"])], editable: true };
     folderService.getApiV1SessionFolders.mockResolvedValue(initial);

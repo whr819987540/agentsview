@@ -292,7 +292,9 @@ func (db *DB) ApplyProjectIdentityBackfillBatch(
 			strings.TrimSpace(observation.Machine) == "" {
 			observation.Project = strings.TrimSpace(observation.Project)
 			observation.Machine = strings.TrimSpace(observation.Machine)
-			observation.RootPath = strings.TrimSpace(observation.RootPath)
+			if strings.TrimSpace(observation.RootPath) == "" {
+				observation.RootPath = ""
+			}
 			observation.GitBranch = strings.TrimSpace(observation.GitBranch)
 			if observation.WorktreeRelationship == "" {
 				observation.WorktreeRelationship = export.WorktreeUnknown
@@ -315,7 +317,7 @@ func (db *DB) ApplyProjectIdentityBackfillBatch(
 			}
 			continue
 		}
-		if err := upsertProjectIdentityObservationTxContext(ctx, tx, observation); err != nil {
+		if err := db.upsertProjectIdentityObservationTxContext(ctx, tx, observation); err != nil {
 			return fmt.Errorf("applying project identity backfill batch: %w", err)
 		}
 	}
