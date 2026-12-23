@@ -490,6 +490,9 @@ func (b *HourlyUsageBuilder) entries() ([]HourlyUsageEntry, UsageTotals, error) 
 	totals := UsageTotals{CacheSavings: b.totalSavings}
 	for _, hour := range hours {
 		facts, meta := byHour[hour], b.hours[hour]
+		if facts == nil {
+			continue
+		}
 		entry := HourlyUsageEntry{
 			Hour:              meta.start.UTC().Format(time.RFC3339),
 			Start:             meta.start.Format(time.RFC3339),

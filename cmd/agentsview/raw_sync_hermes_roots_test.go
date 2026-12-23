@@ -29,6 +29,9 @@ func loadHermesRootsConfig(t *testing.T, roots ...string) config.Config {
 	dataDir := testDataDir(t)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("HERMES_SESSIONS_DIR", "")
+	// HOME does not move Claude's folder when this is set, and watch would then
+	// capture the developer's own transcripts.
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	quoted := make([]string, 0, len(roots))
 	for _, root := range roots {
 		quoted = append(quoted, strconv.Quote(root))

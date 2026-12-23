@@ -91,8 +91,11 @@ func TestSearchRankTierAppliesSessionFilters(t *testing.T) {
 		want   []string
 	}{
 		{"all dropped", SearchFilter{HiddenSources: searchScopeRoots, ExcludeSubagents: true}, []string{"kept-1", "kept-2"}},
-		{"trash kept", SearchFilter{IncludeTrashed: true, HiddenSources: searchScopeRoots, ExcludeSubagents: true},
-			[]string{"kept-1", "kept-2", "trashed-1", "trashed-2", "trashed-3"}},
+		{
+			"trash kept",
+			SearchFilter{IncludeTrashed: true, HiddenSources: searchScopeRoots, ExcludeSubagents: true},
+			[]string{"kept-1", "kept-2", "trashed-1", "trashed-2", "trashed-3"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := tc.filter
@@ -130,13 +133,19 @@ func TestSearchContentWalksApplySessionFilters(t *testing.T) {
 			filter ContentSearchFilter
 			want   []string
 		}{
-			{"all dropped", ContentSearchFilter{HiddenSources: searchScopeRoots, ExcludeSubagents: true},
-				[]string{"kept-1", "kept-2"}},
+			{
+				"all dropped",
+				ContentSearchFilter{HiddenSources: searchScopeRoots, ExcludeSubagents: true},
+				[]string{"kept-1", "kept-2"},
+			},
 			{"only trash kept", ContentSearchFilter{
 				HiddenSources: searchScopeRoots, ExcludeSubagents: true, IncludeTrashed: true,
 			}, []string{"kept-1", "kept-2", "trashed-1", "trashed-2", "trashed-3"}},
-			{"only subagents kept", ContentSearchFilter{HiddenSources: searchScopeRoots},
-				[]string{"kept-1", "kept-2", "sub-1", "sub-2", "sub-3"}},
+			{
+				"only subagents kept",
+				ContentSearchFilter{HiddenSources: searchScopeRoots},
+				[]string{"kept-1", "kept-2", "sub-1", "sub-2", "sub-3"},
+			},
 		} {
 			t.Run(mode.Mode+"/"+mode.Pattern+"/"+tc.name, func(t *testing.T) {
 				f := tc.filter

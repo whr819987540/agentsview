@@ -555,8 +555,8 @@ func loadAntigravityStepsWithRawCount(ctx context.Context,
 			if stepIdx >= 0 {
 				result.metadataSteps = append(result.metadataSteps,
 					antigravityLoadedStep{
-						idx:                    stepIdx,
-						antigravityDecodedStep: antigravityDecodedStep{msg: genMsg},
+						idx: stepIdx,
+						msg: genMsg,
 					})
 			}
 			continue
@@ -619,6 +619,7 @@ func restoreAntigravityClearedToolCalls(steps []antigravityLoadedStep) {
 		case antigravityStepKindUserInput:
 			planner = -1
 			continue
+		default:
 		}
 		call := steps[i].ranCall
 		if planner < 0 || call.ToolUseID == "" || call.ToolName == "" || known[call.ToolUseID] {

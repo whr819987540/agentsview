@@ -704,6 +704,9 @@ func shouldPreserveTruncatedClaudeArchive(
 // off before that branch parses as the branch a rewind abandoned, however long
 // that one is. A new branch or an edit starts later than what it replaces.
 func claudeLostNewerBranch(cur, prev []db.Message, usageOnly bool) bool {
+	if len(cur) == 0 || len(prev) == 0 {
+		return false
+	}
 	for i := range min(len(cur), len(prev)) {
 		if claudePrefixMessageMatches(cur[i], prev[i], usageOnly) {
 			continue

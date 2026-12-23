@@ -317,7 +317,8 @@ describe("MessageList follow cancellation", () => {
     const list = () => document.querySelector<HTMLElement>(".message-list-scroll")!;
     const wheel = () => list().dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
 
-    /** Every message is a 100px row; a tool group is one row of 40px cards. */
+    /** Every message is a 100px row; a tool group is one row of 40px cards
+     *  under a 30px header. */
     function layOutRows() {
       virtualizerMock.getOffsetForIndex.mockImplementation((index: number) => [
         index * 100,
@@ -335,9 +336,9 @@ describe("MessageList follow cancellation", () => {
         const cards = [...(row?.querySelectorAll("[data-message-ordinal]") ?? [])];
         const card = cards.indexOf(this);
         if (this.matches(".message-list-scroll")) return DOMRect.fromRect({ height: 200 });
-        if (card >= 0) return DOMRect.fromRect({ y: rowTop + card * 40, height: 40 });
+        if (card >= 0) return DOMRect.fromRect({ y: rowTop + 30 + card * 40, height: 40 });
         if (this === row) {
-          return DOMRect.fromRect({ y: rowTop, height: Math.max(100, cards.length * 40) });
+          return DOMRect.fromRect({ y: rowTop, height: Math.max(100, 30 + cards.length * 40) });
         }
         return DOMRect.fromRect({ y: -scrollTop });
       });
@@ -346,6 +347,12 @@ describe("MessageList follow cancellation", () => {
     beforeEach(() => {
       ui.followLatest = false;
       layOutRows();
+    });
+
+    // clearAllMocks keeps implementations, and later tests rely on a
+    // scrollToOffset that moves nothing.
+    afterEach(() => {
+      virtualizerMock.scrollToOffset.mockReset();
     });
 
     async function openAt(scrollTop: number) {
@@ -374,11 +381,11 @@ describe("MessageList follow cancellation", () => {
         messages.beforePrepend?.();
         messages.messages = [tool(9), tool(10), tool(11)];
       });
-      await openAt(45);
+      await openAt(75);
       wheel();
       await flushScrollUpdates();
-      // Call 11 was 5px above the top; one more 40px call now sits before it.
-      expect(list().scrollTop).toBe(85);
+      // Call 11 starts 5px above the top; one more 40px call now sits before it.
+      expect(list().scrollTop).toBe(115);
     });
 
     it("does not restore the previous session's position after loading older messages", async () => {
@@ -565,12 +572,14 @@ describe("MessageList follow cancellation", () => {
     });
 
     it("keeps an expanded tool block mounted while a page is prepended", async () => {
-      messages.messages = [toolMember(10), makeMessage(11)];
+      // Ordinals stay positive: the fork folds negative ones, a session's
+      // inherited context, behind the boundary row.
+      messages.messages = [toolMember(30), makeMessage(31)];
       const { instance, element } = realJumpScroll();
       vi.spyOn(messages, "loadOlder").mockImplementation(async () => {
         messages.beforePrepend?.();
         messages.messages = [
-          ...Array.from({ length: 20 }, (_, index) => makeMessage(index - 20)),
+          ...Array.from({ length: 20 }, (_, index) => makeMessage(10 + index)),
           ...messages.messages,
         ];
       });

@@ -62,7 +62,11 @@ func TestImporterKeepsPiParentLinks(t *testing.T) {
 	}
 }
 
+// The fork's own data versions rebuild the whole archive, so this test of an
+// in-place upgrade declares them scoped. That swaps a package global: no
+// t.Parallel here.
 func TestImporterUpgradeReparsesUnchangedPiParentLinks(t *testing.T) {
+	t.Cleanup(db.DeclareForkRebuildScopedForTest())
 	const previous = 217
 	archivePath := filepath.Join(t.TempDir(), "test.db")
 	database, err := db.OpenIsolated(t.Context(), archivePath)

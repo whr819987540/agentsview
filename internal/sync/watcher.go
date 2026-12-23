@@ -1037,9 +1037,9 @@ func (s *watchEventSink) independentLanes(skipReleased bool) watchLanes {
 	s.absorbHandoff()
 	ordered := s.orderedIndexLocked()
 	return watchLanes{
-		held: !(skipReleased && s.liveReleased.held) &&
+		held: (!skipReleased || !s.liveReleased.held) &&
 			len(s.pending.independentPaths(ordered)) > 0,
-		ephemeral: !(skipReleased && s.liveReleased.ephemeral) &&
+		ephemeral: (!skipReleased || !s.liveReleased.ephemeral) &&
 			len(s.ephemeral.independentPaths(ordered)) > 0,
 	}
 }

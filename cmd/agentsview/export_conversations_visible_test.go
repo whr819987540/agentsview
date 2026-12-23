@@ -120,7 +120,13 @@ func TestExportConversationsVisibleAntigravity(t *testing.T) {
 				}
 			}
 			assert.Equal(t, []string{"/plan Check the test suite", "", "All tests pass."}, texts)
-			assert.Equal(t, []string{"identity_unavailable", "no_visible_text", "identity_unavailable"}, gaps)
+			// This fork gives Antigravity CLI messages a source identity, so only
+			// the IDE's lack one.
+			want := []string{"identity_unavailable", "no_visible_text", "identity_unavailable"}
+			if agent == parser.AgentAntigravityCLI {
+				want = []string{"", "no_visible_text", ""}
+			}
+			assert.Equal(t, want, gaps)
 		})
 	}
 }

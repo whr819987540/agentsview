@@ -384,6 +384,9 @@ func antigravityRewindGap(
 	}
 	hi := math.MaxInt
 	for _, i := range kept {
+		if len(steps) == 0 {
+			break // kept indexes steps, so this cannot happen
+		}
 		if ts := msgs[i].Timestamp; !ts.IsZero() && ts.After(t) {
 			hi = steps[i]
 			break

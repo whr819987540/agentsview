@@ -56,8 +56,11 @@ func seedLogicalSidebarTrees(t *testing.T, d *DB) {
 		})
 	}
 	for _, link := range [][2]string{
-		{"exec", "plan"}, {"review", "exec-fork"}, {"alpha-exec", "beta-plan"},
-		{"after-trashed", "trashed-plan"}, {"visible-exec", "hidden-plan"},
+		{"exec", "plan"},
+		{"review", "exec-fork"},
+		{"alpha-exec", "beta-plan"},
+		{"after-trashed", "trashed-plan"},
+		{"visible-exec", "hidden-plan"},
 		{"after-automated", "automated-plan"},
 	} {
 		_, err := d.SetSessionContinuation(ctx, link[0], link[1])
@@ -132,7 +135,9 @@ func TestSidebarLogicalTreePageJoinsLinkedTrees(t *testing.T) {
 		{"visible-exec"},
 		{"after-automated", "automated-plan"},
 		{"single"},
-		{"tie-c"}, {"tie-b"}, {"tie-a"},
+		{"tie-c"},
+		{"tie-b"},
+		{"tie-a"},
 	}, trees)
 }
 

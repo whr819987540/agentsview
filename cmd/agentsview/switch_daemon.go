@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"runtime"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"go.kenn.io/agentsview/internal/apiclient"
 	"go.kenn.io/agentsview/internal/config"
+	"go.kenn.io/kit/consolewindow"
 )
 
 // switchDaemon is the writable server switch stops before it changes the
@@ -178,7 +178,7 @@ type systemdUnit struct {
 
 // runSystemctl runs systemctl with args and returns its trimmed output.
 func runSystemctl(ctx context.Context, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, "systemctl", args...).CombinedOutput()
+	out, err := consolewindow.CommandContext(ctx, "systemctl", args...).CombinedOutput()
 	return strings.TrimSpace(string(out)), err
 }
 

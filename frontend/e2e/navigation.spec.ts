@@ -629,8 +629,8 @@ test.describe("Project picker", () => {
     const before = await tabBoxes();
     const trigger = page.locator(".project-picker .kit-typeahead__trigger");
     const closed = (await trigger.boundingBox())!;
-    // kit-ui's minimum; the long name does not widen it.
-    expect(closed.width).toBeCloseTo(180, 0);
+    // The trigger is as wide as its own text; the long name does not widen it.
+    expect(closed.width).toBeLessThan(120);
 
     await trigger.click();
     await expect(page.locator(".kit-typeahead__option")).toHaveCount(3);

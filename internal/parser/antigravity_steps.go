@@ -509,6 +509,8 @@ func decodeAntigravitySystemStep(
 		details, hasBody = agProtoSubmessage(body, agErrorMessageErrorField)
 		text = formatAntigravityErrorDetails(details)
 		sourceType = "ERROR_MESSAGE"
+	default:
+		// The caller passes only the kinds above.
 	}
 	if strings.TrimSpace(text) == "" {
 		return antigravityDecodedStep{

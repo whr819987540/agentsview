@@ -98,14 +98,22 @@ func AssertSearchScope(t *testing.T, store db.Store, terms bool) {
 		includeTrashed, showHidden, showSubagents bool
 		want                                      []string
 	}{
-		{"everything", true, true, true,
-			slices.Concat(searchScopeHidden, searchScopeTrashed, searchScopeSubagents, searchScopeKept)},
-		{"trash excluded", false, true, true,
-			slices.Concat(searchScopeHidden, searchScopeSubagents, searchScopeKept)},
-		{"hidden excluded", true, false, true,
-			slices.Concat(searchScopeTrashed, searchScopeSubagents, searchScopeKept)},
-		{"subagents excluded", true, true, false,
-			slices.Concat(searchScopeHidden, searchScopeTrashed, searchScopeKept)},
+		{
+			"everything", true, true, true,
+			slices.Concat(searchScopeHidden, searchScopeTrashed, searchScopeSubagents, searchScopeKept),
+		},
+		{
+			"trash excluded", false, true, true,
+			slices.Concat(searchScopeHidden, searchScopeSubagents, searchScopeKept),
+		},
+		{
+			"hidden excluded", true, false, true,
+			slices.Concat(searchScopeTrashed, searchScopeSubagents, searchScopeKept),
+		},
+		{
+			"subagents excluded", true, true, false,
+			slices.Concat(searchScopeHidden, searchScopeTrashed, searchScopeKept),
+		},
 		{"all excluded", false, false, false, searchScopeKept},
 	} {
 		var hidden []db.SessionSourceRoot
