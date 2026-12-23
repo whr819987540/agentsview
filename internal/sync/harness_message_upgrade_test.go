@@ -1,7 +1,6 @@
 package sync_test
 
 import (
-	"bytes"
 	"database/sql"
 	"fmt"
 	"os"
@@ -35,16 +34,6 @@ func testHarnessMessageUpgrade(t *testing.T, agent parser.AgentType, fixture str
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "parser", "testdata", "data-version-corpus", fixture))
 	require.NoError(t, err)
-	if agent == parser.AgentClaude {
-		// Link each row to the one before it, as Claude Code writes them. This
-		// fork reads several parentless prompts as rewinds to the start and
-		// keeps only the last.
-		for i := 1; i <= 4; i++ {
-			row := fmt.Sprintf(`"uuid":"u%d",`, i)
-			require.Contains(t, string(data), row)
-			data = bytes.Replace(data, []byte(row), fmt.Appendf(nil, `%s"parentUuid":"u%d",`, row, i-1), 1)
-		}
-	}
 	root := t.TempDir()
 	project := filepath.Join(root, "project")
 	require.NoError(t, os.MkdirAll(project, 0o755))

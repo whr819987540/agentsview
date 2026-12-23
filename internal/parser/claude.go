@@ -3744,13 +3744,13 @@ func isCountedClaudeUserTurn(ctx context.Context, entry dagEntry) bool {
 	return ok
 }
 
-// claudeUserTurnText returns the text of an entry that counts as a user
-// turn: the prompt the transcript shows, without command envelopes or a
-// leading IDE context wrapper. A Claude Code channel message is a meta
-// record, but it is a prompt that arrived over the channel, so it counts.
-// A non-meta peer message counts too. The output of a ! command does not. A
-// prompt that is only images returns a placeholder, because the images of a
-// dropped branch are not stored.
+// claudeUserTurnText returns the text of an entry that counts as a user turn:
+// the prompt the transcript shows, without command envelopes or a leading IDE
+// context wrapper. A Claude Code channel message is a meta record, but it is
+// a prompt that arrived over the channel, so it counts. A non-meta peer
+// message counts too. The output of a ! command and text a harness delivered,
+// such as a hook reply, do not. A prompt that is only images returns a
+// placeholder, because the images of a dropped branch are not stored.
 func claudeUserTurnText(ctx context.Context, entry dagEntry) (string, bool) {
 	// A replayed /branch prefix entry is the parent's turn, not this
 	// session's, so it must not push an abandoned branch past the
@@ -3778,7 +3778,7 @@ func claudeUserTurnText(ctx context.Context, entry dagEntry) (string, bool) {
 		// tool result can carry images too, but nobody typed it.
 		return ImageUnavailable, len(results) == 0 && claudeHasPromptImage(content)
 	}
-	if isClaudeSystemMessage(text) || isClaudeBashOutput(text) {
+	if isClaudeSystemMessage(text) || isClaudeBashOutput(text) || isHarnessMessage(text) {
 		return "", false
 	}
 	return text, true

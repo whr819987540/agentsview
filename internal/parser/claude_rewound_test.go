@@ -179,6 +179,27 @@ func TestClaudeRewoundInputs(t *testing.T) {
 				{"c", "a", "2024-01-01T10:00:02Z", "<bash-input>git status</bash-input>"},
 			}},
 		},
+		{
+			// A harness delivered three of the abandoned turns. They are not
+			// inputs and add no weight, so the branch stays below the fork
+			// threshold and leaves only the typed ones behind. A prompt that
+			// quotes a delivery past its first line was typed.
+			name: "text a harness delivered",
+			content: testjsonl.NewSessionBuilder().
+				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "hello", "a", "").
+				AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "hi", "b", "a").
+				AddClaudeUserWithUUID("2024-01-01T10:00:02Z", "first try", "c", "b").
+				AddClaudeUserWithUUID("2024-01-01T10:00:03Z", `<hook_prompt hook_run_id="stop:abc">Keep working</hook_prompt>`, "d", "c").
+				AddClaudeUserWithUUID("2024-01-01T10:00:04Z", "Delegated task node:delegated-task:abc [completed]: done", "e", "d").
+				AddClaudeUserWithUUID("2024-01-01T10:00:05Z", "Update on pull request #1 (https://example.com/pull/1), which T3 Code is watching for you:\nUpdated", "f", "e").
+				AddClaudeUserWithUUID("2024-01-01T10:00:06Z", "What is this?\nDelegated task node:delegated-task:abc [completed]: done", "g", "f").
+				AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "retry", "h", "b").
+				String(),
+			want: [][]rewoundView{{
+				{"c", "a", "2024-01-01T10:00:02Z", "first try"},
+				{"g", "c", "2024-01-01T10:00:06Z", "What is this?\nDelegated task node:delegated-task:abc [completed]: done"},
+			}},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -381,6 +402,31 @@ func TestClaudeRewoundInputsLinearFallback(t *testing.T) {
 			assert.NotNil(t, results[0].Session.RewoundInputs)
 			assert.Empty(t, results[0].Session.RewoundInputs)
 			assert.Contains(t, userContents(results[0].Messages), "hello")
+		})
+	}
+}
+
+// Only a typed prompt can be a rewind to the start of the conversation, so
+// harness deliveries without a parent keep every row, and a chained one stays
+// on the session's path.
+func TestClaudeHarnessDeliveriesStayInTranscript(t *testing.T) {
+	t.Parallel()
+	const delivery = "Delegated task node:delegated-task:abc [completed]: done"
+	for _, tt := range []struct {
+		name, parent string
+	}{
+		{"without a parent", ""},
+		{"chained", "a"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			results := parseTestContent(t, "harness.jsonl", testjsonl.NewSessionBuilder().
+				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "typed", "a", "").
+				AddClaudeUserWithUUID("2024-01-01T10:00:01Z", delivery, "b", tt.parent).
+				String(), 1)
+			assert.Equal(t, []string{"typed", delivery}, parsedMessageContents(results[0].Messages))
+			assert.Equal(t, SourceSubtypeHarnessMessage, results[0].Messages[1].SourceSubtype)
+			assert.Empty(t, results[0].Session.RewoundInputs)
 		})
 	}
 }
