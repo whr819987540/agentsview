@@ -453,10 +453,17 @@ func (e *Engine) tryIncrementalJSONL(
 	inc, ok := e.db.GetSessionForIncremental(ctx, lookupPath, string(agent))
 	if !ok {
 		reason := ""
+		splitTranscript := false
 		if _, found := e.db.GetCwdByAgentPath(ctx, lookupPath, string(agent)); found {
 			reason = "no single stored session for source"
 			if _, _, active := e.db.GetFileInfoByAgentPath(ctx, lookupPath, string(agent)); !active {
 				reason = "source restored"
+			} else {
+				// A rewound transcript stores a session per branch. A rewrite
+				// can drop the branch the main session followed, and with it
+				// every fork point that would mark the parse as branched.
+				// Appending would then mix two branches in one session.
+				splitTranscript = agent == parser.AgentClaude
 			}
 		} else if e.archiveRebuildIndex != nil {
 			reason = "archive rebuild"
@@ -474,7 +481,7 @@ func (e *Engine) tryIncrementalJSONL(
 				}
 			}
 		}
-		return processResult{forceReplace: metaTitleChanged, fullParseReason: reason}, false
+		return processResult{forceReplace: metaTitleChanged || splitTranscript, fullParseReason: reason}, false
 	}
 	if inc.FileSize <= 0 {
 		return processResult{forceReplace: metaTitleChanged, fullParseReason: "no stored offset"}, false
