@@ -120,17 +120,38 @@ func PrepareArchiveForDataVersion(ctx context.Context,
 	return previous, true, nil
 }
 
+// archiveCopyChunk is how much of an archive a backup copies between
+// checks for cancellation.
+const archiveCopyChunk = 64 << 20
+
 // BackupArchive copies the archive at path, with its WAL companion files,
-// into dir, which must not exist yet. It returns the files it wrote. The
-// caller must hold the archive's write lock with no daemon running, so the
-// copied files are consistent with each other.
-func BackupArchive(path, dir string) ([]string, error) {
+// into dir, which must not exist yet. It returns the files it wrote. When it
+// fails or ctx is canceled, it removes dir and the files it created there,
+// so a partial copy does not stay behind and fill the disk. The caller must
+// hold the archive's write lock with no daemon running, so the copied files
+// are consistent with each other.
+func BackupArchive(ctx context.Context, path, dir string) (written []string, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("backing up %s: %w", path, err)
+	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return nil, fmt.Errorf("creating backup parent: %w", err)
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating backup directory: %w", err)
 	}
+	defer func() {
+		if err == nil {
+			return
+		}
+		// Remove only what this call created; os.Remove keeps a directory
+		// that holds anything else.
+		for _, file := range written {
+			_ = os.Remove(file)
+		}
+		_ = os.Remove(dir)
+		written = nil
+	}()
 	sources := []string{path}
 	for _, suffix := range archiveCompanionSuffixes {
 		if _, err := os.Stat(path + suffix); err == nil {
@@ -139,10 +160,9 @@ func BackupArchive(path, dir string) ([]string, error) {
 			return nil, fmt.Errorf("checking %s: %w", path+suffix, err)
 		}
 	}
-	written := make([]string, 0, len(sources))
 	for _, src := range sources {
 		dst := filepath.Join(dir, filepath.Base(src))
-		if err := copyArchiveFile(src, dst); err != nil {
+		if err := copyArchiveFile(ctx, src, dst); err != nil {
 			return written, err
 		}
 		written = append(written, dst)
@@ -150,26 +170,46 @@ func BackupArchive(path, dir string) ([]string, error) {
 	return written, nil
 }
 
-func copyArchiveFile(src, dst string) error {
+// copyArchiveFile copies src to dst, which must not exist yet. It removes
+// dst when the copy fails.
+func copyArchiveFile(ctx context.Context, src, dst string) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("backing up %s: %w", src, err)
+		}
+	}()
 	in, err := os.Open(src)
 	if err != nil {
-		return fmt.Errorf("backing up %s: %w", src, err)
+		return err
 	}
 	defer in.Close()
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return fmt.Errorf("backing up %s: %w", src, err)
+		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return fmt.Errorf("backing up %s: %w", src, err)
+	defer func() {
+		if closeErr := out.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			_ = os.Remove(dst)
+		}
+	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, copyErr := io.CopyN(out, in, archiveCopyChunk)
+		if copyErr != nil && !errors.Is(copyErr, io.EOF) {
+			return copyErr
+		}
+		// Sync each chunk: one sync at the end would make a canceled copy
+		// wait until a slow disk has taken the whole file.
+		if err := out.Sync(); err != nil {
+			return err
+		}
+		if copyErr != nil {
+			return nil
+		}
 	}
-	if err := out.Sync(); err != nil {
-		out.Close()
-		return fmt.Errorf("backing up %s: %w", src, err)
-	}
-	if err := out.Close(); err != nil {
-		return fmt.Errorf("backing up %s: %w", src, err)
-	}
-	return nil
 }

@@ -1502,8 +1502,16 @@ the `bin` directory beside `lib`:
 ~/.local/lib/agentsview/builds/<newer-build>/agentsview-linux-amd64 switch <newer-build>
 ```
 
-When stopping the server, taking the write lock, the backup, or the install
-fails, switch starts the server again on the build that is still installed.
+When taking the write lock, the backup, or the install fails, switch starts the
+server again on the build that is still installed, and it removes a backup that
+did not finish. When stopping the server fails, switch changes nothing and
+leaves the server as it is.
+
+Press Ctrl+C to cancel a switch. When the server is already stopped, switch
+starts it again on the build that is installed at that point before it exits,
+which can take up to two minutes. A second Ctrl+C exits at once and can leave
+the server stopped.
+
 Switch stops waiting for the re-parse and reports a failure, with the command
 that switches back, in three cases:
 
