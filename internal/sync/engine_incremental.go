@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/parser"
+	"go.kenn.io/agentsview/internal/usagefacts"
 )
 
 // incrementalUpdate holds the delta produced by an
@@ -773,6 +776,19 @@ func (e *Engine) tryIncrementalJSONL(
 		}
 	}
 
+	// Output that stored rows already count for a response is not added again.
+	var output usagefacts.OutputTotal
+	counted, err := e.db.ClaudeResponseOutputTokens(
+		ctx, inc.ID, appendedClaudeResponses(newMsgs),
+	)
+	if err != nil {
+		lease.Release()
+		return processResult{err: err}, true
+	}
+	for response, tokens := range counted {
+		output.Add(response, tokens)
+	}
+	storedOut := output.Total()
 	totalOut := inc.TotalOutputTokens
 	peakCtx := inc.PeakContextTokens
 	hasTotalOut := inc.HasTotalOutputTokens
@@ -785,7 +801,7 @@ func (e *Engine) tryIncrementalJSONL(
 		// what the persisted rows justify (parity with the full path, which
 		// re-derives message-derived totals from the clamped rows).
 		if msgHasOut {
-			totalOut += clampedTokens(m.OutputTokens)
+			output.Add(m.ClaudeResponse(), clampedTokens(m.OutputTokens))
 			hasTotalOut = true
 		}
 		if ctx := clampedTokens(m.ContextTokens); msgHasCtx &&
@@ -794,6 +810,7 @@ func (e *Engine) tryIncrementalJSONL(
 			hasPeakCtx = true
 		}
 	}
+	totalOut += output.Total() - storedOut
 	for _, usageUpdate := range messageUsageUpdates {
 		if usageUpdate.HasOutputTokens {
 			totalOut += clampedTokens(usageUpdate.OutputTokens)
@@ -966,6 +983,17 @@ func (e *Engine) tryIncrementalJSONL(
 		},
 		retentionLease: lease,
 	}, true
+}
+
+// appendedClaudeResponses lists the distinct Claude responses msgs belong to.
+func appendedClaudeResponses(msgs []parser.ParsedMessage) []usagefacts.ClaudeResponse {
+	seen := make(map[usagefacts.ClaudeResponse]struct{})
+	for i := range msgs {
+		if response := msgs[i].ClaudeResponse(); response != (usagefacts.ClaudeResponse{}) {
+			seen[response] = struct{}{}
+		}
+	}
+	return slices.Collect(maps.Keys(seen))
 }
 
 // tryClaudeSplitSuffixUpdate re-parses the same-message.id assistant run

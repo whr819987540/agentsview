@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"go.kenn.io/agentsview/internal/usagefacts"
 )
 
 var (
@@ -1101,10 +1103,11 @@ func claudeProviderUserMessageCount(msgs []ParsedMessage) int {
 func claudeProviderTokenTotals(
 	msgs []ParsedMessage,
 ) (totalOut int, peakCtx int, hasTotalOut bool, hasPeakCtx bool) {
+	var output usagefacts.OutputTotal
 	for _, msg := range msgs {
 		msgHasCtx, msgHasOut := msg.TokenPresence()
 		if msgHasOut {
-			totalOut += msg.OutputTokens
+			output.Add(msg.ClaudeResponse(), msg.OutputTokens)
 			hasTotalOut = true
 		}
 		if msgHasCtx && (!hasPeakCtx || msg.ContextTokens > peakCtx) {
@@ -1112,7 +1115,7 @@ func claudeProviderTokenTotals(
 			hasPeakCtx = true
 		}
 	}
-	return totalOut, peakCtx, hasTotalOut, hasPeakCtx
+	return output.Total(), peakCtx, hasTotalOut, hasPeakCtx
 }
 
 func claudeProviderCapabilities() Capabilities {

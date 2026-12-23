@@ -965,3 +965,49 @@ func TestCopyOrphanedDataKeepsStartCwd(t *testing.T) {
 	require.NoError(t, destination.getReader().QueryRowContext(ctx, `SELECT start_cwd FROM sessions WHERE id = 'orphan-start'`).Scan(&folder))
 	assert.Equal(t, "/work/start", folder)
 }
+
+// A copied session has no source left to parse, so the copy corrects a total
+// that older parsers saved with every record of a Claude response counted.
+// Every other total keeps its value.
+func TestCopyOrphanedDataCountsClaudeResponsesOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	source := testDB(t)
+	for _, tc := range []struct {
+		id     string
+		stored int
+	}{
+		{"counts-every-record", 2760},
+		{"counts-each-response", 960},
+		{"recorded-by-the-agent", 5000},
+	} {
+		insertSession(t, source, tc.id, "project", func(s *Session) {
+			s.TotalOutputTokens, s.HasTotalOutputTokens = tc.stored, true
+		})
+		message := func(ordinal, output int, response string) Message {
+			return Message{
+				SessionID: tc.id, Ordinal: ordinal, Role: "assistant", Content: "reading",
+				Model: "claude-opus-4-1", TokenUsage: []byte(`{"output_tokens":1}`),
+				OutputTokens: output, HasOutputTokens: true,
+				ClaudeMessageID: response, ClaudeRequestID: "request",
+			}
+		}
+		insertMessages(t, source,
+			message(0, 900, "split"), message(1, 900, "split"), message(2, 900, "split"),
+			message(3, 40, "single"), message(4, 10, ""), message(5, 10, ""),
+		)
+	}
+	destination := testDB(t)
+	_, err := destination.CopyOrphanedDataFrom(ctx, source.Path())
+	require.NoError(t, err)
+	for id, want := range map[string]int{
+		"counts-every-record":   960,
+		"counts-each-response":  960,
+		"recorded-by-the-agent": 5000,
+	} {
+		session, err := destination.GetSession(ctx, id)
+		require.NoError(t, err)
+		require.NotNil(t, session)
+		assert.Equal(t, want, session.TotalOutputTokens, id)
+	}
+}

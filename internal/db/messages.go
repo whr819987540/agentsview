@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/agentsview/internal/export"
 	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/stringutil"
+	"go.kenn.io/agentsview/internal/usagefacts"
 )
 
 var claudeHookSubtypeSQL = "('" + strings.Join(parser.ClaudeHookSubtypes(), "', '") + "')"
@@ -603,6 +604,20 @@ type Message struct {
 
 	Images []parser.MessageImage `json:"-"` // transient prompt image bytes
 }
+
+// ClaudeResponse returns the API response whose output the message counts
+// toward.
+func (m *Message) ClaudeResponse() usagefacts.ClaudeResponse {
+	return usagefacts.NewClaudeResponse(
+		m.ClaudeMessageID, m.ClaudeRequestID, m.Model, len(m.TokenUsage) > 0,
+	)
+}
+
+// claudeResponseRows selects the messages Message.ClaudeResponse assigns to a
+// response. It repeats the predicate of idx_messages_claude_snapshot, which
+// makes a lookup by response cheap in a long session.
+const claudeResponseRows = `token_usage != '' AND model != ''
+	AND model != '<synthetic>' AND claude_message_id != ''`
 
 type ModelCount struct {
 	Model string
@@ -2236,6 +2251,35 @@ func (db *DB) LastClaudeMessageID(ctx context.Context, sessionID string) string 
 		return ""
 	}
 	return s.String
+}
+
+// ClaudeResponseOutputTokens returns the output tokens a session's stored
+// messages already count for the given responses. Responses without a stored
+// message are left out.
+func (db *DB) ClaudeResponseOutputTokens(
+	ctx context.Context, sessionID string, responses []usagefacts.ClaudeResponse,
+) (map[usagefacts.ClaudeResponse]int, error) {
+	stored := make(map[usagefacts.ClaudeResponse]int, len(responses))
+	for _, response := range responses {
+		var tokens sql.NullInt64
+		if err := db.getReader().QueryRow(ctx,
+			`SELECT MAX(output_tokens) FROM messages
+			 WHERE session_id = ?
+			   AND claude_message_id = ?
+			   AND claude_request_id = ?
+			   AND has_output_tokens != 0
+			   AND `+claudeResponseRows,
+			sessionID, response.MessageID, response.RequestID,
+		).Scan(&tokens); err != nil {
+			return nil, fmt.Errorf(
+				"reading counted output of response %s: %w", response.MessageID, err,
+			)
+		}
+		if tokens.Valid {
+			stored[response] = int(tokens.Int64)
+		}
+	}
+	return stored, nil
 }
 
 // LastClaudeAssistantOrdinal returns the ordinal of the message

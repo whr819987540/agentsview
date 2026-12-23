@@ -2842,6 +2842,9 @@ FROM old_db.branch_pushes p JOIN `+tempIDsTable+` copied ON copied.source_id=p.s
 	); err != nil {
 		return fmt.Errorf("copying messages: %w", err)
 	}
+	if err := recountCopiedClaudeOutput(ctx, tx, tempIDsTable); err != nil {
+		return err
+	}
 	sessionID := "(SELECT id FROM " + tempIDsTable + " WHERE source_id = session_id)"
 	if err := copyConversationRowsTx(ctx, tx, "session_id IN (SELECT source_id FROM "+tempIDsTable+")", sessionID); err != nil {
 		return fmt.Errorf("copying conversation messages: %w", err)
@@ -3049,6 +3052,38 @@ FROM old_db.branch_pushes p JOIN `+tempIDsTable+` copied ON copied.source_id=p.s
 		return err
 	}
 	return deriveCopiedPushLinks(ctx, tx, tempIDsTable)
+}
+
+// recountCopiedClaudeOutput corrects output totals that count a Claude
+// response once per stored message. Parsers saved such totals before they
+// counted each response once, and a copied session has no source left to parse.
+// Only a total equal to the sum over every message is one of them; a corrected
+// total is not, so copying it again changes nothing.
+func recountCopiedClaudeOutput(ctx context.Context, tx *sql.Tx, tempIDsTable string) error {
+	if _, err := tx.ExecContext(ctx, `
+		WITH responses AS (
+			SELECT session_id, SUM(output_tokens) - MAX(output_tokens) AS repeated
+			FROM main.messages
+			WHERE session_id IN (SELECT id FROM `+tempIDsTable+`)
+			  AND has_output_tokens != 0
+			  AND `+claudeResponseRows+`
+			GROUP BY session_id, claude_message_id, claude_request_id
+		), repeats AS (
+			SELECT session_id, SUM(repeated) AS tokens
+			FROM responses GROUP BY session_id HAVING SUM(repeated) > 0
+		)
+		UPDATE main.sessions
+		SET total_output_tokens = total_output_tokens - repeats.tokens
+		FROM repeats
+		WHERE sessions.id = repeats.session_id
+		  AND total_output_tokens = (
+			SELECT SUM(output_tokens) FROM main.messages
+			WHERE session_id = repeats.session_id AND has_output_tokens != 0
+		  )`,
+	); err != nil {
+		return fmt.Errorf("recounting copied Claude output: %w", err)
+	}
+	return nil
 }
 
 func deriveCopiedPushLinks(ctx context.Context, tx *sql.Tx, tempIDsTable string) error {

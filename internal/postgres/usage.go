@@ -1447,9 +1447,10 @@ func (s *Store) GetSessionUsage(
 	if err != nil {
 		return nil, err
 	}
-	deduplicatedOutputTokens := 0
+	rowOutputTokens, deduplicatedOutputTokens := 0, 0
 	seen := make(map[activity.UsageDedupToken]struct{})
 	for i, r := range usageRows {
+		rowOutputTokens += snapshotRows[i].OutputTokens
 		if !snapshotMask[i] {
 			deduplicatedOutputTokens += snapshotRows[i].OutputTokens
 			continue
@@ -1518,10 +1519,11 @@ func (s *Store) GetSessionUsage(
 	}
 
 	out := &db.SessionUsage{
-		SessionID:         sess.ID,
-		Agent:             sess.Agent,
-		Project:           sess.Project,
-		TotalOutputTokens: max(sess.TotalOutputTokens-deduplicatedOutputTokens, 0),
+		SessionID: sess.ID,
+		Agent:     sess.Agent,
+		Project:   sess.Project,
+		TotalOutputTokens: usagefacts.SessionOutputTokens(
+			sess.TotalOutputTokens, rowOutputTokens, deduplicatedOutputTokens),
 		PeakContextTokens: sess.PeakContextTokens,
 		HasTokenData: sess.HasTotalOutputTokens ||
 			sess.HasPeakContextTokens,

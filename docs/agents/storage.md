@@ -1716,6 +1716,26 @@ temporary reserved range in `user_version` makes older builds reject the archive
 until the fill ends. Non-daemon opens finish the fill before returning.
 PostgreSQL stores the same counters at push.
 
+### Session output totals
+
+`sessions.total_output_tokens` counts each Claude response once. Claude Code
+repeats a response's usage on every record of the response, and parallel tool
+calls keep those records apart as separate messages. Messages that share
+`claude_message_id` and `claude_request_id` count once, at the largest output,
+which is the row usage reports keep. Messages without a response ID, or without
+usage from a named model, always count.
+
+`usagefacts.OutputTotal` holds this rule for parses, imports, and appends.
+`messageRangeTotalsTx` repeats it in SQL for a ranged replacement. An append
+looks up what stored messages already count for its responses. Keep all of them
+in step: a session must get the same total whether it is parsed at once or
+record by record.
+
+Older parsers counted every message. The full resync for a data version corrects
+sessions that still have a source, and the orphan copy corrects the rest.
+Session usage reads accept both totals through `usagefacts.SessionOutputTokens`,
+because a replica keeps the old one until the session is pushed again.
+
 ### Sidebar tree index
 
 The sidebar's recursive child lookup and parent-only lookups share
