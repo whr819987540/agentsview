@@ -244,16 +244,24 @@ type fakeSwitchDaemon struct {
 	// zero keeps the server running.
 	exitAfter  int
 	aliveCalls int
+	// onStop and onStart replace the recorded stop and start.
+	onStop, onStart func(context.Context) error
 }
 
 func (d *fakeSwitchDaemon) describe() string { return "fake server" }
 func (d *fakeSwitchDaemon) running() bool    { return d.isUp }
-func (d *fakeSwitchDaemon) stop(context.Context) error {
+func (d *fakeSwitchDaemon) stop(ctx context.Context) error {
+	if d.onStop != nil {
+		return d.onStop(ctx)
+	}
 	d.rec.add("stop")
 	return d.stopErr
 }
 
-func (d *fakeSwitchDaemon) start(_ context.Context, exe string) error {
+func (d *fakeSwitchDaemon) start(ctx context.Context, exe string) error {
+	if d.onStart != nil {
+		return d.onStart(ctx)
+	}
 	d.rec.add("start " + exe)
 	return d.startErr
 }
@@ -279,7 +287,7 @@ func fakeSwitchOps(rec *switchRecorder, versions ...int) *switchOps {
 			rec.add("lock")
 			return closerFunc(func() error { rec.add("unlock"); return nil }), nil
 		},
-		backup: func(path, dir string) ([]string, error) {
+		backup: func(_ context.Context, path, dir string) ([]string, error) {
 			rec.add("backup " + dir)
 			return nil, nil
 		},
@@ -363,7 +371,7 @@ func TestPerformSwitchRestartsInstalledBuildOnFailure(t *testing.T) {
 		{
 			name: "backup fails",
 			break_: func(ops *switchOps) {
-				ops.backup = func(string, string) ([]string, error) { return nil, errors.New("disk full") }
+				ops.backup = func(context.Context, string, string) ([]string, error) { return nil, errors.New("disk full") }
 			},
 			wantEvents: []string{"stop", "lock", "unlock", "start /bin/agentsview"},
 			wantErr:    "backing up the archive: disk full",
@@ -401,6 +409,88 @@ func TestPerformSwitchStopFailureChangesNothing(t *testing.T) {
 	err := performSwitch(t.Context(), downgradePlan(), d, *fakeSwitchOps(rec, 129), io.Discard)
 	require.Error(t, err)
 	assert.Equal(t, []string{"stop"}, rec.events)
+}
+
+func TestPerformSwitchInterrupted(t *testing.T) {
+	exited := errors.New("signal: interrupt")
+	const backup, start = "backup /data/backups/switch-1", "start /bin/agentsview"
+	install := "install " + downgradePlan().target.Tag
+	tests := []struct {
+		name string
+		// interruptAt is the step during which Ctrl+C arrives.
+		interruptAt string
+		// stepErr is what that step then returns; nil means the step ran to
+		// its end.
+		stepErr    error
+		wantEvents []string
+	}{
+		{
+			name:        "while the server stops",
+			interruptAt: "stop",
+			wantEvents:  []string{"stop", start},
+		},
+		{
+			name:        "ending the systemctl that waits for the stop",
+			interruptAt: "stop",
+			stepErr:     exited,
+			wantEvents:  []string{"stop", start},
+		},
+		{
+			name:        "during the backup",
+			interruptAt: backup,
+			stepErr:     context.Canceled,
+			wantEvents:  []string{"stop", "lock", backup, "unlock", start},
+		},
+		{
+			name:        "ending the command that starts the server",
+			interruptAt: start,
+			stepErr:     exited,
+			wantEvents:  []string{"stop", "lock", backup, "prepare", install, "unlock", start, start, "status", "read"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, interrupt := context.WithCancel(t.Context())
+			rec := &switchRecorder{}
+			d := &fakeSwitchDaemon{rec: rec, isUp: true}
+			ops := fakeSwitchOps(rec, 128)
+			step := func(stepCtx context.Context, name string) error {
+				rec.add(name)
+				if name == tt.interruptAt && ctx.Err() == nil {
+					interrupt()
+					return tt.stepErr
+				}
+				return stepCtx.Err()
+			}
+			d.onStop = func(ctx context.Context) error { return step(ctx, "stop") }
+			d.onStart = func(ctx context.Context) error { return step(ctx, start) }
+			ops.backup = func(ctx context.Context, _, dir string) ([]string, error) {
+				return nil, step(ctx, "backup "+dir)
+			}
+
+			err := performSwitch(ctx, downgradePlan(), d, *ops, io.Discard)
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "failed to start the server again")
+			assert.Equal(t, tt.wantEvents, rec.events)
+		})
+	}
+}
+
+func TestPerformSwitchInterruptedWhileWaitingForTheReparse(t *testing.T) {
+	ctx, interrupt := context.WithCancel(t.Context())
+	rec := &switchRecorder{}
+	d := &fakeSwitchDaemon{rec: rec, isUp: true}
+	ops := fakeSwitchOps(rec, 128)
+	ops.reparseRunning = func(context.Context) (bool, error) {
+		interrupt()
+		return false, ctx.Err()
+	}
+	// The commands that ask about the server are interrupted too.
+	d.exitAfter = 1
+
+	err := performSwitch(ctx, downgradePlan(), d, *ops, io.Discard)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Contains(t, err.Error(), "which the server keeps doing")
 }
 
 func TestPerformSwitchWithoutServer(t *testing.T) {

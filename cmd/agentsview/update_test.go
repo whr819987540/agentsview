@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,48 +21,185 @@ import (
 	"go.kenn.io/agentsview/internal/update"
 )
 
-func TestPerformUpdateWithDaemonLifecycleRestartsStoppedDaemon(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{DataDir: t.TempDir()}
-	var calls []string
+// fakeUpdate records the steps of an update in the order they run. Each step
+// also runs its hook, when set, and returns the hook's error.
+type fakeUpdate struct {
+	calls      []string
+	stopResult updateDaemonStopResult
+	onDownload func(ctx context.Context) error
+	onStop     func(ctx context.Context) error
+	onInstall  func() error
+	onRestart  func(ctx context.Context) error
+	restarted  updateDaemonStopResult
+}
 
-	err := performUpdateWithDaemonLifecycle(t.Context(),
+func (f *fakeUpdate) Install() error {
+	f.calls = append(f.calls, "install")
+	if f.onInstall != nil {
+		return f.onInstall()
+	}
+	return nil
+}
+
+func (f *fakeUpdate) Close() { f.calls = append(f.calls, "close") }
+
+func (f *fakeUpdate) run(ctx context.Context, cfg config.Config) error {
+	step := func(ctx context.Context, name string, hook func(context.Context) error) error {
+		f.calls = append(f.calls, name)
+		if hook != nil {
+			return hook(ctx)
+		}
+		return nil
+	}
+	return performUpdateWithDaemonLifecycle(ctx,
 		&update.UpdateInfo{},
 		nil,
-		func() (config.Config, error) {
-			calls = append(calls, "load")
-			return cfg, nil
+		func() (config.Config, error) { return cfg, step(ctx, "load", nil) },
+		func(ctx context.Context, _ *update.UpdateInfo, _ func(int64, int64)) (downloadedUpdate, error) {
+			if err := step(ctx, "download", f.onDownload); err != nil {
+				return nil, err
+			}
+			return f, nil
 		},
 		func(ctx context.Context, got config.Config) (updateDaemonStopResult, error) {
-			calls = append(calls, "stop")
-			assert.Equal(t, cfg.DataDir, got.DataDir)
-			return updateDaemonStopResult{
-				Stopped:          true,
-				Persistent:       true,
-				Host:             "127.0.0.1",
-				Port:             18080,
-				RequireAuth:      true,
-				RequireAuthKnown: true,
-			}, nil
+			if got.DataDir != cfg.DataDir {
+				return updateDaemonStopResult{}, fmt.Errorf("stop got data dir %q", got.DataDir)
+			}
+			return f.stopResult, step(ctx, "stop", f.onStop)
 		},
-		func(ctx context.Context, _ *update.UpdateInfo, _ func(int64, int64)) error {
-			calls = append(calls, "perform")
-			return nil
-		},
-		func(ctx context.Context, got config.Config, stop updateDaemonStopResult) error {
-			calls = append(calls, "restart")
-			assert.Equal(t, cfg.DataDir, got.DataDir)
-			assert.Equal(t, "127.0.0.1", stop.Host)
-			assert.Equal(t, 18080, stop.Port)
-			assert.True(t, stop.RequireAuth)
-			assert.True(t, stop.RequireAuthKnown)
-			assert.True(t, stop.Persistent)
-			return nil
+		func(ctx context.Context, got config.Config, stopped updateDaemonStopResult) error {
+			if got.DataDir != cfg.DataDir {
+				return fmt.Errorf("restart got data dir %q", got.DataDir)
+			}
+			f.restarted = stopped
+			return step(ctx, "restart", f.onRestart)
 		},
 	)
+}
 
-	require.NoError(t, err)
-	assert.Equal(t, []string{"load", "stop", "perform", "restart"}, calls)
+func TestPerformUpdateStopsServerOnlyToInstall(t *testing.T) {
+	t.Parallel()
+	stopped := updateDaemonStopResult{
+		Stopped:          true,
+		Persistent:       true,
+		Host:             "127.0.0.1",
+		Port:             18080,
+		RequireAuth:      true,
+		RequireAuthKnown: true,
+	}
+	failed := errors.New("step failed")
+	fail := func(context.Context) error { return failed }
+	tests := []struct {
+		name      string
+		update    fakeUpdate
+		wantCalls []string
+		wantErr   error
+	}{
+		{
+			name:      "the server keeps running during the download",
+			update:    fakeUpdate{stopResult: stopped},
+			wantCalls: []string{"load", "download", "stop", "install", "restart", "close"},
+		},
+		{
+			name:      "a failed download leaves the server alone",
+			update:    fakeUpdate{stopResult: stopped, onDownload: fail},
+			wantCalls: []string{"load", "download"},
+			wantErr:   failed,
+		},
+		{
+			name:      "a failed install starts the server again",
+			update:    fakeUpdate{stopResult: stopped, onInstall: func() error { return failed }},
+			wantCalls: []string{"load", "download", "stop", "install", "restart", "close"},
+			wantErr:   failed,
+		},
+		{
+			name:      "a second daemon that does not stop brings back the first",
+			update:    fakeUpdate{stopResult: stopped, onStop: fail},
+			wantCalls: []string{"load", "download", "stop", "restart", "close"},
+			wantErr:   failed,
+		},
+		{
+			name:      "no server is started when none was stopped",
+			wantCalls: []string{"load", "download", "stop", "install", "close"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := tt.update.run(t.Context(), config.Config{DataDir: t.TempDir()})
+			if tt.wantErr != nil {
+				require.ErrorIs(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantCalls, tt.update.calls)
+			if slices.Contains(tt.wantCalls, "restart") {
+				assert.Equal(t, stopped, tt.update.restarted, "the server restarts with the settings it ran with")
+			}
+		})
+	}
+}
+
+func TestPerformUpdateInterrupted(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		interrupt string
+		wantCalls []string
+		wantErr   bool
+	}{
+		{
+			name:      "during the download",
+			interrupt: "download",
+			wantCalls: []string{"load", "download"},
+			wantErr:   true,
+		},
+		{
+			name:      "while the server stops",
+			interrupt: "stop",
+			wantCalls: []string{"load", "download", "stop", "restart", "close"},
+			wantErr:   true,
+		},
+		{
+			name:      "during the install",
+			interrupt: "install",
+			wantCalls: []string{"load", "download", "stop", "install", "restart", "close"},
+		},
+		{
+			// Ctrl+C also ends the child process that starts the server.
+			name:      "while the server starts",
+			interrupt: "restart",
+			wantCalls: []string{"load", "download", "stop", "install", "restart", "restart", "close"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, interrupt := context.WithCancel(t.Context())
+			u := &fakeUpdate{stopResult: updateDaemonStopResult{Stopped: true}}
+			at := func(step string) func(context.Context) error {
+				return func(stepCtx context.Context) error {
+					if step == tt.interrupt && ctx.Err() == nil {
+						interrupt()
+						if step == "restart" {
+							return errors.New("signal: interrupt")
+						}
+					}
+					return stepCtx.Err()
+				}
+			}
+			u.onDownload, u.onStop, u.onRestart = at("download"), at("stop"), at("restart")
+			u.onInstall = func() error { return at("install")(context.WithoutCancel(ctx)) }
+
+			err := u.run(ctx, config.Config{DataDir: t.TempDir()})
+			assert.Equal(t, tt.wantCalls, u.calls)
+			if tt.wantErr {
+				require.ErrorIs(t, err, context.Canceled)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 func TestScopedConfigUpdateUsesDeploymentAuthForStartupFallback(t *testing.T) {
@@ -104,95 +242,6 @@ func TestScopedConfigUpdateRejectsInvalidDeploymentAuth(t *testing.T) {
 	t.Setenv("AGENTSVIEW_AUTH_TOKEN_FILE", filepath.Join(os.Getenv("HOME"), "missing-token"))
 	_, err := loadDaemonConfigForUpdate()
 	require.ErrorContains(t, err, "AGENTSVIEW_AUTH_TOKEN_FILE")
-}
-
-func TestPerformUpdateWithDaemonLifecycleRestartsAfterInstallFailure(t *testing.T) {
-	cfg := config.Config{DataDir: t.TempDir()}
-	installErr := errors.New("install failed")
-	var calls []string
-
-	err := performUpdateWithDaemonLifecycle(t.Context(),
-		&update.UpdateInfo{},
-		nil,
-		func() (config.Config, error) {
-			calls = append(calls, "load")
-			return cfg, nil
-		},
-		func(context.Context, config.Config) (updateDaemonStopResult, error) {
-			calls = append(calls, "stop")
-			return updateDaemonStopResult{Stopped: true}, nil
-		},
-		func(ctx context.Context, _ *update.UpdateInfo, _ func(int64, int64)) error {
-			calls = append(calls, "perform")
-			return installErr
-		},
-		func(context.Context, config.Config, updateDaemonStopResult) error {
-			calls = append(calls, "restart")
-			return nil
-		},
-	)
-
-	require.Error(t, err)
-	require.ErrorIs(t, err, installErr)
-	assert.Equal(t, []string{"load", "stop", "perform", "restart"}, calls)
-}
-
-func TestPerformUpdateWithDaemonLifecycleRestartsAfterPartialStopFailure(t *testing.T) {
-	cfg := config.Config{DataDir: t.TempDir()}
-	stopErr := errors.New("second daemon failed to stop")
-	var calls []string
-
-	err := performUpdateWithDaemonLifecycle(t.Context(),
-		&update.UpdateInfo{},
-		nil,
-		func() (config.Config, error) {
-			calls = append(calls, "load")
-			return cfg, nil
-		},
-		func(context.Context, config.Config) (updateDaemonStopResult, error) {
-			calls = append(calls, "stop")
-			return updateDaemonStopResult{Stopped: true}, stopErr
-		},
-		func(ctx context.Context, _ *update.UpdateInfo, _ func(int64, int64)) error {
-			return errors.New("install must not run after stop failure")
-		},
-		func(context.Context, config.Config, updateDaemonStopResult) error {
-			calls = append(calls, "restart")
-			return nil
-		},
-	)
-
-	require.Error(t, err)
-	require.ErrorIs(t, err, stopErr)
-	assert.Equal(t, []string{"load", "stop", "restart"}, calls)
-}
-
-func TestPerformUpdateWithDaemonLifecycleDoesNotRestartWhenNoneStopped(t *testing.T) {
-	t.Parallel()
-	var calls []string
-
-	err := performUpdateWithDaemonLifecycle(t.Context(),
-		&update.UpdateInfo{},
-		nil,
-		func() (config.Config, error) {
-			calls = append(calls, "load")
-			return config.Config{DataDir: t.TempDir()}, nil
-		},
-		func(context.Context, config.Config) (updateDaemonStopResult, error) {
-			calls = append(calls, "stop")
-			return updateDaemonStopResult{}, nil
-		},
-		func(ctx context.Context, _ *update.UpdateInfo, _ func(int64, int64)) error {
-			calls = append(calls, "perform")
-			return nil
-		},
-		func(context.Context, config.Config, updateDaemonStopResult) error {
-			return errors.New("restart must not run when no daemon was stopped")
-		},
-	)
-
-	require.NoError(t, err)
-	assert.Equal(t, []string{"load", "stop", "perform"}, calls)
 }
 
 func TestRestartDaemonAfterUpdateArgsPreserveRuntimeBind(t *testing.T) {

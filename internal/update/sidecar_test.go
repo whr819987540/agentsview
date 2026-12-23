@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -403,7 +404,7 @@ func TestCheckRollingUpdateReadsSidecarFromSameChecksums(t *testing.T) {
 	}
 }
 
-func TestPerformUpdateInstallsSidecarWithBinary(t *testing.T) {
+func TestUpdateInstallsSidecarWithBinary(t *testing.T) {
 	clearSidecarEnv(t)
 	withoutAria2(t)
 	root, exe := newInstallRoot(t)
@@ -436,13 +437,13 @@ func TestPerformUpdateInstallsSidecarWithBinary(t *testing.T) {
 			require.NoError(t, os.RemoveAll(filepath.Join(root, "lib")))
 			require.NoError(t, os.WriteFile(exe, []byte("old-binary"), 0o755))
 
-			require.NoError(t, PerformUpdate(t.Context(), &UpdateInfo{
+			downloadAndInstall(t, &UpdateInfo{
 				DownloadURL: srv.url + "/agentsview",
 				AssetName:   "agentsview",
 				Checksum:    sha256Hex("new-binary"),
 				rawBinary:   true,
 				sidecar:     tt.sidecar,
-			}, nil))
+			})
 
 			got, err := os.ReadFile(exe)
 			require.NoError(t, err)
@@ -454,4 +455,79 @@ func TestPerformUpdateInstallsSidecarWithBinary(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The server is stopped while Install runs, so everything that needs the
+// network happens in DownloadUpdate, which leaves the installed files alone.
+func TestDownloadUpdateLeavesInstallForLater(t *testing.T) {
+	clearSidecarEnv(t)
+	withoutAria2(t)
+	root, exe := newInstallRoot(t)
+	fakeExecutable(t, exe, nil)
+	require.NoError(t, os.WriteFile(exe, []byte("old-binary"), 0o755))
+	archive := sidecarArchive(t, sidecarFiles("v2"))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/simple.tar.gz" {
+			_, _ = w.Write([]byte(archive))
+			return
+		}
+		_, _ = w.Write([]byte("new-binary"))
+	}))
+	t.Cleanup(srv.Close)
+	info := &UpdateInfo{
+		DownloadURL: srv.URL + "/agentsview",
+		AssetName:   "agentsview",
+		Checksum:    sha256Hex("new-binary"),
+		rawBinary:   true,
+		sidecar: &sidecarAsset{
+			URL: srv.URL + "/simple.tar.gz", Name: "simple.tar.gz", Checksum: sha256Hex(archive),
+		},
+	}
+	lib := filepath.Join(root, "lib", "agentsview")
+
+	abandoned, err := DownloadUpdate(t.Context(), info, nil)
+	require.NoError(t, err)
+	abandoned.Close()
+	assert.Empty(t, entryNames(t, lib), "an update that is not installed leaves nothing behind")
+	got, err := os.ReadFile(exe)
+	require.NoError(t, err)
+	assert.Equal(t, "old-binary", string(got))
+
+	u, err := DownloadUpdate(t.Context(), info, nil)
+	require.NoError(t, err)
+	defer u.Close()
+	srv.Close()
+	require.NoError(t, u.Install())
+	got, err = os.ReadFile(exe)
+	require.NoError(t, err)
+	assert.Equal(t, "new-binary", string(got))
+	assert.Equal(t, installedFiles(sidecarFiles("v2"), archive), readTree(t, filepath.Join(lib, "simple")))
+}
+
+func TestDownloadUpdateCanceledDuringSidecarInstallsNothing(t *testing.T) {
+	clearSidecarEnv(t)
+	withoutAria2(t)
+	root, exe := newInstallRoot(t)
+	fakeExecutable(t, exe, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/simple.tar.gz" {
+			cancel()
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte("new-binary"))
+	}))
+	t.Cleanup(srv.Close)
+
+	u, err := DownloadUpdate(ctx, &UpdateInfo{
+		DownloadURL: srv.URL + "/agentsview",
+		AssetName:   "agentsview",
+		Checksum:    sha256Hex("new-binary"),
+		rawBinary:   true,
+		sidecar:     &sidecarAsset{URL: srv.URL + "/simple.tar.gz", Name: "simple.tar.gz", Checksum: sha256Hex("x")},
+	}, nil)
+	require.ErrorIs(t, err, context.Canceled, "a canceled update must not go on without its sidecar")
+	assert.Nil(t, u)
+	assert.Empty(t, entryNames(t, filepath.Join(root, "lib", "agentsview")))
 }
