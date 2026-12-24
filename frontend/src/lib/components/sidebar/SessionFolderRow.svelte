@@ -11,6 +11,7 @@
     sessionFolders,
     SessionFolderNameTakenError,
   } from "../../stores/sessionFolders.svelte.js";
+  import { isComposingKey } from "../../search/find-input.js";
   import type { SidebarFolder } from "./session-list-utils.js";
   import SessionFolderPicker from "./SessionFolderPicker.svelte";
   import { endSidebarDrag, startFolderDrag } from "./session-drag.js";
@@ -166,6 +167,8 @@
       ariaLabel={m.sidebar_folder_name_label()}
       onblur={() => void submitRename()}
       onkeydown={(e) => {
+        // Enter and Escape belong to the input method's candidate list.
+        if (isComposingKey(e)) return;
         if (e.key === "Enter") {
           e.preventDefault();
           void submitRename();

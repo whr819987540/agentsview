@@ -8,6 +8,7 @@
     SessionFolderNameTakenError,
   } from "../../stores/sessionFolders.svelte.js";
   import { flattenFolderTree } from "../../utils/folder-tree.js";
+  import { isComposingKey } from "../../search/find-input.js";
 
   interface Props {
     /** Viewport position of the popover's top-left corner. */
@@ -64,7 +65,8 @@
       }
     }
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
+      // An Escape that cancels a composition in the name field is not ours.
+      if (e.key === "Escape" && !isComposingKey(e)) {
         // Claim the key so the global Escape does not also leave the session.
         e.preventDefault();
         onclose();
@@ -209,7 +211,7 @@
           invalid={!!error}
           oninput={() => (error = "")}
           onkeydown={(e) => {
-            if (e.key === "Enter") {
+            if (e.key === "Enter" && !isComposingKey(e)) {
               e.preventDefault();
               createAndMove();
             }

@@ -19,6 +19,7 @@
   import { formatRelativeTime } from "../../utils/format.js";
   import { LatestRead } from "../../utils/latest-read.js";
   import { previewMessage } from "../../utils/messages.js";
+  import { isComposingKey } from "../../search/find-input.js";
   import {
     filterContinuationCandidates,
     type ContinuationPickerMode,
@@ -171,7 +172,8 @@
       }
     }
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") {
+      // An Escape that cancels a composition in the search field is not ours.
+      if (e.key === "Escape" && !isComposingKey(e)) {
         // Claim Escape so the global shortcut does not deselect the session.
         e.preventDefault();
         onclose();

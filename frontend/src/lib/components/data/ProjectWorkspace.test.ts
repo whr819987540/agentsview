@@ -725,6 +725,20 @@ describe("ProjectWorkspace", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it("stays open for the Escape that cancels a composition", async () => {
+    const onClose = vi.fn();
+    api.candidates.mockResolvedValue({ candidates: [candidate] });
+    render({ onClose });
+    await flush();
+
+    const prefix = screen.getByRole("textbox", { name: m.data_reclassify_path_prefix() });
+    await fireEvent.keyDown(prefix, { key: "Escape", isComposing: true });
+    await fireEvent.keyDown(prefix, { key: "Escape", keyCode: 229 });
+    expect(onClose).not.toHaveBeenCalled();
+    await fireEvent.keyDown(prefix, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("closes only the target-project dropdown on Escape, without calling onClose", async () => {
     const onClose = vi.fn();
     api.candidates.mockResolvedValue({ candidates: [candidate] });

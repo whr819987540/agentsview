@@ -230,6 +230,23 @@ describe("SessionFilterControl label and pull request filters", () => {
     expect(screen.queryByRole("textbox", { name: "Filter by pull request" })).toBeNull();
   });
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "leaves Enter to an input method that is composing (%o)",
+    async (composing) => {
+      sessions.filters.labels = ["ticket=example"];
+      sessions.filters.pr = "acme/widgets";
+      await openControl();
+      for (const name of ["Filter by label", "Filter by pull request"]) {
+        const input = screen.getByRole<HTMLInputElement>("textbox", { name });
+        await fireEvent.input(input, { target: { value: "ceshi" } });
+        await fireEvent.keyDown(input, { key: "Enter", ...composing });
+        expect(input.value).toBe("ceshi");
+      }
+      expect(sessions.filters.labels).toEqual(["ticket=example"]);
+      expect(sessions.filters.pr).toBe("acme/widgets");
+    },
+  );
+
   it("adds labels on Enter and removes one from its row once one is active", async () => {
     sessions.filters.labels = ["ticket=example"];
     await openControl();

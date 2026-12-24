@@ -8,6 +8,7 @@
   import ProjectReclassificationEditor from "./ProjectReclassificationEditor.svelte";
   import ProjectSessionPreviewPane from "./ProjectSessionPreviewPane.svelte";
   import { displayProjectLabel } from "./project-label.js";
+  import { isComposingKey } from "../../search/find-input.js";
 
   interface Props {
     row: DbProjectInventoryRow;
@@ -39,7 +40,8 @@
   let wholeProjectMode = $state(false);
 
   function onkeydown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
+    // An Escape that cancels a composition in a field here is not ours.
+    if (event.key === "Escape" && !isComposingKey(event)) {
       event.stopPropagation();
       onClose();
     }

@@ -34,6 +34,7 @@
   import SemanticSetupHelp from "./SemanticSetupHelp.svelte";
   import ProjectTypeahead from "../layout/ProjectTypeahead.svelte";
   import RangePicker from "../shared/RangePicker.svelte";
+  import { ignoreShortcut, isComposingKey } from "../../search/find-input.js";
   import type { Session } from "../../api/types.js";
   import type { DbSession } from "../../api/generated/index.js";
   import type {
@@ -256,6 +257,8 @@
   // focus stays in the input, and arrows move the active cell. Column 0
   // opens the result; column 1, on search results, copies its session ID.
   function handleKeydown(e: KeyboardEvent) {
+    // Arrows and Enter pick a candidate while an input method composes.
+    if (isComposingKey(e)) return;
     // While a search runs, the store still holds the previous results, which
     // are not shown; arrows and Enter must not act on those hidden rows.
     const listed = areResultsListed();
@@ -310,7 +313,7 @@
   // The range picker claims Escape at document level. Handle the outer
   // palette at window level so one keypress dismisses only the top layer.
   function handleEscape(e: KeyboardEvent) {
-    if (e.key === "Escape" && !e.defaultPrevented) {
+    if (e.key === "Escape" && !ignoreShortcut(e)) {
       e.preventDefault();
       e.stopPropagation();
       close();

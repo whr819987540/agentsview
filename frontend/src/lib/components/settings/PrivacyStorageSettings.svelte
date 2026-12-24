@@ -4,6 +4,7 @@
   import { XIcon } from "../../icons.js";
   import { isRemoteConnection } from "../../api/runtime.js";
   import { m } from "../../i18n/index.js";
+  import { isComposingKey } from "../../search/find-input.js";
   import { settings, type ArchiveContentPolicy } from "../../stores/settings.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
   import ArchiveContentSettings from "./ArchiveContentSettings.svelte";
@@ -289,7 +290,7 @@
                 value={shown.newFolder}
                 oninput={(value) => edit({ newFolder: value })}
                 onkeydown={(e) => {
-                  if (e.key === "Enter") void addFolder();
+                  if (e.key === "Enter" && !isComposingKey(e)) void addFolder();
                 }}
               />
               <Button disabled={busy || !shown.newFolder.trim()} onclick={() => void addFolder()}>

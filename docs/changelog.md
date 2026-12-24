@@ -441,9 +441,13 @@ The latest release is
 - Double-clicking a session title and then clicking elsewhere no longer turns the
   title into a name of your own, which stopped later titles from the agent from
   showing. To follow the agent's title again in a session where this happened,
-  rename it to an empty name. While you rename a session with an input method,
-  such as one for Chinese, Enter confirms the candidate instead of saving the
-  unfinished name.
+  rename it to an empty name.
+- Text fields that act on Enter or Escape now leave those keys to an input
+  method, such as one for Chinese, while you pick a candidate. Enter used to save
+  a half-typed session or folder name, open a search result, or add a settings
+  path, and Escape could close the field. This covers renaming sessions and
+  folders, new folders, the command palette, the branch and continuation pickers,
+  the label and pull request filters, and the folder settings.
 - Sessions you read in one browser tab stay read when another tab is open. The
   tab that saved last used to overwrite the reading progress of the others, so
   unread dots came back.
