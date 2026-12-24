@@ -8,6 +8,8 @@ export interface EndMarkSession {
   ended_at?: string | null;
   started_at?: string | null;
   created_at?: string;
+  /** The sidebar alone put the session in its row; see SessionGroupInput. */
+  adopted?: boolean;
 }
 
 /**
@@ -32,6 +34,12 @@ export interface EndMark {
   at: string;
   kind: EndMarkKind;
   state: EndMarkState;
+}
+
+/** The sessions an end mark covers, the marked one first, and its kind. */
+export interface EndMarkTarget {
+  sessions: EndMarkSession[];
+  kind: EndMarkKind;
 }
 
 function otherState(state: EndMarkState): EndMarkState {
@@ -83,11 +91,19 @@ export function branchSessions<T extends EndMarkSession>(shown: T, group?: T[]):
   return out;
 }
 
+/** The sessions a row mark on `holder` covers. The server follows links
+ *  between sessions, so it leaves out the teammates the sidebar adopted into
+ *  the row without one, unless the mark is on such a teammate. */
+function linkedSessions<T extends EndMarkSession>(holder: T, row: T[]): T[] {
+  return holder.adopted ? row : row.filter((s) => !s.adopted);
+}
+
 /** The sessions of `row` whose activity can end a done row mark on
  *  `holder`, as the server judges it: the whole row, unless the holder's
- *  own tree joined the row through a logical continuation link. The server
- *  keeps such a mark through activity above the link, so undoing the link
- *  gives the holder its mark back; only the holder's tree counts. */
+ *  own tree joined the row through a logical continuation link or was
+ *  adopted into it. The server keeps a mark below a link through activity
+ *  above the link, so undoing the link gives the holder its mark back; only
+ *  the holder's tree counts. */
 function rowMarkSessions<T extends EndMarkSession>(holder: T, row: T[]): T[] {
   const byId = new Map(row.map((s) => [s.id, s]));
   let top = holder;
@@ -98,7 +114,8 @@ function rowMarkSessions<T extends EndMarkSession>(holder: T, row: T[]): T[] {
     if (!parent) break;
     top = parent;
   }
-  return top.logical_parent_id && byId.has(top.logical_parent_id) ? branchSessions(top, row) : row;
+  const ownTree = top.adopted || (top.logical_parent_id && byId.has(top.logical_parent_id));
+  return ownTree ? branchSessions(top, row) : linkedSessions(holder, row);
 }
 
 /** The latest activity across sessions. */
@@ -272,26 +289,34 @@ class SessionEndMarksStore {
     return kind === "branch" ? sessions.slice(0, 1) : sessions;
   }
 
+  /** Whether any of these sessions holds a row mark, in either state. */
+  hasRowMark(sessions: EndMarkSession[]): boolean {
+    return this.marks.size > 0 && sessions.some((s) => this.marks.get(s.id)?.kind === "row");
+  }
+
   /**
    * Whether a row standing for these sessions shows as ended. A row is
-   * ended when one of its sessions holds a done row mark and none has
-   * activity after the newest one. A branch, listed by branchSessions, is
-   * ended when its first session holds a done branch mark and none of its
-   * sessions has activity after it. Marks of the other kind, and later
-   * marks, do not count.
+   * ended when one of its sessions holds a done row mark and none that the
+   * newest one covers has activity after it. A branch, listed by
+   * branchSessions, is ended when its first session holds a done branch mark
+   * and none of its sessions has activity after it. Marks of the other kind,
+   * and later marks, do not count.
    */
   isEnded(sessions: EndMarkSession[], kind: EndMarkKind = "row"): boolean {
     if (this.marks.size === 0) return false;
-    let markMs: number | null = null;
+    let holder: EndMarkSession | undefined;
+    let markMs = -Infinity;
     for (const s of this.candidates(sessions, kind)) {
       const mark = this.marks.get(s.id);
-      if (mark?.kind === kind && mark.state === "done") {
-        markMs = Math.max(markMs ?? -Infinity, timeMs(mark.at));
+      if (mark?.kind !== kind || mark.state !== "done") continue;
+      const ms = timeMs(mark.at);
+      if (!holder || ms > markMs) {
+        holder = s;
+        markMs = ms;
       }
     }
-    if (markMs === null) return false;
-    const latest = markMs;
-    return sessions.every((s) => timeMs(activityAt(s)) <= latest);
+    if (!holder) return false;
+    return linkedSessions(holder, sessions).every((s) => timeMs(activityAt(s)) <= markMs);
   }
 
   /**
@@ -305,10 +330,10 @@ class SessionEndMarksStore {
   }
 
   /** Keep the row's place in the sidebar order until releaseSortHolds. */
-  holdSortPlace(sessions: EndMarkSession[]) {
+  holdSortPlace(sessions: EndMarkSession[], kind: EndMarkKind = "row") {
     const first = sessions[0];
     if (!first || this.sortHolds.has(first.id)) return;
-    this.sortHolds = new Map(this.sortHolds).set(first.id, this.isEnded(sessions));
+    this.sortHolds = new Map(this.sortHolds).set(first.id, this.isEnded(sessions, kind));
   }
 
   releaseSortHolds() {
@@ -317,14 +342,14 @@ class SessionEndMarksStore {
 
   /** Whether the sidebar sorts a row as ended. A held row sorts as it did
    *  before the user toggled it. */
-  sortsAsEnded(sessions: EndMarkSession[]): boolean {
+  sortsAsEnded(sessions: EndMarkSession[], kind: EndMarkKind = "row"): boolean {
     if (this.sortHolds.size > 0) {
       for (const s of sessions) {
         const held = this.sortHolds.get(s.id);
         if (held !== undefined) return held;
       }
     }
-    return this.isEnded(sessions);
+    return this.isEnded(sessions, kind);
   }
 
   /** Mark the row or branch done if it is not ended, else remove its done
@@ -356,7 +381,8 @@ class SessionEndMarksStore {
   ): Promise<void> {
     const first = sessions[0];
     if (!first) return Promise.resolve();
-    const marked = this.change(first.id, { at: lastActivity(sessions), kind, state }, async () => {
+    const at = lastActivity(linkedSessions(first, sessions));
+    const marked = this.change(first.id, { at, kind, state }, async () => {
       const mark = await SessionEndMarksService.putApiV1SessionsByIdEnded(
         { id: first.id },
         { kind, state },

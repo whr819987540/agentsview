@@ -4,7 +4,10 @@
   import { getSessionStatus } from "../../stores/sessionStatus.svelte.js";
   import { sessions } from "../../stores/sessions.svelte.js";
   import { ui } from "../../stores/ui.svelte.js";
-  import type { SessionGroupInput } from "../../stores/sessionGroups.js";
+  import {
+    rowEndMarkTarget,
+    type SessionGroupInput,
+  } from "../../stores/sessionGroups.js";
   import {
     buildReadProgressToken,
     readProgress,
@@ -18,8 +21,8 @@
   } from "../../stores/sessionContinuations.svelte.js";
   import {
     branchSessions,
-    rowSessions,
     sessionEndMarks,
+    type EndMarkTarget,
   } from "../../stores/sessionEndMarks.svelte.js";
   import {
     formatNumber,
@@ -186,15 +189,14 @@
   // Root rows and branch rows hold a star and an end mark; other child rows
   // show their own live status and leave both to the row above them.
   let hasMarks = $derived(!compact || branch);
-  let endMarkKind = $derived(compact && branch ? ("branch" as const) : ("row" as const));
-  let endMarkSessions = $derived(
-    endMarkKind === "branch"
-      ? branchSessions(session, endMarkGroup ?? groupSessions)
-      : rowSessions(endMarkRoot ?? session, endMarkGroup ?? groupSessions),
+  let endMark: EndMarkTarget = $derived(
+    compact && branch
+      ? { sessions: branchSessions(session, endMarkGroup ?? groupSessions), kind: "branch" }
+      : rowEndMarkTarget(endMarkRoot ?? session, endMarkGroup ?? groupSessions),
   );
-  let isEnded = $derived(hasMarks && sessionEndMarks.isEnded(endMarkSessions, endMarkKind));
+  let isEnded = $derived(hasMarks && sessionEndMarks.isEnded(endMark.sessions, endMark.kind));
   // A later mark only lights its button: the row keeps its status and place.
-  let isLater = $derived(hasMarks && sessionEndMarks.isLater(endMarkSessions, endMarkKind));
+  let isLater = $derived(hasMarks && sessionEndMarks.isLater(endMark.sessions, endMark.kind));
   // An ended row sorts as quiet, so its dot is quiet too; the filled end
   // button shows the mark.
   let dotStatus = $derived(isEnded ? "quiet" : sessionStatus);
@@ -330,7 +332,7 @@
     // Re-sorting at once would slide the next row, and its button, under
     // the pointer, and move this button out from under focus. Branch rows
     // keep their order within the group.
-    if (endMarkKind === "row") sessionEndMarks.holdSortPlace(endMarkSessions);
+    if (!compact) sessionEndMarks.holdSortPlace(endMark.sessions, endMark.kind);
     void toggleEnded();
   }
 
@@ -338,7 +340,7 @@
     e.stopPropagation();
     // Marking an ended row later removes its done mark, which re-sorts it;
     // hold its place as the end button does.
-    if (endMarkKind === "row") sessionEndMarks.holdSortPlace(endMarkSessions);
+    if (!compact) sessionEndMarks.holdSortPlace(endMark.sessions, endMark.kind);
     void toggleLater();
   }
 
@@ -500,7 +502,7 @@
   async function toggleEnded() {
     closeContextMenu();
     try {
-      await sessionEndMarks.toggle(endMarkSessions, endMarkKind);
+      await sessionEndMarks.toggle(endMark.sessions, endMark.kind);
     } catch {
       showFlash(m.session_end_mark_failed(), { tone: "danger" });
     }
@@ -509,7 +511,7 @@
   async function toggleLater() {
     closeContextMenu();
     try {
-      await sessionEndMarks.toggleLater(endMarkSessions, endMarkKind);
+      await sessionEndMarks.toggleLater(endMark.sessions, endMark.kind);
     } catch {
       showFlash(m.session_later_mark_failed(), { tone: "danger" });
     }

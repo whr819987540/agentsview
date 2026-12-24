@@ -6,10 +6,12 @@ import {
   createSessionEndMarksStore,
   lastActivity,
   rowSessions,
+  sessionEndMarks,
   type EndMarkKind,
   type EndMarkSession,
   type EndMarkState,
 } from "./sessionEndMarks.svelte.js";
+import { buildSessionGroups, rowEndMarkTarget } from "./sessionGroups.js";
 
 vi.mock("../api/generated/index", () => ({
   SessionEndMarksService: {
@@ -529,6 +531,188 @@ describe("SessionEndMarksStore logical continuations", () => {
     store.syncWithRows([[early, linked("late", "2026-10-01T13:00:00Z", "early")]]);
     await settle();
     expect(service.getApiV1SessionEndMarks).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("SessionEndMarksStore adopted teammates", () => {
+  /** A listed session; the archive links neither of these to the other. */
+  function listed(id: string, endedAt: string, teammate = false) {
+    return {
+      ...session(id, endedAt, "2026-10-01T09:00:00Z"),
+      started_at: "2026-10-01T09:00:00Z",
+      ended_at: endedAt,
+      created_at: "2026-10-01T09:00:00Z",
+      project: "alpha",
+      machine: "local",
+      agent: "claude",
+      message_count: 3,
+      is_teammate: teammate,
+    };
+  }
+
+  /** The row the sidebar shows for a lead and the teammate it adopted, with
+   *  the lead first. */
+  function adoptedRow(leadEnd: string, mateEnd: string) {
+    const lead = listed("lead", leadEnd);
+    const groups = buildSessionGroups([lead, listed("mate", mateEnd, true)]);
+    expect(groups.map((g) => g.sessions.map((s) => s.id).sort())).toEqual([["lead", "mate"]]);
+    return rowSessions(
+      groups[0]!.sessions.find((s) => s.id === "lead")!,
+      groups[0]!.sessions,
+    );
+  }
+
+  let store: ReturnType<typeof createSessionEndMarksStore>;
+
+  beforeEach(async () => {
+    store = createSessionEndMarksStore();
+    await store.load();
+    // The server stamps the activity of the lead's own tree.
+    server.stampAt = "2026-10-01T10:00:00Z";
+  });
+
+  it("keeps a row ended when a teammate it adopted is newer", async () => {
+    const row = adoptedRow("2026-10-01T10:00:00Z", "2026-10-01T10:30:00Z");
+
+    const marked = store.toggle(row);
+    expect(store.isEnded(row)).toBe(true);
+    await marked;
+    await settle();
+
+    // The button used to light up and go out again here.
+    expect(store.isEnded(row)).toBe(true);
+    expect(store.sortsAsEnded(row)).toBe(true);
+    // The next click removes the mark instead of setting it again.
+    await store.toggle(row);
+    expect(store.isEnded(row)).toBe(false);
+    expect(server.marks.size).toBe(0);
+  });
+
+  it("ends the mark with new activity of the row's own sessions", async () => {
+    const marked = store.mark(adoptedRow("2026-10-01T10:00:00Z", "2026-10-01T10:30:00Z"));
+    // The mark shows the time the server will stamp before it answers.
+    expect(store.marks.get("lead")?.at).toBe("2026-10-01T10:00:00Z");
+    await marked;
+    expect(store.isEnded(adoptedRow("2026-10-01T10:45:00Z", "2026-10-01T10:30:00Z"))).toBe(false);
+  });
+
+  it("does not read the marks again for activity the server leaves out", async () => {
+    await store.mark(adoptedRow("2026-10-01T10:00:00Z", "2026-10-01T10:30:00Z"));
+    await settle();
+    service.getApiV1SessionEndMarks.mockClear();
+
+    store.syncWithRows([adoptedRow("2026-10-01T10:00:00Z", "2026-10-01T11:00:00Z")]);
+    await settle();
+    expect(service.getApiV1SessionEndMarks).not.toHaveBeenCalled();
+
+    store.syncWithRows([adoptedRow("2026-10-01T11:30:00Z", "2026-10-01T11:00:00Z")]);
+    await settle();
+    expect(service.getApiV1SessionEndMarks).toHaveBeenCalledTimes(1);
+  });
+
+  it("judges a mark the teammate held before its adoption by the teammate's activity", async () => {
+    server.marks.set("mate", "2026-10-01T10:30:00Z");
+    await store.refresh();
+    service.getApiV1SessionEndMarks.mockClear();
+
+    store.syncWithRows([adoptedRow("2026-10-01T11:30:00Z", "2026-10-01T10:30:00Z")]);
+    await settle();
+    expect(service.getApiV1SessionEndMarks).not.toHaveBeenCalled();
+
+    const resumed = adoptedRow("2026-10-01T10:00:00Z", "2026-10-01T11:00:00Z");
+    expect(store.isEnded(resumed)).toBe(false);
+    store.syncWithRows([resumed]);
+    await settle();
+    expect(service.getApiV1SessionEndMarks).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps showing a later mark the teammate held before its adoption", async () => {
+    server.marks.set("mate", "2026-10-01T10:30:00Z");
+    server.states.set("mate", "later");
+    await store.refresh();
+
+    expect(store.isLater(adoptedRow("2026-10-01T10:00:00Z", "2026-10-01T11:00:00Z"))).toBe(true);
+  });
+});
+
+describe("rowEndMarkTarget", () => {
+  function row(id: string, parent: string | null, relationship: string | null) {
+    return {
+      ...session(id, "2026-10-01T10:00:00Z", "2026-10-01T09:00:00Z", parent),
+      started_at: "2026-10-01T09:00:00Z",
+      ended_at: "2026-10-01T10:00:00Z",
+      created_at: "2026-10-01T09:00:00Z",
+      relationship_type: relationship,
+      project: "alpha",
+      machine: "local",
+      agent: "claude",
+      message_count: 3,
+    };
+  }
+  function covered(target: ReturnType<typeof rowEndMarkTarget>) {
+    return [target.kind, target.sessions.map((s) => s.id)];
+  }
+  const root = row("root", null, null);
+  const fork = row("fork", "root", "fork");
+  const forkSub = row("forksub", "fork", "subagent");
+
+  afterEach(() => {
+    sessionEndMarks.marks = new Map();
+  });
+
+  it("covers the row of a listed root", () => {
+    expect(covered(rowEndMarkTarget(root, [fork, root, forkSub]))).toEqual([
+      "row",
+      ["root", "fork", "forksub"],
+    ]);
+    expect(covered(rowEndMarkTarget(root))).toEqual(["row", ["root"]]);
+  });
+
+  it("covers only the branch of a fork or continuation without its parent", () => {
+    expect(covered(rowEndMarkTarget(fork, [forkSub, fork]))).toEqual([
+      "branch",
+      ["fork", "forksub"],
+    ]);
+    expect(covered(rowEndMarkTarget(row("cont", "root", "continuation")))).toEqual([
+      "branch",
+      ["cont"],
+    ]);
+    expect(
+      covered(rowEndMarkTarget({ ...row("linked", null, null), logical_parent_id: "root" })),
+    ).toEqual(["branch", ["linked"]]);
+  });
+
+  it("covers the row of a subagent or teammate without its parent", () => {
+    expect(covered(rowEndMarkTarget(row("sub", "root", "subagent")))).toEqual(["row", ["sub"]]);
+    expect(covered(rowEndMarkTarget({ ...row("mate", "root", null), is_teammate: true }))).toEqual([
+      "row",
+      ["mate"],
+    ]);
+  });
+
+  it.each(["done", "later"] as const)("keeps to a %s row mark the row already holds", (state) => {
+    const at = "2026-10-01T10:00:00Z";
+    sessionEndMarks.marks = new Map([["fork", { at, kind: "row", state }]]);
+    const target = rowEndMarkTarget(fork, [fork, forkSub]);
+    expect(target.kind).toBe("row");
+    expect(sessionEndMarks.isEnded(target.sessions, target.kind)).toBe(state === "done");
+    expect(sessionEndMarks.isLater(target.sessions, target.kind)).toBe(state === "later");
+
+    sessionEndMarks.marks = new Map([["fork", { at, kind: "branch", state }]]);
+    expect(rowEndMarkTarget(fork, [fork, forkSub]).kind).toBe("branch");
+  });
+
+  it("sorts a marked fork without its parent with the inactive rows", () => {
+    const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000).toISOString();
+    const recentFork = { ...fork, ended_at: minutesAgo(4) };
+    const other = { ...row("other", null, null), ended_at: minutesAgo(8) };
+    const order = () => buildSessionGroups([recentFork, other]).map((group) => group.key);
+    expect(order()).toEqual(["fork", "other"]);
+
+    sessionEndMarks.marks = new Map([
+      ["fork", { at: recentFork.ended_at, kind: "branch", state: "done" }],
+    ]);
+    expect(order()).toEqual(["other", "fork"]);
   });
 });
 
