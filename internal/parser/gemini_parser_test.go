@@ -720,3 +720,90 @@ func TestParseGeminiSession_ToolErrors(t *testing.T) {
 		assert.Equal(t, len(want.text), results[i].ContentLength)
 	}
 }
+
+// TestParseGeminiSession_Rewind pins that a $rewindTo record drops the message
+// it names and everything after it, or every message when the ID is unknown, as
+// Gemini CLI does when it loads the recording. The dropped replies stay as
+// hidden usage-only rows, because their tokens were spent.
+func TestParseGeminiSession_Rewind(t *testing.T) {
+	t.Parallel()
+	const (
+		meta   = `{"sessionId":"sess-rewind","projectHash":"hash","startTime":"2026-04-23T16:12:42Z","lastUpdated":"2026-04-23T16:12:42Z","kind":"main"}`
+		first  = `{"id":"u1","timestamp":"2026-04-23T16:12:43Z","type":"user","content":[{"text":"question one"}]}`
+		reply1 = `{"id":"g1","timestamp":"2026-04-23T16:12:44Z","type":"gemini","content":"answer one","tokens":{"input":100,"output":10,"cached":0},"model":"gemini-3.1-pro"}`
+		notice = `{"id":"i1","timestamp":"2026-04-23T16:12:45Z","type":"info","content":"a notice"}`
+		second = `{"id":"u2","timestamp":"2026-04-23T16:12:46Z","type":"user","content":[{"text":"abandoned question"}]}`
+		reply2 = `{"id":"g2","timestamp":"2026-04-23T16:12:47Z","type":"gemini","content":"abandoned answer","tokens":{"input":250,"output":20,"cached":0},"model":"gemini-3.1-pro","toolCalls":[{"id":"t1","name":"read_file","args":{"file_path":"a.go"}}]}`
+		third  = `{"id":"u3","timestamp":"2026-04-23T16:12:48Z","type":"user","content":[{"text":"new question"}]}`
+		reply3 = `{"id":"g3","timestamp":"2026-04-23T16:12:49Z","type":"gemini","content":"new answer","tokens":{"input":300,"output":30,"cached":0},"model":"gemini-3.1-pro"}`
+	)
+	tests := []struct {
+		name  string
+		lines []string
+		// wantVisible lists the messages the transcript shows, and
+		// wantHidden the output tokens of the usage-only rows.
+		wantVisible []string
+		wantHidden  []int
+		wantUsers   int
+		wantOutput  int
+	}{
+		{
+			name:        "to a prompt",
+			lines:       []string{first, reply1, notice, second, reply2, `{"$rewindTo":"u2"}`, third, reply3},
+			wantVisible: []string{"question one", "answer one", "new question", "new answer"},
+			wantHidden:  []int{20},
+			wantUsers:   2,
+			wantOutput:  60,
+		},
+		{
+			name:        "to a record the transcript does not show",
+			lines:       []string{first, reply1, notice, second, reply2, `{"$rewindTo":"i1"}`, third, reply3},
+			wantVisible: []string{"question one", "answer one", "new question", "new answer"},
+			wantHidden:  []int{20},
+			wantUsers:   2,
+			wantOutput:  60,
+		},
+		{
+			name:        "to an unknown ID",
+			lines:       []string{first, reply1, second, reply2, `{"$rewindTo":"gone"}`, third, reply3},
+			wantVisible: []string{"new question", "new answer"},
+			wantHidden:  []int{10, 20},
+			wantUsers:   1,
+			wantOutput:  60,
+		},
+		{
+			name:        "twice, reusing the ID of a dropped message",
+			lines:       []string{first, reply1, second, reply2, `{"$rewindTo":"u2"}`, second, reply3, `{"$rewindTo":"u2"}`, third},
+			wantVisible: []string{"question one", "answer one", "new question"},
+			wantHidden:  []int{20, 30},
+			wantUsers:   2,
+			wantOutput:  60,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := createTestFile(t, "session.jsonl",
+				strings.Join(append([]string{meta}, tt.lines...), "\n")+"\n")
+			sess, msgs, err := parseGeminiTestSession(t, path, "p", "local")
+			require.NoError(t, err)
+			var visible []string
+			var hidden []int
+			for i, msg := range msgs {
+				assert.Equal(t, i, msg.Ordinal)
+				if !msg.IsSystem {
+					visible = append(visible, msg.Content)
+					continue
+				}
+				hidden = append(hidden, msg.OutputTokens)
+				assert.Empty(t, msg.Content)
+				assert.Empty(t, msg.ToolCalls)
+				assert.Equal(t, "gemini-3.1-pro", msg.Model)
+			}
+			assert.Equal(t, tt.wantVisible, visible)
+			assert.Equal(t, tt.wantHidden, hidden)
+			assert.Equal(t, tt.wantUsers, sess.UserMessageCount)
+			assert.Equal(t, tt.wantOutput, sess.TotalOutputTokens)
+		})
+	}
+}

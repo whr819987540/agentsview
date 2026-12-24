@@ -1,0 +1,12 @@
+{
+  "version": 259,
+  "digest": "9ec97624d7603b88bde94a9e23230b8871b0cd67708308cfd62b2bdb4ad76234",
+  "providers": {
+    "antigravity": {
+      "brain/eeee2222-3333-4444-5555-666666666666/.system_generated/logs/transcript_full.jsonl": "7746f54d327af3c1a3a82863cf47343484fdbd4342b7acf2966efbda2458984b"
+    },
+    "gemini": {
+      "tmp/project/chats/session-2026-06-21T12-00-rewind.jsonl": "5f2568d932906994a6d881b5e696acbaec75e5cd007ab02c4c8bef814316be5c"
+    }
+  }
+}
