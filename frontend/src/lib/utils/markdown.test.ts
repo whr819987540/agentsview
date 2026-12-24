@@ -115,8 +115,10 @@ describe("renderMarkdown", () => {
   });
 
   describe("security and sanitization", () => {
-    it("strips script tags (XSS)", () => {
-      expect(renderMarkdown('<script>alert("xss")</script>')).toBe("");
+    it("shows script tags as text (XSS)", () => {
+      const dom = parseHTML(renderMarkdown('<script>alert("xss")</script>'));
+      expect(dom.querySelector("script")).toBeNull();
+      expect(dom.textContent!.trim()).toBe('<script>alert("xss")</script>');
     });
 
     it("strips event handlers (XSS)", () => {
@@ -278,6 +280,200 @@ describe("renderMarkdown", () => {
         expect(message.textContent).toContain(".app-row { display: none; }");
         expect(message.textContent).toContain("It looks wrong.");
       });
+    });
+
+    // The sanitizer drops these with their text, the HTML parser reads what
+    // follows them as raw text, or the browser hides what is inside them.
+    const textOnlyTags = [
+      "audio",
+      "canvas",
+      "datalist",
+      "dialog",
+      "frameset",
+      "iframe",
+      "math",
+      "noembed",
+      "noframes",
+      "noscript",
+      "plaintext",
+      "script",
+      "select",
+      "style",
+      "template",
+      "textarea",
+      "title",
+      "video",
+      "xmp",
+    ];
+
+    describe.each([false, true])("tags that hide text, XML preformatted: %s", (preformatted) => {
+      const render = (input: string) =>
+        parseHTML(
+          renderMarkdown(input, {
+            renderUnknownXmlBlocksAsPreformatted: preformatted,
+            fileLinksAsText: true,
+          }),
+        );
+
+      describe.each(textOnlyTags)("%s", (tag) => {
+        it.each([
+          {
+            name: "named in a sentence",
+            input: `Why does <${tag}> fail & <b here?`,
+            shown: [`Why does <${tag}> fail & <b here?`],
+          },
+          {
+            name: "named at the start of a line",
+            input: `<${tag}> fails with \`a < b\` here.`,
+            shown: [`<${tag}> fails with a < b here.`],
+          },
+          {
+            name: "closed in a sentence",
+            input: `Use <${tag} id="x">a*b*c</${tag}> here.`,
+            shown: [`Use <${tag} id="x">a*b*c</${tag}> here.`],
+          },
+          {
+            name: "pasted as a block",
+            input: `Look:\n\n<${tag}>\ninner text\n</${tag}>`,
+            shown: [`<${tag}>`, "inner text", `</${tag}>`],
+          },
+          {
+            name: "never closed",
+            input: `Look:\n\n<${tag}>\ninner text`,
+            shown: [`<${tag}>`, "inner text"],
+          },
+          {
+            name: "closed inside other HTML",
+            input: `<div>\n<${tag}>a <img src="x.png"> b</${tag}>\n</div>`,
+            shown: [`<${tag}>a <img src="x.png"> b</${tag}>`],
+          },
+          {
+            name: "never closed inside other HTML",
+            input: `<div>\n<${tag}>\ninner text\n</div>`,
+            shown: [`<${tag}>`, "inner text"],
+          },
+        ])("shows the tag and the message around it when $name", ({ input, shown }) => {
+          const message = render(`${input}\n\nThen **more** text.\n\n- a list`);
+          for (const text of shown) expect(message.textContent).toContain(text);
+          expect(message.textContent).toContain("Then more text.");
+          expect(message.querySelector("strong")?.textContent).toBe("more");
+          expect(message.querySelector("li")?.textContent).toBe("a list");
+          expect(message.querySelector(tag)).toBeNull();
+          expect(message.querySelector("img")).toBeNull();
+        });
+      });
+
+      it.each(["details", "meter", "progress", "rp", "svg"])(
+        "shows an unclosed <%s> as text",
+        (tag) => {
+          for (const input of [`Why does <${tag}> fail?`, `<${tag}>\ninner text`]) {
+            const message = render(`${input}\n\nThen **more** text.`);
+            expect(message.querySelector(tag)).toBeNull();
+            expect(message.textContent).toContain(`<${tag}>`);
+            expect(message.querySelector("strong")?.textContent).toBe("more");
+          }
+        },
+      );
+
+      it.each([
+        { name: "comment", input: "<!-- a note" },
+        { name: "comment inside other HTML", input: "<div>\n<!-- a note\n</div>" },
+        { name: "CDATA section", input: "<![CDATA[ a note" },
+        { name: "CDATA section inside other HTML", input: "<div>\n<![CDATA[ a note\n</div>" },
+        { name: "processing instruction", input: "<?php a note" },
+        { name: "declaration", input: "<!DOCTYPE a note" },
+        { name: "block tag", input: "<div a note" },
+      ])("shows the message after a $name that never closes", ({ input }) => {
+        const message = render(`${input}\n\nThen **more** text.`);
+        expect(message.textContent).toContain("a note");
+        expect(message.textContent).toContain("Then more text.");
+        expect(message.querySelector("strong")?.textContent).toBe("more");
+      });
+
+      it.each([
+        { name: "a CDATA section", input: "Got <![CDATA[ a note ]]> back" },
+        { name: "PHP code", input: "Got <?php a note ?> back" },
+        { name: "a block of PHP code", input: "<?php\na note\n?>" },
+      ])("shows $name as text", ({ input }) => {
+        expect(render(input).textContent!.trim()).toBe(input);
+      });
+
+      it("shows the message after a leading table column tag", () => {
+        expect(render("<col> is a tag.\n\nMore").textContent).toContain("is a tag.");
+      });
+
+      it("renders elements that close, and hides closed comments, as before", () => {
+        const message = render(
+          [
+            "<details>",
+            "<summary>Logs</summary>",
+            "",
+            "- **one**",
+            "",
+            "</details>",
+            "",
+            '<svg viewBox="0 0 2 2">',
+            '<circle cx="1" cy="1" r="1"></circle>',
+            "</svg>",
+            "",
+            'Done <progress value="1" max="2"></progress> <!-- hidden --> now',
+            "",
+            "<!-- also hidden -->",
+          ].join("\n"),
+        );
+        expect(message.querySelector("details > summary")?.textContent).toBe("Logs");
+        expect(message.querySelector("details li > strong")?.textContent).toBe("one");
+        expect(message.querySelector("svg > circle")).not.toBeNull();
+        expect(message.querySelector("progress")?.getAttribute("max")).toBe("2");
+        expect(message.textContent).not.toMatch(/[<>]|hidden/);
+      });
+    });
+
+    it.each([
+      "<script>window.pwned = 1</script>",
+      "<script src=https://example.com/a.js></script>",
+      "<div><script>window.pwned = 1</script></div>",
+      "<div>\n<script>\nx = '<img src=x onerror=alert(1)>'\n</div>",
+      "<scr<script>ipt>window.pwned = 1</scr</script>ipt>",
+      "<SCRIPT\n>window.pwned = 1</SCRIPT\n>",
+      "<textarea><img src=x onerror=alert(1)></textarea>",
+      "<textarea></textarea><img src=x onerror=alert(1)>",
+      '<noscript><p title="</noscript><img src=x onerror=alert(1)>">',
+      '<div><noscript><p title="</noscript><img src=x onerror=alert(1)>"></div>',
+      "<title><img src=x onerror=alert(1)></title>",
+      "<iframe srcdoc='<script>parent.pwned = 1</script>'></iframe>",
+      "<template><img src=x onerror=alert(1)></template>",
+      "<svg><title><style><img src=x onerror=alert(1)></style></title></svg>",
+      "<svg>\n<script>window.pwned = 1</script>\n</svg>",
+      "<svg>\n<foreignObject><iframe src=javascript:alert(1)></iframe></foreignObject>\n</svg>",
+      '<div><math><mtext><table><mglyph><style><!--</style><img title="--&gt;&lt;img src=x onerror=alert(1)&gt;">',
+      "<!-- <script> --><img src=x onerror=alert(1)><!-- </script> -->",
+      "<div>\n<!-- <script> --><img src=x onerror=alert(1)></script>\n</div>",
+      "<![CDATA[><img src=x onerror=alert(1)>]]>",
+      "<?><img src=x onerror=alert(1)>?>",
+      '<link rel="stylesheet" href="https://example.com/a.css"><base href="https://example.com/">',
+      '<meta http-equiv="refresh" content="0;url=https://example.com/">',
+      '<dialog open style="position:fixed">over the app</dialog>',
+      "<details open ontoggle=alert(1)>",
+    ])("renders nothing that runs or reaches outside the message: %s", (input) => {
+      for (const renderUnknownXmlBlocksAsPreformatted of [false, true]) {
+        for (const fileLinksAsText of [false, true]) {
+          const message = parseHTML(
+            renderMarkdown(input, { renderUnknownXmlBlocksAsPreformatted, fileLinksAsText }),
+          );
+          expect(
+            message.querySelector(
+              "script, style, link, base, meta, iframe, object, embed, template, dialog",
+            ),
+          ).toBeNull();
+          for (const element of message.querySelectorAll("*")) {
+            for (const { name, value } of element.attributes) {
+              expect(name).not.toMatch(/^on|^srcdoc$/i);
+              if (name !== "title") expect(value).not.toMatch(/^\s*javascript:/i);
+            }
+          }
+        }
+      }
     });
 
     it("keeps inline styles from lifting message content over the app", () => {
