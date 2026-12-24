@@ -1,0 +1,9 @@
+{
+  "version": 262,
+  "digest": "897a18137c0365597dd049c22c7056aef5a1296ff9aa27c45206aec984be1613",
+  "providers": {
+    "claude": {
+      "project/compact_after_rewind.jsonl": "656c4faef70b7169a81a08df731d9edb2f697a204816d994b2f7614979cb1733"
+    }
+  }
+}
