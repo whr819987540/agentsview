@@ -836,6 +836,9 @@ func truncateForkContextToReplay(
 	contextMsgs []db.Message,
 	replay []parser.ParsedMessage,
 ) []db.Message {
+	if len(contextMsgs) == 0 {
+		return contextMsgs
+	}
 	end := 0
 	for _, copied := range replay {
 		if copied.IsSystem && copied.Role == parser.RoleAssistant &&
