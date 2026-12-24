@@ -441,7 +441,7 @@ func TestRollingUpdateSurvivesRepublish(t *testing.T) {
 		r["latest"]["BUILD_TAG"] = "build-20261009-eeeeeeee\n"
 	})
 
-	require.NoError(t, PerformUpdate(t.Context(), info, nil))
+	downloadAndInstall(t, info)
 	got, err := os.ReadFile(exe)
 	require.NoError(t, err)
 	assert.Equal(t, "checked-binary", string(got))

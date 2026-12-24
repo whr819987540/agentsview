@@ -73,6 +73,10 @@ has another name such as `agentsview-linux-amd64`. On Linux it also keeps the
 CJK search extension in step with the new build. Running `agentsview serve`
 from a newer rolling build replaces an older daemon that is still running.
 
+A running server keeps answering while `agentsview update` downloads. It stops
+only while the new build is installed, and starts again even when you press
+Ctrl+C at that point.
+
 `agentsview update` downloads over 8 parallel connections:
 
 - When `aria2c` is on your `PATH`, it runs `aria2c`, which draws its own

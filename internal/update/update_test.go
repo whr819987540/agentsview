@@ -647,7 +647,16 @@ func archiveBytes(t *testing.T, content string) string {
 	return string(data)
 }
 
-func TestPerformUpdateInstallTarget(t *testing.T) {
+// downloadAndInstall runs an update the way the update command does.
+func downloadAndInstall(t *testing.T, info *UpdateInfo) {
+	t.Helper()
+	u, err := DownloadUpdate(t.Context(), info, nil)
+	require.NoError(t, err)
+	defer u.Close()
+	require.NoError(t, u.Install())
+}
+
+func TestUpdateInstallTarget(t *testing.T) {
 	rolling := rollingAssetName(runtime.GOOS, runtime.GOARCH)
 	tests := []struct {
 		name      string
@@ -686,12 +695,12 @@ func TestPerformUpdateInstallTarget(t *testing.T) {
 			require.NoError(t, os.WriteFile(exe, []byte("old"), 0o755))
 			fakeExecutable(t, exe, nil)
 
-			require.NoError(t, PerformUpdate(t.Context(), &UpdateInfo{
+			downloadAndInstall(t, &UpdateInfo{
 				DownloadURL: srv.URL + "/" + tt.assetName,
 				AssetName:   tt.assetName,
 				Checksum:    sha256Hex(asset),
 				rawBinary:   tt.rawBinary,
-			}, nil))
+			})
 
 			entries, err := os.ReadDir(dir)
 			require.NoError(t, err)
