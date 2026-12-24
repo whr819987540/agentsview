@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1084,6 +1085,15 @@ func firstNonEmptyJSONLString(values ...string) string {
 func hashJSONLSourceFileContext(
 	ctx context.Context, path string,
 ) (string, error) {
+	return hashJSONLSourcePrefixContext(ctx, path, math.MaxInt64)
+}
+
+// hashJSONLSourcePrefixContext hashes at most the first size bytes of path. A
+// caller that already read the size of a file another process appends to uses
+// it to get the hash of exactly those bytes.
+func hashJSONLSourcePrefixContext(
+	ctx context.Context, path string, size int64,
+) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -1094,7 +1104,7 @@ func hashJSONLSourceFileContext(
 	defer f.Close()
 
 	h := sha256.New()
-	n, err := io.Copy(h, ctxio.Reader{Context: ctx, Reader: f})
+	n, err := io.Copy(h, ctxio.Reader{Context: ctx, Reader: io.LimitReader(f, size)})
 	recordContentRead(ctx, n)
 	if err != nil {
 		return "", fmt.Errorf("hash %s: %w", path, err)

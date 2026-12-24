@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+
+	"go.kenn.io/agentsview/internal/usagefacts"
 )
 
 var (
@@ -283,6 +285,8 @@ func (p *claudeProvider) Parse(
 		persistedOutputPathResolver: persistedOutputPathResolver,
 		aiTitleFallback:             true,
 		subagentMetaTitle:           true, claudeCode: true,
+		snapshotSize:    req.Fingerprint.Size,
+		snapshotMTimeNS: req.Fingerprint.MTimeNS,
 	}
 	results, excludedIDs, err := claudeParseFile(ctx, path, project, machine, opts)
 	if err != nil {
@@ -927,7 +931,7 @@ func (s claudeSourceSet) Fingerprint(
 	if s.spec.sidecarSources {
 		hash, size, mtime, err = claudeLayoutCompositeFingerprint(ctx, path, info)
 	} else {
-		hash, err = hashJSONLSourceFileContext(ctx, path)
+		hash, err = hashJSONLSourcePrefixContext(ctx, path, size)
 	}
 	if err != nil {
 		return SourceFingerprint{}, err
@@ -1099,10 +1103,11 @@ func claudeProviderUserMessageCount(msgs []ParsedMessage) int {
 func claudeProviderTokenTotals(
 	msgs []ParsedMessage,
 ) (totalOut int, peakCtx int, hasTotalOut bool, hasPeakCtx bool) {
+	var output usagefacts.OutputTotal
 	for _, msg := range msgs {
 		msgHasCtx, msgHasOut := msg.TokenPresence()
 		if msgHasOut {
-			totalOut += msg.OutputTokens
+			output.Add(msg.ClaudeResponse(), msg.OutputTokens)
 			hasTotalOut = true
 		}
 		if msgHasCtx && (!hasPeakCtx || msg.ContextTokens > peakCtx) {
@@ -1110,7 +1115,7 @@ func claudeProviderTokenTotals(
 			hasPeakCtx = true
 		}
 	}
-	return totalOut, peakCtx, hasTotalOut, hasPeakCtx
+	return output.Total(), peakCtx, hasTotalOut, hasPeakCtx
 }
 
 func claudeProviderCapabilities() Capabilities {

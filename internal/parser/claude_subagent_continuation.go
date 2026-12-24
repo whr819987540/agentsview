@@ -456,6 +456,8 @@ func (p *claudeProvider) joinClaudeSubagentContinuations(
 		// Sibling lineage resolution is a project-level transcript concern; a
 		// sub-agent transcript has no replayed project sibling to resolve.
 		siblingOpts.siblingLineage = false
+		// The fingerprint describes only the transcript being parsed.
+		siblingOpts.snapshotSize = 0
 		siblingResults, _, err := claudeParseFile(
 			ctx, sibling, project, machine, siblingOpts,
 		)
@@ -574,15 +576,6 @@ func (p *claudeProvider) joinClaudeSubagentContinuations(
 		joined.Session.MessageCount += member.result.Session.MessageCount
 		joined.Session.UserMessageCount += member.result.Session.UserMessageCount
 		joined.Session.MalformedLines += member.result.Session.MalformedLines
-		joined.Session.TotalOutputTokens += member.result.Session.TotalOutputTokens
-		if member.result.Session.PeakContextTokens >
-			joined.Session.PeakContextTokens {
-			joined.Session.PeakContextTokens = member.result.Session.PeakContextTokens
-		}
-		joined.Session.HasTotalOutputTokens = joined.Session.HasTotalOutputTokens ||
-			member.result.Session.HasTotalOutputTokens
-		joined.Session.HasPeakContextTokens = joined.Session.HasPeakContextTokens ||
-			member.result.Session.HasPeakContextTokens
 		joined.Session.IsTruncated = member.result.Session.IsTruncated
 		if member.result.Session.TerminationStatus != "" {
 			joined.Session.TerminationStatus = member.result.Session.TerminationStatus
@@ -591,6 +584,11 @@ func (p *claudeProvider) joinClaudeSubagentContinuations(
 	}
 	if accepted < 2 {
 		return out, false, nil
+	}
+	if err := accumulateMessageTokenUsageContext(
+		ctx, &joined.Session, joined.Messages,
+	); err != nil {
+		return nil, false, err
 	}
 	out[head] = joined
 	return out, true, nil

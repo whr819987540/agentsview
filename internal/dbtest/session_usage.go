@@ -19,6 +19,12 @@ const (
 	UsagePinMessagesID = "usage-pin-messages"
 	UsagePinEventsID   = "codex:usage-pin-events"
 	UsagePinGrowingID  = "codex:usage-pin-growing"
+	// UsagePinResponseID and UsagePinRowTotalID each hold one Claude response
+	// stored as three messages that all repeat its 900 output tokens. The
+	// first session's stored total counts the response once. The second has the
+	// total older parsers saved, which counts every message.
+	UsagePinResponseID = "usage-pin-response"
+	UsagePinRowTotalID = "usage-pin-row-total"
 )
 
 // usagePinModel is priced at $3 per million input tokens and $15 per
@@ -37,6 +43,29 @@ func usagePinUserMessage(id, ts string) db.Message {
 	return db.Message{SessionID: id, Ordinal: 0, Role: "user", Content: "hello", ContentLength: 5, Timestamp: ts}
 }
 
+func usagePinResponseWrite(id, day string, storedOutput int) db.SessionBatchWrite {
+	session := usagePinSession(id, "claude", day, 6)
+	session.TotalOutputTokens, session.HasTotalOutputTokens = storedOutput, true
+	session.PeakContextTokens, session.HasPeakContextTokens = 1000, true
+	messages := []db.Message{usagePinUserMessage(id, day)}
+	for i := range 3 {
+		messages = append(messages, db.Message{
+			SessionID: id, Ordinal: 2*i + 1, Role: "assistant",
+			Content: "reading", ContentLength: 7, Timestamp: fmt.Sprintf("2026-03-01T10:00:%02dZ", 2*i+1),
+			Model: usagePinModel, TokenUsage: []byte(`{"input_tokens":1000,"output_tokens":900}`),
+			ContextTokens: 1000, OutputTokens: 900, HasContextTokens: true, HasOutputTokens: true,
+			ClaudeMessageID: "msg-" + id, ClaudeRequestID: "req-" + id,
+		})
+		if i < 2 {
+			messages = append(messages, db.Message{
+				SessionID: id, Ordinal: 2*i + 2, Role: "user", SourceSubtype: "tool_result",
+				Timestamp: fmt.Sprintf("2026-03-01T10:00:%02dZ", 2*i+2),
+			})
+		}
+	}
+	return db.SessionBatchWrite{Session: session, Messages: messages}
+}
+
 func usagePinWrite(t *testing.T, d *db.DB, writes ...db.SessionBatchWrite) {
 	t.Helper()
 	for i := range writes {
@@ -53,7 +82,8 @@ func usagePinWrite(t *testing.T, d *db.DB, writes ...db.SessionBatchWrite) {
 // SeedSessionUsagePins writes the sessions AssertSessionUsagePins reads: one
 // with no usage (a single user message and no token data), one whose usage
 // comes from message token counts, one whose usage comes only from usage
-// events, and one with no usage yet that GrowSessionUsagePin adds usage to.
+// events, one with no usage yet that GrowSessionUsagePin adds usage to, and
+// two whose messages repeat one Claude response.
 func SeedSessionUsagePins(t *testing.T, d *db.DB) {
 	t.Helper()
 	require.NoError(t, d.UpsertModelPricing([]db.ModelPricing{{
@@ -94,6 +124,8 @@ func SeedSessionUsagePins(t *testing.T, d *db.DB) {
 			Session:  usagePinSession(UsagePinGrowingID, "codex", day, 1),
 			Messages: []db.Message{usagePinUserMessage(UsagePinGrowingID, day)},
 		},
+		usagePinResponseWrite(UsagePinResponseID, day, 900),
+		usagePinResponseWrite(UsagePinRowTotalID, day, 2700),
 	)
 }
 
@@ -112,6 +144,17 @@ func GrowSessionUsagePin(t *testing.T, d *db.DB) {
 		}},
 	})
 }
+
+const (
+	usagePinResponseJSON = `{"session_id":%q,"agent":"claude","project":"usage-pins",
+	"total_output_tokens":900,"peak_context_tokens":1000,"has_token_data":true,
+	"cost":{"microdollars":16500},"has_cost":true,"cost_usd":0.0165,"cost_source":"computed",
+	"models":["usage-pin-model"],"breakdown_count":1,"breakdown":[]}`
+	usagePinResponseBreakdownJSON = `[{"ordinal":1,"message_ordinal":5,"source":"message","label":"Prompt 6",
+	"timestamp":"2026-03-01T10:00:05Z","model":"usage-pin-model",
+	"input_tokens":1000,"output_tokens":900,"cache_creation_input_tokens":0,
+	"cache_read_input_tokens":0,"cost":{"microdollars":16500},"has_cost":true}]`
+)
 
 const usagePinNoUsageJSON = `{"session_id":%q,"agent":"codex","project":"usage-pins",
 	"total_output_tokens":0,"peak_context_tokens":0,"has_token_data":false,
@@ -132,6 +175,16 @@ func AssertSessionUsagePins(t *testing.T, store db.Store) {
 		{
 			id:      UsagePinGrowingID,
 			summary: fmt.Sprintf(usagePinNoUsageJSON, UsagePinGrowingID),
+		},
+		{
+			id:        UsagePinResponseID,
+			summary:   fmt.Sprintf(usagePinResponseJSON, UsagePinResponseID),
+			breakdown: usagePinResponseBreakdownJSON,
+		},
+		{
+			id:        UsagePinRowTotalID,
+			summary:   fmt.Sprintf(usagePinResponseJSON, UsagePinRowTotalID),
+			breakdown: usagePinResponseBreakdownJSON,
 		},
 		{
 			id: UsagePinMessagesID,
