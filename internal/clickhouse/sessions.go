@@ -369,7 +369,7 @@ func (s *Store) GetAgents(ctx context.Context, excludeOneShot, excludeAutomated 
 func (s *Store) GetMachines(ctx context.Context, excludeOneShot, excludeAutomated bool) ([]string, error) {
 	rows, err := s.pageQueryContext(ctx,
 		`SELECT DISTINCT machine FROM sessions WHERE `+
-			rootSessionWhere(excludeOneShot, excludeAutomated)+
+			visibleSessionWhere(excludeOneShot, excludeAutomated)+
 			` ORDER BY machine`)
 	if err != nil {
 		return nil, fmt.Errorf("querying clickhouse machines: %w", err)
@@ -452,7 +452,14 @@ func rootSessionWhere(excludeOneShot, excludeAutomated bool) string {
 }
 
 func sessionWhere(relationshipFilter string, excludeOneShot, excludeAutomated bool) string {
-	filter := `message_count > 0 AND deleted_at IS NULL AND ` + relationshipFilter
+	return `message_count > 0 AND ` + relationshipFilter + ` AND ` +
+		visibleSessionWhere(excludeOneShot, excludeAutomated)
+}
+
+// visibleSessionWhere selects every session outside the trash, including
+// empty, subagent, and fork sessions.
+func visibleSessionWhere(excludeOneShot, excludeAutomated bool) string {
+	filter := `deleted_at IS NULL`
 	if excludeOneShot {
 		if !excludeAutomated {
 			filter += " AND (user_message_count > 1 OR is_automated = true)"
