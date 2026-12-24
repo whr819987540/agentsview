@@ -7,6 +7,7 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/agentsview/internal/config"
 )
 
 func TestLateResultBatchWithinSQLiteVariableLimit(t *testing.T) {
@@ -233,6 +234,54 @@ func TestLateResultRequiresMetadataForArchivedEvents(t *testing.T) {
 	require.Len(t, msgs[0].ToolCalls, 1)
 	assert.Equal(t, "old", msgs[0].ToolCalls[0].ResultContent)
 	assert.Len(t, msgs[0].ToolCalls[0].ResultEvents, 1)
+}
+
+// A late result names its call by position and provider ID. When no stored call
+// matches both, the write must fail rather than drop the result.
+func TestLateResultRequiresStoredCall(t *testing.T) {
+	t.Parallel()
+	d := testDB(t)
+	insertSession(t, d, "s1", "proj")
+	insertMessages(t, d, Message{
+		SessionID: "s1", Ordinal: 0, Role: "assistant", HasToolUse: true,
+		ToolCalls: []ToolCall{{SessionID: "s1", ToolName: "exec_command", Category: "Bash", ToolUseID: "call"}},
+	})
+	late := func(id string, ordinal int) []ToolCallResultUpdate {
+		return []ToolCallResultUpdate{{
+			ToolUseID: id, Position: ToolCallPosition{MessageOrdinal: ordinal},
+			Events: []ToolResultEvent{{Content: "output"}},
+		}}
+	}
+	write := func(updates []ToolCallResultUpdate) error {
+		_, err := d.WriteSessionIncremental(t.Context(), "s1", nil, IncrementalSessionUpdate{
+			MsgCount: 1, NextOrdinal: 1, FileSize: 100, ToolCallResultUpdates: updates,
+		})
+		return err
+	}
+	for _, updates := range [][]ToolCallResultUpdate{late("call", 1), late("other", 0)} {
+		missing, err := d.HasMissingToolResultTarget(t.Context(), "s1", updates)
+		require.NoError(t, err)
+		assert.True(t, missing)
+		require.ErrorIs(t, write(updates), ErrToolResultTargetMissing)
+	}
+
+	missing, err := d.HasMissingToolResultTarget(t.Context(), "s1", late("call", 0))
+	require.NoError(t, err)
+	assert.False(t, missing)
+	require.NoError(t, write(late("call", 0)))
+}
+
+// A usage-only archive keeps no tool calls, so a late result has no target
+// there and must not force a reparse on every append.
+func TestLateResultNeedsNoCallInUsageOnlyArchive(t *testing.T) {
+	t.Parallel()
+	d := testDB(t)
+	d.SetArchiveContent(config.ArchiveContentUsage)
+	missing, err := d.HasMissingToolResultTarget(t.Context(), "s1", []ToolCallResultUpdate{{
+		ToolUseID: "call", Events: []ToolResultEvent{{Content: "output"}},
+	}})
+	require.NoError(t, err)
+	assert.False(t, missing)
 }
 
 func TestLateResultIdentitySurvivesTranscriptReplacement(t *testing.T) {

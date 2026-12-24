@@ -17,7 +17,7 @@ The latest release is
   upgrade notes, such as the removal of the DuckDB mirror in 0.48.0 and the new
   built-in semantic search model in 0.52.0. Version numbers in those notes are
   upstream's: this build has HTTP API version 89, ClickHouse schema version 17,
-  and parser data version 257, and its `GET /api/v1/usage/hourly` returns the
+  and parser data version 258, and its `GET /api/v1/usage/hourly` returns the
   response described in [Hourly usage API](/docs/token-usage/#hourly-usage-api).
   The first start after you update re-parses every session once, which can take
   a while on a large archive. Stars, folders, and ended and later marks stay as
@@ -428,10 +428,31 @@ The latest release is
   turns it inherited from its parent, and the **User inputs** list works for
   every trashed session. Both used to be empty, even though search found the
   text.
+- Going back to an earlier prompt in Codex removes the same turns here as in
+  Codex. When you had interrupted a turn, its prompt and partial answer used to
+  stay in the transcript. The output of a command that was still running is no
+  longer lost when it arrives after that, and a fork whose original session
+  file is gone no longer keeps the turns you went back past.
+- Codex forks open with the messages they inherited. Forks made by newer Codex
+  versions showed none, because those versions name the inherited history
+  instead of copying it. Forks of a session that had compacted could also show
+  messages the parent added after the fork.
 - A new or changed session no longer goes missing from the sidebar for up to
   five minutes while you watch another session. When new messages in the open
   session arrived within ten seconds of the change, AgentsView told the browser
   only about the messages.
+- The sidebar keeps the sessions you scrolled to. In a list of more than 500 rows,
+  every update used to cut the list back to its first 500 rows and move the
+  scroll position.
+- Double-clicking a session title and then clicking elsewhere no longer turns the
+  title into a name of your own, which stopped later titles from the agent from
+  showing. To follow the agent's title again in a session where this happened,
+  rename it to an empty name. While you rename a session with an input method,
+  such as one for Chinese, Enter confirms the candidate instead of saving the
+  unfinished name.
+- Sessions you read in one browser tab stay read when another tab is open. The
+  tab that saved last used to overwrite the reading progress of the others, so
+  unread dots came back.
 - Sessions that stopped mid tool call more than an hour ago no longer drop to
   the bottom of the sidebar below sessions from earlier days. Once a session has
   been idle for an hour, it sorts with the other inactive sessions by its last

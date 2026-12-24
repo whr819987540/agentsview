@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -78,18 +79,113 @@ func uuidV7Millis(id string) int64 {
 	return ms
 }
 
+// CodexForkOrigin is what a rollout's own session_meta says about the
+// history it continues.
+type CodexForkOrigin struct {
+	// CreatedAt is when the fork was made. It is zero for a rollout that is
+	// not a fork, and for a thread/revert page, whose metadata keeps the
+	// creation time of its thread.
+	CreatedAt time.Time
+	// BaseRolloutID is the rollout whose records this one continues without
+	// copying them. A thread's first rollout has the thread's ID. It is empty
+	// for a rollout that copied its history or inherits none.
+	BaseRolloutID string
+	// BaseEndOrdinal is the ordinal of the first record of that rollout the
+	// inherited history leaves out.
+	BaseEndOrdinal int64
+}
+
+// ReadCodexForkOrigin reads the session_meta that opens a rollout. ok is false
+// when the rollout does not open with one.
+func ReadCodexForkOrigin(ctx context.Context, path string) (origin CodexForkOrigin, ok bool, err error) {
+	path = codexCurrentRolloutPath(path)
+	snapshot, err := openCodexRollout(ctx, path)
+	if err != nil {
+		return CodexForkOrigin{}, false, err
+	}
+	defer snapshot.Close()
+	lr := newLineReaderContext(ctx, snapshot.Reader, maxLineSize)
+	defer releaseLineReader(lr)
+	for {
+		line, more := lr.next()
+		if !more {
+			return CodexForkOrigin{}, false, lr.Err()
+		}
+		if !gjson.Valid(line) {
+			continue
+		}
+		if gjson.Get(line, "type").Str != codexTypeSessionMeta {
+			return CodexForkOrigin{}, false, nil
+		}
+		payload := gjson.Get(line, "payload")
+		key := CodexSessionUUIDFromFilename(filepath.Base(path))
+		if CodexThreadIDFromSessionKey(key) == key {
+			boundary, forked := codexReplayBoundaryFromMeta(
+				payload, parseTimestamp(gjson.Get(line, "timestamp").Str),
+			)
+			if forked {
+				origin.CreatedAt = time.UnixMilli(boundary.createdMs)
+			}
+		}
+		origin.BaseRolloutID = strings.Clone(strings.TrimSpace(payload.Get("history_base.thread_id").Str))
+		origin.BaseEndOrdinal = payload.Get("history_base.end_ordinal_exclusive").Int()
+		return origin, true, nil
+	}
+}
+
+// CodexRolloutRecordTime returns the time of the first record of a paginated
+// rollout whose ordinal is at least ordinal. ok is false when the rollout
+// ends before that record or does not number its records.
+func CodexRolloutRecordTime(
+	ctx context.Context, path string, ordinal int64,
+) (at time.Time, ok bool, err error) {
+	snapshot, err := openCodexRollout(ctx, codexCurrentRolloutPath(path))
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	defer snapshot.Close()
+	lr := newLineReaderContext(ctx, snapshot.Reader, maxLineSize)
+	defer releaseLineReader(lr)
+	for {
+		line, more := lr.next()
+		if !more {
+			return time.Time{}, false, lr.Err()
+		}
+		// Codex writes the ordinal ahead of the payload, so this read stops
+		// early on the long records.
+		recorded := gjson.Get(line, "ordinal")
+		if recorded.Type != gjson.Number {
+			if gjson.Valid(line) {
+				return time.Time{}, false, nil
+			}
+			continue
+		}
+		if recorded.Int() < ordinal {
+			continue
+		}
+		if at = parseTimestamp(gjson.Get(line, "timestamp").Str); !at.IsZero() {
+			return at, true, nil
+		}
+	}
+}
+
 // CodexForkReplayMessages returns the parent-history messages replayed
 // at the top of a forked Codex rollout, as the fork itself recorded
 // them. Callers use it to trim the inherited context shown above a
 // fork boundary to exactly the prefix the fork replayed.
 //
-// The bool is false when the file is not a forked Codex rollout or when
-// the replay/genuine boundary cannot be identified safely; callers then
-// fall back to showing the parent's full stored history.
+// The bool is false when the file is not a forked Codex rollout, when it
+// names its history in history_base instead of copying it, or when the
+// replay/genuine boundary cannot be identified safely; callers then
+// fall back to the fork's origin.
 func CodexForkReplayMessages(
 	ctx context.Context, path string,
 ) ([]ParsedMessage, bool, error) {
 	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	origin, ok, err := ReadCodexForkOrigin(ctx, path)
+	if err != nil || !ok || origin.BaseRolloutID != "" {
 		return nil, false, err
 	}
 	sink := NewCodexCollectingSink(0)
@@ -118,81 +214,69 @@ func CodexForkReplayMessages(
 	if err != nil {
 		return nil, false, err
 	}
-
+	b.rolledBackLines = rolledBackLines
 	var (
 		boundary    codexReplayBoundary
 		sawForkMeta bool
 		usable      = true
 		done        bool
-		ordinal     int
 	)
 
-	visit := func(line string) {
-		current := ordinal
-		ordinal++
-		if done || !usable {
-			return
-		}
-		if _, rolledBack := rolledBackLines[current]; rolledBack {
-			return
-		}
+	visit := func(line string) error {
 		lineType := gjson.Get(line, "type").Str
 		payload := gjson.Get(line, "payload")
-		ts := parseTimestamp(gjson.Get(line, "timestamp").Str)
-
 		if lineType == codexTypeSessionMeta {
+			// The builder counts records to know which ones a rollback
+			// removed.
+			b.sourceLine++
 			if sawForkMeta {
 				// The copied parent meta inside the replay prefix.
-				return
+				return nil
 			}
-			anchored, ok := codexReplayBoundaryFromMeta(payload, ts)
+			anchored, ok := codexReplayBoundaryFromMeta(
+				payload, parseTimestamp(gjson.Get(line, "timestamp").Str),
+			)
 			if !ok {
 				usable = false
-				return
+				return nil
 			}
 			boundary = anchored
 			sawForkMeta = true
-			return
+			return nil
 		}
-
 		if !sawForkMeta {
 			// Content before the fork's own meta: not a fork file.
 			done = true
-			return
+			return nil
 		}
-
-		switch lineType {
-		case codexTypeTurnContext:
+		if lineType == codexTypeTurnContext {
 			replayed, ok := boundary.replayedTurnContext(payload)
 			if !ok {
 				usable = false
-				return
+				return nil
 			}
 			if !replayed {
 				done = true
-				return
-			}
-			b.model = payload.Get("model").Str
-		case codexTypeResponseItem:
-			b.handleResponseItem(ctx, payload, ts)
-		case codexTypeEventMsg:
-			// The full parse stores a row for each completed patch that no
-			// call shows, so the prefix needs one to match the parent's rows.
-			switch payload.Get("type").Str {
-			case "item_completed", "patch_apply_end":
-				b.handleCompletedPatch(ctx, payload)
+				return nil
 			}
 		}
+		// The parent's own parse stored a row for whatever this record
+		// yields, so the prefix has to go through the same handlers.
+		_, err := b.processLine(ctx, line)
+		return err
 	}
 	lr := newLineReaderContext(ctx, snapshot.Reader, maxLineSize)
 	defer releaseLineReader(lr)
-	for {
+	for usable && !done {
 		line, ok := lr.next()
 		if !ok {
 			break
 		}
-		if gjson.Valid(line) {
-			visit(line)
+		if !gjson.Valid(line) {
+			continue
+		}
+		if err := visit(line); err != nil {
+			return nil, false, err
 		}
 	}
 	if err := lr.Err(); err != nil {

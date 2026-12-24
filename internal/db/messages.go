@@ -163,6 +163,18 @@ type ToolResultEvent struct {
 // results to a call whose archived events predate raw result metadata.
 var ErrToolResultMetadataMissing = errors.New("tool result raw metadata missing")
 
+// ErrToolResultTargetMissing reports a late result for a call that is not
+// stored at the position it names. The source must be reparsed; writing the
+// rest of the update would lose the result.
+var ErrToolResultTargetMissing = errors.New("tool call for late result missing")
+
+const toolResultTargetSQL = `SELECT tc.id, tc.category
+	FROM tool_calls tc
+	JOIN messages m ON m.id = tc.message_id
+	WHERE tc.session_id = ? AND m.session_id = tc.session_id AND m.ordinal = ?
+	  AND COALESCE(tc.call_index, 0) = ?
+	  AND COALESCE(tc.tool_use_id, '') = ?`
+
 const toolResultMetadataMissingSQL = `SELECT EXISTS (
 	SELECT 1 FROM tool_result_events
 	WHERE session_id = ? AND tool_call_message_ordinal = ? AND call_index = ?
@@ -185,6 +197,29 @@ func (db *DB) HasMissingToolResultMetadata(
 		}
 		if missing {
 			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// HasMissingToolResultTarget reports whether a late result names a call that
+// is not stored at its position, so that the source needs a reparse. Archives
+// that keep no tool calls discard late results and never need one.
+func (db *DB) HasMissingToolResultTarget(
+	ctx context.Context, sessionID string, updates []ToolCallResultUpdate,
+) (bool, error) {
+	for _, update := range db.toolCallResultUpdatesForStorage(updates) {
+		var id int64
+		var category string
+		err := db.getReader().QueryRowContext(ctx, toolResultTargetSQL,
+			sessionID, update.Position.MessageOrdinal, update.Position.CallIndex, update.ToolUseID,
+		).Scan(&id, &category)
+		if errors.Is(err, sql.ErrNoRows) {
+			return true, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("checking tool result target for %s/%s: %w",
+				sessionID, formatToolCallPosition(update.Position), err)
 		}
 	}
 	return false, nil
@@ -4287,18 +4322,13 @@ func applyToolCallResultUpdateTx(ctx context.Context,
 	position := update.Position
 	var toolCallID int64
 	var category string
-	if err := tx.QueryRowContext(ctx,
-		`SELECT tc.id, tc.category
-		 FROM tool_calls tc
-		 JOIN messages m ON m.id = tc.message_id
-		 WHERE tc.session_id = ? AND m.session_id = tc.session_id AND m.ordinal = ?
-		   AND COALESCE(tc.call_index, 0) = ?
-		   AND COALESCE(tc.tool_use_id, '') = ?`,
+	if err := tx.QueryRowContext(ctx, toolResultTargetSQL,
 		sessionID, position.MessageOrdinal, position.CallIndex,
 		update.ToolUseID,
 	).Scan(&toolCallID, &category); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil, nil
+			return false, nil, fmt.Errorf("%w: %s/%s at %s", ErrToolResultTargetMissing,
+				sessionID, update.ToolUseID, formatToolCallPosition(position))
 		}
 		return false, nil, fmt.Errorf(
 			"checking tool result target for %s/%s: %w",
