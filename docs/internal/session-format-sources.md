@@ -703,7 +703,12 @@ fixtures retain this field; missing identities remain source-local.
   records of one `message.id`, so the parser cannot coalesce them. No
   `message.id` appeared with more than one `requestId`. The `message.id` alone
   therefore identifies the response; `requestId` joins the identity only when
-  the transcript records it. Session-owned dimensions and display metadata
+  the transcript records it. Reverified 2026-12-24 with
+  `data-version-corpus/claude/project/parallel_tool_response.jsonl`: the
+  session's own output total now counts such a response once, as usage
+  reporting does. Before this it added every record, so parallel tool calls
+  multiplied it. Data version 259 reparses existing sessions once.
+  Session-owned dimensions and display metadata
   also come from that earliest transcript. Numeric-string token values remain
   accepted as compatibility input and are normalized before snapshot
   comparison on every backend. The SQLite and PostgreSQL read the exact
@@ -1469,6 +1474,30 @@ fixtures retain this field; missing identities remain source-local.
   message referenced by imported usage after resolved refreshes and source
   shortening. These synthetic archive cases were rechecked on 2026-11-05 in
   both publication paths; they do not describe additional producer fields.
+
+- **Inherited fork history (checked 2026-12-24 at
+  `c0b7c8fdf612027e34882661609362ea20bf42a6`):** A fork either copies its
+  parent's records into its own rollout or refers to them
+  ([session.rs](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/core/src/session/session.rs#L946-L972)).
+  A fork that refers to them sets `history_base` in `session_meta`: the
+  rollout ID to continue, in a field still named `thread_id`,
+  `end_ordinal_exclusive`, and `end_byte_offset`
+  ([protocol.rs](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/protocol/src/protocol.rs#L3631-L3646)).
+  Every record of a paginated rollout carries an `ordinal`, and a fork's own
+  records go on counting from the end of its base
+  ([ordinal.rs](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/rollout/src/ordinal.rs#L22-L34)).
+  The base is the rollout that holds the fork's last inherited record, so it
+  can belong to an ancestor of `forked_from_id` or be a revert page of it. It
+  is absent when the fork starts before the first turn
+  ([paginated_fork.rs](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/thread-store/src/local/paginated_fork.rs#L119-L208)).
+  AgentsView shows the inherited messages by reading that base up to the time
+  of the first record it leaves out, and goes on to the base's own base. A
+  copied prefix goes through the full parser's record handlers, so its rows
+  match the parent's, including compactions and usage-only rows. When neither
+  settles the end, the fork's creation time does, taken from its UUIDv7
+  thread ID. The stored rows are unchanged, so this needed no data version.
+  The `TestCodexPaginatedForkContext*` and `TestCodexCopiedForkContext*`
+  tests use synthetic rollouts in these shapes.
 
 - **Compressed rollouts (checked 2026-10-16, source at commit
   `6b991972c5b539198dcea9bac4fc14e57559c3af`):** A background worker started
@@ -2659,6 +2688,19 @@ fixtures retain this field; missing identities remain source-local.
   [#4336](https://github.com/kenn-io/agentsview/issues/4336) from synthetic
   sessions; no real recording was checked. Data version 249 reparses Gemini
   sources in place (`TestTypedPrompt`, `TestQuotedShellMarkers`).
+- **Rewinds (checked 2026-12-24 at `38700b4b` and `65067659`):** `rewindTo`
+  appends `{"$rewindTo":"<message id>"}`, and at `65067659` so does a history
+  sync that only removes the last messages. The
+  [loader](https://github.com/google-gemini/gemini-cli/blob/38700b4b38bf387dafded6c97c3f190d084b49e9/packages/core/src/services/chatRecordingService.ts#L172-L203)
+  then drops that message and all after it, or every message when none has the
+  ID. The ID can be that of any message record, including types Agentsview
+  does not show, such as `info`. Agentsview drops the same messages and keeps
+  a dropped reply's tokens as a hidden usage-only row, because they were
+  spent. A session with a rewind replaces its stored messages on every sync.
+  The other records that change earlier messages, `$set.messages` and, at
+  `65067659`, `$patch`, are not read. No local Gemini session was available to
+  check. Data version 260 rebuilds the archive
+  (`TestParseGeminiSession_Rewind`).
 
 ## Gemini Apps (`gemini-apps`)
 
@@ -6921,11 +6963,9 @@ schemas keep their existing ordering behavior.
   a paired tool-result carrier); otherwise it is a fallback, and `history.jsonl`
   prompts it lacks are added back. Checked 2026-12-07 on 30 local CLI 1.5.25
   brain transcripts (1,068 tool-calling planner turns): `transcript.jsonl` is
-  append-only across rewinds (repeating `step_index`, so last-write-wins
-  deduplication keeps the active turn, and lines past the last SQLite step that
-  are older than it are dropped as an abandoned branch; checked 2026-12-24 on
-  one local conversation, whose log kept 77 such lines), encodes `tool_calls[].args` values as
-  JSON literals inside strings, and logs each tool output at
+  append-only across rewinds (see the rewinds in the brain transcript entry
+  below), encodes `tool_calls[].args` values as JSON literals inside strings,
+  and logs each tool output at
   `step_index == planner.step_index + 1 + callIndex` as `source: "MODEL"`,
   `type: "GENERIC"` with one or two leading `Created At:` / `Completed At:`
   RFC3339 lines. Checked 2026-12-08 on 15 local Antigravity CLI conversations:
@@ -7032,6 +7072,32 @@ schemas keep their existing ordering behavior.
   2,191 planner steps that made several calls, sit at that step. A transcript
   that does not cover the database supplies only the content of cleared steps,
   as described under the `antigravity` entry.
+
+- **Rewinds in the brain transcript (checked 2026-12-24):** In 130 local
+  `transcript_full.jsonl` logs, a `step_index` goes back only where a
+  conversation was rewound, 22 times in 11 logs, and the line there is always
+  the `USER_INPUT` the user sent next. No line repeats a step to update its
+  status. Agentsview therefore drops every earlier line from that prompt's
+  step on, so a longer abandoned branch leaves no tail, and its lines do not
+  stand in for steps the new branch logged nothing for. The lines that remain
+  in those 11 logs match the conversation databases step for step, with
+  creation times within 2 seconds. Between the time the database holds the new
+  prompt and the time the log does, lines past the last SQLite step that are
+  older than it are dropped instead. A rewind that no prompt follows leaves
+  the abandoned steps in both stores:
+  in one conversation rewound to step 442 and then closed,
+  `parent_references` named the rewind, while the steps table, the log, and
+  `conversation_summaries.step_count` still held all 537 steps. Agentsview
+  shows such turns until the next prompt replaces them.
+
+- **Failed tools in the brain transcript (checked 2026-12-24):** The same logs
+  write a failed tool step as a `GENERIC` line with status `ERROR` (84 lines),
+  and each matches a SQLite step with status 7. `CANCELED` and `INVALID` lines
+  match statuses 6 and 4, and Agentsview stores no outcome for them, as for
+  the SQLite decode. A result taken from the log is stored with source
+  `tool_result`, because sync stores an outcome only for a result with a
+  source. Data version 260 rebuilds the archive so stored transcripts drop
+  abandoned branches and mark failed tools.
 
 - **Change detection (checked 2026-10-20):** SQLite's
   [WAL-index format](https://sqlite.org/walformat.html#the_wal_index_or_shm_file)

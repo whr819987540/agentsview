@@ -264,7 +264,7 @@ func continuedContext(
 	return ancestorMessages(
 		ctx, src, *top.ParentSessionID,
 		sessionLeaveBoundary(ctx, top, topMsgs, forkPoint), visited,
-		isInputTreeLink, forkPoint,
+		parentLink(isInputTreeLink, forkPoint),
 	)
 }
 

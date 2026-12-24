@@ -575,13 +575,17 @@ subagents and continuations. It leaves the row above it and the other branches
 unmarked, and marking the row above does not mark its branches. Subagent and
 teammate rows have no mark of their own and keep showing their live status. In
 the session header, the actions menu marks the branch while you view a fork or
-continuation, and the whole row otherwise.
+continuation, and the whole row otherwise. A fork or continuation that has a row
+of its own, because the session it came from is not in the list, is marked as a
+branch too.
 
 A mark lasts until the sessions it covers have new activity. When you resume
 the session, or one of its continuations or subagents writes again, the row
 shows its live status again and the mark is removed, so moving that session to
 the trash does not bring it back. A branch mark stays when only another branch
-has new activity. Mark the row or branch again when you are done.
+has new activity. The sidebar lists a teammate session whose starting session is
+not recorded under another session of the same project; its activity does not end
+that row's mark. Mark the row or branch again when you are done.
 
 Marks are saved in the SQLite archive, so they survive restarts and full
 resyncs. `clickhouse push` copies the marks still in effect, so a sidebar served

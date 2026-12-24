@@ -709,7 +709,7 @@ describe("SessionItem end mark", () => {
 
     rowButton("Mark to do later")!.click();
     expect(mark).toHaveBeenCalledWith([root, continuation], "row", "later");
-    expect(hold).toHaveBeenCalledWith([root, continuation]);
+    expect(hold).toHaveBeenCalledWith([root, continuation], "row");
 
     sessionEndMarks.marks = new Map([
       ["root", { at: "2024-01-01T03:00:00Z", kind: "row" as const, state: "later" as const }],
@@ -882,6 +882,27 @@ describe("SessionItem branch row marks", () => {
     expect(document.querySelector(".status-slot .kit-status-dot--quiet")).not.toBeNull();
     rowButton("Unmark as ended")!.click();
     expect(unmark).toHaveBeenCalledWith([fork, forkSub], "branch", "done");
+  });
+
+  it("marks the branch of a fork that heads a row without its parent", () => {
+    sessionEndMarks.editable = true;
+    const mark = vi.spyOn(sessionEndMarks, "mark").mockResolvedValue();
+    const hold = vi.spyOn(sessionEndMarks, "holdSortPlace");
+    onTestFinished(() => sessionEndMarks.releaseSortHolds());
+    const own = [fork, forkSub];
+    mountChild({ compact: false, depth: 0, endMarkGroup: own, endMarkRoot: fork });
+
+    rowButton("Mark as ended")!.click();
+    expect(mark).toHaveBeenLastCalledWith(own, "branch", "done");
+    expect(hold).toHaveBeenCalledWith(own, "branch");
+    rowButton("Mark to do later")!.click();
+    expect(mark).toHaveBeenLastCalledWith(own, "branch", "later");
+
+    sessionEndMarks.marks = new Map([
+      ["fork", { at: "2024-01-01T01:40:00Z", kind: "branch" as const, state: "done" as const }],
+    ]);
+    flushSync();
+    expect(rowButton("Unmark as ended")).not.toBeNull();
   });
 
   it("marks a fork's own branch later from its row", () => {

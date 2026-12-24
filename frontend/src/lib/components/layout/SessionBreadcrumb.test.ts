@@ -3481,6 +3481,64 @@ describe("SessionBreadcrumb", () => {
     }
   });
 
+  it("marks only the branch of a fork whose parent is not listed", async () => {
+    const at = "2026-02-20T12:40:00Z";
+    const fork = makeSession("claude", {
+      id: "fork",
+      parent_session_id: "root",
+      relationship_type: "fork",
+      ended_at: at,
+    });
+    const before = sessions.sessions;
+    sessions.sessions = [fork];
+    sessionEndMarks.editable = true;
+    const mark = vi.spyOn(sessionEndMarks, "mark").mockResolvedValue();
+    const unmark = vi.spyOn(sessionEndMarks, "unmark").mockResolvedValue();
+    const component = mount(SessionBreadcrumb, {
+      target: document.body,
+      props: { session: fork, onBack: () => {} },
+    });
+
+    async function choose(label: string) {
+      document.querySelector<HTMLButtonElement>(".actions-btn")!.click();
+      await tick();
+      const items = [...document.querySelectorAll<HTMLButtonElement>(".actions-menu-item")];
+      items.find((button) => button.textContent?.trim() === label)!.click();
+      await tick();
+    }
+
+    try {
+      await tick();
+      await choose("Mark as ended");
+      expect(mark).toHaveBeenLastCalledWith(
+        [expect.objectContaining({ id: "fork" })],
+        "branch",
+        "done",
+      );
+      await choose("Mark to do later");
+      expect(mark).toHaveBeenLastCalledWith(
+        [expect.objectContaining({ id: "fork" })],
+        "branch",
+        "later",
+      );
+
+      sessionEndMarks.marks = new Map([["fork", { at, kind: "branch", state: "done" }]]);
+      await choose("Unmark as ended");
+      expect(unmark).toHaveBeenLastCalledWith(
+        [expect.objectContaining({ id: "fork" })],
+        "branch",
+        "done",
+      );
+    } finally {
+      await unmount(component);
+      sessions.sessions = before;
+      sessionEndMarks.editable = false;
+      sessionEndMarks.marks = new Map();
+      mark.mockRestore();
+      unmark.mockRestore();
+    }
+  });
+
   it("marks the shown row later from the actions menu", async () => {
     const root = makeSession("claude", { id: "root" });
     const fork = makeSession("claude", {

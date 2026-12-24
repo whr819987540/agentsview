@@ -1,0 +1,9 @@
+{
+  "version": 258,
+  "digest": "fc00fe7a08926c6ccd21c458ea93885fc4e4dd2b3bf093600009f37a512acf11",
+  "providers": {
+    "claude": {
+      "project/parallel_tool_response.jsonl": "508c04e9b8858b0054cfe7dc35ab8ca626ea48d10f4c028d77eb1274d592632e"
+    }
+  }
+}

@@ -518,6 +518,16 @@ checks cheaply, over the parsed messages and before any store read, whether
 anything is flagged before loading the archived session. Rebuilds read the old
 archive, and S3 Claude sessions follow the same rule.
 
+### Claude transcripts written during a parse
+
+Claude Code appends to a transcript while a full parse reads it. The parse stops
+at the size its fingerprint describes, so the stored `file_size`, `file_mtime`,
+and `file_hash` all describe the parsed bytes, and the next sync appends the
+rest from that offset. A size that ends inside a record leaves the session
+truncated; see [Claude truncated rewrites](#claude-truncated-rewrites). Do not
+read past the stored size: a compacted session skips the fork check that would
+otherwise notice a record stored twice.
+
 ### Claude truncated rewrites
 
 When a Claude-format `.jsonl` reparse reports `IsTruncated` (a non-empty invalid
@@ -1221,6 +1231,11 @@ at this message, and fall back to the session's first timestamp when the
 column is empty or names no parent message. Read it through
 `DB.GetSessionForkPoint`; session reads do not load it.
 
+- Codex forks leave the column empty, because Codex messages have no source
+  UUID. Fork context reads the fork's rollout instead: `forkContextLink`
+  follows its `history_base` to the session that holds the history and stops
+  at the first record the base leaves out. A fork that copied its history is
+  cut to the copy. Both stop at the fork's creation time at the latest.
 - A full Claude or Antigravity CLI parse always writes the column, with `''`
   when the session inherits nothing. Incremental and non-parse writers pass
   NULL, and the upsert keeps the stored value.
@@ -1709,6 +1724,26 @@ open. A daemon fills existing rows after listening, using a cursor in `stats`. A
 temporary reserved range in `user_version` makes older builds reject the archive
 until the fill ends. Non-daemon opens finish the fill before returning.
 PostgreSQL stores the same counters at push.
+
+### Session output totals
+
+`sessions.total_output_tokens` counts each Claude response once. Claude Code
+repeats a response's usage on every record of the response, and parallel tool
+calls keep those records apart as separate messages. Messages that share
+`claude_message_id` and `claude_request_id` count once, at the largest output,
+which is the row usage reports keep. Messages without a response ID, or without
+usage from a named model, always count.
+
+`usagefacts.OutputTotal` holds this rule for parses, imports, and appends.
+`messageRangeTotalsTx` repeats it in SQL for a ranged replacement. An append
+looks up what stored messages already count for its responses. Keep all of them
+in step: a session must get the same total whether it is parsed at once or
+record by record.
+
+Older parsers counted every message. The full resync for a data version corrects
+sessions that still have a source, and the orphan copy corrects the rest.
+Session usage reads accept both totals through `usagefacts.SessionOutputTokens`,
+because a replica keeps the old one until the session is pushed again.
 
 ### Sidebar tree index
 

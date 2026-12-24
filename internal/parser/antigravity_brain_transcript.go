@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -240,10 +241,8 @@ func readPreferredAntigravityBrainTranscript(
 // ordered by step_index. A line that is not an object, or that carries no
 // step fields at all, is skipped; the rest of the file still reads.
 //
-// Antigravity appends to transcript.jsonl when a conversation rewinds or a
-// step transitions status, repeating the same step_index. Later lines win
-// for each explicit step_index so abandoned rewind branches do not interleave
-// with the active conversation.
+// The log is append-only, so lines that later ones replace are dropped (see
+// dropSupersededAntigravityBrainEntries).
 func readAntigravityBrainTranscript(
 	path string,
 ) ([]antigravityBrainTranscriptEntry, error) {
@@ -268,7 +267,6 @@ func readAntigravityBrainTranscript(
 
 	encodedArgs := filepath.Base(path) == antigravityBrainTranscriptName
 	entries := make([]antigravityBrainTranscriptEntry, 0)
-	byStepIndex := make(map[int64]int)
 	for line := range strings.SplitSeq(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || !gjson.Valid(line) {
@@ -297,19 +295,41 @@ func readAntigravityBrainTranscript(
 				entry.createdAt = ts.UTC()
 			}
 		}
-		if entry.hasStepIndex {
-			if prev, ok := byStepIndex[entry.stepIndex]; ok {
-				entries[prev] = entry
-				continue
-			}
-			byStepIndex[entry.stepIndex] = len(entries)
-		}
 		entries = append(entries, entry)
 	}
+	entries = dropSupersededAntigravityBrainEntries(entries)
 	sort.SliceStable(entries, func(i, j int) bool {
 		return entries[i].stepIndex < entries[j].stepIndex
 	})
 	return entries, nil
+}
+
+// dropSupersededAntigravityBrainEntries keeps the last line of each step_index
+// and drops the branches that rewinds abandoned. entries are in file order. A
+// rewind to step M goes on with a prompt logged as step M+1, so a prompt ends
+// everything logged before it from its own step on, including steps the new
+// branch has not reached or logged nothing for.
+func dropSupersededAntigravityBrainEntries(
+	entries []antigravityBrainTranscriptEntry,
+) []antigravityBrainTranscriptEntry {
+	kept := make([]antigravityBrainTranscriptEntry, 0, len(entries))
+	logged := make(map[int64]bool, len(entries))
+	// resumed is the lowest step of the prompts after the current line.
+	resumed := int64(math.MaxInt64)
+	for _, entry := range slices.Backward(entries) {
+		if entry.hasStepIndex {
+			if entry.stepIndex >= resumed || logged[entry.stepIndex] {
+				continue
+			}
+			logged[entry.stepIndex] = true
+			if entry.stepType == antigravityBrainUserInputType {
+				resumed = entry.stepIndex
+			}
+		}
+		kept = append(kept, entry)
+	}
+	slices.Reverse(kept)
+	return kept
 }
 
 // antigravityBrainToolCalls reads the tool_calls array of one step. encodedArgs
@@ -422,9 +442,16 @@ type antigravityBrainTranscriptStep struct {
 	msg       ParsedMessage
 }
 
-// antigravityBrainPlannerResponseType is the type of a model turn, the only
-// MODEL step that is the model's own output rather than a tool's.
-const antigravityBrainPlannerResponseType = "PLANNER_RESPONSE"
+const (
+	// antigravityBrainUserInputType is the type of a prompt.
+	antigravityBrainUserInputType = "USER_INPUT"
+	// antigravityBrainPlannerResponseType is the type of a model turn, the
+	// only MODEL step that is the model's own output rather than a tool's.
+	antigravityBrainPlannerResponseType = "PLANNER_RESPONSE"
+	// antigravityBrainErrorStatus is the status of a step that failed. The
+	// database records CORTEX_STEP_STATUS_ERROR for the same steps.
+	antigravityBrainErrorStatus = "ERROR"
+)
 
 // isAntigravityBrainToolOutput reports whether entry is the output of a tool
 // call rather than a model turn.
@@ -476,8 +503,12 @@ func renderAntigravityBrainTranscriptSteps(
 		stepIndex := int(entry.stepIndex)
 		isOutput := isAntigravityBrainToolOutput(entry)
 		if callID, ok := callOf[i]; ok {
+			result := ParsedToolResult{ToolUseID: callID, Source: "tool_result"}
+			if entry.status == antigravityBrainErrorStatus {
+				result.Status = "errored"
+			}
 			msg := antigravityToolResultCarrier(
-				ParsedToolResult{ToolUseID: callID},
+				result,
 				antigravityToolOutputText(entry.content),
 				entry.createdAt, entry.stepType,
 			)
@@ -671,11 +702,11 @@ func antigravityBrainStepIndexes(steps []antigravityBrainTranscriptStep) []int {
 }
 
 // dropRewoundAntigravityBrainEntries removes the lines of a branch that a
-// rewind abandoned. The log is append-only, so a new line replaces the old one
-// with its step_index, but the old lines past the new branch's end stay. The
-// steps table holds the current branch only, and the producer writes a step
-// there before it logs it, so a line past the table's last step that is older
-// than that step is left over. A line newer than it is kept.
+// rewind abandoned while the log does not yet hold the prompt that replaces it
+// (see dropSupersededAntigravityBrainEntries). The steps table holds the
+// current branch only, and the producer writes a step there before it logs it,
+// so a line past the table's last step that is older than that step is left
+// over. A line newer than it is kept.
 func dropRewoundAntigravityBrainEntries(
 	entries []antigravityBrainTranscriptEntry, dbSteps []antigravityLoadedStep,
 ) []antigravityBrainTranscriptEntry {

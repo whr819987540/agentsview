@@ -379,6 +379,8 @@ func TestAntigravityBrainTranscriptTakesCallsFromDatabase(t *testing.T) {
 			assert.Equal(t, "a.txt does not exist", agTestToolResultText(msgs, "call_a"))
 			require.Len(t, msgs[3].ToolResults, 1)
 			assert.Equal(t, "errored", msgs[3].ToolResults[0].Status)
+			assert.Equal(t, "tool_result", msgs[3].ToolResults[0].Source,
+				"the engine stores an outcome only for a result with a source")
 			assert.Equal(t, "brain copy of the reply", msgs[4].Content)
 		})
 	}

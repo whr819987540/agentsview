@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/agentsview/internal/money"
 	"go.kenn.io/agentsview/internal/pathutil"
+	"go.kenn.io/agentsview/internal/usagefacts"
 )
 
 // AgentType identifies the AI agent that produced a session.
@@ -1727,7 +1728,8 @@ type ParsedSession struct {
 	// parsers; false for every other agent.
 	GenMetadataWithoutUsage bool
 	// ForkedDAG reports that this session came from a file whose
-	// uuid/parentUuid DAG contains fork points (rewinds/retries).
+	// uuid/parentUuid DAG contains fork points (rewinds/retries), or
+	// from a Gemini recording that rewinds.
 	// Branch selection means a later parse can rewrite an
 	// already-stored message tail in place, so the sync write
 	// path must replace stored messages instead of assuming
@@ -2170,7 +2172,8 @@ func usageOnlyMessage(msg ParsedMessage) (ParsedMessage, bool) {
 
 // accumulateMessageTokenUsage rolls up explicit per-message token
 // metadata into session totals without inferring presence from raw
-// numeric values alone.
+// numeric values alone. Messages from one Claude response count once; see
+// usagefacts.OutputTotal.
 func accumulateMessageTokenUsage(
 	sess *ParsedSession,
 	messages []ParsedMessage,
@@ -2186,13 +2189,14 @@ func accumulateMessageTokenUsageContext(
 	messages []ParsedMessage,
 ) error {
 	sess.aggregateTokenPresenceKnown = true
+	var output usagefacts.OutputTotal
 	for i, m := range messages {
 		if err := contextErrEvery(ctx, i); err != nil {
 			return err
 		}
 		if m.HasOutputTokens {
 			sess.HasTotalOutputTokens = true
-			sess.TotalOutputTokens += m.OutputTokens
+			output.Add(m.ClaudeResponse(), m.OutputTokens)
 		}
 		if m.HasContextTokens {
 			sess.HasPeakContextTokens = true
@@ -2201,7 +2205,16 @@ func accumulateMessageTokenUsageContext(
 			}
 		}
 	}
+	sess.TotalOutputTokens += output.Total()
 	return ctx.Err()
+}
+
+// ClaudeResponse returns the API response whose output the message counts
+// toward.
+func (m *ParsedMessage) ClaudeResponse() usagefacts.ClaudeResponse {
+	return usagefacts.NewClaudeResponse(
+		m.ClaudeMessageID, m.ClaudeRequestID, m.Model, len(m.TokenUsage) > 0,
+	)
 }
 
 // applyUsageEventTokenTotals recomputes session token totals from the
