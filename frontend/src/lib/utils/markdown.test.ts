@@ -226,6 +226,79 @@ describe("renderMarkdown", () => {
     it.each(xssPayloads)("sanitizes $name", ({ input, assert: assertFn }) => {
       assertFn(renderMarkdown(input));
     });
+
+    const pastedStyles = [
+      {
+        name: "a bare style block",
+        input:
+          "Fix this page:\n\n<style>\n* { margin: 0; }\n\n.app-row { display: none; }\n</style>\n<h1>Hello</h1>\n\nIt looks wrong.",
+      },
+      {
+        name: "a whole page",
+        input:
+          "<!DOCTYPE html>\n<html>\n<head>\n<style>\n.app-row { display: none; }\n</style>\n</head>\n<body><h1>Hello</h1></body>\n</html>\n\nIt looks wrong.",
+      },
+      {
+        name: "a style block that never closes",
+        input: "<div>\n<style>\n.app-row { display: none; }\n</div>\n\nIt looks wrong.",
+      },
+      {
+        name: "a style tag named in a sentence",
+        input: "Why does <style> .app-row { display: none; } not work?\n\nIt looks wrong.",
+      },
+    ];
+    const svgStyle = {
+      name: "a style block inside an SVG",
+      input:
+        '<svg viewBox="0 0 1 1"><style>.app-row { display: none; }</style></svg>\n\nIt looks wrong.',
+    };
+
+    describe.each([false, true])("pasted styles, XML blocks preformatted: %s", (preformatted) => {
+      const render = (input: string) =>
+        renderMarkdown(input, { renderUnknownXmlBlocksAsPreformatted: preformatted });
+
+      it.each([...pastedStyles, svgStyle])("keeps $name from restyling the app", ({ input }) => {
+        const appRow = document.createElement("div");
+        appRow.className = "app-row";
+        const message = parseHTML(render(input));
+        document.body.append(appRow, message);
+        try {
+          expect(getComputedStyle(appRow).display).toBe("block");
+          expect(message.querySelector("style")).toBeNull();
+        } finally {
+          appRow.remove();
+          message.remove();
+        }
+      });
+
+      it.each(pastedStyles)("shows the pasted rules and the text after $name", ({ input }) => {
+        const message = parseHTML(render(input));
+        for (const style of message.querySelectorAll("style")) style.remove();
+        expect(message.textContent).toContain("<style>");
+        expect(message.textContent).toContain(".app-row { display: none; }");
+        expect(message.textContent).toContain("It looks wrong.");
+      });
+    });
+
+    it("keeps inline styles from lifting message content over the app", () => {
+      const dom = parseHTML(
+        renderMarkdown(
+          '<div style="position: fixed !important; inset: 0; color: red; transform: translate(-50%, -50%)">modal</div>\n\n<p style="POSITION:absolute;top:0">note</p>',
+        ),
+      );
+      const modal = dom.querySelector<HTMLElement>("div")!;
+      expect(modal.textContent).toBe("modal");
+      expect(modal.style.position).toBe("");
+      expect(modal.style.transform).toBe("");
+      expect(modal.style.color).toBe("red");
+      expect(dom.querySelector<HTMLElement>("p")!.style.position).toBe("");
+    });
+
+    it("leaves other inline styles as written", () => {
+      const style = "color:red; width: 50%;  background:var(--x)";
+      const dom = parseHTML(renderMarkdown(`<span style="${style}">a</span>`));
+      expect(dom.querySelector("span")!.getAttribute("style")).toBe(style);
+    });
   });
 
   describe("file links as text", () => {

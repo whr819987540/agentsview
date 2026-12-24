@@ -16,6 +16,8 @@ import { AssetsService } from "../api/generated/index.js";
 import { isNotFoundError } from "../api/runtime.js";
 import { IMAGE_UNAVAILABLE } from "./messages.js";
 
+// `style` is left out on purpose: a message that names or pastes one shows it as
+// text, like any other tag the app does not render.
 const KNOWN_HTML_TAGS = new Set([
   "a",
   "abbr",
@@ -107,7 +109,6 @@ const KNOWN_HTML_TAGS = new Set([
   "source",
   "span",
   "strong",
-  "style",
   "sub",
   "summary",
   "sup",
@@ -959,9 +960,16 @@ function escapeTokenValue(value: unknown): unknown {
   return value;
 }
 
+/** Turn the style tags inside a raw HTML token into text. The parser would read
+ *  everything after an unclosed one, such as the rest of the message, as CSS. */
+function escapeStyleTags(html: string): string {
+  return html.replace(/<(?=\/?style(?![\w:-]))/gi, "&lt;");
+}
+
 function escapeCustomXmlToken(token: MarkdownToken): MarkdownToken {
-  if (token.type === "html" && shouldEscapeCustomXmlLiteral(token.raw)) {
-    return toEscapedTextToken(token.raw!);
+  if (token.type === "html") {
+    if (shouldEscapeCustomXmlLiteral(token.raw)) return toEscapedTextToken(token.raw!);
+    return { ...token, text: escapeStyleTags(token.text as string) };
   }
 
   if (
@@ -987,6 +995,25 @@ function escapeCustomXmlTokens(tokens: MarkdownToken[]): MarkdownToken[] {
 function escapeCustomXmlTags(text: string, markdownParser: Marked): MarkdownToken[] {
   const tokens = markdownParser.lexer(text.trimEnd()) as MarkdownToken[];
   return escapeCustomXmlTokens(tokens);
+}
+
+// Inline declarations that take content out of its place in the message, where a
+// pasted overlay or dialog would cover the app.
+const OVERLAY_STYLE_PROPERTIES = ["position", "transform", "translate", "scale"];
+
+// A separate instance, so the hook does not run for other DOMPurify callers.
+const sanitizer = DOMPurify(window);
+sanitizer.addHook("afterSanitizeAttributes", (node) => {
+  if (!node.hasAttribute("style")) return;
+  const { style } = node as HTMLElement;
+  for (const property of OVERLAY_STYLE_PROPERTIES) {
+    if (style.getPropertyValue(property)) style.removeProperty(property);
+  }
+});
+
+function sanitizeHTML(html: string): string {
+  // A style element applies to the whole page, not only to the message.
+  return sanitizer.sanitize(html, { FORBID_TAGS: ["style"] });
 }
 
 export interface MarkdownRenderOptions {
@@ -1018,7 +1045,7 @@ export function renderMarkdown(text: string, options: MarkdownRenderOptions = {}
   const markdownParser = renderUnknownXmlBlocksAsPreformatted ? preformattedParser : parser;
   const resolved = escapeCustomXmlTags(resolvedText, markdownParser);
   const html = markdownParser.parser(resolved) as string;
-  const safe = DOMPurify.sanitize(fileLinksAsText ? showFileLinksAsText(html) : html);
+  const safe = sanitizeHTML(fileLinksAsText ? showFileLinksAsText(html) : html);
 
   const entry: RenderCacheEntry = cache.get(text) ?? [];
   entry[modeIndex] = safe;

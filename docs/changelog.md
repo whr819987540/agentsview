@@ -360,6 +360,12 @@ The latest release is
   second Ctrl+C exits at once. The server also stays up while
   `agentsview update` downloads, and stops only for the install. A backup that
   `agentsview switch` could not finish is removed instead of filling the disk.
+- A message that contains an HTML `<style>` tag no longer changes how the rest
+  of AgentsView looks. A pasted page with a rule such as
+  `body { display: none }` could blank the whole window. The tag and its rules
+  now show as text, and so does the rest of the message, which used to vanish
+  after a `<style>` without a closing tag. Inline styles in a message can no
+  longer place its content over the app.
 - Antigravity CLI conversations show every prompt you sent, in the order you
   sent it. A short prompt, or the prompt that started a conversation, used to
   go missing so the conversation opened with an answer, or showed a
