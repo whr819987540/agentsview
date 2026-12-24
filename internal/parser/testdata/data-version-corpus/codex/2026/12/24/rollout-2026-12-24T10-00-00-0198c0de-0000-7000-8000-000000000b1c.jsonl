@@ -1,0 +1,14 @@
+{"timestamp":"2026-12-24T10:00:00.000Z","type":"session_meta","payload":{"id":"0198c0de-0000-7000-8000-000000000b1c","timestamp":"2026-12-24T10:00:00.000Z","cwd":"/synthetic/project","originator":"codex_cli_rs","cli_version":"0.100.0"}}
+{"timestamp":"2026-12-24T10:00:01.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"synthetic-turn-1"}}
+{"timestamp":"2026-12-24T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/synthetic/project</cwd>\n</environment_context>"}]}}
+{"timestamp":"2026-12-24T10:00:01.000Z","type":"turn_context","payload":{"turn_id":"synthetic-turn-1","cwd":"/synthetic/project","model":"gpt-5.4"}}
+{"timestamp":"2026-12-24T10:00:02.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Synthetic first prompt"}]}}
+{"timestamp":"2026-12-24T10:00:03.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Synthetic first answer"}]}}
+{"timestamp":"2026-12-24T10:00:04.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"synthetic-turn-1"}}
+{"timestamp":"2026-12-24T10:01:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"synthetic-turn-2"}}
+{"timestamp":"2026-12-24T10:01:00.000Z","type":"turn_context","payload":{"turn_id":"synthetic-turn-2","cwd":"/synthetic/project","model":"gpt-5.4"}}
+{"timestamp":"2026-12-24T10:01:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Synthetic rolled-back prompt"}]}}
+{"timestamp":"2026-12-24T10:01:02.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Synthetic partial answer"}]}}
+{"timestamp":"2026-12-24T10:01:03.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<turn_aborted>\nThe user interrupted the previous turn on purpose.\n</turn_aborted>"}]}}
+{"timestamp":"2026-12-24T10:01:03.000Z","type":"event_msg","payload":{"type":"turn_aborted","turn_id":"synthetic-turn-2","reason":"interrupted"}}
+{"timestamp":"2026-12-24T10:01:10.000Z","type":"event_msg","payload":{"type":"thread_rolled_back","num_turns":1}}
