@@ -1589,7 +1589,7 @@ fixtures retain this field; missing identities remain source-local.
   it adds nothing. Copied history in a fork is skipped as elsewhere, rolled
   back or not. `TestCodexRollbackKeepsSpentTokens`,
   `TestCodexRollbackKeepsUsageBaseline`, and `TestCodexRollbackKeepsUsage`
-  cover this.
+  cover this. Data version 262 reparses the archive to add this usage.
 
   A pre-scan finds the removed records on the same decoded stream the parser
   reads, so compressed `.jsonl.zst` rollouts are covered too. Reading an
