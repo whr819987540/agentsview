@@ -1541,12 +1541,43 @@ fixtures retain this field; missing identities remain source-local.
   original compressed file's size, modification time, identity and hash. A
   decoding error prevents partial results from replacing the archive.
 
-- **In-file rollbacks (fork-only parser rule):** A `thread_rolled_back` event
-  inside a rollout rolls back earlier turns of the same file. This fork's
-  parser hides the rolled-back turns. A pre-scan finds them on the same decoded
-  stream the parser reads, so compressed `.jsonl.zst` rollouts are covered too.
-  This is separate from revert rollouts below, which write new files. Evidence
-  remains local fixtures (`internal/parser/codex_rollback.go` and its tests).
+- **In-file rollbacks (fork-only parser rule, checked 2026-12-24 at rust-v0.100.0
+  and `c0b7c8fdf612027e34882661609362ea20bf42a6`):** A `thread_rolled_back`
+  event removes earlier turns of the same rollout, whose records stay in the
+  file. Codex 0.100.0 writes it when the user goes back to an earlier prompt,
+  never while a turn is running
+  ([codex.rs](https://github.com/openai/codex/blob/3b6e74b32888f7c00632e200a347c7cfba6e4ddf/codex-rs/core/src/codex.rs#L3653-L3696)).
+  Current Codex undoes turns with revert rollouts, described below, and only
+  reads the event from older files. `num_turns` counts the messages that
+  start a turn, not the user-role records
+  ([`is_user_turn_boundary`](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/core/src/context_manager/history.rs#L1873-L1888)):
+  - A user message counts unless one of its text blocks is context that Codex
+    injected, such as `<environment_context>`, `<turn_aborted>`,
+    `# AGENTS.md instructions`, or `<user_shell_command>`
+    ([contextual_user_message.rs](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/core/src/context/contextual_user_message.rs#L23-L50)).
+  - A message from another agent counts, including the JSON form older
+    versions wrote as an assistant message.
+  - Injected context directly above the first removed prompt goes with it,
+    except above the first prompt of the thread
+    ([`trim_pre_turn_context_updates`](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/core/src/context_manager/history.rs#L1478-L1527)).
+
+  Codex also has a planner that turns old rollouts into paginated ones. It
+  assigns each record to a prompt and drops the records of removed prompts
+  ([rollback_plan.rs](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/thread-store/src/local/rollout_migration/rollback_plan.rs)).
+  The parser follows it: a removed prompt takes along its `task_started`,
+  `turn_context`, and end event, a late record goes to the turn it names, and
+  a compaction outside any removed turn stays. The parser differs in two
+  ways. `user_message` events never count, because the live rule reads
+  response items only. The end event of a turn stays while its first prompt
+  does, so removing a prompt the user added to a running turn leaves a
+  finished turn. Token usage of removed turns is not counted.
+
+  A pre-scan finds the removed records on the same decoded stream the parser
+  reads, so compressed `.jsonl.zst` rollouts are covered too. Reading an
+  append applies the same scan to the records before it. No local rollout
+  with the event was available; `TestCodexRollbackRemovesWholeTurns` and
+  `TestCodexOutputAfterRollbackReachesItsCall` use synthetic records. Data
+  version 258 reparses the archive.
 
 - **Revert rollouts (checked 2026-09-29 at rust-v0.154.0):** Only
   `thread/revert` writes a rollout named

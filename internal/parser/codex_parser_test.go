@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -4346,7 +4347,10 @@ func TestSeedCodexIncrementalStatePropagatesReaderError(t *testing.T) {
 	wantErr := errors.New("prefix read failed")
 
 	_, err := seedCodexIncrementalStateFromReader(t.Context(), AgentCodex,
-		iotest.ErrReader(wantErr),
+		struct {
+			io.Reader
+			io.Seeker
+		}{iotest.ErrReader(wantErr), strings.NewReader("")},
 		nil,
 	)
 

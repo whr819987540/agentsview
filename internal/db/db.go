@@ -871,9 +871,11 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // fork's older 127-136 need translating (see data_version_fork_origin.go).
 // Later fork versions stay unscoped too: agentsview switch relies on it (see
 // PrepareArchiveForDataVersion).)
+// (258: Codex rollbacks remove the turns Codex removed, with all their
+// records. Unscoped.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 257
+	dataVersion                         = 258
 )
 
 const archiveOnlyVersionBase = 1 << 20
