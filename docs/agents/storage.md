@@ -1217,6 +1217,11 @@ at this message, and fall back to the session's first timestamp when the
 column is empty or names no parent message. Read it through
 `DB.GetSessionForkPoint`; session reads do not load it.
 
+- Codex forks leave the column empty, because Codex messages have no source
+  UUID. Fork context reads the fork's rollout instead: `forkContextLink`
+  follows its `history_base` to the session that holds the history and stops
+  at the first record the base leaves out. A fork that copied its history is
+  cut to the copy. Both stop at the fork's creation time at the latest.
 - A full Claude or Antigravity CLI parse always writes the column, with `''`
   when the session inherits nothing. Incremental and non-parse writers pass
   NULL, and the upsert keeps the stored value.
