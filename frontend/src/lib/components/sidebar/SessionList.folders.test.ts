@@ -537,6 +537,87 @@ describe("SessionList folders", () => {
     },
   );
 
+  describe("folders that load after the sidebar index", () => {
+    let respond: (sessionIds: string[]) => Promise<void>;
+
+    // Lists a1 to a60, newest first, and answers the folder request with one
+    // closed folder, Docs, once the open session is in view.
+    async function openBeforeFolders(activeId: string) {
+      sessions.filters = { ...sessions.filters, project: "" };
+      localStorage.setItem(STORAGE_KEY_GROUP, "project");
+      sessions.sessions = Array.from({ length: 60 }, (_, i) =>
+        makeSession(`a${i + 1}`, "alpha", new Date(Date.UTC(2026, 9, 60 - i)).toISOString()),
+      );
+      sessions.activeSessionId = activeId;
+      sessionFolders.folders = [];
+      sessionFolders.loaded = false;
+      const response = Promise.withResolvers<{ folders: SessionFolder[]; editable: boolean }>();
+      folderService.getApiV1SessionFolders.mockReturnValue(response.promise);
+      respond = async (sessionIds) => {
+        response.resolve({ folders: [folder(1, "Docs", sessionIds)], editable: true });
+        await settle();
+      };
+
+      component = mount(SessionList, { target: document.body });
+      await settle();
+      expect(activeRow()).toBe(activeId);
+    }
+
+    const list = () => document.querySelector<HTMLElement>(".session-list-scroll")!;
+    const activeRow = () =>
+      document.querySelector<HTMLElement>(".session-item.active")?.dataset.sessionId;
+    const docsOpen = () => folderRow("Docs").getAttribute("aria-expanded");
+
+    async function scrollTo(top: number) {
+      list().scrollTop = top;
+      list().dispatchEvent(new Event("scroll"));
+      await settle();
+    }
+
+    it.each(["a50", "a3"])("opens the folder around the open session %s", async (id) => {
+      await openBeforeFolders(id);
+      await respond([id]);
+      expect(activeRow()).toBe(id);
+    });
+
+    it("leaves a list the reader has scrolled where it is", async () => {
+      await openBeforeFolders("a50");
+      expect(list().scrollTop).toBeGreaterThan(0);
+      await scrollTo(0);
+      await respond(["a50"]);
+      expect(list().scrollTop).toBe(0);
+      expect(docsOpen()).toBe("false");
+    });
+
+    it("keeps a project closed that the reader closed first", async () => {
+      await openBeforeFolders("a3");
+      document.querySelector<HTMLElement>(".group-header")!.click();
+      await settle();
+      expect(visibleSessionIds()).toEqual([]);
+      await respond(["a3"]);
+      expect(visibleSessionIds()).toEqual([]);
+    });
+
+    it("leaves the folder closed when the open session is filed in it later", async () => {
+      await openBeforeFolders("a3");
+      await respond([]);
+      expect(activeRow()).toBe("a3");
+      sessionFolders.folders = [folder(1, "Docs", ["a3"])];
+      await settle();
+      expect(docsOpen()).toBe("false");
+      expect(activeRow()).toBeUndefined();
+    });
+
+    it("leaves the folder closed when the reader closes it after the reveal", async () => {
+      await openBeforeFolders("a3");
+      await respond(["a3"]);
+      expect(docsOpen()).toBe("true");
+      folderRow("Docs").click();
+      await settle();
+      expect(docsOpen()).toBe("false");
+    });
+  });
+
   describe("nested folders", () => {
     // Docs > Inner, with a2 filed in Inner and Specs at the top level.
     beforeEach(() => {
