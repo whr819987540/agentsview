@@ -1040,6 +1040,11 @@ non-clickable inline code (with differing link targets shown beside them in
 gray), while web links and AgentsView session and message links remain
 clickable.
 
+HTML in message text renders as HTML, but it cannot restyle AgentsView. A
+`<style>` tag shows as text with its rules, and inline styles cannot take
+content out of its place in the message (`position`, `transform`, `translate`,
+and `scale` are dropped).
+
 Inline `<teammate-message>` content and messages from teammate session ancestry
 carry a **Teammate** label, keeping peer-agent replies separate from user
 prompts and ordinary subagent output. In Antigravity CLI subagent sessions,
