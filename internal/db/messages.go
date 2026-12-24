@@ -607,7 +607,7 @@ type Message struct {
 
 // ClaudeResponse returns the API response whose output the message counts
 // toward.
-func (m *Message) ClaudeResponse() usagefacts.ClaudeResponse {
+func (m Message) ClaudeResponse() usagefacts.ClaudeResponse {
 	return usagefacts.NewClaudeResponse(
 		m.ClaudeMessageID, m.ClaudeRequestID, m.Model, len(m.TokenUsage) > 0,
 	)
