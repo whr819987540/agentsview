@@ -1149,3 +1149,130 @@ func TestRenderAntigravityBrainToolOutputs(t *testing.T) {
 		})
 	}
 }
+
+// TestAntigravityBrainTranscriptMarksFailedToolOutputs pins that a tool step
+// the brain logged with status ERROR keeps that outcome when no database step
+// records it. The engine stores an outcome only for a result with a Source.
+func TestAntigravityBrainTranscriptMarksFailedToolOutputs(t *testing.T) {
+	t.Parallel()
+	const (
+		id         = "0a0a0a0a-1111-4222-8333-444444444444"
+		transcript = `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-07T12:00:00Z","content":"read both files"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:00:01Z","tool_calls":[{"name":"view_file","args":{"AbsolutePath":"/w/a.go"}},{"name":"view_file","args":{"AbsolutePath":"/w/b.go"}}]}
+{"step_index":2,"source":"MODEL","type":"GENERIC","status":"ERROR","created_at":"2026-12-07T12:00:02Z","content":"Created At: 2026-12-07T12:00:02Z\nCompleted At: 2026-12-07T12:00:02Z\nfile /w/a.go does not exist"}
+{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-07T12:00:03Z","content":"Created At: 2026-12-07T12:00:03Z\nCompleted At: 2026-12-07T12:00:03Z\npackage b"}
+{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:00:04Z","content":"Only b.go exists."}
+`
+	)
+	tests := []struct {
+		name  string
+		parse func(t *testing.T) []ParsedMessage
+	}{
+		{
+			name: "IDE conversation without a database",
+			parse: func(t *testing.T) []ParsedMessage {
+				t.Helper()
+				root := t.TempDir()
+				testjsonl.WriteAntigravityBrainTranscript(t, root, id, transcript)
+				provider := newAntigravityProviderForRoots(t, root)
+				sources, err := provider.Discover(t.Context())
+				require.NoError(t, err)
+				results := parseAntigravitySources(t, provider, sources)
+				require.Len(t, results, 1)
+				return results[0].Messages
+			},
+		},
+		{
+			name: "CLI conversation in a legacy encrypted stream",
+			parse: func(t *testing.T) []ParsedMessage {
+				t.Helper()
+				path := antigravityCLIBrainFixture{
+					pb: true, transcript: transcript,
+				}.write(t, id)
+				_, msgs, err := parseAntigravityCLITestSession(t, path, "", "m")
+				require.NoError(t, err)
+				return msgs
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var results []ParsedToolResult
+			for _, msg := range tt.parse(t) {
+				results = append(results, msg.ToolResults...)
+			}
+			require.Len(t, results, 2)
+			assert.Equal(t, "file /w/a.go does not exist", results[0].DecodedContent())
+			assert.Equal(t, "errored", results[0].Status)
+			assert.Equal(t, "tool_result", results[0].Source)
+			assert.Equal(t, "package b", results[1].DecodedContent())
+			assert.Empty(t, results[1].Status)
+			assert.Equal(t, "tool_result", results[1].Source)
+		})
+	}
+}
+
+// TestAntigravityBrainTranscriptRewindDropsAbandonedTail pins that the prompt a
+// rewind resumes with ends the branch logged from its step on, for a
+// conversation that has no database to show which steps are current.
+func TestAntigravityBrainTranscriptRewindDropsAbandonedTail(t *testing.T) {
+	t.Parallel()
+	const id = "0b0b0b0b-1111-4222-8333-444444444444"
+	root := t.TempDir()
+	testjsonl.WriteAntigravityBrainFullTranscript(t, root, id,
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-07T12:00:00Z","content":"question one"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:00:01Z","content":"answer one"}
+{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-07T12:01:00Z","content":"abandoned question two"}
+{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:01:01Z","content":"abandoned answer two"}
+{"step_index":4,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-07T12:02:00Z","content":"abandoned question three"}
+{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:02:01Z","content":"abandoned answer three"}
+{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-07T12:03:00Z","content":"new question"}
+{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T12:03:01Z","content":"new answer"}
+`)
+	provider := newAntigravityProviderForRoots(t, root)
+	sources, err := provider.Discover(t.Context())
+	require.NoError(t, err)
+	results := parseAntigravitySources(t, provider, sources)
+	require.Len(t, results, 1)
+	assert.Equal(t,
+		[]string{"question one", "answer one", "new question", "new answer"},
+		agyForkContents(results[0].Messages))
+	assert.Equal(t, 2, results[0].Session.UserMessageCount)
+}
+
+// TestAntigravityCLIBrainTranscriptRewindClearsUnloggedSteps pins that a line
+// of an abandoned branch does not stand in for a step of the new branch the
+// CLI logged nothing for, such as a quota error raised outside an execution.
+func TestAntigravityCLIBrainTranscriptRewindClearsUnloggedSteps(t *testing.T) {
+	t.Parallel()
+	const (
+		id        = "0c0c0c0c-1111-4222-8333-444444444444"
+		quotaText = "Individual quota reached."
+		// The database starts at 2026-05-17T06:40:00Z.
+		epoch = 1779000000
+	)
+	path := antigravityCLIBrainFixture{
+		setupDB: agTestInsertSteps(
+			agTestUserStep(epoch+600, "new question"),
+			agTestErrorStep(epoch+601, quotaText),
+			agTestUserStep(epoch+700, "continue"),
+			agTestPlannerStep(epoch+701, "new answer", ""),
+		),
+		transcript: `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-05-17T06:40:00Z","content":"old question"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-05-17T06:40:01Z","content":"abandoned answer"}
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-05-17T06:50:00Z","content":"new question"}
+{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-05-17T06:51:40Z","content":"continue"}
+{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-05-17T06:51:41Z","content":"new answer"}
+`,
+	}.write(t, id)
+	sess, msgs, err := parseAntigravityCLITestSession(t, path, "", "m")
+	require.NoError(t, err)
+	assert.Equal(t, TranscriptFidelityFull, sess.TranscriptFidelity)
+	require.Len(t, msgs, 4)
+	assert.Equal(t, "new question", msgs[0].Content)
+	assert.Contains(t, msgs[1].Content, quotaText)
+	assert.Equal(t, RoleSystem, msgs[1].Role)
+	assert.Equal(t, "continue", msgs[2].Content)
+	assert.Equal(t, "new answer", msgs[3].Content)
+}
