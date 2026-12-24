@@ -1575,7 +1575,21 @@ fixtures retain this field; missing identities remain source-local.
   ways. `user_message` events never count, because the live rule reads
   response items only. The end event of a turn stays while its first prompt
   does, so removing a prompt the user added to a running turn leaves a
-  finished turn. Token usage of removed turns is not counted.
+  finished turn.
+
+  The tokens of a removed turn were spent, so its `token_count` and
+  `token_usage_record` events still count. Each becomes a hidden usage-only
+  row with the event's time and the model and service tier of its turn. Codex
+  does not take the running total in `total_token_usage` back, and later
+  events are compared with it to find repeats and mirrored records, so the
+  parser reads the events of removed turns in order with the others. After
+  dropping turns, Codex writes a `token_count` with an estimate of the
+  remaining context and no per-call counters
+  ([codex.rs](https://github.com/openai/codex/blob/3b6e74b32888f7c00632e200a347c7cfba6e4ddf/codex-rs/core/src/codex.rs#L2478-L2509));
+  it adds nothing. Copied history in a fork is skipped as elsewhere, rolled
+  back or not. `TestCodexRollbackKeepsSpentTokens`,
+  `TestCodexRollbackKeepsUsageBaseline`, and `TestCodexRollbackKeepsUsage`
+  cover this. Data version 262 reparses the archive to add this usage.
 
   A pre-scan finds the removed records on the same decoded stream the parser
   reads, so compressed `.jsonl.zst` rollouts are covered too. Reading an

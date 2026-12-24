@@ -829,20 +829,37 @@ func isForkWithParent(s *db.Session) bool {
 		*s.ParentSessionID != ""
 }
 
+// truncateForkContextToReplay cuts the inherited messages to the ones the fork
+// copied. Hidden usage-only rows are not compared: a rollback leaves them in
+// the parent or in the copy, depending on which of the two was rolled back.
 func truncateForkContextToReplay(
 	contextMsgs []db.Message,
 	replay []parser.ParsedMessage,
 ) []db.Message {
-	if len(contextMsgs) == 0 || len(replay) > len(contextMsgs) {
+	if len(contextMsgs) == 0 {
 		return contextMsgs
 	}
-	for i, replayMsg := range replay {
-		if contextMsgs[i].Role != string(replayMsg.Role) ||
-			contextMsgs[i].Content != replayMsg.Content {
+	end := 0
+	for _, copied := range replay {
+		if copied.IsSystem && copied.Role == parser.RoleAssistant &&
+			copied.Content == "" && !copied.IsCompactBoundary {
+			continue
+		}
+		for end < len(contextMsgs) && isUsageOnlyRow(contextMsgs[end]) {
+			end++
+		}
+		if end == len(contextMsgs) ||
+			contextMsgs[end].Role != string(copied.Role) ||
+			contextMsgs[end].Content != copied.Content {
 			return contextMsgs
 		}
+		end++
 	}
-	return contextMsgs[:len(replay)]
+	return contextMsgs[:end]
+}
+
+func isUsageOnlyRow(m db.Message) bool {
+	return m.IsSystem && m.Role == "assistant" && m.Content == "" && !m.IsCompactBoundary
 }
 
 // forkBoundary marks where a session leaves its parent. The parent
