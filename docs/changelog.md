@@ -459,6 +459,19 @@ The latest release is
   rename it to an empty name. While you rename a session with an input method,
   such as one for Chinese, Enter confirms the candidate instead of saving the
   unfinished name.
+- The session tree in **Analysis** keeps up with a session you have open. A
+  subagent or fork that started after you opened the session used to be missing
+  until you left the session and came back, and message counts stood still.
+- Copying part of a message keeps its Markdown intact. A numbered list no longer
+  starts again at 1 when you select from a later item, and a table no longer
+  shifts its cells when you select from the middle of a row. Lists and tables
+  inside a `<details>` block keep their lines, and an image copies as its
+  `asset://` reference instead of an address that opens nowhere else.
+- The Trends chart draws when two lines start with the same variant, such as
+  `seam` and `seam | joint`. They count as one term with the variants of both.
+  The chart used to fail to appear. See [Trends](/docs/usage/#trends).
+- Expanding two subagents that ran in parallel no longer breaks **Analysis** for
+  agents that record no tool call IDs.
 - Sessions you read in one browser tab stay read when another tab is open. The
   tab that saved last used to overwrite the reading progress of the others, so
   unread dots came back.
