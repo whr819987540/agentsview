@@ -57,6 +57,7 @@
   } from "../../icons.js";
   import { Button, IconButton, showFlash, StatusDot } from "@kenn-io/kit-ui";
   import { sessionStatusLabel } from "../../utils/sessionStatus.js";
+  import { isComposingKey } from "../../search/find-input.js";
   import { router } from "../../stores/router.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
   import ProjectTypeahead from "../layout/ProjectTypeahead.svelte";
@@ -362,6 +363,9 @@
   // Rename state
   let renaming = $state(false);
   let renameValue = $state("");
+  // The name the editor opened with. Leaving it as it was saves nothing, so an
+  // agent's title or the first message does not become a name the user chose.
+  let renameInitial = "";
   let renameError = $state("");
 
   /** Focus the rename input and select its text as soon as it mounts. */
@@ -557,6 +561,7 @@
       session.display_name
       ?? normalizeMessagePreview(sessions.view(session).first_message)
       ?? "";
+    renameInitial = renameValue;
     renaming = true;
     closeContextMenu();
   }
@@ -564,6 +569,7 @@
   async function submitRename() {
     if (!renaming) return;
     renaming = false;
+    if (renameValue.trim() === renameInitial.trim()) return;
     const name = renameValue.trim() || null;
     try {
       await sessions.renameSession(session.id, name);
@@ -799,6 +805,11 @@
         onclick={(e) => e.stopPropagation()}
         onblur={submitRename}
         onkeydown={(e) => {
+          if (isComposingKey(e)) {
+            // Enter and Escape belong to the input method's candidate list.
+            e.stopPropagation();
+            return;
+          }
           if (e.key === "Enter") {
             e.stopPropagation();
             submitRename();

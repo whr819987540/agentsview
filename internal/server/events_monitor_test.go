@@ -123,6 +123,29 @@ func TestEvents_HostedRevisionChangeKeepsStream(t *testing.T) {
 	waitCount("session_updated", "watch-b", 1)
 }
 
+func TestEvents_DeliversEveryCoalescedScope(t *testing.T) {
+	t.Parallel()
+	broadcaster := server.NewBroadcaster(time.Second)
+	te := setupWithServerOpts(t, []server.Option{server.WithBroadcaster(broadcaster)})
+	ctx, cancel := context.WithCancel(t.Context())
+	w := newFlushRecorder()
+	done := make(chan struct{})
+	t.Cleanup(func() { cancel(); <-done })
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/events", nil)
+	go func() { te.handler.ServeHTTP(w, req); close(done) }()
+	te.waitForSSEEvent(t, w, "events_ready", 5*time.Second)
+
+	broadcaster.Emit("sync")
+	broadcaster.Emit("sessions")
+	broadcaster.Emit("messages")
+	for _, scope := range []string{"sync", "sessions", "messages"} {
+		frame := "event: data_changed\ndata: {\"scope\":\"" + scope + "\"}\n"
+		require.Eventually(t, func() bool {
+			return strings.Contains(w.BodyString(), frame)
+		}, 5*time.Second, 10*time.Millisecond, "missing scope %s", scope)
+	}
+}
+
 func TestEvents_UnresolvedHostedSessionIsMissing(t *testing.T) {
 	t.Parallel()
 	te := setup(t)

@@ -58,6 +58,7 @@
   import { rowEndMarkTarget } from "../../stores/sessionGroups.js";
   import { isBranchChild } from "../sidebar/session-list-utils.js";
   import { showFlash, Table, TableHeaderCell } from "@kenn-io/kit-ui";
+  import { isComposingKey } from "../../search/find-input.js";
   import { getBasePath, router } from "../../stores/router.svelte.js";
   import { isRemoteConnection } from "../../api/runtime.js";
   import { modelAliases } from "../../stores/modelAliases.svelte.js";
@@ -129,6 +130,9 @@
   let menuOpen = $state(false);
   let renaming = $state(false);
   let renameValue = $state("");
+  // The name the editor opened with. Leaving it as it was saves nothing, so an
+  // agent's title or the first message does not become a name the user chose.
+  let renameInitial = "";
   // A rejected rename keeps the typed name and says why, so it can be
   // retried; the session it was for, so a switch drops it.
   let renameError = $state("");
@@ -277,6 +281,7 @@
       session.display_name
       ?? normalizeMessagePreview(session.first_message)
       ?? "";
+    renameInitial = renameValue;
     renaming = true;
     closeMenu();
     requestAnimationFrame(() => renameInput?.select());
@@ -285,6 +290,7 @@
   async function submitRename() {
     if (!renaming || !session) return;
     renaming = false;
+    if (renameValue.trim() === renameInitial.trim()) return;
     const name = renameValue.trim() || null, id = session.id;
     try {
       await sessions.renameSession(id, name);
@@ -438,6 +444,11 @@
       bind:value={renameValue}
       bind:this={renameInput}
       onkeydown={(e) => {
+        if (isComposingKey(e)) {
+          // Enter and Escape belong to the input method's candidate list.
+          e.stopPropagation();
+          return;
+        }
         if (e.key === "Enter") submitRename();
         if (e.key === "Escape") {
           e.preventDefault();

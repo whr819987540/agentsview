@@ -17,7 +17,9 @@ import type {
 } from "../api/generated/index.js";
 import type { DbSessionTiming as SessionTiming } from "../api/generated/index.js";
 
-type SyncCompleteListener = () => void;
+/** `routine` says polling only saw a newer sync time, as it does after every
+ *  change to a session file, not a sync the user asked for or a long one. */
+type SyncCompleteListener = (routine: boolean) => void;
 
 /**
  * Sync, or rebuild the archive when the server says a plain sync cannot bring
@@ -158,10 +160,10 @@ class SyncStore {
    * watch looks healthy. Any other sync refreshes it only when its watch
    * had given up, since a live watch reports the change itself.
    */
-  private notifySyncComplete(refreshOpenSession = false) {
+  private notifySyncComplete(refreshOpenSession = false, routine = false) {
     this.resumeSessionWatch(refreshOpenSession);
     for (const fn of this.syncCompleteListeners) {
-      fn();
+      fn(routine);
     }
   }
 
@@ -266,7 +268,7 @@ class SyncStore {
         this.notifySyncComplete();
       } else if (changed && !isInitial) {
         await this.loadStats();
-        this.notifySyncComplete();
+        this.notifySyncComplete(false, true);
       } else if (shouldRetryStats) {
         await this.loadStats();
       }

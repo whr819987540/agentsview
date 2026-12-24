@@ -776,7 +776,7 @@ describe("sync refresh hook", () => {
     // refetch calls getProjects synchronously (before its first await), so
     // the count bumps immediately -- without any explicit reload here. An
     // invalidate-only hook would leave it at 1.
-    syncCallback?.();
+    syncCallback?.(false);
     expect(api.getProjects).toHaveBeenCalledTimes(2);
 
     // Settle the in-flight refetch the hook started.
@@ -798,7 +798,7 @@ describe("sync refresh hook", () => {
     // Refetching is bounded to the RefreshControl scheduler and manual button;
     // SSE only flags new data. load() calls getActivityReport synchronously, so
     // an errant reload would already show here.
-    syncCallback?.();
+    syncCallback?.(false);
     expect(api.getActivityReport).toHaveBeenCalledTimes(1);
 
     // Settle the in-flight options refetch the hook started.
@@ -817,7 +817,7 @@ describe("sync refresh hook", () => {
     // No ActivityPage attached: the hook invalidates but must not fetch options
     // or reload the report on its own. Both calls run synchronously before their
     // first await, so an errant refetch/reload would already show here.
-    syncCallback?.();
+    syncCallback?.(false);
     expect(api.getProjects).toHaveBeenCalledTimes(1);
     expect(api.getActivityReport).not.toHaveBeenCalled();
 

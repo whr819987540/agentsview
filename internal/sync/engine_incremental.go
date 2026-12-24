@@ -651,8 +651,10 @@ func (e *Engine) tryIncrementalJSONL(
 	}
 	if len(toolCallUpdates) > 0 {
 		positions := make([]db.ToolCallPosition, len(toolCallUpdates))
+		targets := make([]db.ToolCallResultUpdate, len(toolCallUpdates))
 		for i, update := range toolCallUpdates {
 			positions[i] = db.ToolCallPosition{MessageOrdinal: update.MessageOrdinal, CallIndex: update.CallIndex}
+			targets[i] = db.ToolCallResultUpdate{ToolUseID: update.ToolUseID, Position: positions[i]}
 		}
 		missing, err := e.db.HasMissingToolResultMetadata(ctx, inc.ID, positions)
 		if err != nil {
@@ -662,6 +664,18 @@ func (e *Engine) tryIncrementalJSONL(
 		if missing {
 			lease.Release()
 			return processResult{forceReplace: true, fullParseReason: "missing tool result metadata"}, false
+		}
+		// The delta cannot attach a result to a call the archive holds
+		// elsewhere or not at all. One full parse stores the call and its
+		// result together and advances past both.
+		missing, err = e.db.HasMissingToolResultTarget(ctx, inc.ID, targets)
+		if err != nil {
+			lease.Release()
+			return processResult{err: err}, true
+		}
+		if missing {
+			lease.Release()
+			return processResult{forceReplace: true, fullParseReason: "tool output for missing call"}, false
 		}
 	}
 

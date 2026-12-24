@@ -343,7 +343,7 @@ async function flushPromises() {
   await tick();
 }
 
-async function submitMenuRename(value: string) {
+async function openMenuRename() {
   await tick();
   document.querySelector<HTMLButtonElement>(".actions-btn")!.click();
   await tick();
@@ -351,7 +351,11 @@ async function submitMenuRename(value: string) {
     .find((button) => button.textContent?.trim() === "Rename")!
     .click();
   await tick();
-  const input = document.querySelector<HTMLInputElement>(".rename-input")!;
+  return document.querySelector<HTMLInputElement>(".rename-input")!;
+}
+
+async function submitMenuRename(value: string) {
+  const input = await openMenuRename();
   input.value = value;
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
@@ -456,6 +460,57 @@ describe("SessionBreadcrumb", () => {
     expect(rename).toHaveBeenLastCalledWith("run:123456789abcdef", "My new name");
     expect(document.querySelector(".rename-input")).toBeNull();
   });
+
+  it.each([
+    ["an agent title", { display_name: "Agent title" }],
+    ["a first message", { display_name: undefined, first_message: "Fix the  parser\nand docs" }],
+  ])("does not pin %s when the rename changes nothing", async (_name, overrides) => {
+    const rename = vi.spyOn(sessions, "renameSession").mockResolvedValue();
+    onTestFinished(() => rename.mockRestore());
+    mount(SessionBreadcrumb, {
+      target: document.body,
+      props: { session: makeSession("claude", overrides), onBack: () => {} },
+    });
+
+    (await openMenuRename()).dispatchEvent(new FocusEvent("blur"));
+    await tick();
+    expect(document.querySelector(".rename-input")).toBeNull();
+
+    (await openMenuRename()).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    );
+    await tick();
+    expect(document.querySelector(".rename-input")).toBeNull();
+    expect(rename).not.toHaveBeenCalled();
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "leaves Enter and Escape to an input method that is composing (%o)",
+    async (composing) => {
+      const rename = vi.spyOn(sessions, "renameSession").mockResolvedValue();
+      onTestFinished(() => rename.mockRestore());
+      mount(SessionBreadcrumb, {
+        target: document.body,
+        props: { session: makeSession("claude"), onBack: () => {} },
+      });
+      const input = await openMenuRename();
+      input.value = "ceshi";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+
+      for (const key of ["Enter", "Escape"]) {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...composing }));
+      }
+      await tick();
+      expect(document.querySelector(".rename-input")).toBe(input);
+      expect(rename).not.toHaveBeenCalled();
+
+      input.value = "测试";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect(rename).toHaveBeenCalledExactlyOnceWith("run:123456789abcdef", "测试");
+    },
+  );
+
   it("does not restore a failed rename on another session", async () => {
     const pending = deferred<void>();
     const rename = vi.spyOn(sessions, "renameSession").mockReturnValueOnce(pending.promise);

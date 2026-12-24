@@ -1022,7 +1022,7 @@ describe("SyncStore.remoteUnreachable", () => {
     await sync.loadStatus();
 
     expect(api.getStats).toHaveBeenCalled();
-    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledExactlyOnceWith(false);
     expect(sync.syncing).toBe(false);
     expect(sync.progress).toBeNull();
   });
@@ -1326,7 +1326,7 @@ describe("SyncStore open session refresh", () => {
 
     await sync.loadStatus();
 
-    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledExactlyOnceWith(true);
     expect(onUpdate).not.toHaveBeenCalled();
     expect(api.watchSession).toHaveBeenCalledTimes(1);
   });
@@ -1343,7 +1343,7 @@ describe("SyncStore open session refresh", () => {
     sync.triggerSync();
 
     await vi.waitFor(() => {
-      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledExactlyOnceWith(false);
     });
     expect(onUpdate).not.toHaveBeenCalled();
     expect(api.watchSession).toHaveBeenCalledTimes(1);

@@ -97,7 +97,7 @@ func (b *directBackend) InputTree(
 	tree := newInputTreeBuilder()
 	var rewound []rewoundBranches
 	for _, session := range family {
-		_, own, inherited, err := b.forkContext(ctx, src, session.ID)
+		own, inherited, err := b.forkContext(ctx, src, session)
 		if err != nil {
 			return nil, err
 		}

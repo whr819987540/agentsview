@@ -1951,7 +1951,9 @@ func (s *Server) humaEvents(ctx context.Context, in *eventsInput) (*huma.StreamR
 				if !ok {
 					return
 				}
-				stream.SendJSON("data_changed", map[string]string{"scope": ev.Scope})
+				for _, scope := range append([]string{ev.Scope}, ev.Also...) {
+					stream.SendJSON("data_changed", map[string]string{"scope": scope})
+				}
 			case t := <-ticks:
 				if t.closed {
 					if !stream.Send("session_missing", t.id) {

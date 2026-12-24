@@ -150,9 +150,10 @@ func TestBroadcaster_CoalescesWithinWindow(t *testing.T) {
 		}
 
 		// Bursts within the window are coalesced; no broadcast yet.
+		b.Emit("sessions")
 		b.Emit("messages")
 		b.Emit("sync")
-		b.Emit("sessions")
+		b.Emit("messages")
 
 		synctest.Sleep(interval / 2)
 		select {
@@ -162,16 +163,16 @@ func TestBroadcaster_CoalescesWithinWindow(t *testing.T) {
 		}
 
 		// After the window elapses a single trailing broadcast arrives
-		// carrying the most recent scope.
+		// carrying each scope once, so a later one hides no earlier one.
 		synctest.Sleep(interval / 2)
 		select {
 		case ev := <-sub:
-			assert.Equal(t, "sessions", ev.Scope, "trailing scope")
+			assert.Equal(t, Event{Scope: "sessions", Also: []string{"messages", "sync"}}, ev)
 		default:
 			require.Fail(t, "trailing broadcast never arrived")
 		}
 
-		// The three coalesced emits produce exactly one trailing broadcast.
+		// The four coalesced emits produce exactly one trailing broadcast.
 		synctest.Sleep(interval)
 		select {
 		case ev := <-sub:
