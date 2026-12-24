@@ -106,7 +106,7 @@ func TestClaudeDAGPostProcessingStopsAfterContextCancellation(t *testing.T) {
 
 	_, _, err := parseDAG(
 		ctx, entries, resolved, "session", "project", "machine", "", "",
-		FileInfo{}, nil, time.Time{}, time.Time{}, claudeSessionMeta{}, false,
+		FileInfo{}, nil, time.Time{}, time.Time{}, claudeSessionMeta{}, false, false,
 	)
 	require.ErrorIs(t, err, context.Canceled)
 }

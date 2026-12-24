@@ -449,6 +449,14 @@ The latest release is
   moment AgentsView was reading the session. Repeated messages already in your
   archive go away after the next start re-reads your sessions, as long as Claude
   Code still has the file.
+- A Claude Code session that you rewound and then compacted shows only the
+  conversation you kept. `/compact` used to bring every abandoned turn back
+  into the transcript, and a long abandoned branch was listed a second time as
+  a fork. Abandoned prompts are now listed as rewound, and a branch of more
+  than three prompts stays a fork, as in sessions without a compaction. The
+  tokens of shorter abandoned branches no longer count toward the session,
+  which also matches other sessions. Existing sessions are corrected after the
+  next start.
 - Output token totals no longer count a Claude Code reply several times when it
   called several tools at once. The dashboard's output tokens and sorting
   sessions by output tokens were too high for these sessions, while their usage

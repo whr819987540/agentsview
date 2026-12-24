@@ -14,7 +14,9 @@ import (
 // claudeLiveTranscript is a session that Claude Code is still writing. Its
 // last record names a saved tool output, so the parser calls the engine's
 // stored path resolver while it reads the file. A test appends from there to
-// reproduce, without timing, a record written during the read.
+// reproduce, without timing, a record written during the read. A compacted
+// transcript whose boundary names no earlier record is read in file order, and
+// such a session skips the fork check that would notice a repeated record.
 func claudeLiveTranscript(compacted bool) string {
 	lines := []string{
 		`{"type":"user","uuid":"u1","parentUuid":null,"timestamp":"2026-01-01T10:00:00Z","sessionId":"live","message":{"role":"user","content":"first prompt"}}`,
@@ -22,7 +24,7 @@ func claudeLiveTranscript(compacted bool) string {
 	parent := "u1"
 	if compacted {
 		lines = append(lines,
-			`{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"logicalParentUuid":"u1","timestamp":"2026-01-01T10:00:02Z","sessionId":"live","content":"Conversation compacted"}`,
+			`{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"timestamp":"2026-01-01T10:00:02Z","sessionId":"live","content":"Conversation compacted"}`,
 			`{"type":"user","isCompactSummary":true,"uuid":"cs","parentUuid":"cb","timestamp":"2026-01-01T10:00:02Z","sessionId":"live","message":{"role":"user","content":"summary"}}`,
 		)
 		parent = "cs"
