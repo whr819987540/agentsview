@@ -703,7 +703,12 @@ fixtures retain this field; missing identities remain source-local.
   records of one `message.id`, so the parser cannot coalesce them. No
   `message.id` appeared with more than one `requestId`. The `message.id` alone
   therefore identifies the response; `requestId` joins the identity only when
-  the transcript records it. Session-owned dimensions and display metadata
+  the transcript records it. Reverified 2026-12-24 with
+  `data-version-corpus/claude/project/parallel_tool_response.jsonl`: the
+  session's own output total now counts such a response once, as usage
+  reporting does. Before this it added every record, so parallel tool calls
+  multiplied it. Data version 259 reparses existing sessions once.
+  Session-owned dimensions and display metadata
   also come from that earliest transcript. Numeric-string token values remain
   accepted as compatibility input and are normalized before snapshot
   comparison on every backend. The SQLite and PostgreSQL read the exact
