@@ -187,7 +187,9 @@ fallback transcript stays visible and may include copied parent messages. Sync
 warns about this uncertainty and withholds unverified token usage. The original
 token metadata stays in local provenance for later reconciliation. Saved
 messages and tool results absent from a shortened source remain archived.
-Retained historical usage events also survive.
+Retained historical usage events also survive. A message leaves when the source
+still holds its record at the same origin and timestamp but a rollback removed
+that record from the thread.
 
 Reconciliation matches storage-normalized message content and consumes each
 occurrence once, including when a TraeX record emits several messages. Restored
@@ -674,7 +676,9 @@ Codex result events also retain a raw-content digest and whether the raw event
 participates in the summary. These local fields distinguish events that become
 identical after sanitization and preserve whitespace and blocked-result rules.
 An older session missing this metadata is reparsed from its source before a late
-result is applied. Its first rewrite can advance the transcript revision;
+result is applied. So is a session that does not hold the call at the position
+the late result names; a write that still finds no such call fails instead of
+dropping the result. Its first rewrite can advance the transcript revision;
 subsequent equal parses remain no-ops. These fields are excluded from exports
 and replica fingerprints.
 

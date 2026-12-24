@@ -5188,6 +5188,356 @@ describe("buildSessionGroups", () => {
   });
 });
 
+describe("SessionsStore refresh of loaded pages", () => {
+  let notify!: (event: { scope: string }) => void;
+  let store: ReturnType<typeof createSessionsStore>;
+  let detach: () => void;
+  let rows: SkinnySessionRow[];
+
+  /** A root last active at `minute`. */
+  function rootAt(id: string, minute: number): SkinnySessionRow {
+    return makeSkinnyRow({
+      id,
+      ended_at: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(),
+    });
+  }
+
+  /**
+   * Answer index reads from `rows` as the server does: newest first, at most
+   * 500 roots, and a cursor that names the page's last root and the total
+   * counted for the first page.
+   */
+  function serveRows() {
+    api.getSidebarSessionIndex.mockImplementation(
+      async (params: { cursor?: string; limit: number }) => {
+        const sorted = [...rows].sort((a, b) => (a.ended_at! < b.ended_at! ? 1 : -1));
+        const after = params.cursor
+          ? (JSON.parse(params.cursor) as { at: string; total: number })
+          : null;
+        const rest = after ? sorted.filter((row) => row.ended_at! < after.at) : sorted;
+        const page = rest.slice(0, Math.min(params.limit, 500));
+        const total = after?.total ?? sorted.length;
+        return {
+          sessions: page,
+          total,
+          next_cursor:
+            rest.length > page.length ? JSON.stringify({ at: page.at(-1)!.ended_at, total }) : null,
+        };
+      },
+    );
+  }
+
+  function requestCount() {
+    return api.getSidebarSessionIndex.mock.calls.length;
+  }
+
+  function listedIds() {
+    return store.sessions.map((row) => row.id);
+  }
+
+  async function loadPages(count: number) {
+    await store.load();
+    for (let page = 1; page < count; page++) await store.loadMore();
+    api.getSidebarSessionIndex.mockClear();
+  }
+
+  async function sendEvent(scope: string) {
+    notify({ scope });
+    await vi.advanceTimersByTimeAsync(300);
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    storageData.clear();
+    mockGetProjects();
+    vi.useFakeTimers();
+    vi.spyOn(events, "subscribe").mockImplementation((fn) => {
+      notify = fn as (event: { scope: string }) => void;
+      return () => {};
+    });
+    // Oldest first, so row-0 is the last of 1300 roots.
+    rows = Array.from({ length: 1300 }, (_, i) => rootAt(`row-${i}`, i));
+    serveRows();
+    store = createSessionsStore();
+    detach = store.attachSidebar();
+  });
+
+  afterEach(() => {
+    detach();
+    vi.mocked(events.subscribe).mockRestore();
+    api.getSidebarSessionIndex.mockReset();
+    vi.useRealTimers();
+  });
+
+  it("keeps every loaded page when a live event adds a session", async () => {
+    await loadPages(3);
+    expect(listedIds()).toHaveLength(1300);
+    rows.push(rootAt("new", 1300));
+
+    await sendEvent("sessions");
+
+    expect(listedIds()).toHaveLength(1301);
+    expect(listedIds()[0]).toBe("new");
+    expect(listedIds().at(-1)).toBe("row-0");
+    expect(store.total).toBe(1301);
+    expect(store.nextCursor).toBeNull();
+  });
+
+  it.each([
+    ["a sync event", () => sendEvent("sync")],
+    ["the safety net", () => vi.advanceTimersByTimeAsync(5 * 60 * 1000)],
+    [
+      "a finished sync",
+      async () => {
+        store.refreshSidebarIfAttached();
+        await vi.advanceTimersByTimeAsync(0);
+      },
+    ],
+    ["a delete", () => store.deleteSession("elsewhere")],
+  ])("rereads every loaded page after %s", async (_name, refresh) => {
+    await loadPages(2);
+    expect(listedIds()).toHaveLength(1000);
+    // No page boundary moves, so only a full reread shows this.
+    rows[400] = { ...rows[400]!, project: "moved" };
+
+    await refresh();
+
+    expect(listedIds()).toHaveLength(1000);
+    expect(store.byId.get("row-400")?.project).toBe("moved");
+    expect(requestCount()).toBe(2);
+    // The third page is still there to load.
+    await store.loadMore();
+    expect(listedIds()).toHaveLength(1300);
+  });
+
+  it("shows the reread pages together", async () => {
+    await loadPages(2);
+    rows.push(rootAt("new", 1300));
+    const serve = api.getSidebarSessionIndex.getMockImplementation()!;
+    const secondPage = Promise.withResolvers<void>();
+    api.getSidebarSessionIndex.mockImplementation(async (params) => {
+      if (params.cursor) await secondPage.promise;
+      return serve(params);
+    });
+
+    await sendEvent("sessions");
+    expect(requestCount()).toBe(2);
+    expect(listedIds()).toHaveLength(1000);
+    expect(listedIds()).not.toContain("new");
+
+    secondPage.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listedIds()).toHaveLength(1000);
+    expect(listedIds()[0]).toBe("new");
+  });
+
+  it.each([
+    ["a live event", () => sendEvent("sessions")],
+    [
+      "a routine sync",
+      async () => {
+        store.refreshSidebarIfAttached({ live: true });
+        await vi.advanceTimersByTimeAsync(0);
+      },
+    ],
+  ])("reads one page for %s that leaves the page boundaries alone", async (_name, refresh) => {
+    await loadPages(3);
+    // A session on the first page writes again.
+    rows[1250] = { ...rows[1250]!, ended_at: rootAt("", 1400).ended_at, message_count: 9 };
+
+    await refresh();
+
+    expect(requestCount()).toBe(1);
+    expect(listedIds()).toHaveLength(1300);
+    expect(new Set(listedIds()).size).toBe(1300);
+    expect(listedIds()[0]).toBe("row-1250");
+    expect(store.byId.get("row-1250")?.message_count).toBe(9);
+    expect(store.nextCursor).toBeNull();
+  });
+
+  it("rereads down to the page a resumed session left", async () => {
+    await loadPages(3);
+    // row-500 is on the second page; the third keeps its rows.
+    rows[500] = { ...rows[500]!, ended_at: rootAt("", 1400).ended_at };
+
+    await sendEvent("sessions");
+
+    expect(requestCount()).toBe(2);
+    expect(listedIds()[0]).toBe("row-500");
+    expect(listedIds()).toHaveLength(1300);
+    expect(new Set(listedIds()).size).toBe(1300);
+  });
+
+  it("finds a session that a live event moved to a later page", async () => {
+    await loadPages(3);
+    // One session leaves the first page and another joins it, so the page
+    // still ends with the same group.
+    rows[1250] = { ...rows[1250]!, ended_at: "2026-01-01T00:00:30.000Z" };
+    rows[700] = { ...rows[700]!, ended_at: rootAt("", 1400).ended_at };
+
+    await sendEvent("sessions");
+
+    expect(listedIds()).toHaveLength(1300);
+    expect(listedIds().at(-2)).toBe("row-1250");
+  });
+
+  it("drops a deleted session from a later page after a live event", async () => {
+    await loadPages(3);
+    rows.splice(100, 1);
+
+    await sendEvent("sessions");
+
+    expect(listedIds()).toHaveLength(1299);
+    expect(listedIds()).not.toContain("row-100");
+  });
+
+  it("rereads every page after a full refresh fails", async () => {
+    await loadPages(2);
+    rows[400] = { ...rows[400]!, project: "moved" };
+    api.getSidebarSessionIndex.mockRejectedValueOnce(new ApiError(503, "archive is rebuilding"));
+    await sendEvent("sync");
+    expect(store.sidebarLoadError).toBe("archive is rebuilding");
+    expect(listedIds()).toHaveLength(1000);
+
+    await sendEvent("sessions");
+
+    expect(store.sidebarLoadError).toBeNull();
+    expect(store.byId.get("row-400")?.project).toBe("moved");
+  });
+
+  it("shows only the first page of a filter chosen during a refresh", async () => {
+    await loadPages(3);
+    rows.push(rootAt("new", 1300));
+    const serve = api.getSidebarSessionIndex.getMockImplementation()!;
+    const oldFilterPage = Promise.withResolvers<void>();
+    api.getSidebarSessionIndex.mockImplementation(async (params) => {
+      if (params.cursor && !params.agent) await oldFilterPage.promise;
+      return serve(params);
+    });
+    await sendEvent("sessions");
+    expect(requestCount()).toBe(2);
+
+    store.setAgentFilter("codex");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requestCount()).toBe(3);
+    expect(listedIds()).toHaveLength(500);
+
+    oldFilterPage.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requestCount()).toBe(3);
+    expect(listedIds()).toHaveLength(500);
+    expect(store.loading).toBe(false);
+  });
+
+  it("keeps its pages with the rolling activity filter", async () => {
+    store.filters.recentlyActive = true;
+    await loadPages(2);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    await store.load({ force: true });
+
+    expect(listedIds()).toHaveLength(1000);
+  });
+
+  it("loads the next page after a refresh that overtook it", async () => {
+    await loadPages(2);
+    rows.push(rootAt("new", 1300));
+    const serve = api.getSidebarSessionIndex.getMockImplementation()!;
+    const overtaken = Promise.withResolvers<void>();
+    api.getSidebarSessionIndex.mockImplementationOnce(async (params) => {
+      await overtaken.promise;
+      return serve(params);
+    });
+    const page = store.loadMore();
+
+    await sendEvent("sessions");
+    expect(listedIds()).toHaveLength(1000);
+    expect(store.loading).toBe(false);
+    overtaken.resolve();
+    await page;
+    expect(listedIds()).toHaveLength(1000);
+
+    await store.loadMore();
+    expect(listedIds()).toHaveLength(1301);
+    expect(new Set(listedIds()).size).toBe(1301);
+  });
+
+  it("ignores a request for the next page during a refresh", async () => {
+    await loadPages(2);
+    rows.push(rootAt("new", 1300));
+    const serve = api.getSidebarSessionIndex.getMockImplementation()!;
+    const secondPage = Promise.withResolvers<void>();
+    api.getSidebarSessionIndex.mockImplementation(async (params) => {
+      if (params.cursor) await secondPage.promise;
+      return serve(params);
+    });
+    await sendEvent("sessions");
+
+    await store.loadMore();
+    expect(requestCount()).toBe(2);
+
+    secondPage.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(listedIds()).toHaveLength(1000);
+    expect(listedIds()[0]).toBe("new");
+  });
+
+  it("starts over once when a cursor expires during the refresh", async () => {
+    await loadPages(2);
+    rows.push(rootAt("new", 1300));
+    const serve = api.getSidebarSessionIndex.getMockImplementation()!;
+    let expired = 0;
+    api.getSidebarSessionIndex.mockImplementation(async (params) => {
+      if (params.cursor && expired++ === 0) throw new ApiError(400, "invalid cursor");
+      return serve(params);
+    });
+
+    await sendEvent("sessions");
+
+    expect(requestCount()).toBe(4);
+    expect(store.sidebarLoadError).toBeNull();
+    expect(listedIds()).toHaveLength(1000);
+    expect(listedIds()[0]).toBe("new");
+  });
+
+  it("keeps the listed rows when every cursor expires", async () => {
+    await loadPages(2);
+    const serve = api.getSidebarSessionIndex.getMockImplementation()!;
+    api.getSidebarSessionIndex.mockImplementation(async (params) => {
+      if (params.cursor) throw new ApiError(400, "invalid cursor");
+      return serve(params);
+    });
+
+    await store.load({ force: true });
+
+    expect(requestCount()).toBe(4);
+    expect(store.sidebarLoadError).toBe("invalid cursor");
+    expect(listedIds()).toHaveLength(1000);
+  });
+
+  it("keeps a rename made while a later page is reread", async () => {
+    await loadPages(2);
+    const serve = api.getSidebarSessionIndex.getMockImplementation()!;
+    const secondPage = Promise.withResolvers<void>();
+    api.getSidebarSessionIndex.mockImplementation(async (params) => {
+      const page = await serve(params);
+      if (params.cursor) await secondPage.promise;
+      return page;
+    });
+    const refresh = store.load({ force: true });
+    await vi.advanceTimersByTimeAsync(0);
+    api.renameSession.mockResolvedValue({ id: "row-1299", display_name: "first page" });
+    await store.renameSession("row-1299", "first page");
+    api.renameSession.mockResolvedValue({ id: "row-400", display_name: "second page" });
+    await store.renameSession("row-400", "second page");
+    secondPage.resolve();
+    await refresh;
+
+    expect(store.byId.get("row-1299")?.display_name).toBe("first page");
+    expect(store.byId.get("row-400")?.display_name).toBe("second page");
+  });
+});
+
 describe("SessionsStore live refresh", () => {
   beforeEach(() => {
     vi.clearAllMocks();

@@ -237,7 +237,8 @@ func (e *Engine) reconcileCodexFork(ctx context.Context, c ingest.Candidate, sta
 		}
 		// Archive order can combine several snapshots. Classify each record
 		// using its own source prefix before reserving any incoming match.
-		if inherited, _ := classifyReplay(old.Origin, old.TurnContext); inherited {
+		// A message the user rolled back leaves with the inherited ones.
+		if inherited, _ := classifyReplay(old.Origin, old.TurnContext); inherited || codexForkRolledBack(info, old.Origin, m) {
 			inheritedPrior[i] = true
 			continue
 		}
@@ -614,6 +615,19 @@ func (e *Engine) reconcileCodexFork(ctx context.Context, c ingest.Candidate, sta
 	}
 
 	return c, state, toolKeys, nil
+}
+
+// codexForkRolledBack reports whether a rollback in the current source removed
+// the record a saved message came from. The source still holds that record, so
+// the message is not history a shortened source lost. A rewritten source can
+// reuse the position; the timestamp tells the two records apart.
+func codexForkRolledBack(info *parser.CodexForkInfo, origin parser.CodexMessageOrigin, message db.Message) bool {
+	at, ok := info.RolledBack[origin]
+	if !ok {
+		return false
+	}
+	saved, ok := db.ParseStoredTimestamp(message.Timestamp)
+	return ok && saved.Equal(at)
 }
 
 // Match the provider's result dedup identity, not slice length or event index.

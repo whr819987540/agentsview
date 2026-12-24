@@ -1662,6 +1662,9 @@ type CodexForkInfo struct {
 	// TurnContexts contains every source turn ID, including empty IDs and
 	// contexts suppressed as replay, in source order.
 	TurnContexts []string
+	// RolledBack holds the timestamp of each source record that a rollback
+	// removed from the thread.
+	RolledBack map[CodexMessageOrigin]time.Time
 }
 
 // CodexMessageOrigin identifies a record within its source rollout.
