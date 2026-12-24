@@ -1552,7 +1552,8 @@ fixtures retain this field; missing identities remain source-local.
   reads, so compressed `.jsonl.zst` rollouts are covered too. Reading an
   append applies the same scan to the records before it. No local rollout
   with the event was available; `TestCodexRollbackRemovesWholeTurns` and
-  `TestCodexOutputAfterRollbackReachesItsCall` use synthetic records.
+  `TestCodexOutputAfterRollbackReachesItsCall` use synthetic records. Data
+  version 258 reparses the archive.
 
 - **Revert rollouts (checked 2026-09-29 at rust-v0.154.0):** Only
   `thread/revert` writes a rollout named
