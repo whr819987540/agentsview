@@ -63,12 +63,11 @@ async function hoveredRows(day: number): Promise<string[]> {
 }
 
 function dailyEntry(index: number): DbDailyUsageEntry {
-  const date = new Date("2026-06-04T00:00:00");
-  date.setDate(date.getDate() + index);
-  const isoDate = date.toISOString().slice(0, 10);
+  // UTC in and out, so the dates are the same in every time zone.
+  const date = new Date(Date.UTC(2026, 5, 4 + index)).toISOString().slice(0, 10);
 
   return {
-    date: isoDate,
+    date,
     inputTokens: 100,
     outputTokens: 50,
     cacheCreationTokens: 0,
