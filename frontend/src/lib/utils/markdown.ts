@@ -151,7 +151,7 @@ const TEXT_ONLY_TAGS = [
 ].join("|");
 
 /** Elements that render, but hide the text after them until they close. So does
- *  `<details>`, which can close in a later block. */
+ *  a details element, which can close in a later block. */
 const CLOSED_ONLY_TAGS = "meter|progress|rp|svg";
 
 const NAME_END = "(?![\\w:-])";
