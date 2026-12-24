@@ -17,7 +17,7 @@ The latest release is
   upgrade notes, such as the removal of the DuckDB mirror in 0.48.0 and the new
   built-in semantic search model in 0.52.0. Version numbers in those notes are
   upstream's: this build has HTTP API version 89, ClickHouse schema version 17,
-  and parser data version 259, and its `GET /api/v1/usage/hourly` returns the
+  and parser data version 260, and its `GET /api/v1/usage/hourly` returns the
   response described in [Hourly usage API](/docs/token-usage/#hourly-usage-api).
   The first start after you update re-parses every session once, which can take
   a while on a large archive. Stars, folders, and ended and later marks stay as
@@ -372,6 +372,12 @@ The latest release is
   appear in the transcript next to the prompt you sent instead, often as a
   duplicate, and counted as a turn. A prompt that the conversation lost
   without a recorded rewind still shows in the transcript.
+- A tool call that failed in an Antigravity conversation now shows as failed and
+  counts as a failure. Most conversations are read from Antigravity's own log,
+  and the failure recorded there was lost when AgentsView stored it.
+- Turns you abandoned by rewinding no longer show in Gemini CLI sessions, nor in
+  Antigravity conversations that have only a log and no database. The tokens
+  an abandoned Gemini CLI reply used still count in Usage.
 - Antigravity CLI conversations you made with `/fork` or `/branch` now list as
   forks of the conversation they came from, as Claude Code forks do: the
   sidebar groups them under it with a fork icon, and the parent shows a marker

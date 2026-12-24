@@ -1,0 +1,8 @@
+{"sessionId":"digest-rewind","projectHash":"project","startTime":"2026-06-21T12:00:00Z","lastUpdated":"2026-06-21T12:00:00Z","kind":"main"}
+{"id":"u1","timestamp":"2026-06-21T12:00:01Z","type":"user","content":[{"text":"Name the entry point"}]}
+{"id":"g1","timestamp":"2026-06-21T12:00:02Z","type":"gemini","content":"It is main.go.","tokens":{"input":100,"output":10,"cached":0},"model":"gemini-3.1-pro"}
+{"id":"u2","timestamp":"2026-06-21T12:00:03Z","type":"user","content":[{"text":"Rewrite it in one file"}]}
+{"id":"g2","timestamp":"2026-06-21T12:00:04Z","type":"gemini","content":"Reading it first.","tokens":{"input":250,"output":20,"cached":0},"model":"gemini-3.1-pro","toolCalls":[{"id":"t1","name":"read_file","args":{"file_path":"main.go"},"result":[{"functionResponse":{"id":"t1","response":{"output":"package main"}}}]}]}
+{"$rewindTo":"u2"}
+{"id":"u3","timestamp":"2026-06-21T12:00:05Z","type":"user","content":[{"text":"Explain it instead"}]}
+{"id":"g3","timestamp":"2026-06-21T12:00:06Z","type":"gemini","content":"It starts the server.","tokens":{"input":300,"output":30,"cached":0},"model":"gemini-3.1-pro"}

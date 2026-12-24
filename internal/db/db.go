@@ -876,9 +876,12 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (259: count each Claude response once in a session's output total, and drop
 // messages stored twice when Claude Code wrote during a parse. Unscoped, like
 // every fork version.)
+// (260: drop the turns a rewind abandoned from Gemini CLI recordings and
+// Antigravity brain transcripts, and keep the failures brain transcripts log
+// for tool calls. Unscoped.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 259
+	dataVersion                         = 260
 )
 
 const archiveOnlyVersionBase = 1 << 20
