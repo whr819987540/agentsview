@@ -1,3 +1,5 @@
+import { assetImageURL } from "./markdown.js";
+
 const MARKDOWN_ROOT_SELECTOR = ".markdown, .markdown-body, .formatted-output";
 const CODE_BLOCK_SELECTOR = "[data-code-block]";
 const EDITABLE_SELECTOR = "input, textarea, [contenteditable=''], [contenteditable='true']";
@@ -153,7 +155,7 @@ function serializeInlineNode(node: Node): string {
   if (tag === "IMG") {
     const src = el.getAttribute("src")?.trim() ?? "";
     const alt = el.getAttribute("alt") ?? "";
-    return src ? `![${alt}](${src})` : alt;
+    return src ? `![${alt}](${assetImageURL(el) ?? src})` : alt;
   }
 
   // A link that names a file renders as code plus its path; copy the link.
@@ -214,6 +216,8 @@ function isBlockElement(el: Element): boolean {
     case "DIV":
     case "ARTICLE":
     case "SECTION":
+    case "DETAILS":
+    case "SUMMARY":
       return true;
     default:
       return false;
@@ -305,8 +309,7 @@ function serializeListItem(li: Element, marker: string): string {
 
 function serializeList(list: Element): string {
   const ordered = list.tagName === "OL";
-  const parsedStart = Number.parseInt(list.getAttribute("start") ?? "1", 10);
-  let index = Number.isFinite(parsedStart) ? parsedStart : 1;
+  let index = listStart(list);
 
   const items: string[] = [];
   for (const child of Array.from(list.children)) {
@@ -402,31 +405,58 @@ function serializeBlockElement(el: Element): string {
   return serializeChildren(Array.from(el.childNodes));
 }
 
+function listStart(list: Element): number {
+  const start = Number.parseInt(list.getAttribute("start") ?? "1", 10);
+  return Number.isFinite(start) ? start : 1;
+}
+
+/** The leading children of an element that end before the range starts. */
+function childrenBefore(parent: Element, range: Range): Element[] {
+  const children = Array.from(parent.children);
+  const first = children.findIndex((child) => range.intersectsNode(child));
+  return first < 0 ? children : children.slice(0, first);
+}
+
 function orderedListStartOffset(ol: Element, range: Range): number {
-  const baseStart = Number.parseInt(ol.getAttribute("start") ?? "1", 10);
-  const startNum = Number.isFinite(baseStart) ? baseStart : 1;
-  let firstSelectedLi: Element | null = null;
-  if (range.startContainer === ol) {
-    for (let i = range.startOffset; i < ol.childNodes.length; i++) {
-      const child = ol.childNodes[i];
-      if (child && child.nodeType === Node.ELEMENT_NODE && (child as Element).tagName === "LI") {
-        firstSelectedLi = child as Element;
-        break;
-      }
-    }
-  } else {
-    const startLi = nearestElement(range.startContainer)?.closest("li");
-    if (startLi && startLi.parentElement === ol) {
-      firstSelectedLi = startLi;
+  const skipped = childrenBefore(ol, range).filter((child) => child.tagName === "LI");
+  return listStart(ol) + skipped.length;
+}
+
+/**
+ * Cloning a range cuts the elements it starts inside: a list loses its first
+ * items and a table row its first cells. Number the cut lists from the first
+ * selected item and put empty cells back in the cut row, so what is left keeps
+ * its number and column. The range's common ancestor is not part of the clone;
+ * normalizeFragmentForContext rebuilds it.
+ */
+function restoreCutStart(fragment: DocumentFragment, range: Range): void {
+  const ancestor = nearestElement(range.commonAncestorContainer);
+  const cut: Element[] = [];
+  for (
+    let el = nearestElement(range.startContainer);
+    el && el !== ancestor;
+    el = el.parentElement
+  ) {
+    cut.unshift(el);
+  }
+
+  // Each cut element's clone is the first child of the clone around it. Pair
+  // them all up before adding any cells, which would become first children.
+  let around: ParentNode = fragment;
+  const pairs = cut.map((el) => {
+    const clone: Element = around.firstElementChild!;
+    around = clone;
+    return { el, clone };
+  });
+
+  for (const { el, clone } of pairs) {
+    if (el.tagName === "OL") {
+      clone.setAttribute("start", String(orderedListStartOffset(el, range)));
+    } else if (el.tagName === "TR") {
+      // Shallow clones keep the alignment a header row's separator needs.
+      clone.prepend(...childrenBefore(el, range).map((cell) => cell.cloneNode(false)));
     }
   }
-  if (!firstSelectedLi) return startNum;
-  let offset = 0;
-  for (const child of Array.from(ol.children)) {
-    if (child === firstSelectedLi) break;
-    if (child.tagName === "LI") offset++;
-  }
-  return startNum + offset;
 }
 
 function normalizeFragmentForContext(
@@ -531,6 +561,7 @@ export function selectionToMarkdown(
   htmlContainer.appendChild(cloned.cloneNode(true));
   const html = htmlContainer.innerHTML;
 
+  restoreCutStart(cloned, range);
   const { node, singleRowCells } = normalizeFragmentForContext(cloned, ancestor, range);
   let markdown: string;
   if (singleRowCells) {

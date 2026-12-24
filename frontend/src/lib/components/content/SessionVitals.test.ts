@@ -728,6 +728,40 @@ describe("SessionVitals", () => {
     expect(signals[0]?.aborted).toBe(true);
   });
 
+  it("expands two parallel sub-agent calls that carry no tool use ID", async () => {
+    const child = { ...timingWithCall(), session_id: "child" };
+    mocks.fetchSessionTiming.mockImplementation(({ id }: { id: string }) =>
+      Promise.resolve(id === "sess-1" ? mocks.timing : child),
+    );
+    component = mount(SessionVitals, {
+      target: document.body,
+      props: { sessionId: "sess-1", session: undefined },
+    });
+    await tick();
+    await Promise.resolve();
+    await tick();
+    const parent = parentTimingWithSubagent();
+    const [call] = parent.turns[0]!.calls;
+    parent.turns[0]!.calls = ["child-1", "child-2"].map((id, call_index) => ({
+      ...call!,
+      call_index,
+      tool_use_id: "",
+      subagent_session_id: id,
+      is_parallel: true,
+    }));
+    sessionTiming.applyEvent(parent);
+    await tick();
+
+    for (const toggle of document.querySelectorAll<HTMLButtonElement>(
+      `button[aria-label="${m.call_row_toggle_subagent_calls()}"]`,
+    )) {
+      toggle.click();
+      await vi.waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    }
+
+    expect(document.querySelectorAll(".sa-expand")).toHaveLength(2);
+  });
+
   it("aborts a pending sub-agent timing read when unmounted", async () => {
     const signals: AbortSignal[] = [];
     mocks.fetchSessionTiming.mockImplementation(
