@@ -422,6 +422,10 @@ The latest release is
   turns it inherited from its parent, and the **User inputs** list works for
   every trashed session. Both used to be empty, even though search found the
   text.
+- Codex forks open with the messages they inherited. Forks made by newer Codex
+  versions showed none, because those versions name the inherited history
+  instead of copying it. Forks of a session that had compacted could also show
+  messages the parent added after the fork.
 - A new or changed session no longer goes missing from the sidebar for up to
   five minutes while you watch another session. When new messages in the open
   session arrived within ten seconds of the change, AgentsView told the browser
