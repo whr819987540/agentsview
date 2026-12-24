@@ -1,6 +1,7 @@
 package server
 
 import (
+	"slices"
 	gosync "sync"
 	"time"
 )
@@ -15,6 +16,17 @@ const broadcasterBufferCap = 8
 // it but are free to treat it as "refetch now".
 type Event struct {
 	Scope string
+	// Also holds the other scopes that were coalesced into this event, in
+	// the order they were first emitted. No scope stands in for another, so
+	// a subscriber that filters on Scope must read these too.
+	Also []string
+}
+
+// add records scope unless the event already carries it.
+func (ev *Event) add(scope string) {
+	if scope != ev.Scope && !slices.Contains(ev.Also, scope) {
+		ev.Also = append(ev.Also, scope)
+	}
 }
 
 // Broadcaster fans out Event values from the sync engine to all
@@ -23,7 +35,7 @@ type Event struct {
 // Broadcasts are rate-limited with leading+trailing edge semantics:
 // the first emit in a quiet period fires immediately, further emits
 // within minInterval are coalesced into a single trailing broadcast
-// carrying the most recent scope. This keeps first-write latency
+// carrying every scope they named. This keeps first-write latency
 // low while capping refetch work during sustained sync bursts.
 type Broadcaster struct {
 	mu   gosync.Mutex
@@ -63,8 +75,8 @@ func NewBroadcaster(minInterval time.Duration) *Broadcaster {
 
 // Emit delivers scope to every subscriber, subject to rate limiting.
 // The first emit after a quiet gap of at least minInterval fans out
-// immediately; emits within the window update the pending scope and
-// schedule one trailing broadcast when the window ends.
+// immediately; emits within the window add their scope to the pending
+// event and schedule one trailing broadcast when the window ends.
 //
 // Delivery is non-blocking: if a subscriber's buffer is full, the
 // event is dropped for that subscriber. The engine never blocks on
@@ -101,7 +113,11 @@ func (b *Broadcaster) Emit(scope string) {
 		return
 	}
 
-	b.pending = &Event{Scope: scope}
+	if b.pending == nil {
+		b.pending = &Event{Scope: scope}
+	} else {
+		b.pending.add(scope)
+	}
 	if b.timer == nil {
 		gen := b.timerGen
 		wait := b.minInterval - now.Sub(b.lastEmit)
@@ -112,7 +128,7 @@ func (b *Broadcaster) Emit(scope string) {
 }
 
 // flushTrailing is invoked by the trailing-edge timer. It delivers
-// the most recent coalesced scope (if any) and clears the timer so
+// the coalesced scopes (if any) and clears the timer so
 // future emits can schedule a new one. gen is the generation the
 // timer captured at schedule time; a mismatch means a leading-edge
 // broadcast has since invalidated this callback, so it returns

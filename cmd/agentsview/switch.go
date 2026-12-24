@@ -157,7 +157,7 @@ func runSwitch(ctx context.Context, cfg SwitchConfig, in io.Reader, out io.Write
 		fmt.Fprintln(out, "Switch cancelled.")
 		return nil
 	}
-	return performSwitch(ctx, plan, daemon, defaultSwitchOps(appCfg), out)
+	return runSwitchPlan(ctx, plan, daemon, defaultSwitchOps(appCfg), out)
 }
 
 // switchArchivePath is the SQLite archive the server opens.
@@ -368,7 +368,7 @@ func printKeptBuilds(out io.Writer, sw *update.Switcher, installPath string) {
 // replace them.
 type switchOps struct {
 	lock           func() (io.Closer, error)
-	backup         func(path, dir string) ([]string, error)
+	backup         func(ctx context.Context, path, dir string) ([]string, error)
 	prepare        func(ctx context.Context, path string, target int) (int, bool, error)
 	install        func(ctx context.Context, b *update.KeptBuild, dst string) (string, error)
 	archiveVersion func(ctx context.Context, path string) (int, bool, error)
@@ -405,27 +405,52 @@ func defaultSwitchOps(cfg config.Config) switchOps {
 	}
 }
 
-// performSwitch carries out plan. It stops the server, changes the archive
-// and the install under the archive's write lock, then starts the server
-// and waits until the new build brings the archive to its data version.
-// When a step before the install fails, the server is started again on the
-// build that is still installed.
+// runSwitchPlan carries out plan. Ctrl+C or SIGTERM cancels it, and it then
+// starts the server it stopped before it returns.
+func runSwitchPlan(ctx context.Context,
+	plan switchPlan, d switchDaemon, ops switchOps, out io.Writer,
+) error {
+	ctx, stop := interruptContext(ctx)
+	defer stop()
+	return performSwitch(ctx, plan, d, ops, out)
+}
+
+// performSwitch stops the server, changes the archive and the install under
+// the archive's write lock, then starts the server and waits until the new
+// build brings the archive to its data version. When a step before the
+// install fails, or ctx is canceled there, the server is started again on
+// the build that is still installed. A server that cannot be stopped is left
+// as it is.
 func performSwitch(ctx context.Context,
 	plan switchPlan, d switchDaemon, ops switchOps, out io.Writer,
 ) error {
 	tag := plan.target.Tag
 	wasRunning := d.running()
+	start := func(ctx context.Context) error { return d.start(ctx, plan.installPath) }
+	var err error
 	if wasRunning {
 		fmt.Fprintln(out, "Stopping the server...")
-		if err := d.stop(ctx); err != nil {
-			return fmt.Errorf("stopping the server: %w", err)
+		stopCtx, cancel := outlastInterrupt(ctx)
+		err = d.stop(stopCtx)
+		cancel()
+		if err != nil {
+			err = fmt.Errorf("stopping the server: %w", err)
+			// Ctrl+C also ends a systemctl that waits for the stop, while
+			// systemd still stops the server.
+			if ctx.Err() == nil {
+				return err
+			}
 		}
 	}
-	if err := applySwitch(ctx, plan, ops, out); err != nil {
+	if err == nil {
+		err = applySwitch(ctx, plan, ops, out)
+	}
+	if err != nil {
 		if !wasRunning {
 			return err
 		}
-		if startErr := d.start(ctx, plan.installPath); startErr != nil {
+		fmt.Fprintln(out, "Starting the server again...")
+		if startErr := startStoppedServer(ctx, start); startErr != nil {
 			return fmt.Errorf("%w (also failed to start the server again: %w)", err, startErr)
 		}
 		return err
@@ -445,7 +470,7 @@ func performSwitch(ctx context.Context,
 		fmt.Fprintf(out, "Starting %s...\n", tag)
 	}
 	started := time.Now()
-	if err := d.start(ctx, plan.installPath); err != nil {
+	if err := startStoppedServer(ctx, start); err != nil {
 		return fmt.Errorf("%s is installed, but the server did not start: %w%s",
 			tag, err, switchBackHint(plan),
 		)
@@ -470,6 +495,9 @@ func performSwitch(ctx context.Context,
 // applySwitch backs up and marks the archive and installs the target while
 // it holds the archive's write lock, so no other writer runs in between.
 func applySwitch(ctx context.Context, plan switchPlan, ops switchOps, out io.Writer) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("interrupted before switching: %w", context.Cause(ctx))
+	}
 	tag := plan.target.Tag
 	lock, err := ops.lock()
 	if err != nil {
@@ -478,7 +506,7 @@ func applySwitch(ctx context.Context, plan switchPlan, ops switchOps, out io.Wri
 	defer lock.Close()
 
 	if plan.backupDir != "" {
-		if _, err := ops.backup(plan.archivePath, plan.backupDir); err != nil {
+		if _, err := ops.backup(ctx, plan.archivePath, plan.backupDir); err != nil {
 			return fmt.Errorf("backing up the archive: %w", err)
 		}
 		fmt.Fprintf(out, "Backed up the archive to %s.\n", plan.backupDir)
@@ -533,7 +561,13 @@ func waitForSwitchedDataVersion(ctx context.Context,
 			return nil
 		}
 		state := describeSwitchedArchive(got, readErr)
-		if err := d.alive(ctx); err != nil {
+		err := d.alive(ctx)
+		if ctx.Err() != nil {
+			// The reads above failed because they were interrupted, which
+			// says nothing about the server.
+			return stoppedWaiting(ctx, tag)
+		}
+		if err != nil {
 			return fmt.Errorf("%s stopped before its re-parse to data version %d finished: %w; %s%s",
 				tag, want, err, state, switchBackHint(plan),
 			)
@@ -567,12 +601,16 @@ func waitForSwitchedDataVersion(ctx context.Context,
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return fmt.Errorf("stopped waiting for %s to re-parse the archive, which the server keeps doing: %w",
-				tag, ctx.Err(),
-			)
+			return stoppedWaiting(ctx, tag)
 		case <-timer.C:
 		}
 	}
+}
+
+func stoppedWaiting(ctx context.Context, tag string) error {
+	return fmt.Errorf("stopped waiting for %s to re-parse the archive, which the server keeps doing: %w",
+		tag, context.Cause(ctx),
+	)
 }
 
 // describeSwitchedArchive says where the archive stands while switch waits

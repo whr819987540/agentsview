@@ -146,13 +146,26 @@ func CheckForUpdate(ctx context.Context,
 	}, nil
 }
 
-// PerformUpdate downloads and installs the update.
-func PerformUpdate(ctx context.Context,
+// DownloadedUpdate is an update that is downloaded, verified, and unpacked.
+// Install needs no network, so a server that stops for it is back soon.
+type DownloadedUpdate struct {
+	tempDir    string
+	binaryPath string
+	dstPath    string
+	// sidecar is nil when the update installs no sidecar, and sidecarStatus
+	// then says why, if the user should know.
+	sidecar       *stagedSidecar
+	sidecarStatus string
+}
+
+// DownloadUpdate downloads the update and gets it ready to install. It
+// leaves the installed files alone. The caller must call Close.
+func DownloadUpdate(ctx context.Context,
 	info *UpdateInfo,
 	progressFn func(downloaded, total int64),
-) error {
+) (_ *DownloadedUpdate, err error) {
 	if info.Checksum == "" {
-		return fmt.Errorf(
+		return nil, fmt.Errorf(
 			"no checksum for %s - refusing unverified binary",
 			info.AssetName,
 		)
@@ -160,44 +173,87 @@ func PerformUpdate(ctx context.Context,
 
 	tempDir, err := os.MkdirTemp("", "agentsview-update-*")
 	if err != nil {
-		return fmt.Errorf("create temp dir: %w", err)
+		return nil, fmt.Errorf("create temp dir: %w", err)
 	}
-	defer os.RemoveAll(tempDir)
+	u := &DownloadedUpdate{tempDir: tempDir}
+	defer func() {
+		if err != nil {
+			u.Close()
+		}
+	}()
 
-	archivePath := filepath.Join(tempDir, info.AssetName)
+	assetPath := filepath.Join(tempDir, info.AssetName)
 	downloadChecksum, err := downloadAsset(ctx,
-		info.DownloadURL, archivePath, info.Size, progressFn,
+		info.DownloadURL, assetPath, info.Size, progressFn,
 	)
 	if err != nil {
-		return fmt.Errorf("download: %w", err)
+		return nil, fmt.Errorf("download: %w", err)
 	}
 
-	fmt.Println("Verifying and installing...")
-	dstPath, err := installTarget(info.rawBinary)
-	if err != nil {
-		return err
+	fmt.Println("Verifying the download...")
+	if err := verifyChecksum(assetPath, info.Checksum, downloadChecksum); err != nil {
+		return nil, err
 	}
-	install := installFromArchiveTo
-	if info.rawBinary {
-		install = installRawBinaryTo
-	}
-	if err := install(
-		archivePath, info.Checksum, dstPath, downloadChecksum,
-	); err != nil {
-		return err
-	}
-	// The sidecar is optional, so a failure leaves the new binary in
-	// place with CJK search as it was and does not fail the update.
-	if info.sidecar != nil {
-		status, err := installSidecar(ctx, info.sidecar, dstPath)
+	u.binaryPath = assetPath
+	if !info.rawBinary {
+		u.binaryPath, err = unpackBinary(assetPath, filepath.Join(tempDir, "unpacked"))
 		if err != nil {
-			fmt.Printf("Warning: the CJK search extension was not updated: %v\n", err)
-		} else if status != "" {
-			fmt.Println(status)
+			return nil, err
 		}
+	}
+	u.dstPath, err = installTarget(info.rawBinary)
+	if err != nil {
+		return nil, err
+	}
+	if info.sidecar == nil {
+		return u, nil
+	}
+	// The sidecar is optional, so a failure leaves CJK search as it was and
+	// does not fail the update.
+	sidecar, status, sidecarErr := stageSidecar(ctx, info.sidecar, u.dstPath)
+	if ctx.Err() != nil {
+		if sidecar != nil {
+			sidecar.discard()
+		}
+		return nil, fmt.Errorf("download: %w", context.Cause(ctx))
+	}
+	if sidecarErr != nil {
+		status = sidecarWarning(sidecarErr)
+	}
+	u.sidecar, u.sidecarStatus = sidecar, status
+	return u, nil
+}
+
+// Install replaces the installed binary, then the sidecar.
+func (u *DownloadedUpdate) Install() error {
+	fmt.Println("Installing...")
+	if err := installBinaryTo(u.binaryPath, u.dstPath); err != nil {
+		return err
+	}
+	status := u.sidecarStatus
+	if u.sidecar != nil {
+		var err error
+		if status, err = u.sidecar.install(); err != nil {
+			status = sidecarWarning(err)
+		}
+	}
+	if status != "" {
+		fmt.Println(status)
 	}
 	fmt.Println("Update complete.")
 	return nil
+}
+
+// Close removes the downloaded files that Install did not move into place.
+func (u *DownloadedUpdate) Close() {
+	os.RemoveAll(u.tempDir)
+	if u.sidecar != nil {
+		u.sidecar.discard()
+	}
+}
+
+func sidecarWarning(err error) string {
+	return fmt.Sprintf("Warning: the CJK search extension was not updated: %v", err)
 }
 
 func hashFile(path string) (string, error) {
@@ -272,40 +328,23 @@ func verifyChecksum(
 	return nil
 }
 
-func installFromArchiveTo(
-	archivePath, expectedChecksum, dstPath string,
-	precomputedChecksum string,
-) error {
-	if err := verifyChecksum(
-		archivePath, expectedChecksum, precomputedChecksum,
-	); err != nil {
-		return err
-	}
-
-	extractDir, err := os.MkdirTemp("", "agentsview-extract-*")
-	if err != nil {
-		return fmt.Errorf("create extract dir: %w", err)
-	}
-	defer os.RemoveAll(extractDir)
-
+// unpackBinary extracts a release archive into dir and returns the path of
+// the agentsview binary it holds.
+func unpackBinary(archivePath, dir string) (string, error) {
+	extract := extractTarGz
 	if strings.HasSuffix(archivePath, ".zip") {
-		if err := extractZip(archivePath, extractDir); err != nil {
-			return fmt.Errorf("extract: %w", err)
-		}
-	} else {
-		if err := extractTarGz(archivePath, extractDir); err != nil {
-			return fmt.Errorf("extract: %w", err)
-		}
+		extract = extractZip
 	}
-
-	srcPath := filepath.Join(extractDir, binaryName())
-	if _, err := os.Stat(srcPath); os.IsNotExist(err) {
-		return fmt.Errorf(
+	if err := extract(archivePath, dir); err != nil {
+		return "", fmt.Errorf("extract: %w", err)
+	}
+	binaryPath := filepath.Join(dir, binaryName())
+	if _, err := os.Stat(binaryPath); os.IsNotExist(err) {
+		return "", fmt.Errorf(
 			"binary %s not found in archive", binaryName(),
 		)
 	}
-
-	return installBinaryTo(srcPath, dstPath)
+	return binaryPath, nil
 }
 
 // installBinaryTo replaces the binary at dstPath with the one

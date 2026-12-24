@@ -105,17 +105,41 @@ func installedSidecar(target string) (present, managed bool, checksum string, er
 // installSidecar brings the sidecar used by the executable at exePath up to
 // date with asset. It returns a one-line status for the user, or "" when the
 // installed sidecar already matches.
-//
-// The archive is verified and unpacked into a sibling directory, then
-// renamed into place. internal/db refuses to start with a sidecar directory
-// that is incomplete, while a missing one only disables CJK search, so the
-// target is never left partly written.
 func installSidecar(ctx context.Context, asset *sidecarAsset, exePath string) (string, error) {
+	staged, status, err := stageSidecar(ctx, asset, exePath)
+	if err != nil || staged == nil {
+		return status, err
+	}
+	defer staged.discard()
+	return staged.install()
+}
+
+// stagedSidecar is a verified, unpacked sidecar in a directory beside the
+// one it replaces.
+type stagedSidecar struct {
+	dir    string
+	target string
+	// managed reports that target holds a sidecar an update installed.
+	managed bool
+}
+
+// stageSidecar downloads, verifies, and unpacks the sidecar that brings the
+// executable at exePath up to date with asset. When there is nothing to
+// install it returns nil and a one-line status for the user, or "" when the
+// installed sidecar already matches.
+//
+// The archive is unpacked into a sibling of the target directory, which
+// install then renames into place. internal/db refuses to start with a
+// sidecar directory that is incomplete, while a missing one only disables
+// CJK search, so the target is never left partly written.
+func stageSidecar(ctx context.Context,
+	asset *sidecarAsset, exePath string,
+) (_ *stagedSidecar, status string, err error) {
 	if os.Getenv(sidecarSkipEnv) == "1" {
-		return fmt.Sprintf("Skipped the CJK search extension (%s=1).", sidecarSkipEnv), nil
+		return nil, fmt.Sprintf("Skipped the CJK search extension (%s=1).", sidecarSkipEnv), nil
 	}
 	if dir := os.Getenv(sidecarDirEnv); dir != "" {
-		return fmt.Sprintf(
+		return nil, fmt.Sprintf(
 			"Left the CJK search extension in %s alone (%s is set).",
 			dir, sidecarDirEnv,
 		), nil
@@ -124,63 +148,72 @@ func installSidecar(ctx context.Context, asset *sidecarAsset, exePath string) (s
 	target := sidecarTarget(exePath)
 	present, managed, installed, err := installedSidecar(target)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	if present && !managed {
-		return fmt.Sprintf(
+		return nil, fmt.Sprintf(
 			"Left the CJK search extension in %s alone "+
 				"(it was not installed by an update).", target,
 		), nil
 	}
 	if managed && strings.EqualFold(installed, asset.Checksum) {
-		return "", nil
+		return nil, "", nil
 	}
 
 	parent := filepath.Dir(target)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return "", fmt.Errorf("create %s: %w", parent, err)
+		return nil, "", fmt.Errorf("create %s: %w", parent, err)
 	}
-	staged, err := os.MkdirTemp(parent, "."+filepath.Base(target)+".new-*")
+	dir, err := os.MkdirTemp(parent, "."+filepath.Base(target)+".new-*")
 	if err != nil {
-		return "", fmt.Errorf("stage CJK search extension: %w", err)
+		return nil, "", fmt.Errorf("stage CJK search extension: %w", err)
 	}
-	keep := false
+	staged := &stagedSidecar{dir: dir, target: target, managed: managed}
 	defer func() {
-		if !keep {
-			os.RemoveAll(staged)
+		if err != nil {
+			staged.discard()
 		}
 	}()
 
-	archive := staged + ".tar.gz"
+	archive := dir + ".tar.gz"
 	defer os.Remove(archive)
 	if err := downloadSidecar(ctx, asset.URL, archive, asset.Checksum); err != nil {
-		return "", err
+		return nil, "", err
 	}
-	if err := extractTarGz(archive, staged); err != nil {
-		return "", fmt.Errorf("extract %s: %w", asset.Name, err)
+	if err := extractTarGz(archive, dir); err != nil {
+		return nil, "", fmt.Errorf("extract %s: %w", asset.Name, err)
 	}
-	if err := checkSidecarLayout(staged); err != nil {
-		return "", fmt.Errorf("%s: %w", asset.Name, err)
+	if err := checkSidecarLayout(dir); err != nil {
+		return nil, "", fmt.Errorf("%s: %w", asset.Name, err)
 	}
 	if err := os.WriteFile(
-		filepath.Join(staged, sidecarMarkerName),
+		filepath.Join(dir, sidecarMarkerName),
 		[]byte(strings.ToLower(asset.Checksum)+"\n"), 0o644,
 	); err != nil {
-		return "", fmt.Errorf("record CJK search extension: %w", err)
+		return nil, "", fmt.Errorf("record CJK search extension: %w", err)
 	}
-	if err := replaceDir(staged, target); err != nil {
+	return staged, "", nil
+}
+
+// install renames the staged sidecar into place and returns a one-line
+// status for the user.
+func (s *stagedSidecar) install() (string, error) {
+	if err := replaceDir(s.dir, s.target); err != nil {
 		return "", err
 	}
-	keep = true
-
-	if managed {
-		return fmt.Sprintf("Updated the CJK search extension in %s.", target), nil
+	if s.managed {
+		return fmt.Sprintf("Updated the CJK search extension in %s.", s.target), nil
 	}
 	return fmt.Sprintf(
 		"Installed the CJK search extension in %s. The next start indexes "+
 			"existing messages for Chinese, Japanese, and Korean search.",
-		target,
+		s.target,
 	), nil
+}
+
+// discard removes a staged sidecar that was not installed.
+func (s *stagedSidecar) discard() {
+	os.RemoveAll(s.dir)
 }
 
 // downloadSidecar fetches url to dest and checks its SHA-256 against
