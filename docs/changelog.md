@@ -426,6 +426,18 @@ The latest release is
   five minutes while you watch another session. When new messages in the open
   session arrived within ten seconds of the change, AgentsView told the browser
   only about the messages.
+- The sidebar keeps the sessions you scrolled to. In a list of more than 500 rows,
+  every update used to cut the list back to its first 500 rows and move the
+  scroll position.
+- Double-clicking a session title and then clicking elsewhere no longer turns the
+  title into a name of your own, which stopped later titles from the agent from
+  showing. To follow the agent's title again in a session where this happened,
+  rename it to an empty name. While you rename a session with an input method,
+  such as one for Chinese, Enter confirms the candidate instead of saving the
+  unfinished name.
+- Sessions you read in one browser tab stay read when another tab is open. The
+  tab that saved last used to overwrite the reading progress of the others, so
+  unread dots came back.
 - Sessions that stopped mid tool call more than an hour ago no longer drop to
   the bottom of the sidebar below sessions from earlier days. Once a session has
   been idle for an hour, it sorts with the other inactive sessions by its last
