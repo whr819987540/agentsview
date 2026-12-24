@@ -16,8 +16,7 @@ import { AssetsService } from "../api/generated/index.js";
 import { isNotFoundError } from "../api/runtime.js";
 import { IMAGE_UNAVAILABLE } from "./messages.js";
 
-// `style` is left out on purpose: a message that names or pastes one shows it as
-// text, like any other tag the app does not render.
+// The HTML the app renders. TEXT_ONLY_TAGS are left out on purpose.
 const KNOWN_HTML_TAGS = new Set([
   "a",
   "abbr",
@@ -25,7 +24,6 @@ const KNOWN_HTML_TAGS = new Set([
   "area",
   "article",
   "aside",
-  "audio",
   "b",
   "base",
   "bdi",
@@ -34,19 +32,16 @@ const KNOWN_HTML_TAGS = new Set([
   "body",
   "br",
   "button",
-  "canvas",
   "caption",
   "cite",
   "code",
   "col",
   "colgroup",
   "data",
-  "datalist",
   "dd",
   "del",
   "details",
   "dfn",
-  "dialog",
   "div",
   "dl",
   "dt",
@@ -69,7 +64,6 @@ const KNOWN_HTML_TAGS = new Set([
   "hr",
   "html",
   "i",
-  "iframe",
   "img",
   "input",
   "ins",
@@ -85,7 +79,6 @@ const KNOWN_HTML_TAGS = new Set([
   "meta",
   "meter",
   "nav",
-  "noscript",
   "object",
   "ol",
   "optgroup",
@@ -101,9 +94,7 @@ const KNOWN_HTML_TAGS = new Set([
   "ruby",
   "s",
   "samp",
-  "script",
   "section",
-  "select",
   "slot",
   "small",
   "source",
@@ -116,23 +107,97 @@ const KNOWN_HTML_TAGS = new Set([
   "table",
   "tbody",
   "td",
-  "template",
-  "textarea",
   "tfoot",
   "th",
   "thead",
   "time",
-  "title",
   "tr",
   "track",
   "u",
   "ul",
   "var",
-  "video",
   "wbr",
 ]);
 
 const XML_TAG_ESCAPE_RE = /<\/?([A-Za-z][A-Za-z0-9:_-]*)(?:"[^"]*"|'[^']*'|[^"'<>])*?>/g;
+
+/**
+ * Elements a message shows as text, tag and content alike, because their
+ * content would not show: the sanitizer drops it, the HTML parser reads
+ * everything up to the closing tag as raw text, or the browser hides it.
+ * Without a closing tag they would take the rest of the message with them.
+ */
+const TEXT_ONLY_TAGS = [
+  "audio",
+  "canvas",
+  "datalist",
+  "dialog",
+  "frameset",
+  "iframe",
+  "math",
+  "noembed",
+  "noframes",
+  "noscript",
+  "plaintext",
+  "script",
+  "select",
+  "selectedcontent",
+  "style",
+  "template",
+  "textarea",
+  "title",
+  "video",
+  "xmp",
+].join("|");
+
+/** Elements that render, but hide the text after them until they close. So does
+ *  `<details>`, which can close in a later block. */
+const CLOSED_ONLY_TAGS = "meter|progress|rp|svg";
+
+const NAME_END = "(?![\\w:-])";
+const TAG_REST = `(?:"[^"]*"|'[^']*'|[^"'<>])*>`;
+
+/** An HTML block that never closes, which would run to the end of the message. */
+const UNCLOSED_HTML_BLOCK_RE = new RegExp(
+  `^ {0,3}<(?:${[
+    `/?[a-z][\\w:-]*(?!${TAG_REST}|[\\w:-])`,
+    `(${TEXT_ONLY_TAGS}|${CLOSED_ONLY_TAGS}|details)${NAME_END}(?![^]*</\\1\\s*>)`,
+    "!--(?![^]*-->)",
+    "!\\[CDATA\\[(?![^]*\\]\\]>)",
+    "\\?(?![^]*\\?>)",
+    "![a-z](?![^>]*>)",
+  ].join("|")})`,
+  "i",
+);
+
+/** Inline HTML to show as text. An element that closes is matched whole, except
+ *  across a backtick, where the closing tag may sit in inline code. An SVG
+ *  draws only as a block: its shapes are not known inline tags. */
+const INLINE_HTML_TEXT_RE = new RegExp(
+  `^(?:${[
+    `<(${TEXT_ONLY_TAGS}|svg)${NAME_END}${TAG_REST}[^\`]*?</\\1\\s*>`,
+    `</?(?:${TEXT_ONLY_TAGS}|svg)${NAME_END}${TAG_REST}`,
+    `<(${CLOSED_ONLY_TAGS}|details)${NAME_END}${TAG_REST}(?![^]*</\\2\\s*>)`,
+    "<!\\[CDATA\\[[^]*?\\]\\]>",
+    "<\\?[^]*?\\?>",
+  ].join("|")})`,
+  "i",
+);
+
+/** The parts of an HTML block to show as text, after the closed comments and
+ *  drawings (captured first) that stay as they are. */
+const HTML_BLOCK_TEXT_RE = new RegExp(
+  [
+    `(<!--[^]*?-->|<svg${NAME_END}[^]*?</svg\\s*>)`,
+    `<(${TEXT_ONLY_TAGS})${NAME_END}[^]*?</\\2\\s*>`,
+    `</?(?:${TEXT_ONLY_TAGS})${NAME_END}`,
+    `<(${CLOSED_ONLY_TAGS})${NAME_END}(?![^]*</\\3\\s*>)`,
+    "<!--",
+    "<!\\[CDATA\\[",
+    "<\\?",
+  ].join("|"),
+  "gi",
+);
 
 type MarkdownToken = Token & Record<string, unknown>;
 
@@ -763,6 +828,27 @@ function unknownXmlHtmlBoundary() {
   };
 }
 
+/** Show inline HTML that would hide text as text. */
+function hiddenInlineTextExtension(): TokenizerExtension {
+  return {
+    name: "hiddenInlineText",
+    level: "inline",
+    tokenizer(src) {
+      const raw = INLINE_HTML_TEXT_RE.exec(src)?.[0];
+      return raw === undefined ? undefined : { type: "text", raw, text: raw, escaped: false };
+    },
+  };
+}
+
+/** Start no HTML block that never closes, so the rest is parsed as Markdown. */
+function unclosedHtmlBoundary() {
+  return {
+    html(src: string) {
+      return UNCLOSED_HTML_BLOCK_RE.test(src) ? undefined : (false as const);
+    },
+  };
+}
+
 function createParser(renderUnknownXmlBlocksAsPreformatted: boolean): Marked {
   const instance = new Marked({
     gfm: true,
@@ -775,11 +861,13 @@ function createParser(renderUnknownXmlBlocksAsPreformatted: boolean): Marked {
       bashWrapperExtension("bashInput", "bash-input", "!", "shell"),
       bashWrapperExtension("bashStdout", "bash-stdout", "", ""),
       bashWrapperExtension("bashStderr", "bash-stderr", "", ""),
+      hiddenInlineTextExtension(),
     ],
     ...(renderUnknownXmlBlocksAsPreformatted
       ? { tokenizer: { ...unknownXmlHtmlBoundary(), ...unknownXmlParagraphBoundary() } }
       : {}),
   });
+  instance.use({ tokenizer: unclosedHtmlBoundary() });
 
   return instance;
 }
@@ -969,16 +1057,15 @@ function escapeTokenValue(value: unknown): unknown {
   return value;
 }
 
-/** Turn the style tags inside a raw HTML token into text. The parser would read
- *  everything after an unclosed one, such as the rest of the message, as CSS. */
-function escapeStyleTags(html: string): string {
-  return html.replace(/<(?=\/?style(?![\w:-]))/gi, "&lt;");
+/** Turn the parts of an HTML block that would hide text into text. */
+function escapeHiddenText(html: string): string {
+  return html.replace(HTML_BLOCK_TEXT_RE, (part, kept?: string) => kept ?? escapeTagBrackets(part));
 }
 
 function escapeCustomXmlToken(token: MarkdownToken): MarkdownToken {
   if (token.type === "html") {
     if (shouldEscapeCustomXmlLiteral(token.raw)) return toEscapedTextToken(token.raw!);
-    return { ...token, text: escapeStyleTags(token.text as string) };
+    return token.block ? { ...token, text: escapeHiddenText(token.text as string) } : token;
   }
 
   if (
@@ -1032,12 +1119,14 @@ export interface MarkdownRenderOptions {
 }
 
 function showFileLinksAsText(html: string): string {
-  // A template parses without loading anything. File links are replaced before
-  // sanitizing, which would drop `file:`, drive-path, and `name:line` targets.
-  const template = document.createElement("template");
-  template.innerHTML = html;
-  replaceFileLinks(template.content);
-  return template.innerHTML;
+  // An inert document parses without loading anything, and its body, unlike a
+  // template, keeps the text after a leading `<col>`. File links are replaced
+  // before sanitizing, which would drop `file:`, drive-path, and `name:line`
+  // targets.
+  const { body } = document.implementation.createHTMLDocument("");
+  body.innerHTML = html;
+  replaceFileLinks(body);
+  return body.innerHTML;
 }
 
 export function renderMarkdown(text: string, options: MarkdownRenderOptions = {}): string {

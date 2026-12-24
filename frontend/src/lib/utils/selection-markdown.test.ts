@@ -332,6 +332,17 @@ describe("selection-markdown", () => {
     );
   });
 
+  it("copies tags a message shows as text the way they were written", () => {
+    const source =
+      "Why does <textarea> hide **this**?\n\nUse <script>a*b*c</script> and `<title>` here.";
+    const container = document.createElement("div");
+    container.className = "markdown";
+    container.innerHTML = renderMarkdown(source);
+    document.body.appendChild(container);
+
+    expect(selectionToMarkdown(selectElementContents(container))?.markdown).toBe(source);
+  });
+
   it("copies an asset image as the reference it was written with", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("image", { status: 200 })));
     vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:http://127.0.0.1/1234");

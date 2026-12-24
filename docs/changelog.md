@@ -360,6 +360,12 @@ The latest release is
   second Ctrl+C exits at once. The server also stays up while
   `agentsview update` downloads, and stops only for the install. A backup that
   `agentsview switch` could not finish is removed instead of filling the disk.
+- Naming an HTML tag in a message no longer hides what follows it. A sentence
+  such as "why does `<script>` fail", written without backticks, used to cut the
+  message off at the tag, and `<textarea>`, `<select>`, `<title>`, `<iframe>`,
+  an unclosed `<details>`, and an unclosed `<!--` did the same. These now show
+  as text, with the rest of the message after them. Elements that close, such as
+  a complete `<details>` block or SVG drawing, look the same as before.
 - A message that contains an HTML `<style>` tag no longer changes how the rest
   of AgentsView looks. A pasted page with a rule such as
   `body { display: none }` could blank the whole window. The tag and its rules
