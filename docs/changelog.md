@@ -402,6 +402,9 @@ The latest release is
   sidebar's. The count shows only the fork's own prompts. Before, a fork of a
   long session listed every parent prompt back to the parent's first one, with
   nothing to tell them apart.
+- The machine filter in `agentsview clickhouse serve` lists every machine that
+  has sessions, as the local app and `agentsview pg serve` do. It used to leave
+  out a machine whose sessions were all subagents, forks, or empty.
 - A subagent that a fork or continuation started now lists under that session
   in the sidebar, in its own **Subagents** group, as the session tree shows
   it. The sidebar used to put every subagent of a group under the group's
