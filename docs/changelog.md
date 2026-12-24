@@ -422,6 +422,15 @@ The latest release is
   turns it inherited from its parent, and the **User inputs** list works for
   every trashed session. Both used to be empty, even though search found the
   text.
+- A long Claude Code session no longer shows the same message twice after you
+  run `/compact`. This could happen when Claude Code wrote a message at the
+  moment AgentsView was reading the session. Repeated messages already in your
+  archive go away after the next start re-reads your sessions, as long as Claude
+  Code still has the file.
+- Output token totals no longer count a Claude Code reply several times when it
+  called several tools at once. The dashboard's output tokens and sorting
+  sessions by output tokens were too high for these sessions, while their usage
+  and cost were right. Existing sessions are corrected after the next start.
 - A new or changed session no longer goes missing from the sidebar for up to
   five minutes while you watch another session. When new messages in the open
   session arrived within ten seconds of the change, AgentsView told the browser
