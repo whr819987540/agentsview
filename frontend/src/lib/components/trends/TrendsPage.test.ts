@@ -470,6 +470,43 @@ describe("TrendsPage", () => {
     ]);
   });
 
+  it("draws one line and one table row for lines that name the same term", async () => {
+    // Like the server: one series per line, named by the line's first variant.
+    mocks.getApiV1TrendsTerms.mockImplementation((params: GetApiV1TrendsTermsParams) =>
+      Promise.resolve({
+        ...makeResponse(params.from, params.to),
+        buckets: [
+          { date: "2024-01-01", message_count: 10 },
+          { date: "2024-01-08", message_count: 20 },
+        ],
+        series: (params.term ?? []).map((line) => {
+          const variants = line.split("|").map((variant) => variant.trim());
+          return {
+            term: variants[0]!,
+            variants,
+            total: 5,
+            points: [
+              { date: "2024-01-01", count: 2 },
+              { date: "2024-01-08", count: 3 },
+            ],
+          };
+        }),
+      }),
+    );
+    trends.termText = "seam\nseam | joint\nblast radius";
+    component = mount(TrendsPage, { target: document.body });
+    await flushPromises();
+    await tick();
+
+    const lines = [...document.querySelectorAll<SVGPathElement>("[data-trend-hit]")];
+    expect(lines.map((line) => line.dataset.trendHit)).toEqual(["seam", "blast radius"]);
+    const names = [...document.querySelectorAll(".term-name")].map((name) =>
+      name.textContent?.trim(),
+    );
+    expect(names).toEqual(["seam", "blast radius"]);
+    expect(document.querySelector(".variants")?.textContent?.trim()).toBe("seam | joint");
+  });
+
   it("shares lexical Matplotlib colors between chart lines and table terms", async () => {
     settings.chartPalette = "matplotlib";
     mocks.getApiV1TrendsTerms.mockResolvedValueOnce({

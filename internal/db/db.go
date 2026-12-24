@@ -879,9 +879,11 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (260: drop the turns a rewind abandoned from Gemini CLI recordings and
 // Antigravity brain transcripts, and keep the failures brain transcripts log
 // for tool calls. Unscoped.)
+// (261: count the tokens of each Gemini CLI request instead of their increase
+// from the previous one. Unscoped.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 260
+	dataVersion                         = 261
 )
 
 const archiveOnlyVersionBase = 1 << 20

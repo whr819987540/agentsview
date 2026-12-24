@@ -18,7 +18,8 @@ import (
 
 var errGeminiMissingSessionID = errors.New("missing sessionId")
 
-// geminiTokens holds token usage counts from a Gemini message.
+// geminiTokens holds the token usage of the API request behind a Gemini
+// message. Input is the request's whole prompt, the Cached tokens included.
 type geminiTokens struct {
 	Input    int
 	Output   int
@@ -42,12 +43,12 @@ func extractGeminiTokens(msg gjson.Result) geminiTokens {
 }
 
 // normalizedGeminiTokenUsage maps Gemini's token counts onto the
-// Anthropic-style shape used by usage and cost queries. Thoughts
-// tokens are billed at the output rate, so they fold into
-// output_tokens here.
+// Anthropic-style shape used by usage and cost queries, where input_tokens
+// leaves out cached tokens. Thoughts tokens are billed at the output rate, so
+// they fold into output_tokens here.
 func normalizedGeminiTokenUsage(tok geminiTokens) jsontext.Value {
 	payload := map[string]int{
-		"input_tokens":            tok.Input,
+		"input_tokens":            max(tok.Input-tok.Cached, 0),
 		"output_tokens":           tok.Output + tok.Thoughts,
 		"cache_read_input_tokens": tok.Cached,
 	}
@@ -149,7 +150,9 @@ func parseGeminiJSONL(
 		summary     string
 		records     = make([]geminiRecord, 0)
 		recordIDs   = make(map[string]int)
-		rewound     bool
+		// rewritten reports that a stored message may have to change in a way
+		// sync does not complete in place.
+		rewritten bool
 	)
 	for len(data) > 0 {
 		line, rest, _ := bytes.Cut(data, []byte("\n"))
@@ -201,7 +204,7 @@ func parseGeminiJSONL(
 				records[i].rewound = true
 				delete(recordIDs, records[i].Get("id").Str)
 			}
-			rewound = true
+			rewritten = true
 			continue
 		}
 
@@ -218,6 +221,11 @@ func parseGeminiJSONL(
 			// (user vs gemini); collisions would silently flip the
 			// slot's role while keeping its chronological position.
 			if idx, ok := recordIDs[msgID]; ok {
+				// Gemini repeats a reply when its tokens arrive after it.
+				if rec.Get("tokens").Exists() &&
+					!records[idx].Get("tokens").Exists() {
+					rewritten = true
+				}
 				records[idx].Result = rec
 				continue
 			}
@@ -249,8 +257,7 @@ func parseGeminiJSONL(
 		sessionID, startTime, lastUpdated,
 		summary, messages,
 	)
-	// The abandoned messages may already be stored.
-	sess.ForkedDAG = rewound
+	sess.ForkedDAG = rewritten
 	return sess, messages, nil
 }
 
@@ -289,7 +296,7 @@ func parseGeminiMessage(
 		ToolResults:   trs,
 		Model:         msg.Get("model").String(),
 		TokenUsage:    tokenUsage,
-		ContextTokens: tok.Input + tok.Cached,
+		ContextTokens: tok.Input,
 		OutputTokens:  tok.Output + tok.Thoughts,
 		HasContextTokens: tokResult.Get("input").Exists() ||
 			tokResult.Get("cached").Exists(),
@@ -323,49 +330,6 @@ func parseGeminiMessage(
 	return []ParsedMessage{parsed}
 }
 
-func applyGeminiCumulativeDeltas(messages []ParsedMessage) {
-	var prevInput, prevCached int
-	for i := range messages {
-		if !messages[i].HasContextTokens {
-			continue
-		}
-
-		var usage struct {
-			Input  int `json:"input_tokens"`
-			Output int `json:"output_tokens"`
-			Cached int `json:"cache_read_input_tokens"`
-		}
-		if messages[i].TokenUsage != nil {
-			_ = json.Unmarshal(messages[i].TokenUsage, &usage)
-		}
-
-		inputDelta := usage.Input - prevInput
-		cachedDelta := usage.Cached - prevCached
-		if inputDelta < 0 {
-			inputDelta = usage.Input
-		}
-		if cachedDelta < 0 {
-			cachedDelta = usage.Cached
-		}
-
-		messages[i].ContextTokens = inputDelta + cachedDelta
-
-		if messages[i].TokenUsage != nil {
-			payload := map[string]int{
-				"input_tokens":            inputDelta,
-				"output_tokens":           usage.Output,
-				"cache_read_input_tokens": cachedDelta,
-			}
-			if raw, err := json.Marshal(payload, json.Deterministic(true)); err == nil {
-				messages[i].TokenUsage = raw
-			}
-		}
-
-		prevInput = usage.Input
-		prevCached = usage.Cached
-	}
-}
-
 func buildGeminiSession(
 	path, project, machine string,
 	info os.FileInfo,
@@ -374,7 +338,6 @@ func buildGeminiSession(
 	summary string,
 	messages []ParsedMessage,
 ) *ParsedSession {
-	applyGeminiCumulativeDeltas(messages)
 	// Gemini CLI shows its generated summary as the session's name.
 	sessionName := strings.TrimSpace(summary)
 	var firstMessage string

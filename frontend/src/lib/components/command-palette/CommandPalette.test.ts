@@ -705,6 +705,35 @@ describe("CommandPalette", () => {
     unmount(component);
   });
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "leaves the result keys to an input method that is composing (%o)",
+    async (composing) => {
+      const component = mount(CommandPalette, { target: document.body });
+      await tick();
+      const first = activeCell();
+      const press = (key: string) =>
+        document
+          .querySelector<HTMLInputElement>(".palette-input")!
+          .dispatchEvent(
+            new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...composing }),
+          );
+
+      press("ArrowDown");
+      await tick();
+      expect(activeCell()).toBe(first);
+      press("Enter");
+      await tick();
+      expect(mockRouter.navigateToSession).not.toHaveBeenCalled();
+      press("Escape");
+      expect(mockUi.activeModal).toBe("commandPalette");
+
+      pressOnInput("Enter");
+      await tick();
+      expect(mockRouter.navigateToSession).toHaveBeenCalledExactlyOnceWith("s1");
+      await unmount(component);
+    },
+  );
+
   it("moves to the copy cell past the end of the query and copies with Enter", async () => {
     mockSearchStore.results = [
       makeSearchResult({ session_id: "codex:first0000000" }),

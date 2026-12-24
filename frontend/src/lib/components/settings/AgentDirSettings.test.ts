@@ -26,8 +26,8 @@ function type(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function press(input: HTMLInputElement, key: string) {
-  input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+function press(input: HTMLInputElement, key: string, init: KeyboardEventInit = {}) {
+  input.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
 }
 
 /** Stands in for the server: a saved list replaces the agent's folders,
@@ -703,6 +703,30 @@ describe("AgentDirSettings", () => {
     const component = mount(AgentDirSettings, { target: document.body });
     await tick();
     expect(document.body.textContent).toContain("No scan folders configured");
+    await unmount(component);
+  });
+
+  it.each([
+    { field: "an edited scan folder", label: "Claude Code scan folder /sessions/claude" },
+    { field: "a new scan folder", label: "New Claude Code scan folder" },
+    { field: "a new home", label: "New Claude Code home directory" },
+  ])("saves $field only once its name is confirmed in an input method", async ({ label }) => {
+    const save = vi.spyOn(settings, "save").mockResolvedValue(true);
+    const component = mount(AgentDirSettings, { target: document.body });
+    await tick();
+    type(field(label), "/sessions/ceshi");
+
+    press(field(label), "Enter", { isComposing: true });
+    press(field(label), "Enter", { keyCode: 229 });
+    await tick();
+    expect(save).not.toHaveBeenCalled();
+    expect(field(label).value).toBe("/sessions/ceshi");
+
+    type(field(label), "/sessions/测试");
+    press(field(label), "Enter");
+    await tick();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(save.mock.calls[0])).toContain("/sessions/测试");
     await unmount(component);
   });
 

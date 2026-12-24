@@ -14,6 +14,7 @@
   } from "../../utils/agents.js";
   import type { GroupMode } from "../sidebar/session-list-utils.js";
   import { CheckIcon, FunnelIcon } from "../../icons.js";
+  import { isComposingKey } from "../../search/find-input.js";
   import BranchPicker from "../shared/BranchPicker.svelte";
   import { searchBranches } from "../../api/client.js";
   import {
@@ -96,7 +97,7 @@
   });
 
   function onLabelKeydown(event: KeyboardEvent) {
-    if (event.key !== "Enter" || event.isComposing) return;
+    if (event.key !== "Enter" || isComposingKey(event)) return;
     event.preventDefault();
     if (!labelDraft.trim()) return;
     sessions.addLabelFilter(labelDraft);
@@ -104,7 +105,7 @@
   }
 
   function onPRKeydown(event: KeyboardEvent) {
-    if (event.key !== "Enter" || event.isComposing) return;
+    if (event.key !== "Enter" || isComposingKey(event)) return;
     event.preventDefault();
     if (!prDraft.trim()) return;
     sessions.setPRFilter(prDraft);

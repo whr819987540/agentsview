@@ -96,26 +96,46 @@
   /** The wide search field's FitStages stage. */
   let searchStage = $state(0);
 
+  // The control that has the keyboard focus, or had it when CSS hid it. The
+  // browser takes the focus from a hidden control, often before the phone
+  // query reports the new width, and then the active element is the body.
+  let lastFocused: HTMLElement | null = null;
+
+  /** False for a control that left the DOM or that CSS hides. */
+  function isShown(control: HTMLElement): boolean {
+    return control.getClientRects().length > 0;
+  }
+
+  function trackFocus(event: FocusEvent) {
+    if (!(event.target instanceof HTMLElement)) return;
+    if (event.type === "focusin") lastFocused = event.target;
+    // The reader left a control that is still there.
+    else if (event.relatedTarget === null && isShown(event.target)) lastFocused = null;
+  }
+
   // Crossing the phone width, or the wide field changing stage, replaces or
   // hides header controls. Hand keyboard focus to the control that stands in
   // for the one that had it.
   $effect.pre(() => {
-    const narrow = phone.current;
+    void phone.current;
     void searchStage;
-    const focused = document.activeElement;
-    if (!(focused instanceof HTMLElement)) return;
+    const active = document.activeElement;
+    const focused = active === document.body ? lastFocused : active;
+    // A control that already left the DOM lost the focus before this change,
+    // for example a menu row whose menu closed.
+    if (!(focused instanceof HTMLElement) || !focused.isConnected) return;
     let standIn: string;
     if (focused.matches(".search-hint")) standIn = "header .search-hint";
     else if (focused.matches(".header-home, .header-btn, .import-btn, .pill, .overflow-item")) {
       standIn = ".overflow-btn";
     } else return;
     void tick().then(() => {
-      // CSS hides Home at phone width; the rest leave the DOM.
-      if (focused.isConnected && !(narrow && focused.matches(".header-home"))) return;
-      const next =
-        document.querySelector<HTMLElement>(standIn) ??
-        document.querySelector<HTMLElement>(".header-home");
-      next?.focus();
+      if (isShown(focused)) return;
+      // With an open session the wide bar keeps More actions, hidden by CSS.
+      for (const selector of [standIn, ".header-home"]) {
+        const next = document.querySelector<HTMLElement>(selector);
+        if (next && isShown(next)) return next.focus();
+      }
     });
   });
 
@@ -635,6 +655,8 @@
   </button>
   {/if}
 {/snippet}
+
+<svelte:document onfocusin={trackFocus} onfocusout={trackFocus} />
 
 <TopBar
   {tabs}

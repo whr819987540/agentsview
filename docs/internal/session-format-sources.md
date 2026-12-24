@@ -2622,10 +2622,34 @@ fixtures retain this field; missing identities remain source-local.
   [chatRecordingService.ts](https://github.com/google-gemini/gemini-cli/blob/acae7124bdd849e554eaa5e090199a0cf08cd782/packages/core/src/services/chatRecordingService.ts)
   and
   [session management](https://github.com/google-gemini/gemini-cli/blob/acae7124bdd849e554eaa5e090199a0cf08cd782/docs/cli/session-management.md).
-- **Usage and cost:** Message usage stores input, output, cached, thoughts,
-  tool, and total tokens derived from Gemini API usage metadata. Some records
-  are cumulative or streamed, so Agentsview normalizes deltas. Model IDs are
-  available; monetary cost is catalog-derived.
+- **Usage and cost:** Each `gemini` message holds the tokens of its own API
+  request, reverified 2026-12-24 at `v0.8.0`, the pinned commit, and
+  `65067659`. `recordMessageTokens` copies `input` from `promptTokenCount`,
+  `cached` from `cachedContentTokenCount`, `output` from
+  `candidatesTokenCount`, `thoughts`, `tool` from `toolUsePromptTokenCount`,
+  and `total`. They are not running totals: Gemini CLI's own
+  [uiTelemetry.ts](https://github.com/google-gemini/gemini-cli/blob/acae7124bdd849e554eaa5e090199a0cf08cd782/packages/core/src/telemetry/uiTelemetry.ts)
+  adds `input` up over a resumed session's messages and takes the uncached
+  part as `prompt - cached`. The prompt size
+  [includes the cached tokens](https://ai.google.dev/api/generate-content).
+  In the session reported in
+  [#348](https://github.com/kenn-io/agentsview/issues/348), the last message
+  has `input` 109,007, `cached` 108,219, `output` 99, and `total` 109,106,
+  while `/stats` counts over two million input tokens. `input` rises from
+  message to message because each request sends the conversation again.
+  Agentsview stores `input - cached` as uncached input, `cached` as cache
+  reads, `output + thoughts` as output, and `input` as the message's context
+  size. Until data version 261 it stored the difference from the previous
+  message instead (#837), which left out most cache reads and part of the
+  input. Upstream still does; see
+  [merge preferences](../fork/merge-preferences.md). `tool` tokens are outside
+  `input`, and Agentsview does not count them: a recording does not say which
+  built-in tool they came from, and Google
+  [bills some and not others](https://ai.google.dev/gemini-api/docs/pricing)
+  as input. Model IDs are available; monetary cost is catalog-derived. When a
+  reply is written again with the tokens it lacked, live sync replaces the
+  stored messages, so the tokens count once
+  (`TestSyncGeminiStoresTokensOfRewrittenReply`).
 - **Usage-only records (checked 2026-11-11 at the pinned commit, low
   priority):**
   [geminiChat.ts](https://github.com/google-gemini/gemini-cli/blob/acae7124bdd849e554eaa5e090199a0cf08cd782/packages/core/src/core/geminiChat.ts#L1306-L1322)

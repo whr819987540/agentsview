@@ -156,3 +156,24 @@ describe("TrendsStore default range", () => {
     expect(spanDays).toBe(365);
   });
 });
+
+describe("TrendsStore.terms", () => {
+  it.each([
+    { name: "a line written twice", text: "seam\nseam", terms: ["seam"] },
+    {
+      name: "lines that share their first variant",
+      text: "seam\nblast radius\n Seam | joint | SEAM\nseam|joint|weld",
+      terms: ["seam | joint | weld", "blast radius"],
+    },
+    {
+      name: "lines that share only a later variant",
+      text: "seam | joint\nweld|joint",
+      terms: ["seam | joint", "weld|joint"],
+    },
+    { name: "blank lines", text: "\n  \n | \nseam", terms: ["seam"] },
+  ])("sends one entry per term for $name", async ({ text, terms }) => {
+    trends.termText = text;
+    await trends.fetchTerms();
+    expect(vi.mocked(TrendsService.getApiV1TrendsTerms).mock.lastCall?.[0]?.term).toEqual(terms);
+  });
+});

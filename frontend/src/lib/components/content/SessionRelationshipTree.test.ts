@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { render } from "@testing-library/svelte";
 import { mount, tick, unmount } from "svelte";
 import type { Session } from "../../api/types/core.js";
 import type {
@@ -24,6 +25,7 @@ vi.mock("../../api/inputTree.js", () => ({
 import { m } from "../../i18n/index.js";
 import { router } from "../../stores/router.svelte.js";
 import { messages } from "../../stores/messages.svelte.js";
+import { sessions } from "../../stores/sessions.svelte.js";
 import { ui } from "../../stores/ui.svelte.js";
 // @ts-ignore
 import SessionRelationshipTree from "./SessionRelationshipTree.svelte";
@@ -220,6 +222,9 @@ describe("SessionRelationshipTree", () => {
     ui.setSessionTreeHeight(280);
     ui.setSessionTreeView("sessions");
     messages.clear();
+    sessions.childSessions = new Map();
+    sessions.sessions = [];
+    sessions.activeSessionId = null;
     ui.activeModal = null;
     ui.clearScrollState();
     vi.restoreAllMocks();
@@ -1009,6 +1014,183 @@ describe("SessionRelationshipTree", () => {
     });
   });
 
+  describe("live updates", () => {
+    // A session with one row per child ID, each child holding `count` messages.
+    function family(childIds: string[], count = 2): SessionTreeResponse {
+      return {
+        active_session_id: "root",
+        truncated: false,
+        root: {
+          session: makeSession("root", { relationship_type: "" }),
+          depth: 0,
+          is_active: true,
+          is_leaf: childIds.length === 0,
+          is_branch_start: childIds.length > 1,
+          children: childIds.map((id) => ({
+            session: makeSession(id, { relationship_type: "subagent", message_count: count }),
+            depth: 1,
+            is_active: false,
+            is_leaf: true,
+            is_branch_start: false,
+            children: [],
+          })),
+        },
+      };
+    }
+
+    // What the app does with each live update of the open session.
+    function childrenReloaded(ids: string[], count = 2) {
+      sessions.childSessions = new Map(
+        ids.map((id) => [id, makeSession(id, { message_count: count })]),
+      );
+    }
+
+    const nodes = () =>
+      [...document.querySelectorAll(".tree-node")].map((node) => node.getAttribute("href"));
+
+    async function openRoot() {
+      component = mount(SessionRelationshipTree, {
+        target: document.body,
+        props: { sessionId: "root" },
+      });
+      await flush();
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("shows a subagent that starts while the session is open", async () => {
+      mocks.fetchSessionTree.mockResolvedValue(family([]));
+      await openRoot();
+      expect(nodes()).toEqual([]);
+
+      mocks.fetchSessionTree.mockResolvedValue(family(["agent-1"]));
+      childrenReloaded(["agent-1"]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(nodes()).toEqual(["/sessions/root", "/sessions/agent-1"]);
+    });
+
+    it("reads a quiet session's tree again as soon as it changes", async () => {
+      mocks.fetchSessionTree.mockResolvedValue(family([]));
+      await openRoot();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mocks.fetchSessionTree).toHaveBeenCalledTimes(1);
+
+      mocks.fetchSessionTree.mockResolvedValue(family(["agent-1"]));
+      childrenReloaded(["agent-1"]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(nodes()).toEqual(["/sessions/root", "/sessions/agent-1"]);
+    });
+
+    it("reads at most once per interval while messages keep arriving", async () => {
+      let count = 2;
+      mocks.fetchSessionTree.mockImplementation(async () => family(["agent-1"], count));
+      await openRoot();
+
+      while (count < 22) {
+        count++;
+        childrenReloaded(["agent-1"], count);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(mocks.fetchSessionTree.mock.calls.length).toBeGreaterThan(1);
+      expect(mocks.fetchSessionTree.mock.calls.length).toBeLessThanOrEqual(5);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(document.querySelector('a[href="/sessions/agent-1"]')?.textContent).toContain(
+        "22 messages",
+      );
+    });
+
+    it("follows the message count of the open session", async () => {
+      const read = (count: number) => {
+        const tree = family(["agent-1"]);
+        tree.root.session.message_count = count;
+        return tree;
+      };
+      mocks.fetchSessionTree.mockResolvedValue(read(2));
+      await openRoot();
+
+      mocks.fetchSessionTree.mockResolvedValue(read(3));
+      sessions.sessions = [makeSession("root", { message_count: 3 })];
+      sessions.activeSessionId = "root";
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(document.querySelector('a[href="/sessions/root"]')?.textContent).toContain(
+        "3 messages",
+      );
+    });
+
+    it("does not read again for messages in a session without relatives", async () => {
+      mocks.fetchSessionTree.mockResolvedValue(family([]));
+      await openRoot();
+      sessions.sessions = [makeSession("root", { message_count: 3 })];
+      sessions.activeSessionId = "root";
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mocks.fetchSessionTree).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not read again for children the tree already shows", async () => {
+      mocks.fetchSessionTree.mockResolvedValue(family(["agent-1"]));
+      await openRoot();
+      childrenReloaded(["agent-1"]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mocks.fetchSessionTree).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not keep reading for a child the tree leaves out", async () => {
+      mocks.fetchSessionTree.mockImplementation(async () => family(["agent-1"]));
+      await openRoot();
+      childrenReloaded(["agent-1", "over-the-limit"]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(mocks.fetchSessionTree).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the tree on screen during a re-read and after a failed one", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      mocks.fetchSessionTree.mockResolvedValue(family(["agent-1"]));
+      await openRoot();
+      const row = document.querySelector('a[href="/sessions/agent-1"]');
+      expect(row).not.toBeNull();
+
+      let fail!: (err: Error) => void;
+      mocks.fetchSessionTree.mockImplementation(() => new Promise((_, reject) => (fail = reject)));
+      childrenReloaded(["agent-1", "agent-2"]);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(mocks.fetchSessionTree).toHaveBeenCalledTimes(2);
+      expect(document.querySelector('a[href="/sessions/agent-1"]')).toBe(row);
+
+      fail(new Error("offline"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(error).toHaveBeenCalled();
+      expect(document.querySelector('a[href="/sessions/agent-1"]')).toBe(row);
+    });
+
+    it("drops the read of the session it leaves", async () => {
+      const reads: { signal: AbortSignal; land: (tree: SessionTreeResponse) => void }[] = [];
+      mocks.fetchSessionTree.mockImplementation(
+        (_id: string, { signal }: { signal: AbortSignal }) =>
+          new Promise((land) => reads.push({ signal, land })),
+      );
+      const view = render(SessionRelationshipTree, { sessionId: "root" });
+      await flush();
+      await view.rerender({ sessionId: "other" });
+      expect(reads).toHaveLength(2);
+      expect(reads[0]!.signal.aborted).toBe(true);
+      expect(reads[1]!.signal.aborted).toBe(false);
+
+      reads[0]!.land(family(["agent-1"]));
+      await flush();
+      expect(nodes()).toEqual([]);
+
+      view.unmount();
+      expect(reads[1]!.signal.aborted).toBe(true);
+    });
+  });
+
   describe("active node scrolling", () => {
     const ROW_HEIGHT = 50;
     const LIST_HEIGHT = 200;
@@ -1081,6 +1263,30 @@ describe("SessionRelationshipTree", () => {
       // Row 9 spans 450-500px; centering it in a 200px list puts the top
       // of the view at 450 - (200 - 50) / 2.
       expect(getList().scrollTop).toBe(375);
+    });
+
+    it("leaves the list where the reader scrolled it when a live update re-reads the tree", async () => {
+      vi.useFakeTimers();
+      try {
+        mocks.fetchSessionTree.mockResolvedValue(makeWideTree(12, 9));
+        component = mount(SessionRelationshipTree, {
+          target: document.body,
+          props: { sessionId: "node-9" },
+        });
+        await flush();
+        await tick();
+        getList().scrollTop = 40;
+
+        mocks.fetchSessionTree.mockResolvedValue(makeWideTree(13, 9));
+        sessions.childSessions = new Map([["node-12", makeSession("node-12")]]);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await tick();
+
+        expect(document.querySelectorAll(".tree-node")).toHaveLength(13);
+        expect(getList().scrollTop).toBe(40);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("leaves the list at the top when the active node is already visible", async () => {

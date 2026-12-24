@@ -30,7 +30,7 @@ import { router } from "../../stores/router.svelte.js";
 import { browserSync } from "../../stores/browserSync.svelte.js";
 import { setLocale } from "../../i18n/index.js";
 import type { Session } from "../../api/types.js";
-import { stubMatchMediaWidth } from "../../test/media.js";
+import { matchesWidth, stubMatchMediaWidth } from "../../test/media.js";
 
 // @ts-ignore
 import AppHeader from "./AppHeader.svelte";
@@ -826,6 +826,104 @@ describe("AppHeader export actions", () => {
       expect(more.getAttribute("aria-label")).toContain("Claude.ai Sync is running");
       expect(more.querySelector(".sync-spinner")).not.toBeNull();
       expect(document.querySelector(".import-btn")).toBeNull();
+    });
+  });
+
+  // The browser takes the focus from a control that CSS hides. That can happen
+  // before or after the media query reports the new width.
+  describe.each([
+    ["before", true],
+    ["after", false],
+  ])("keyboard focus when a hidden control loses it %s the media change", (_name, early) => {
+    const original = window.matchMedia;
+    const changes = new Set<EventListener>();
+    let width = 800;
+
+    beforeEach(() => {
+      sessions.activeSessionId = null;
+      window.matchMedia = ((query: string) => ({
+        get matches() {
+          return matchesWidth(query, width);
+        },
+        media: query,
+        addEventListener: (_type: string, listener: EventListener) => changes.add(listener),
+        removeEventListener: (_type: string, listener: EventListener) => changes.delete(listener),
+      })) as unknown as typeof window.matchMedia;
+      // jsdom has no layout. These are the header's own media rules.
+      vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        const hidden =
+          !this.isConnected ||
+          (width <= 640 ? this.closest(".header-home") : this.closest(".overflow-wrap"));
+        return (hidden ? [] : [new DOMRect(0, 0, 10, 10)]) as unknown as DOMRectList;
+      });
+    });
+
+    afterEach(() => {
+      window.matchMedia = original;
+      vi.mocked(HTMLElement.prototype.getClientRects).mockRestore();
+      changes.clear();
+    });
+
+    async function open(at: number) {
+      width = at;
+      component = mount(AppHeader, { target: document.body });
+      await tick();
+    }
+
+    async function resize(to: number) {
+      width = to;
+      const active = document.activeElement as HTMLElement;
+      const hide = () => {
+        if (active.isConnected && active.getClientRects().length === 0) active.blur();
+      };
+      if (early) hide();
+      for (const listener of [...changes]) listener(new Event("change"));
+      await tick();
+      hide();
+      await tick();
+    }
+
+    const home = () => document.querySelector<HTMLElement>(".header-home")!;
+    const more = () => document.querySelector<HTMLElement>(".overflow-btn")!;
+
+    it("moves from Home to More actions on a phone, and back", async () => {
+      await open(800);
+      home().focus();
+      await resize(390);
+      expect(document.activeElement).toBe(more());
+      await resize(800);
+      expect(document.activeElement).toBe(home());
+    });
+
+    it.each([
+      ["without a session", null, "Settings"],
+      ["with an open session", "sess-123", "Settings"],
+      ["with an open session", "sess-123", "Toggle sort order"],
+      ["with an open session", "sess-123", "Layout"],
+    ])("moves from a More actions row to Home %s", async (_name, id, row) => {
+      sessions.activeSessionId = id;
+      await open(390);
+      await openMoreActions();
+      menuItem(row)!.focus();
+      await resize(800);
+      expect(document.activeElement).toBe(home());
+    });
+
+    it("leaves the focus alone after the reader moved it out of the header", async () => {
+      await open(800);
+      home().focus();
+      home().blur();
+      await resize(390);
+      expect(document.activeElement).toBe(document.body);
+
+      await openMoreActions();
+      menuItem("Settings")!.focus();
+      menuItem("Settings")!.click();
+      await tick();
+      await resize(800);
+      expect(document.activeElement).toBe(document.body);
     });
   });
 

@@ -395,6 +395,11 @@ Matching is case-insensitive. Single-word matchers honor word boundaries — `ca
 won't match `catalog`. Multi-word matchers match as substrings. Each line
 accepts up to 8 variants.
 
+A term is named after the first variant on its line. Lines that start with the
+same variant, ignoring case, count as one term with the variants of all of
+them, so `seam` and `seam | joint` draw one line for `seam | joint`. The
+8-variant limit applies to the combined term.
+
 The chart panel uses one color per term. Hover a line to highlight that term's
 series and draw point markers at each bucket; for exact per-bucket counts,
 switch granularities or read off the y-axis. The companion table below the chart
@@ -753,7 +758,9 @@ after. These markers come from the local archive, so a server reading a
 PostgreSQL or ClickHouse replica does not show them.
 
 Open **Analysis** on a session with forks, continuations, or subagents to see
-its session tree. When the session has forks or continuations, switch the tree
+its session tree. While the session is open, new forks and subagents and new
+message counts appear in the tree, within about 5 seconds when the session is
+busy. When the session has forks or continuations, switch the tree
 to **Inputs** to see the prompts of its fork family as one tree. The family
 holds the forks and the continuations of a session, such as a Claude Code
 session you moved to the background. A family linked only by continuations has
@@ -1044,6 +1051,11 @@ File links in message text, skill blocks, and pinned messages render as
 non-clickable inline code (with differing link targets shown beside them in
 gray), while web links and AgentsView session and message links remain
 clickable.
+
+HTML in message text renders as HTML, but it cannot restyle AgentsView. A
+`<style>` tag shows as text with its rules, and inline styles cannot take
+content out of its place in the message (`position`, `transform`, `translate`,
+and `scale` are dropped).
 
 Inline `<teammate-message>` content and messages from teammate session ancestry
 carry a **Teammate** label, keeping peer-agent replies separate from user

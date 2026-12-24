@@ -2,6 +2,7 @@
   import { Button, IconButton, TextInput, Toggle } from "@kenn-io/kit-ui";
   import { EyeIcon, EyeOffIcon, XIcon } from "../../icons.js";
   import { m } from "../../i18n/index.js";
+  import { isComposingKey } from "../../search/find-input.js";
   import { sessions } from "../../stores/sessions.svelte.js";
   import { settings, type SessionProvider } from "../../stores/settings.svelte.js";
 
@@ -338,7 +339,7 @@
                   oninput={(value) => setScanDraft(key, value)}
                   onblur={() => void commitScanEdit(provider, dir)}
                   onkeydown={(e) => {
-                    if (e.key === "Enter") void commitScanEdit(provider, dir);
+                    if (e.key === "Enter" && !isComposingKey(e)) void commitScanEdit(provider, dir);
                   }}
                 />
                 {/key}
@@ -376,7 +377,7 @@
                 value={scanDrafts[newKey] ?? ""}
                 oninput={(value) => setScanDraft(newKey, value)}
                 onkeydown={(e) => {
-                  if (e.key === "Enter") void addScanDir(provider);
+                  if (e.key === "Enter" && !isComposingKey(e)) void addScanDir(provider);
                 }}
               />
               <Button
@@ -448,7 +449,9 @@
                   homeDrafts[provider.id] = value;
                 }}
                 onkeydown={(e) => {
-                  if (e.key === "Enter") void addHome(provider.id, provider.homes);
+                  if (e.key === "Enter" && !isComposingKey(e)) {
+                    void addHome(provider.id, provider.homes);
+                  }
                 }}
               />
               <Button

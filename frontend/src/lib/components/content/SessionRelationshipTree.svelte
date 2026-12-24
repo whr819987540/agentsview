@@ -6,7 +6,7 @@
     type SplitResizeEvent,
   } from "@kenn-io/kit-ui";
   import PaneDivider from "../shared/PaneDivider.svelte";
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { fetchSessionTree } from "../../api/sessionTree.js";
   import type { Session } from "../../api/types/core.js";
   import type {
@@ -17,6 +17,7 @@
   import { m } from "../../i18n/index.js";
   import { Maximize2Icon } from "../../icons.js";
   import { router } from "../../stores/router.svelte.js";
+  import { sessions } from "../../stores/sessions.svelte.js";
   import { ui, type SessionTreeView } from "../../stores/ui.svelte.js";
   import { formatNumber } from "../../utils/format.js";
   import SessionInputTree from "./SessionInputTree.svelte";
@@ -33,26 +34,48 @@
 
   let { sessionId }: Props = $props();
 
-  let tree = $state<SessionTreeResponse | null>(null);
-  let requestSerial = 0;
+  // The server walks the whole family to build a tree, so a session that keeps
+  // changing re-reads it no more often than this.
+  const REFRESH_INTERVAL_MS = 5_000;
+
+  let tree = $state.raw<SessionTreeResponse | null>(null);
+  const hasTree = $derived(tree !== null);
+  let treeRead = $state.raw<AbortController | null>(null);
+  let lastReadEndedAt = 0;
+  // What `outdated` was when the last read started. A read that leaves it the
+  // same, as for a child the tree has no room for, is not worth repeating.
+  let outdatedAtRead = "";
+
+  // Keeps the tree on screen until the new one lands, and when a read fails.
+  async function readTree() {
+    treeRead?.abort();
+    const read = new AbortController();
+    treeRead = read;
+    outdatedAtRead = outdated;
+    try {
+      const next = await fetchSessionTree(sessionId, { signal: read.signal });
+      if (treeRead === read) tree = next;
+    } catch (err) {
+      if (treeRead === read) console.error("failed to load session tree", err);
+    } finally {
+      if (treeRead === read) {
+        lastReadEndedAt = Date.now();
+        treeRead = null;
+      }
+    }
+  }
 
   $effect(() => {
-    const id = sessionId;
-    const serial = ++requestSerial;
-    tree = null;
-
-    fetchSessionTree(id)
-      .then((next) => {
-        if (serial === requestSerial) {
-          tree = next;
-        }
-      })
-      .catch((err) => {
-        if (serial === requestSerial) {
-          tree = null;
-        }
-        console.error("failed to load session tree", err);
-      });
+    void sessionId;
+    untrack(() => {
+      tree = null;
+      void readTree();
+    });
+    return () => {
+      const read = untrack(() => treeRead);
+      treeRead = null;
+      read?.abort();
+    };
   });
 
   function flattenTree(node: SessionTreeNode): SessionTreeNode[] {
@@ -64,12 +87,36 @@
   }
 
   let rows = $derived(tree ? flattenTree(tree.root) : []);
+  let visible = $derived(rows.length > 1);
+
+  // Live updates reload the open session and its direct children. This names
+  // the ones the tree lacks or shows with another message count. A session
+  // without relatives has no tree to update, so only new children count.
+  const outdated = $derived.by(() => {
+    const shown = new Map(
+      rows.map(({ session }) => [session.id, session.message_count]),
+    );
+    const live = [...sessions.childSessions.values()];
+    const active = sessions.activeSession;
+    if (visible && active?.id === sessionId) live.push(active);
+    return live
+      .filter((session) => shown.get(session.id) !== session.message_count)
+      .map((session) => `${session.id}:${session.message_count}`)
+      .join(" ");
+  });
+
+  $effect(() => {
+    if (treeRead || !outdated || outdated === outdatedAtRead) return;
+    const wait = lastReadEndedAt + REFRESH_INTERVAL_MS - Date.now();
+    const timer = setTimeout(() => void readTree(), Math.max(0, wait));
+    return () => clearTimeout(timer);
+  });
+
   // The input view needs a fork or continuation that links the session's
   // inputs to another session's; other sessions show only the session view.
   let hasFamily = $derived(
     tree ? inForkFamily(tree.root, tree.active_session_id) : false,
   );
-  let visible = $derived(rows.length > 1);
   let view = $derived<SessionTreeView>(
     hasFamily ? ui.sessionTreeView : "sessions",
   );
@@ -119,15 +166,15 @@
     return () => observer.disconnect();
   });
 
-  // Each loaded tree starts scrolled to the top, so bring the active
-  // session's node into view when it is below the height limit.
+  // Each session's tree starts scrolled to the top, so bring the active
+  // session's node into view when it is below the height limit. A re-read
+  // leaves the scroll position alone.
   $effect(() => {
     const list = listElement;
-    const loaded = tree;
-    if (!list || !loaded) return;
+    if (!list || !hasTree) return;
     // Let the height limit settle against the measured column first.
     void tick().then(() => {
-      if (listElement === list && tree === loaded) {
+      if (listElement === list) {
         scrollActiveNodeIntoView(list);
       }
     });

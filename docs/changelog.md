@@ -17,7 +17,7 @@ The latest release is
   upgrade notes, such as the removal of the DuckDB mirror in 0.48.0 and the new
   built-in semantic search model in 0.52.0. Version numbers in those notes are
   upstream's: this build has HTTP API version 89, ClickHouse schema version 17,
-  and parser data version 260, and its `GET /api/v1/usage/hourly` returns the
+  and parser data version 261, and its `GET /api/v1/usage/hourly` returns the
   response described in [Hourly usage API](/docs/token-usage/#hourly-usage-api).
   The first start after you update re-parses every session once, which can take
   a while on a large archive. Stars, folders, and ended and later marks stay as
@@ -360,6 +360,12 @@ The latest release is
   second Ctrl+C exits at once. The server also stays up while
   `agentsview update` downloads, and stops only for the install. A backup that
   `agentsview switch` could not finish is removed instead of filling the disk.
+- A message that contains an HTML `<style>` tag no longer changes how the rest
+  of AgentsView looks. A pasted page with a rule such as
+  `body { display: none }` could blank the whole window. The tag and its rules
+  now show as text, and so does the rest of the message, which used to vanish
+  after a `<style>` without a closing tag. Inline styles in a message can no
+  longer place its content over the app.
 - Antigravity CLI conversations show every prompt you sent, in the order you
   sent it. A short prompt, or the prompt that started a conversation, used to
   go missing so the conversation opened with an answer, or showed a
@@ -372,6 +378,13 @@ The latest release is
   appear in the transcript next to the prompt you sent instead, often as a
   duplicate, and counted as a turn. A prompt that the conversation lost
   without a recorded rewind still shows in the transcript.
+- Gemini CLI sessions now count the tokens of every request, as Gemini CLI's own
+  `/stats` does, so Usage shows more input, more cache reads, and higher costs
+  for them. AgentsView took each reply's input for a running total and counted
+  only its increase, although Gemini CLI records the full prompt of each
+  request. The context size of a reply is now the size of its prompt; it no
+  longer leaves out the earlier conversation or counts cached tokens twice.
+  Sessions whose files Gemini CLI has deleted keep the old numbers.
 - A tool call that failed in an Antigravity conversation now shows as failed and
   counts as a failure. Most conversations are read from Antigravity's own log,
   and the failure recorded there was lost when AgentsView stored it.
@@ -396,6 +409,9 @@ The latest release is
   sidebar's. The count shows only the fork's own prompts. Before, a fork of a
   long session listed every parent prompt back to the parent's first one, with
   nothing to tell them apart.
+- The machine filter in `agentsview clickhouse serve` lists every machine that
+  has sessions, as the local app and `agentsview pg serve` do. It used to leave
+  out a machine whose sessions were all subagents, forks, or empty.
 - A subagent that a fork or continuation started now lists under that session
   in the sidebar, in its own **Subagents** group, as the session tree shows
   it. The sidebar used to put every subagent of a group under the group's
@@ -456,9 +472,26 @@ The latest release is
 - Double-clicking a session title and then clicking elsewhere no longer turns the
   title into a name of your own, which stopped later titles from the agent from
   showing. To follow the agent's title again in a session where this happened,
-  rename it to an empty name. While you rename a session with an input method,
-  such as one for Chinese, Enter confirms the candidate instead of saving the
-  unfinished name.
+  rename it to an empty name.
+- Text fields that act on Enter or Escape now leave those keys to an input
+  method, such as one for Chinese, while you pick a candidate. Enter used to save
+  a half-typed session or folder name, open a search result, or add a settings
+  path, and Escape could close the field. This covers renaming sessions and
+  folders, new folders, the command palette, the branch and continuation pickers,
+  the label and pull request filters, and the folder settings.
+- The session tree in **Analysis** keeps up with a session you have open. A
+  subagent or fork that started after you opened the session used to be missing
+  until you left the session and came back, and message counts stood still.
+- Copying part of a message keeps its Markdown intact. A numbered list no longer
+  starts again at 1 when you select from a later item, and a table no longer
+  shifts its cells when you select from the middle of a row. Lists and tables
+  inside a `<details>` block keep their lines, and an image copies as its
+  `asset://` reference instead of an address that opens nowhere else.
+- The Trends chart draws when two lines start with the same variant, such as
+  `seam` and `seam | joint`. They count as one term with the variants of both.
+  The chart used to fail to appear. See [Trends](/docs/usage/#trends).
+- Expanding two subagents that ran in parallel no longer breaks **Analysis** for
+  agents that record no tool call IDs.
 - Sessions you read in one browser tab stay read when another tab is open. The
   tab that saved last used to overwrite the reading progress of the others, so
   unread dots came back.
@@ -470,6 +503,10 @@ The latest release is
   after you open the fork from search. The mark used to land on the whole row of
   the original session. A row mark you set on such a session before this fix
   still counts, and you can remove it.
+- Keyboard focus stays in the top bar when the window crosses phone width. The
+  focus used to disappear when the new width hid the focused control, such as the
+  home button or a row of the open **More actions** menu, so Enter did nothing. It
+  now moves to **More actions** or the home button.
 - Sessions that stopped mid tool call more than an hour ago no longer drop to
   the bottom of the sidebar below sessions from earlier days. Once a session has
   been idle for an hour, it sorts with the other inactive sessions by its last

@@ -468,6 +468,75 @@ describe("SessionList folders", () => {
     );
     expect(folderRows()).toEqual(["Docs(1)", "Specs(0)"]);
   });
+
+  describe.each([{ isComposing: true }, { keyCode: 229 }])(
+    "names typed with an input method (%o)",
+    (composing) => {
+      function press(input: HTMLInputElement, key: string, init: KeyboardEventInit = {}) {
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
+        );
+      }
+
+      function type(input: HTMLInputElement, value: string) {
+        input.value = value;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+
+      it("renames a folder only once the name is confirmed", async () => {
+        folderService.patchApiV1SessionFoldersById.mockResolvedValue(folder(1, "测试", ["a2"]));
+        component = mount(SessionList, { target: document.body });
+        await settle();
+        await openMenuItem(folderRow("Docs"), m.sidebar_folder_rename());
+        const editor = () => document.querySelector<HTMLInputElement>(".folder-row.editing input");
+        type(editor()!, "ceshi");
+
+        press(editor()!, "Enter", composing);
+        await settle();
+        expect(folderService.patchApiV1SessionFoldersById).not.toHaveBeenCalled();
+        press(editor()!, "Escape", composing);
+        await settle();
+        expect(editor()?.value).toBe("ceshi");
+
+        type(editor()!, "测试");
+        press(editor()!, "Enter");
+        await settle();
+        expect(folderService.patchApiV1SessionFoldersById).toHaveBeenCalledExactlyOnceWith(
+          { id: 1 },
+          { name: "测试" },
+        );
+      });
+
+      it("creates a folder in the picker only once the name is confirmed", async () => {
+        folderService.postApiV1SessionFolders.mockResolvedValue(folder(5, "测试", []));
+        folderService.putApiV1SessionFoldersByIdSessions.mockResolvedValue({
+          folders: [folder(5, "测试", ["a3"])],
+          editable: true,
+        });
+        component = mount(SessionList, { target: document.body });
+        await settle();
+        await openMenuItem(sessionRow("a3"), m.sidebar_row_move_to_folder());
+        const name = () => document.querySelector<HTMLInputElement>(".folder-picker input");
+        type(name()!, "ceshi");
+
+        press(name()!, "Enter", composing);
+        await settle();
+        expect(folderService.postApiV1SessionFolders).not.toHaveBeenCalled();
+        press(name()!, "Escape", composing);
+        await settle();
+        expect(name()?.value).toBe("ceshi");
+
+        type(name()!, "测试");
+        press(name()!, "Enter");
+        await settle();
+        expect(folderService.postApiV1SessionFolders).toHaveBeenCalledExactlyOnceWith({
+          project: "alpha",
+          name: "测试",
+        });
+      });
+    },
+  );
+
   describe("nested folders", () => {
     // Docs > Inner, with a2 filed in Inner and Specs at the top level.
     beforeEach(() => {
