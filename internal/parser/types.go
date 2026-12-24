@@ -1729,7 +1729,7 @@ type ParsedSession struct {
 	GenMetadataWithoutUsage bool
 	// ForkedDAG reports that this session came from a file whose
 	// uuid/parentUuid DAG contains fork points (rewinds/retries), or
-	// from a Gemini recording that rewinds.
+	// from a Gemini recording that rewinds or adds tokens to a reply.
 	// Branch selection means a later parse can rewrite an
 	// already-stored message tail in place, so the sync write
 	// path must replace stored messages instead of assuming

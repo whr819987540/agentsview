@@ -49,6 +49,12 @@
   标记也要一起搬。
 - 两边的 API 参数组合起来语义冲突、又没有调用方需要时，直接报错，不静默返回。例如
   `include_fork_context` 和 `compact_boundary` 同时传。
+- Gemini CLI 的 token 按每次请求计：`tokens.input` 是该次请求的完整提示大小，已
+  包含缓存部分，所以未缓存输入取 `input - cached`，上下文大小取 `input`，逐条
+  相加（2026-12-24 的决定）。upstream #837 把它当成累计值，存相邻两条的差，会
+  少算输入和缓存读取。upstream 改正之前，合并时不要带回
+  `applyGeminiCumulativeDeltas` 和它的测试。依据见
+  [会话格式来源](../internal/session-format-sources.md#gemini-cli-gemini)。
 - fork 的顶层命令保留原名，放进 upstream 帮助的分组：`switch` 放"其他命令"，
   `curation` 放"数据命令"。
 

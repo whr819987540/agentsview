@@ -17,7 +17,7 @@ The latest release is
   upgrade notes, such as the removal of the DuckDB mirror in 0.48.0 and the new
   built-in semantic search model in 0.52.0. Version numbers in those notes are
   upstream's: this build has HTTP API version 89, ClickHouse schema version 17,
-  and parser data version 260, and its `GET /api/v1/usage/hourly` returns the
+  and parser data version 261, and its `GET /api/v1/usage/hourly` returns the
   response described in [Hourly usage API](/docs/token-usage/#hourly-usage-api).
   The first start after you update re-parses every session once, which can take
   a while on a large archive. Stars, folders, and ended and later marks stay as
@@ -378,6 +378,13 @@ The latest release is
   appear in the transcript next to the prompt you sent instead, often as a
   duplicate, and counted as a turn. A prompt that the conversation lost
   without a recorded rewind still shows in the transcript.
+- Gemini CLI sessions now count the tokens of every request, as Gemini CLI's own
+  `/stats` does, so Usage shows more input, more cache reads, and higher costs
+  for them. AgentsView took each reply's input for a running total and counted
+  only its increase, although Gemini CLI records the full prompt of each
+  request. The context size of a reply is now the size of its prompt; it no
+  longer leaves out the earlier conversation or counts cached tokens twice.
+  Sessions whose files Gemini CLI has deleted keep the old numbers.
 - A tool call that failed in an Antigravity conversation now shows as failed and
   counts as a failure. Most conversations are read from Antigravity's own log,
   and the failure recorded there was lost when AgentsView stored it.

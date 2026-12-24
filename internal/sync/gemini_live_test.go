@@ -77,3 +77,33 @@ func TestSyncGeminiRewindReplacesStoredMessages(t *testing.T) {
 	require.NotNil(t, sess)
 	assert.Equal(t, 2, sess.UserMessageCount)
 }
+
+// TestSyncGeminiStoresTokensOfRewrittenReply pins that tokens Gemini CLI adds
+// by writing a stored reply again reach the archive and Usage once.
+func TestSyncGeminiStoresTokensOfRewrittenReply(t *testing.T) {
+	t.Parallel()
+	env := setupSingleAgentTestEnv(t, parser.AgentGemini)
+	path := filepath.Join(env.geminiDir, "tmp", "project", "chats",
+		"session-2026-04-23T16-12-tokens.jsonl")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	const withTokens = `{"id":"g1","timestamp":"2026-04-23T16:12:44Z","type":"gemini","content":"answer one","tokens":{"input":1000,"output":10,"cached":400},"model":"gemini-3.1-pro"}
+`
+	content := `{"sessionId":"sess-tokens","projectHash":"hash","startTime":"2026-04-23T16:12:42Z","lastUpdated":"2026-04-23T16:12:42Z","kind":"main"}
+{"id":"u1","timestamp":"2026-04-23T16:12:43Z","type":"user","content":[{"text":"question one"}]}
+{"id":"g1","timestamp":"2026-04-23T16:12:44Z","type":"gemini","content":"answer one","model":"gemini-3.1-pro"}
+`
+	for _, lines := range []string{"", withTokens, withTokens} {
+		content += lines
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		require.NoError(t, env.engine.SyncPathsContext(t.Context(), []string{path}))
+	}
+	msgs := fetchMessages(t, env.db, "gemini:sess-tokens")
+	require.Len(t, msgs, 2)
+	assert.Equal(t, 1000, msgs[1].ContextTokens)
+	assert.Equal(t, 10, msgs[1].OutputTokens)
+	daily, err := env.db.GetDailyUsage(t.Context(), db.UsageFilter{Timezone: "UTC"})
+	require.NoError(t, err)
+	assert.Equal(t, 600, daily.Totals.InputTokens)
+	assert.Equal(t, 400, daily.Totals.CacheReadTokens)
+	assert.Equal(t, 10, daily.Totals.OutputTokens)
+}

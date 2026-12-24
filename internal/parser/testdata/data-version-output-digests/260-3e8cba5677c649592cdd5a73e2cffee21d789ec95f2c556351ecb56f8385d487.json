@@ -1,0 +1,9 @@
+{
+  "version": 260,
+  "digest": "3e8cba5677c649592cdd5a73e2cffee21d789ec95f2c556351ecb56f8385d487",
+  "providers": {
+    "gemini": {
+      "tmp/project/chats/session-2026-06-22T12-00-tokens.jsonl": "ecaf1248e840b4a8f9cee90dc9c3f6c161100a4e1344ba7dce2cf0365c1c7e8a"
+    }
+  }
+}
