@@ -546,7 +546,10 @@ class SessionsStore {
     const version = ++this.loadVersion;
     const indexVersion = this.sidebarIndexVersion + 1;
     const renamedDuringLoad = new Map<string, string | undefined>();
-    const loaded = filter === this.sidebarPagesFilter ? this.sidebarPages : [];
+    const listed =
+      filter === this.sidebarPagesFilter &&
+      this.sidebarIndexIdsVersion === this.sidebarIndexVersion;
+    const loaded = listed ? this.sidebarPages : [];
     const isCurrent = () => this.loadVersion === version;
     const full = this.sidebarFullReadDue;
     this.sidebarFullReadDue = false;
