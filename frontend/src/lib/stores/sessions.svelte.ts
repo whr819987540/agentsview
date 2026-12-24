@@ -72,7 +72,25 @@ type ClearSessionFiltersOptions = {
 };
 type LoadOptions = {
   force?: boolean;
+  /** A live event or a routine sync asked: later pages that it left alone
+   *  need no new read. */
+  live?: boolean;
 };
+
+/** A loaded page of the sidebar index: its rows and the cursor after it. */
+interface SidebarPage {
+  ids: string[];
+  next: string | null;
+}
+
+/** Loaded pages of the sidebar index, as one refresh read them. */
+interface SidebarPages {
+  pages: SidebarPage[];
+  rows: SessionGroupInput[];
+  /** Loaded pages below the ones read, kept as they were. */
+  kept: SidebarPage[];
+  total: number;
+}
 
 type MachineResolution = {
   selector: string;
@@ -89,6 +107,10 @@ export interface RecentlyDeletedSessions {
   key: number;
   ids: string[];
   timer: ReturnType<typeof setTimeout>;
+}
+
+function isInvalidCursor(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 400 && error.message === "invalid cursor";
 }
 
 class SessionsStore {
@@ -155,6 +177,8 @@ class SessionsStore {
   private sidebarLoadPromise: Promise<void> | null = null;
   private sidebarLoadSignature: string | null = null;
   private sidebarRefreshQueued = false;
+  // The next refresh rereads every loaded page; see readLoadedPages.
+  private sidebarFullReadDue = false;
   private sidebarAbort: AbortController | null = null;
   // Tracks renames completed while a sidebar-index read is in flight so a
   // stale snapshot cannot revert a newer local rename.
@@ -299,6 +323,7 @@ class SessionsStore {
 
   private resetPagination() {
     this.sessions = [];
+    this.sidebarPages = [];
     this.sidebarIndexIds = new Set();
     this.sidebarIndexIdsVersion = 0;
     this.invalidateHydratedSessionDetails();
@@ -406,8 +431,11 @@ class SessionsStore {
     this.setActiveSession(null);
   }
 
+  /** Read the sidebar index again, down to the last page loaded under the
+   *  current filters. Other filters start from the first page. */
   async load(options: LoadOptions = {}) {
     this.persistFiltersIfAllowed();
+    if (!options.live) this.sidebarFullReadDue = true;
 
     const params = {
       ...this.apiParams,
@@ -426,7 +454,9 @@ class SessionsStore {
     this.sidebarAbort?.abort();
     const controller = new AbortController();
     this.sidebarAbort = controller;
-    const promise = this.loadSidebarPage(params, controller.signal);
+    // The rolling activity bound moves with every read of the same filter.
+    const filter = JSON.stringify({ ...params, active_since: params.active_since && true });
+    const promise = this.loadSidebarPages(params, controller.signal, filter);
     this.sidebarLoadPromise = promise;
     this.sidebarLoadSignature = signature;
     try {
@@ -440,26 +470,91 @@ class SessionsStore {
         }
         if (this.sidebarRefreshQueued) {
           this.sidebarRefreshQueued = false;
-          this.refreshSidebarIfAttached();
+          this.refreshSidebarIfAttached({ live: true });
         }
       }
     }
   }
 
-  refreshSidebarIfAttached() {
+  refreshSidebarIfAttached(options?: LoadOptions) {
     if (this.sidebarConsumers === 0) return;
-    this.reloadRows();
+    this.reloadRows(options);
   }
 
   private firstReadWaiting = false;
 
-  private async loadSidebarPage(params: SidebarIndexParams, signal: AbortSignal) {
+  /**
+   * Read the index from its first page to the last one loaded, so a refresh
+   * keeps the rows the user scrolled to. The server limits a page to
+   * SESSION_PAGE_SIZE groups, so each page needs its own request. Returns
+   * null once `isCurrent` says a newer load took over.
+   *
+   * Live events and the syncs behind them keep coming while an agent works,
+   * and usually change sessions on the first page. A cursor names its page's
+   * last group and the total number of groups, so when a page ends with the
+   * cursor it had before, and no session left the pages read so far, the pages
+   * below it are kept without a read. That misses a change on a later page that
+   * moves no group, such as a rename in another tab; every other refresh,
+   * including the safety net, rereads them all.
+   */
+  private async readLoadedPages(
+    params: SidebarIndexParams,
+    signal: AbortSignal,
+    loaded: SidebarPage[],
+    full: boolean,
+    isCurrent: () => boolean,
+  ): Promise<SidebarPages | null> {
+    const pages: SidebarPage[] = [];
+    // A group that moved down between two reads arrives twice; the later row
+    // is the newer one.
+    const rows = new Map<string, SessionGroupInput>();
+    for (;;) {
+      const cursor = pages.at(-1)?.next;
+      const index = await SessionsService.getApiV1SessionsSidebarIndex(
+        cursor ? { ...params, cursor } : params,
+        { signal },
+      );
+      if (!isCurrent()) return null;
+      for (const row of index.sessions) {
+        rows.delete(row.id);
+        rows.set(row.id, row);
+      }
+      const next = index.next_cursor ?? null;
+      pages.push({ ids: index.sessions.map((row) => row.id), next });
+      const below = loaded.slice(pages.length);
+      if (next && below.length > 0) {
+        const reread = loaded.slice(0, pages.length);
+        const unmoved =
+          !full &&
+          !this.sidebarFullReadDue &&
+          reread.at(-1)!.next === next &&
+          reread.every((page) => page.ids.every((id) => rows.has(id)));
+        if (!unmoved) continue;
+      }
+      return {
+        pages,
+        rows: [...rows.values()],
+        kept: next
+          ? below.map((page) => ({ ...page, ids: page.ids.filter((id) => !rows.has(id)) }))
+          : [],
+        total: index.total,
+      };
+    }
+  }
+
+  private async loadSidebarPages(params: SidebarIndexParams, signal: AbortSignal, filter: string) {
     const version = ++this.loadVersion;
     const indexVersion = this.sidebarIndexVersion + 1;
     const renamedDuringLoad = new Map<string, string | undefined>();
-    // Keep the existing list visible during reloads, but mark
-    // loading=true so large filter expansions expose that more
-    // pages are still being fetched after page 1 is published.
+    const listed =
+      filter === this.sidebarPagesFilter &&
+      this.sidebarIndexIdsVersion === this.sidebarIndexVersion;
+    const loaded = listed ? this.sidebarPages : [];
+    const isCurrent = () => this.loadVersion === version;
+    const full = this.sidebarFullReadDue;
+    this.sidebarFullReadDue = false;
+    let landed = false;
+    // The existing list stays visible until every page is read.
     this.loading = true;
     try {
       if (this.sidebarIndexVersion === 0) {
@@ -468,24 +563,37 @@ class SessionsStore {
         this.firstReadWaiting = false;
       }
       this.inFlightLoadRenames.add(renamedDuringLoad);
-      const index = await SessionsService.getApiV1SessionsSidebarIndex(params, { signal });
-      if (this.loadVersion !== version) return;
+      const read = () => this.readLoadedPages(params, signal, loaded, full, isCurrent);
+      const index = await read().catch((error: unknown) => {
+        // A hosted archive that changes between two pages rejects the cursor
+        // of the first. Start over once.
+        if (isCurrent() && isInvalidCursor(error)) return read();
+        throw error;
+      });
+      if (!index) return;
 
+      landed = true;
       this.sidebarIndexVersion = indexVersion;
       this.hydratedSessionsByVersion.set(indexVersion, new Map());
       this.sidebarHydrationEpochByVersion.set(indexVersion, 0);
       this.pruneSidebarHydrationVersions(indexVersion);
-      const rows = index.sessions.map((row) => this.sidebarRowWithRenames(row, renamedDuringLoad));
-      this.sidebarIndexIds = new Set(index.sessions.map((row) => row.id));
+      const rows = index.rows.map((row) => this.sidebarRowWithRenames(row, renamedDuringLoad));
+      for (const id of new Set(index.kept.flatMap((page) => page.ids))) {
+        const row = this.byId.get(id);
+        if (row) rows.push(row);
+      }
+      this.sidebarPages = [...index.pages, ...index.kept];
+      this.sidebarPagesFilter = filter;
+      this.sidebarIndexIds = new Set(rows.map((row) => row.id));
       this.sidebarIndexIdsVersion = indexVersion;
       const activeId = this.activeSessionId;
-      const kept = activeId ? this.byId.get(activeId) : undefined;
-      if (kept && !this.sidebarIndexIds.has(kept.id) && this.activeSession) rows.push(kept);
+      const active = activeId ? this.byId.get(activeId) : undefined;
+      if (active && !this.sidebarIndexIds.has(active.id) && this.activeSession) rows.push(active);
       this.reconcileRows(rows);
       for (const id of this.details.keys()) {
         if (!this.sidebarIndexIds.has(id) && id !== activeId) this.details.delete(id);
       }
-      this.nextCursor = index.next_cursor ?? null;
+      this.nextCursor = this.sidebarPages.at(-1)!.next;
       this.total = index.total;
       sessionEndMarks.syncWithRows(this.groupedSessions.map((g) => g.sessions));
       void this.refreshArchiveEmpty(version);
@@ -496,7 +604,12 @@ class SessionsStore {
       this.sidebarPageFailed = false;
       // A rejected filter has no matching rows; showing the previous
       // filter's rows under it would mislabel them.
-      if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      if (
+        error instanceof ApiError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        !isInvalidCursor(error)
+      ) {
         this.resetPagination();
         this.sidebarLoadError = error.message;
         return;
@@ -505,6 +618,7 @@ class SessionsStore {
       // is out of date until a later load succeeds.
       if (!isAbortError(error)) this.sidebarLoadError = failureMessage(error);
     } finally {
+      if (full && !landed) this.sidebarFullReadDue = true;
       this.inFlightLoadRenames.delete(renamedDuringLoad);
       if (this.loadVersion === version) {
         this.loading = false;
@@ -525,9 +639,13 @@ class SessionsStore {
   }
 
   sidebarIndexVersion: number = $state(0);
+  // The loaded sidebar index pages, first page first, and the filters they
+  // were read with.
+  private sidebarPages: SidebarPage[] = [];
+  private sidebarPagesFilter = "";
   // Session ids supplied by the loaded sidebar index pages; rows in
   // this.sessions outside this set were appended out of position
-  // (see loadSidebarPage / loadMore).
+  // (see loadSidebarPages / loadMore).
   private sidebarIndexIds: Set<string> = new Set();
   private sidebarIndexIdsVersion = 0;
   hydratedSessionsByVersion: Map<number, Map<string, Session>> = $state(
@@ -659,7 +777,7 @@ class SessionsStore {
       if (this.loadVersion !== version) return;
       // Merge index-page order first, appended rows last. Rows outside
       // sidebarIndexIds were appended out of position (the active
-      // session kept by loadSidebarPage, navigateToSession targets);
+      // session kept by loadSidebarPages, navigateToSession targets);
       // they stay at the tail until pagination reaches their real
       // position, then move to the position supplied by the index.
       const pageIds = new Set(index.sessions.map((row) => row.id));
@@ -676,6 +794,7 @@ class SessionsStore {
         ...appended,
       ]);
       this.nextCursor = index.next_cursor ?? null;
+      this.sidebarPages.push({ ids: [...pageIds], next: this.nextCursor });
       this.total = index.total;
       if (this.sidebarPageFailed) {
         this.sidebarLoadError = null;
@@ -689,7 +808,7 @@ class SessionsStore {
         this.sidebarPageFailed = false;
         return;
       }
-      if (error instanceof ApiError && error.status === 400 && error.message === "invalid cursor") {
+      if (isInvalidCursor(error)) {
         this.nextCursor = null;
         await this.load({ force: true });
         return;
@@ -1848,9 +1967,9 @@ class SessionsStore {
   }
 
   /** Reload the sidebar rows, then move the status clock with them. */
-  private reloadRows() {
+  private reloadRows(options?: LoadOptions) {
     beginRowReload();
-    void this.load().finally(() => endRowReload(true));
+    void this.load(options).finally(() => endRowReload(true));
   }
 
   private handleLiveRefreshEvent(event: DataChangedEvent) {
@@ -1863,6 +1982,8 @@ class SessionsStore {
     }
     if (event.scope === "sessions" || event.scope === "sync") {
       if (event.scope === "sessions") void this.refreshActiveSession();
+      // A sync event stands for any number of missed changes.
+      else this.sidebarFullReadDue = true;
       void sessionContinuations.refresh();
       this.scheduleStarredRefresh();
       this.invalidateProjectCache();
@@ -1888,7 +2009,7 @@ class SessionsStore {
         // it; that read moves the status clock when its rows land.
         this.sidebarRefreshQueued = true;
       } else {
-        this.reloadRows();
+        this.reloadRows({ live: true });
       }
     }, LIVE_REFRESH_DEBOUNCE_MS);
   }
@@ -1979,9 +2100,9 @@ export const sessions = createSessionsStore();
 
 // Refresh project/agent dropdowns whenever a sync completes
 // (local trigger or detected via status polling).
-sync.onSyncComplete(() => {
+sync.onSyncComplete((routine) => {
   sessions.invalidateFilterCaches();
-  sessions.refreshSidebarIfAttached();
+  sessions.refreshSidebarIfAttached({ live: routine });
   void sessionContinuations.refresh();
   // A mirror's header Refresh completes here without a live sync event.
   if (sync.readOnly) void starred.refresh();

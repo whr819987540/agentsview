@@ -70,10 +70,9 @@ function pruneMarkers(
   );
 }
 
-function readStoredMarkers(maxEntries: number): Record<string, ReadProgressMarker> {
+/** The markers in stored text, or null when it is not a table of them. */
+function parseMarkers(raw: string): Record<string, ReadProgressMarker> | null {
   try {
-    const raw = desktopPreference("readProgress") ?? storage()?.getItem(STORAGE_KEY);
-    if (!raw) return {};
     const stored = JSON.parse(raw) as {
       version?: unknown;
       sessions?: unknown;
@@ -84,19 +83,39 @@ function readStoredMarkers(maxEntries: number): Record<string, ReadProgressMarke
       typeof stored.sessions !== "object" ||
       Array.isArray(stored.sessions)
     ) {
-      return {};
+      return null;
     }
-    const sessions = Object.fromEntries(
+    return Object.fromEntries(
       Object.entries(stored.sessions).filter(([, value]) => isMarker(value)),
     ) as Record<string, ReadProgressMarker>;
-    const markers = pruneMarkers(sessions, maxEntries);
-    rememberPreference(
-      "readProgress",
-      JSON.stringify({ version: STORAGE_VERSION, sessions: markers }),
-    );
+  } catch {
+    return null;
+  }
+}
+
+function serializeMarkers(markers: Record<string, ReadProgressMarker>): string {
+  const value: StoredReadProgress = { version: STORAGE_VERSION, sessions: markers };
+  return JSON.stringify(value);
+}
+
+function readStoredMarkers(maxEntries: number): Record<string, ReadProgressMarker> {
+  try {
+    const raw = desktopPreference("readProgress") ?? storage()?.getItem(STORAGE_KEY);
+    const stored = raw ? parseMarkers(raw) : null;
+    if (!stored) return {};
+    const markers = pruneMarkers(stored, maxEntries);
+    rememberPreference("readProgress", serializeMarkers(markers));
     return markers;
   } catch {
     return {};
+  }
+}
+
+function readStoredText(): string | null {
+  try {
+    return storage()?.getItem(STORAGE_KEY) ?? null;
+  } catch {
+    return null;
   }
 }
 
@@ -106,6 +125,8 @@ export function buildReadProgressToken(source: TokenSource): string | null {
 
 export class ReadProgressStore {
   private markers: Record<string, ReadProgressMarker>;
+  /** The stored text last merged or written; unchanged text is not parsed. */
+  private storedText: string | null = null;
 
   constructor(private maxEntries: number = DEFAULT_MAX_ENTRIES) {
     this.markers = $state(readStoredMarkers(maxEntries));
@@ -121,11 +142,14 @@ export class ReadProgressStore {
   }
 
   baseline(sessionId: string, currentToken: string | null, ordinal: number | null) {
-    if (!sessionId || !currentToken || this.markers[sessionId]) return;
+    if (!sessionId || !currentToken) return;
+    this.mergeStored();
+    if (this.markers[sessionId]) return;
     this.set(sessionId, currentToken, ordinal);
   }
 
   advanceOrdinal(sessionId: string, ordinal: number | null) {
+    this.mergeStored();
     const marker = this.markers[sessionId];
     if (!marker || ordinal === null) return;
     if (marker.ordinal !== null && ordinal <= marker.ordinal) return;
@@ -134,6 +158,7 @@ export class ReadProgressStore {
 
   markRead(sessionId: string, currentToken: string | null, ordinal: number | null) {
     if (!sessionId || !currentToken) return;
+    this.mergeStored();
     const marker = this.markers[sessionId];
     const nextOrdinal =
       marker?.ordinal !== null &&
@@ -146,6 +171,7 @@ export class ReadProgressStore {
   }
 
   clear(sessionId: string) {
+    this.mergeStored();
     if (!this.markers[sessionId]) return;
     const { [sessionId]: _, ...rest } = this.markers;
     this.markers = rest;
@@ -155,6 +181,21 @@ export class ReadProgressStore {
   reset() {
     this.markers = {};
     this.persist();
+  }
+
+  /**
+   * Take the markers another tab stored since this one last read or wrote
+   * them, the newer one for each session. Every change starts here, because
+   * it stores the whole table and would otherwise undo the other tab's.
+   */
+  mergeStored(raw: string | null = readStoredText()) {
+    if (raw === null || raw === this.storedText) return;
+    this.storedText = raw;
+    const newer = Object.entries(parseMarkers(raw) ?? {}).filter(
+      ([id, marker]) => marker.touched_at > (this.markers[id]?.touched_at ?? -1),
+    );
+    if (newer.length === 0) return;
+    this.markers = pruneMarkers({ ...this.markers, ...Object.fromEntries(newer) }, this.maxEntries);
   }
 
   private set(sessionId: string, token: string, ordinal: number | null) {
@@ -174,13 +215,10 @@ export class ReadProgressStore {
 
   private persist() {
     try {
-      const value: StoredReadProgress = {
-        version: STORAGE_VERSION,
-        sessions: this.markers,
-      };
-      const raw = JSON.stringify(value);
+      const raw = serializeMarkers(this.markers);
       rememberPreference("readProgress", raw);
       storage()?.setItem(STORAGE_KEY, raw);
+      this.storedText = raw;
     } catch {
       // Storage is optional, keep the in-memory state usable.
     }
@@ -188,3 +226,10 @@ export class ReadProgressStore {
 }
 
 export const readProgress = new ReadProgressStore();
+
+// Fired by the other tabs' writes, never by this tab's own.
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === STORAGE_KEY) readProgress.mergeStored(event.newValue);
+  });
+}

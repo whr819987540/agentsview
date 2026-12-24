@@ -188,6 +188,102 @@ describe("SessionItem identity", () => {
     expect(input.selectionEnd).toBe("Current name".length);
   });
 
+  function openRename() {
+    document
+      .querySelector<HTMLElement>(".session-name")!
+      .dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+    flushSync();
+    return document.querySelector<HTMLInputElement>(".rename-input")!;
+  }
+
+  function type(input: HTMLInputElement, value: string) {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  it.each([
+    ["an agent title", { display_name: "Agent title" }],
+    ["a first message", { display_name: null, first_message: "Fix the  parser\nand its tests" }],
+    [
+      "a teammate task",
+      {
+        display_name: null,
+        is_teammate: true,
+        first_message:
+          '<teammate-message from="lead">You are a teammate on "x". Task #2: Align docs</teammate-message>',
+      },
+    ],
+    ["no title at all", { display_name: null, first_message: null }],
+  ])("does not pin %s when the rename changes nothing", (_name, overrides) => {
+    const rename = vi.spyOn(sessions, "renameSession").mockResolvedValue();
+    onTestFinished(() => rename.mockRestore());
+    mountSession(overrides);
+
+    openRename().blur();
+    flushSync();
+    expect(document.querySelector(".rename-input")).toBeNull();
+
+    openRename().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    flushSync();
+    expect(document.querySelector(".rename-input")).toBeNull();
+    expect(rename).not.toHaveBeenCalled();
+  });
+
+  it("saves an edited or emptied name on blur", () => {
+    const rename = vi.spyOn(sessions, "renameSession").mockResolvedValue();
+    onTestFinished(() => rename.mockRestore());
+    mountSession({ display_name: "Agent title" });
+
+    let input = openRename();
+    type(input, "My title");
+    input.blur();
+    flushSync();
+    expect(rename).toHaveBeenLastCalledWith("session", "My title");
+
+    input = openRename();
+    type(input, " ");
+    input.blur();
+    flushSync();
+    expect(rename).toHaveBeenLastCalledWith("session", null);
+    expect(rename).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "leaves Enter and Escape to an input method that is composing (%o)",
+    (composing) => {
+      const rename = vi.spyOn(sessions, "renameSession").mockResolvedValue();
+      const outside = vi.fn();
+      window.addEventListener("keydown", outside);
+      onTestFinished(() => {
+        rename.mockRestore();
+        window.removeEventListener("keydown", outside);
+      });
+      mountSession({ display_name: "Old title" });
+      const input = openRename();
+      type(input, "ceshi");
+
+      for (const key of ["Enter", "Escape"]) {
+        const event = new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+          ...composing,
+        });
+        input.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+      }
+      flushSync();
+      expect(document.querySelector(".rename-input")).toBe(input);
+      expect(rename).not.toHaveBeenCalled();
+      // The global Escape shortcut must not leave the session either.
+      expect(outside).not.toHaveBeenCalled();
+
+      type(input, "测试");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect(rename).toHaveBeenCalledExactlyOnceWith("session", "测试");
+    },
+  );
+
   it("renames only on a double-click of the title, not the rest of the row", () => {
     mountSession({ id: "rename-meta" });
 
