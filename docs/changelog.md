@@ -354,6 +354,12 @@ The latest release is
   the waiting, so a switch from an older build can still show the false error;
   wait for the server log to show `startup archive rebuild finished` instead of
   switching back. See [agentsview switch](/docs/commands/#agentsview-switch).
+- Pressing Ctrl+C during `agentsview switch` or `agentsview update` no longer
+  leaves AgentsView stopped. Both commands stop the server while they work, and
+  used to exit without starting it again. They now start it before they exit; a
+  second Ctrl+C exits at once. The server also stays up while
+  `agentsview update` downloads, and stops only for the install. A backup that
+  `agentsview switch` could not finish is removed instead of filling the disk.
 - Antigravity CLI conversations show every prompt you sent, in the order you
   sent it. A short prompt, or the prompt that started a conversation, used to
   go missing so the conversation opened with an answer, or showed a
@@ -412,6 +418,14 @@ The latest release is
   that picks up from an earlier turn, for example after you rewound right
   after moving it to the background, now attaches to the turn it really
   continues from.
+- A forked session you open from the trash shows its transcript again, with the
+  turns it inherited from its parent, and the **User inputs** list works for
+  every trashed session. Both used to be empty, even though search found the
+  text.
+- A new or changed session no longer goes missing from the sidebar for up to
+  five minutes while you watch another session. When new messages in the open
+  session arrived within ten seconds of the change, AgentsView told the browser
+  only about the messages.
 - Sessions that stopped mid tool call more than an hour ago no longer drop to
   the bottom of the sidebar below sessions from earlier days. Once a session has
   been idle for an hour, it sorts with the other inactive sessions by its last

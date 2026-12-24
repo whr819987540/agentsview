@@ -10,14 +10,15 @@ import (
 // GetSessionForkPoint returns the source UUID of the last parent message
 // a session inherits: where a fork branched off its parent, or where a
 // continuation took over. It returns "" when the session does not exist,
-// has no parent transcript, or its parser has not reported the point.
+// has no parent transcript, or its parser has not reported the point. A
+// trashed session keeps its point, because it can still be opened.
 func (db *DB) GetSessionForkPoint(
 	ctx context.Context, id string,
 ) (string, error) {
 	var raw sql.NullString
 	err := db.getReader().QueryRowContext(
 		ctx,
-		"SELECT fork_point_uuid FROM sessions WHERE id = ? AND deleted_at IS NULL",
+		"SELECT fork_point_uuid FROM sessions WHERE id = ?",
 		id,
 	).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
