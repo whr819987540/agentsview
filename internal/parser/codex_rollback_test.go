@@ -62,7 +62,9 @@ func TestCodexRollbackRemovesWholeTurns(t *testing.T) {
 			name: "context between turns",
 			records: [][]string{
 				codexRollbackTurn("t1", "keep"), codexRollbackTurn("t2", "wrong"),
-				codexRollbackTurn("t3", "worse"), {rollBack(2)}, codexRollbackTurn("t4", "right"),
+				codexRollbackTurn("t3", "worse"),
+				{rollBack(2)},
+				codexRollbackTurn("t4", "right"),
 			},
 			want:   []string{"keep question", "keep answer", "right question", "right answer"},
 			status: TerminationAwaitingUser,
@@ -92,8 +94,10 @@ func TestCodexRollbackRemovesWholeTurns(t *testing.T) {
 		{
 			name: "shell command before the prompt",
 			records: [][]string{
-				codexRollbackTurn("t1", "keep"), {user(codexShellText)},
-				codexRollbackTurn("t2", "wrong"), {rollBack(1)},
+				codexRollbackTurn("t1", "keep"),
+				{user(codexShellText)},
+				codexRollbackTurn("t2", "wrong"),
+				{rollBack(1)},
 			},
 			want:   []string{"keep question", "keep answer"},
 			status: TerminationAwaitingUser,
@@ -152,8 +156,11 @@ func TestCodexRollbackRemovesWholeTurns(t *testing.T) {
 		{
 			name: "rollback after a rollback",
 			records: [][]string{
-				codexRollbackTurn("t1", "keep"), codexRollbackTurn("t2", "wrong"), {rollBack(1)},
-				codexRollbackTurn("t3", "worse"), {rollBack(1)}, codexRollbackTurn("t4", "right"),
+				codexRollbackTurn("t1", "keep"), codexRollbackTurn("t2", "wrong"),
+				{rollBack(1)},
+				codexRollbackTurn("t3", "worse"),
+				{rollBack(1)},
+				codexRollbackTurn("t4", "right"),
 			},
 			want:   []string{"keep question", "keep answer", "right question", "right answer"},
 			status: TerminationAwaitingUser,
