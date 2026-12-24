@@ -114,8 +114,8 @@ func runUpdate(ctx context.Context, cfg UpdateConfig, out io.Writer) {
 		info,
 		progress.update,
 		loadDaemonConfigForUpdate,
+		downloadUpdate,
 		stopWritableDaemonsForUpdate,
-		update.PerformUpdate,
 		restartDaemonAfterUpdate,
 	); err != nil {
 		fmt.Fprintln(out)
@@ -175,22 +175,57 @@ func installableUpdate(ctx context.Context,
 	return recheck(ctx)
 }
 
+// downloadedUpdate is an update that is ready to install.
+type downloadedUpdate interface {
+	Install() error
+	Close()
+}
+
+func downloadUpdate(ctx context.Context,
+	info *update.UpdateInfo, progressFn func(downloaded, total int64),
+) (downloadedUpdate, error) {
+	u, err := update.DownloadUpdate(ctx, info, progressFn)
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+// performUpdateWithDaemonLifecycle downloads the update while the server
+// keeps running, then stops the server, installs the update, and starts the
+// server again. Ctrl+C or SIGTERM cancels the update; a server that is
+// stopped by then starts again first.
 func performUpdateWithDaemonLifecycle(ctx context.Context,
 	info *update.UpdateInfo,
 	progressFn func(downloaded, total int64),
 	loadDaemonConfig func() (config.Config, error),
+	download func(context.Context, *update.UpdateInfo, func(int64, int64)) (downloadedUpdate, error),
 	stopDaemons func(context.Context, config.Config) (updateDaemonStopResult, error),
-	perform func(context.Context, *update.UpdateInfo, func(int64, int64)) error,
 	restartDaemon func(context.Context, config.Config, updateDaemonStopResult) error,
 ) error {
+	ctx, stop := interruptContext(ctx)
+	defer stop()
 	daemonCfg, err := loadDaemonConfig()
 	if err != nil {
 		return fmt.Errorf("loading daemon config before update: %w", err)
 	}
-	stopResult, err := stopDaemons(ctx, daemonCfg)
+	pending, err := download(ctx, info, progressFn)
+	if err != nil {
+		return fmt.Errorf("update failed: %w", err)
+	}
+	defer pending.Close()
+
+	stopCtx, cancel := outlastInterrupt(ctx)
+	stopResult, err := stopDaemons(stopCtx, daemonCfg)
+	cancel()
+	restart := func() error {
+		return startStoppedServer(ctx, func(ctx context.Context) error {
+			return restartDaemon(ctx, daemonCfg, stopResult)
+		})
+	}
 	if err != nil {
 		if stopResult.Stopped {
-			if restartErr := restartDaemon(ctx, daemonCfg, stopResult); restartErr != nil {
+			if restartErr := restart(); restartErr != nil {
 				return fmt.Errorf(
 					"stopping daemon before update: %w "+
 						"(also failed to restart daemon: %v)",
@@ -201,9 +236,13 @@ func performUpdateWithDaemonLifecycle(ctx context.Context,
 		return fmt.Errorf("stopping daemon before update: %w", err)
 	}
 
-	if err := perform(ctx, info, progressFn); err != nil {
+	err = context.Cause(ctx)
+	if err == nil {
+		err = pending.Install()
+	}
+	if err != nil {
 		if stopResult.Stopped {
-			if restartErr := restartDaemon(ctx, daemonCfg, stopResult); restartErr != nil {
+			if restartErr := restart(); restartErr != nil {
 				return fmt.Errorf(
 					"update failed: %w (also failed to restart daemon: %w)",
 					err, restartErr,
@@ -214,7 +253,7 @@ func performUpdateWithDaemonLifecycle(ctx context.Context,
 	}
 
 	if stopResult.Stopped {
-		if err := restartDaemon(ctx, daemonCfg, stopResult); err != nil {
+		if err := restart(); err != nil {
 			return fmt.Errorf("restarting daemon after update: %w", err)
 		}
 	}
