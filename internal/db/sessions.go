@@ -4644,7 +4644,10 @@ func updateSessionIncrementalTx(ctx context.Context,
 // messageRangeTotals is what the rows at or after one ordinal contribute
 // to a session's message-derived aggregates. The expressions mirror
 // ingest.ApplySessionMessageDerivedFieldsContext and
-// ingest.MessageTokenTotalsContext; keep them in step.
+// ingest.MessageTokenTotalsContext; keep them in step. A Claude response
+// with rows below the range contributes only the output that the range adds
+// to it. The unary plus keeps that lookup on idx_messages_claude_snapshot
+// instead of reading every earlier row of the session.
 type messageRangeTotals struct {
 	count        int
 	userCount    int
@@ -4663,13 +4666,31 @@ func messageRangeTotalsTx(ctx context.Context,
 			COALESCE(SUM(role = 'user' AND is_system = 0
 				AND source_subtype <> 'tool_result'), 0),
 			COALESCE(SUM(CASE WHEN has_output_tokens != 0
-				THEN output_tokens ELSE 0 END), 0),
+				AND NOT (`+claudeResponseRows+`)
+				THEN output_tokens ELSE 0 END), 0) + (
+				SELECT COALESCE(SUM(MAX(0, response.tokens - COALESCE((
+					SELECT MAX(output_tokens) FROM messages
+					WHERE session_id = ?1 AND +ordinal < ?2
+					  AND claude_message_id = response.message_id
+					  AND claude_request_id = response.request_id
+					  AND has_output_tokens != 0
+					  AND `+claudeResponseRows+`), 0))), 0)
+				FROM (
+					SELECT claude_message_id AS message_id,
+						claude_request_id AS request_id,
+						MAX(output_tokens) AS tokens
+					FROM messages
+					WHERE session_id = ?1 AND ordinal >= ?2
+					  AND has_output_tokens != 0
+					  AND `+claudeResponseRows+`
+					GROUP BY claude_message_id, claude_request_id
+				) response),
 			COALESCE(MAX(has_output_tokens != 0), 0),
 			COALESCE(MAX(CASE WHEN has_context_tokens != 0
 				THEN context_tokens END), 0),
 			COALESCE(MAX(has_context_tokens != 0), 0)
 		FROM messages
-		WHERE session_id = ? AND ordinal >= ?`,
+		WHERE session_id = ?1 AND ordinal >= ?2`,
 		sessionID, fromOrdinal,
 	).Scan(&t.count, &t.userCount, &t.outputTokens,
 		&t.hasOutput, &t.peakContext, &t.hasContext)

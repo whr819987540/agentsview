@@ -3379,12 +3379,13 @@ func (s *Store) GetSessionUsage(
 	var totalCost money.Money
 	var authoritativeCost *money.Money
 	var hasComputedCost, hasReportedCost bool
-	deduplicatedOutputTokens := 0
+	rowOutputTokens, deduplicatedOutputTokens := 0, 0
 	hasRows := false
 	if mayHaveRows {
 		err = s.forEachSessionUsageAggregateRow(
 			ctx, db.UsageFilter{}, sessionID,
 			func(r CHUsageAggregateRow) error {
+				rowOutputTokens += r.OutputTok + r.SnapshotDedupOutput
 				deduplicatedOutputTokens += r.SnapshotDedupOutput
 				// A cost-only evidence row is a breakdown entry only when its
 				// recorded cost prices it.
@@ -3472,7 +3473,8 @@ func (s *Store) GetSessionUsage(
 	}
 	out := &db.SessionUsage{
 		SessionID: sessionID, Agent: sess.Agent, Project: sess.Project,
-		TotalOutputTokens: max(sess.TotalOutputTokens-deduplicatedOutputTokens, 0),
+		TotalOutputTokens: usagefacts.SessionOutputTokens(
+			sess.TotalOutputTokens, rowOutputTokens, deduplicatedOutputTokens),
 		PeakContextTokens: sess.PeakContextTokens,
 		HasTokenData:      sess.HasTotalOutputTokens || sess.HasPeakContextTokens,
 		Models:            db.SortedKeys(models),

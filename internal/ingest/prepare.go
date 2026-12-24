@@ -8,6 +8,7 @@ import (
 	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/parser"
+	"go.kenn.io/agentsview/internal/usagefacts"
 )
 
 // ContentOptions defines the content policies applied during preparation.
@@ -207,17 +208,19 @@ func ApplySessionMessageDerivedFieldsContext(
 	return ctx.Err()
 }
 
-// MessageTokenTotalsContext returns row-derived output and context totals.
+// MessageTokenTotalsContext returns row-derived output and context totals. It
+// counts each Claude response once; see usagefacts.OutputTotal.
 func MessageTokenTotalsContext(
 	ctx context.Context, messages []db.Message,
 ) (totalOutput int, hasOutput bool, peakContext int, hasContext bool, err error) {
+	var output usagefacts.OutputTotal
 	for _, message := range messages {
 		if err = ctx.Err(); err != nil {
 			return
 		}
 		if message.HasOutputTokens {
 			hasOutput = true
-			totalOutput += message.OutputTokens
+			output.Add(message.ClaudeResponse(), message.OutputTokens)
 		}
 		if message.HasContextTokens {
 			hasContext = true
@@ -226,6 +229,7 @@ func MessageTokenTotalsContext(
 			}
 		}
 	}
+	totalOutput = output.Total()
 	err = ctx.Err()
 	return
 }
