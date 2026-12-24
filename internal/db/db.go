@@ -881,9 +881,10 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // for tool calls. Unscoped.)
 // (261: count the tokens of each Gemini CLI request instead of their increase
 // from the previous one. Unscoped.)
+// (262: count the tokens of Codex turns that a rollback removed. Unscoped.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 261
+	dataVersion                         = 262
 )
 
 const archiveOnlyVersionBase = 1 << 20

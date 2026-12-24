@@ -44,6 +44,9 @@
 
 - 两边对同一问题用不同机制、互不替代时，两边都保留。例如 Codex：fork 处理
   `thread_rolled_back` 回滚，upstream 把 undo history 拆成多页会话。
+- Codex 里被回滚的轮次不显示，也不算提示次数和工具调用，但它们花掉的 token 照样计入
+  用量和费用，按原轮次的模型和时间归属（2026-12-24 的决定）。upstream 以后处理
+  `thread_rolled_back` 时，保留这条规则。
 - 同一功能两边各做了一遍、upstream 更完整时，取 upstream，再把 fork 独有的行为
   移植上去。例如多标签页共享实时连接、消息跳转和阅读位置。
 - fork 给共享接口加的功能，要在 upstream 新增或重构的存储实现上补齐，包括
