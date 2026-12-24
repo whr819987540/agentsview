@@ -361,12 +361,13 @@ func TestClaudeRewoundInputsLinearFallback(t *testing.T) {
 	}{
 		{
 			// /compact writes a parentless boundary and a summary under
-			// it. The history before the boundary is not abandoned.
-			name: "compact boundary",
+			// it. The history before the boundary is not abandoned, but
+			// without logicalParentUuid nothing links the two.
+			name: "compact boundary without a link",
 			content: testjsonl.NewSessionBuilder().
 				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "hello", "a", "").
 				AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "hi", "b", "a").
-				AddRaw(`{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"logicalParentUuid":"b","timestamp":"2024-01-01T10:00:30Z","content":"Conversation compacted"}`).
+				AddRaw(`{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"timestamp":"2024-01-01T10:00:30Z","content":"Conversation compacted"}`).
 				AddRaw(`{"type":"user","uuid":"cs","parentUuid":"cb","isCompactSummary":true,"timestamp":"2024-01-01T10:00:31Z","message":{"role":"user","content":"This session is being continued from a previous conversation."}}`).
 				AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "again", "c", "cs").
 				String(),
@@ -378,7 +379,7 @@ func TestClaudeRewoundInputsLinearFallback(t *testing.T) {
 			content: testjsonl.NewSessionBuilder().
 				AddClaudeUserWithUUID("2024-01-01T10:00:00Z", "hello", "a", "").
 				AddClaudeAssistantWithUUID("2024-01-01T10:00:01Z", "hi", "b", "a").
-				AddRaw(`{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"logicalParentUuid":"b","timestamp":"2024-01-01T10:00:30Z","content":"Conversation compacted"}`).
+				AddRaw(`{"type":"system","subtype":"compact_boundary","uuid":"cb","parentUuid":null,"timestamp":"2024-01-01T10:00:30Z","content":"Conversation compacted"}`).
 				AddClaudeUserWithUUID("2024-01-01T10:01:00Z", "again", "c", "cb").
 				String(),
 		},

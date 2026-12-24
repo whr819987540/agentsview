@@ -26,6 +26,10 @@
 
 - Claude 会话 rewind 后跟随最后写入的分支，和 Claude Code 一致。upstream 以第一个
   子分支为主线的逻辑和测试，改成 fork 的语义。
+- 压缩（`/compact`）不打断这条规则：用 `compact_boundary` 的 `logicalParentUuid`
+  接回压缩前的对话，主会话只留最后写入的分支，超过三轮的旧分支照常存成分叉。
+  upstream 按文件顺序显示压缩过的会话。没有可用的 `logicalParentUuid`，或文件里
+  还有别的根时，仍按文件顺序显示全部消息（2026-12-24 的决定）。
 - 谱系识别保留 fork 的模型。upstream 新增的谱系证据（例如 Claude Code 写的
   `derived-from` 记录）作为优先级更高的证据加进 fork 的模型，不替换它。
 - 带 `derived-from` 记录的分叉显示为 ⑂ 分叉，不显示为 continuation。
