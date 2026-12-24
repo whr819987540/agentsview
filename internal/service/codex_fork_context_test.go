@@ -295,3 +295,57 @@ func TestCodexCopiedForkContextMismatchStopsAtCreation(t *testing.T) {
 		"child question", "child answer",
 	}, r.context(t, codexForkChildID))
 }
+
+// A rollback leaves hidden usage rows where the removed turn was: in the
+// parent when the parent was rolled back, in the copy when the fork was.
+// Neither changes which messages the fork inherited.
+func TestCodexCopiedForkContextAfterRollback(t *testing.T) {
+	t.Parallel()
+	spent := func(ts string, output int) []string {
+		return []string{testjsonl.CodexTokenCountJSON(ts, 100, output, 0)}
+	}
+	first := func(ts string) []string {
+		return joinLines(codexTurn("019f3278-b7c0-7000-8000-0000000000a1", ts, "first"), spent(ts, 1))
+	}
+	second := func(ts string) []string {
+		return joinLines(codexTurn("019f327d-4ba0-7000-8000-0000000000a2", ts, "second"), spent(ts, 2))
+	}
+	third := joinLines(codexTurn("019f3281-df80-7000-8000-0000000000a3", "2026-07-05T13:40:00Z", "third"), spent("2026-07-05T13:40:00Z", 3))
+	rollBack := func(ts string) []string { return []string{testjsonl.CodexThreadRolledBackJSON(ts, 1)} }
+	const parentTime, forkTime = "2026-07-05T13:30:00Z", "2026-07-05T14:12:53Z"
+	for name, tt := range map[string]struct{ parent, copied [][]string }{
+		"fork rolled back a copied turn": {
+			parent: [][]string{first(parentTime), second(parentTime)},
+			copied: [][]string{first(forkTime), second(forkTime), rollBack(forkTime)},
+		},
+		"parent rolled back before the fork": {
+			parent: [][]string{first(parentTime), second(parentTime), rollBack(parentTime), third},
+			copied: [][]string{first(forkTime), second(forkTime), rollBack(forkTime)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newCodexForkRollouts(t)
+			parentMeta := func(ts string) []string {
+				return []string{testjsonl.CodexSessionMetaJSON(codexForkRootID, "/tmp", "user", ts)}
+			}
+			r.write(t, codexForkRootID, joinLines(append([][]string{parentMeta(parentTime)}, tt.parent...)...)...)
+			r.write(t, codexForkChildID, joinLines(
+				[]string{testjsonl.CodexForkedSessionMetaJSON(codexForkChildID, codexForkRootID, "/tmp", "user", forkTime)},
+				parentMeta(forkTime), joinLines(tt.copied...), codexChildTurn(),
+			)...)
+
+			var shown []string
+			for _, content := range r.context(t, codexForkChildID) {
+				if content != "" {
+					shown = append(shown, content)
+				}
+			}
+			assert.Equal(t, []string{
+				"first question", "first answer",
+				"codex:" + codexForkRootID,
+				"child question", "child answer",
+			}, shown)
+		})
+	}
+}

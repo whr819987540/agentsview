@@ -457,7 +457,9 @@ The latest release is
   Codex. When you had interrupted a turn, its prompt and partial answer used to
   stay in the transcript. The output of a command that was still running is no
   longer lost when it arrives after that, and a fork whose original session
-  file is gone no longer keeps the turns you went back past.
+  file is gone no longer keeps the turns you went back past. The tokens those
+  turns spent still count in usage and cost. See
+  [Codex token events](/docs/token-usage/#claude-streaming-codex-token-events).
 - Codex forks open with the messages they inherited. Forks made by newer Codex
   versions showed none, because those versions name the inherited history
   instead of copying it. Forks of a session that had compacted could also show

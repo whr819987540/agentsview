@@ -431,6 +431,7 @@ func (b *codexSessionBuilder) processLine(ctx context.Context,
 			}
 			b.rolledBackOrigins[b.sourceOrigin()] = parseTimestamp(gjson.Get(line, "timestamp").Str)
 		}
+		b.processRolledBack(lineType, gjson.Get(line, "payload"), parseTimestamp(gjson.Get(line, "timestamp").Str))
 		return false, nil
 	}
 	tsStr := gjson.Get(line, "timestamp").Str
@@ -461,9 +462,7 @@ func (b *codexSessionBuilder) processLine(ctx context.Context,
 		if b.suppresses(codexTypeTurnContext, payload) {
 			return false, nil
 		}
-		b.importedTurn = false
-		b.model = strings.Clone(payload.Get("model").Str)
-		b.reasoningEffort = strings.Clone(payload.Get("effort").Str)
+		b.applyTurnContext(payload)
 	case codexTypeResponseItem:
 		if b.suppresses(codexTypeResponseItem, payload) {
 			return false, nil
@@ -497,6 +496,50 @@ func (b *codexSessionBuilder) processLine(ctx context.Context,
 		b.handleCompacted(payload, ts)
 	}
 	return false, nil
+}
+
+// processRolledBack reads the usage of a record the user went back past. The
+// record shows nothing and starts no tool call, but the tokens it reports were
+// spent, so they stay in hidden usage-only rows under the model, service tier,
+// and time of the turn that spent them. Usage records are observed like any
+// other, because later ones are compared with them.
+func (b *codexSessionBuilder) processRolledBack(
+	lineType string, payload gjson.Result, ts time.Time,
+) {
+	var raw string
+	var spent bool
+	switch lineType {
+	case codexTypeTurnContext:
+		if !b.suppresses(lineType, payload) {
+			b.applyTurnContext(payload)
+		}
+	case codexTypeTokenUsageRecord:
+		raw, spent = b.observeTokenUsageRecordPayload(payload)
+	case codexTypeCompacted:
+		b.observeCompacted(payload.Get("compaction_response_id").Str)
+	case codexTypeEventMsg:
+		switch payload.Get("type").Str {
+		case "thread_settings_applied":
+			b.applyThreadSettings(payload)
+		case "token_count":
+			raw, spent = b.observeTokenCountPayload(payload)
+		}
+	}
+	// Copied history was spent in the parent session.
+	if !spent || b.suppresses(lineType, payload) {
+		return
+	}
+	b.sourceTimestamp = ts
+	if ts.After(b.endedAt) {
+		b.endedAt = ts
+	}
+	b.appendUsageOnlyMessage(raw)
+}
+
+func (b *codexSessionBuilder) applyTurnContext(payload gjson.Result) {
+	b.importedTurn = false
+	b.model = strings.Clone(payload.Get("model").Str)
+	b.reasoningEffort = strings.Clone(payload.Get("effort").Str)
 }
 
 // sourceOrigin locates the record being processed in its rollout.
@@ -1089,7 +1132,8 @@ func (b *codexSessionBuilder) attachTokenUsage(raw string) {
 }
 
 // appendUsageOnlyMessage appends the hidden row that carries token usage no
-// assistant message in the current turn can take.
+// assistant message can take: none in the current turn is left without usage,
+// or the user rolled the turn back.
 func (b *codexSessionBuilder) appendUsageOnlyMessage(raw string) {
 	msg := ParsedMessage{
 		CodexOrigin:     CodexMessageOrigin{Line: b.sourceLine, TurnID: b.sourceTurnID, InTurn: b.sourceInTurn, TurnContext: len(b.sourceTurnContexts)},
@@ -3162,8 +3206,8 @@ func seedCodexIncrementalStateFromReader(ctx context.Context, agent AgentType,
 	r io.ReadSeeker,
 	resolveParentTurns codexParentTurnResolver,
 ) (codexIncrementalSeed, error) {
-	// Rolled-back records hold no stored message, so counting them would
-	// shift the position of every call that follows them.
+	// Rolled-back records store at most hidden usage rows, so reading them
+	// as usual would shift the position of every call that follows them.
 	rolledBackLines, _, err := codexRolledBackLines(ctx, r)
 	if err != nil {
 		return codexIncrementalSeed{}, err

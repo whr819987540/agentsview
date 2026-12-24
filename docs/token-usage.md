@@ -898,6 +898,12 @@ token usage so the input side is accurate:
 If you upgrade from an earlier version, the first `usage` invocation triggers a
 full resync so these fixes apply to historical sessions.
 
+Going back to an earlier prompt in Codex removes the later turns from the
+transcript, but not what they cost. Their tokens stay in session, daily, and
+hourly usage, under the model and time of the request that spent them. A fork
+that copied turns from its parent does not count them again, whether or not they
+were removed.
+
 Codex also records prompt-cache writes inside its input count. AgentsView moves
 them into the cache-creation bucket so GPT-5.6 and later writes price at the
 cache-write rate. Hosted raw archives pick up the change through the existing
