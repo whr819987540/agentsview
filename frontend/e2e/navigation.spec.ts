@@ -494,6 +494,20 @@ test.describe("phone top bar", () => {
     await expect(home).toBeFocused();
   });
 
+  test("keyboard focus leaves the menu of an open session for the wider bar", async ({ page }) => {
+    const bar = page.locator(".kit-top-bar");
+    const home = bar.getByRole("button", { name: "AgentsView", exact: true });
+    // The wider bar keeps More actions in the DOM for an open session, hidden.
+    for (const row of ["Toggle sort order", "Settings"]) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(SESSION);
+      await bar.getByRole("button", { name: "More actions" }).press("Enter");
+      await bar.locator(".overflow-dropdown").getByRole("button", { name: row }).focus();
+      await page.setViewportSize({ width: 800, height: 844 });
+      await expect(home).toBeFocused();
+    }
+  });
+
   test("a running browser import shows on More actions at 360px", async ({ page }) => {
     await page.route("**/api/v1/import/claude-ai/chrome", (route) =>
       route.fulfill({ json: { connected: true } }),
