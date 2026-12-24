@@ -129,6 +129,14 @@ func parseGeminiJSONObject(
 	), messages, nil
 }
 
+// geminiRecord is one message record of a JSONL recording. rewound marks a
+// message a later $rewindTo record dropped from the conversation. Its tokens
+// were spent, so it still counts as usage.
+type geminiRecord struct {
+	gjson.Result
+	rewound bool
+}
+
 func parseGeminiJSONL(
 	path, project, machine string,
 	info os.FileInfo,
@@ -139,8 +147,9 @@ func parseGeminiJSONL(
 		startTime   time.Time
 		lastUpdated time.Time
 		summary     string
-		records     = make([]gjson.Result, 0)
+		records     = make([]geminiRecord, 0)
 		recordIDs   = make(map[string]int)
+		rewound     bool
 	)
 	for len(data) > 0 {
 		line, rest, _ := bytes.Cut(data, []byte("\n"))
@@ -185,23 +194,36 @@ func parseGeminiJSONL(
 			summary = value.Str
 		}
 
-		msgType := rec.Get("type").Str
-		if msgType != "user" && msgType != "gemini" {
+		if target := rec.Get("$rewindTo"); target.Type == gjson.String {
+			// Gemini CLI drops the named message and all after it when it
+			// loads the recording, or every message when none has the ID.
+			for i := recordIDs[target.Str]; i < len(records); i++ {
+				records[i].rewound = true
+				delete(recordIDs, records[i].Get("id").Str)
+			}
+			rewound = true
 			continue
 		}
+
+		msgType := rec.Get("type").Str
 		msgID := rec.Get("id").Str
+		// Records of other types, such as notices, show nothing but can be
+		// what a rewind names.
+		if msgType != "user" && msgType != "gemini" && msgID == "" {
+			continue
+		}
 		if msgID != "" {
 			// Later record with same id replaces the earlier one in
 			// place. Assumes Gemini does not reuse ids across roles
 			// (user vs gemini); collisions would silently flip the
 			// slot's role while keeping its chronological position.
 			if idx, ok := recordIDs[msgID]; ok {
-				records[idx] = rec
+				records[idx].Result = rec
 				continue
 			}
 			recordIDs[msgID] = len(records)
 		}
-		records = append(records, rec)
+		records = append(records, geminiRecord{Result: rec})
 	}
 	if sessionID == "" {
 		return nil, nil, fmt.Errorf(
@@ -211,13 +233,25 @@ func parseGeminiJSONL(
 
 	messages := make([]ParsedMessage, 0, len(records))
 	for _, rec := range records {
-		messages = append(messages, parseGeminiMessage(rec, len(messages))...)
+		parsed := parseGeminiMessage(rec.Result, len(messages))
+		if !rec.rewound {
+			messages = append(messages, parsed...)
+			continue
+		}
+		for _, msg := range parsed {
+			if usage, ok := usageOnlyMessage(msg); ok {
+				messages = append(messages, usage)
+			}
+		}
 	}
-	return buildGeminiSession(
+	sess := buildGeminiSession(
 		path, project, machine, info,
 		sessionID, startTime, lastUpdated,
 		summary, messages,
-	), messages, nil
+	)
+	// The abandoned messages may already be stored.
+	sess.ForkedDAG = rewound
+	return sess, messages, nil
 }
 
 func parseGeminiMessage(
