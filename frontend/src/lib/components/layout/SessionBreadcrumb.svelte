@@ -52,11 +52,10 @@
   import type { ContinuationPickerMode } from "../sidebar/session-continuation-picker.js";
   import {
     branchSessions,
-    rowSessions,
     sessionEndMarks,
-    type EndMarkKind,
-    type EndMarkSession,
+    type EndMarkTarget,
   } from "../../stores/sessionEndMarks.svelte.js";
+  import { rowEndMarkTarget } from "../../stores/sessionGroups.js";
   import { isBranchChild } from "../sidebar/session-list-utils.js";
   import { showFlash, Table, TableHeaderCell } from "@kenn-io/kit-ui";
   import { isComposingKey } from "../../search/find-input.js";
@@ -307,25 +306,20 @@
     renameError = "";
   }
 
-  interface EndMarkTarget {
-    sessions: EndMarkSession[];
-    kind: EndMarkKind;
-  }
-
   /** The sidebar row whose end mark the header changes, as the sidebar
-   *  shows it: a fork's own branch row, else the whole row of the group the
+   *  shows it: a fork's own branch row, else the row of the group the
    *  session belongs to, with the row's shown session first. */
   function endMarkRow(current: Session): EndMarkTarget {
     const group = sessions.groupedSessions.find((g) =>
       g.sessions.some((s) => s.id === current.id),
     );
-    if (!group) return { sessions: [current], kind: "row" };
+    if (!group) return rowEndMarkTarget(current);
     const own = group.sessions.find((s) => s.id === current.id);
     if (own && isBranchChild(own, group)) {
       return { sessions: branchSessions(own, group.sessions), kind: "branch" };
     }
     const shown = group.sessions.find((s) => s.id === group.primarySessionId) ?? current;
-    return { sessions: rowSessions(shown, group.sessions), kind: "row" };
+    return rowEndMarkTarget(shown, group.sessions);
   }
 
   async function toggleEnded(row: EndMarkTarget) {

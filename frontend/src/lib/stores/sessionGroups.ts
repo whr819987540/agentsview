@@ -1,5 +1,10 @@
 import { getSessionStatus, recencyKey } from "./sessionStatus.svelte.js";
-import { sessionEndMarks } from "./sessionEndMarks.svelte.js";
+import {
+  branchSessions,
+  rowSessions,
+  sessionEndMarks,
+  type EndMarkTarget,
+} from "./sessionEndMarks.svelte.js";
 import { selectLiveId, selectPrimaryId } from "../utils/session-primary.js";
 
 export interface SessionGroupInput {
@@ -30,6 +35,10 @@ export interface SessionGroupInput {
   is_automated?: boolean;
   is_teammate?: boolean;
   is_index_only?: boolean;
+  /** Set by groupSessions on a teammate session without a parent, and on its
+   *  descendants, when it lists them under another session of the project.
+   *  The archive holds no link between the two. */
+  adopted?: boolean;
 }
 
 export interface SessionGroup {
@@ -121,6 +130,37 @@ function findPublicRoots(id: string, byId: Map<string, SessionGroupInput>): stri
   return [...roots].sort();
 }
 
+function isTeammateSession(s: SessionGroupInput): boolean {
+  return s.is_teammate ?? s.first_message?.includes("<teammate-message") ?? false;
+}
+
+/**
+ * What the end mark of a group's row covers, for the sidebar row and the
+ * session header alike. `root` is the session that heads the row and `group`
+ * every session in it.
+ *
+ * A fork or continuation heads a row of its own while its parent is not
+ * listed, for example when it was opened from search. A row mark there would
+ * cover the parent's whole tree, so the mark covers the branch instead. If the
+ * row already holds a row mark, that one still counts and can be removed.
+ */
+export function rowEndMarkTarget(
+  root: SessionGroupInput,
+  group: SessionGroupInput[] = [root],
+): EndMarkTarget {
+  const sessions = rowSessions(root, group);
+  const parent = root.parent_session_id || root.logical_parent_id;
+  const detachedBranch =
+    !!parent &&
+    root.relationship_type !== "subagent" &&
+    !isTeammateSession(root) &&
+    !sessions.some((s) => s.id === parent);
+  if (detachedBranch && !sessionEndMarks.hasRowMark(sessions)) {
+    return { sessions: branchSessions(root, group), kind: "branch" };
+  }
+  return { sessions, kind: "row" };
+}
+
 export function buildSessionGroups(sessions: SessionGroupInput[]): SessionGroup[] {
   const groups = groupSessions(sessions);
   return orderSessionGroups(groups, statusTiers(groups));
@@ -173,9 +213,6 @@ export function groupSessions(sessions: SessionGroupInput[]): SessionGroup[] {
   // A session with <teammate-message in first_message is always a child;
   // if parent_session_id is missing, adopt it into the nearest non-teammate
   // root group in the same project (no time limit).
-  const isTeammateSession = (s: SessionGroupInput) =>
-    s.is_teammate ?? s.first_message?.includes("<teammate-message") ?? false;
-
   const keysToRemove = new Set<string>();
 
   // Build a per-project index of non-teammate root groups for adoption.
@@ -229,7 +266,7 @@ export function groupSessions(sessions: SessionGroupInput[]): SessionGroup[] {
     if (bestKey) {
       const target = groupMap.get(bestKey)!;
       for (const s of orphan.group.sessions) {
-        target.sessions.push(s);
+        target.sessions.push({ ...s, adopted: true });
         target.totalMessages += s.message_count;
         target.startedAt = minString(target.startedAt, s.started_at);
         target.endedAt = maxString(target.endedAt, s.ended_at);
@@ -257,7 +294,7 @@ export function groupSessions(sessions: SessionGroupInput[]): SessionGroup[] {
     for (let i = 1; i < keys.length; i++) {
       const src = groupMap.get(keys[i]!)!;
       for (const s of src.sessions) {
-        target.sessions.push(s);
+        target.sessions.push({ ...s, adopted: true });
         target.totalMessages += s.message_count;
         target.startedAt = minString(target.startedAt, s.started_at);
         target.endedAt = maxString(target.endedAt, s.ended_at);
@@ -339,7 +376,9 @@ const WORKING_SORT_KEY = 0;
 const INACTIVE_SORT_KEY = 4;
 
 function statusSortKey(group: SessionGroup): number {
-  if (sessionEndMarks.sortsAsEnded(group.sessions)) return INACTIVE_SORT_KEY;
+  const root = group.sessions.find((s) => s.id === group.key) ?? group.sessions[0]!;
+  const endMark = rowEndMarkTarget(root, group.sessions);
+  if (sessionEndMarks.sortsAsEnded(endMark.sessions, endMark.kind)) return INACTIVE_SORT_KEY;
   const live = group.sessions.find((s) => s.id === group.liveSessionId) ?? group.sessions[0]!;
   const status = getSessionStatus(live, group.sessions);
   switch (status) {

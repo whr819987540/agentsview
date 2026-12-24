@@ -447,6 +447,14 @@ The latest release is
 - Sessions you read in one browser tab stay read when another tab is open. The
   tab that saved last used to overwrite the reading progress of the others, so
   unread dots came back.
+- **Mark as ended** now sticks on a sidebar row that also lists a teammate
+  session without a recorded parent. The button lit up and went out again when
+  that teammate had been active later than the row's own sessions.
+- Marking a fork or continuation as ended or to do later now marks only that
+  branch, also when the session it came from is not in the list, for example
+  after you open the fork from search. The mark used to land on the whole row of
+  the original session. A row mark you set on such a session before this fix
+  still counts, and you can remove it.
 - Sessions that stopped mid tool call more than an hour ago no longer drop to
   the bottom of the sidebar below sessions from earlier days. Once a session has
   been idle for an hour, it sorts with the other inactive sessions by its last

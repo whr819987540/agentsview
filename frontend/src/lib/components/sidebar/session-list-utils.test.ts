@@ -1934,7 +1934,8 @@ describe("logical continuations in sidebar grouping and display tree", () => {
     const assigned = assignGroupFolders([group!], new Map([["plan", 7]]), new Map([[7, "alpha"]]));
     expect(assigned.get("plan")).toBe(7);
 
-    expect(branchSessions(exec1, group!.sessions).map((s) => s.id)).toEqual(["exec1", "exec2"]);
+    const listed = group!.sessions.find((s) => s.id === "exec1")!;
+    expect(branchSessions(listed, group!.sessions).map((s) => s.id)).toEqual(["exec1", "exec2"]);
   });
 });
 
