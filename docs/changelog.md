@@ -492,6 +492,10 @@ The latest release is
   after you open the fork from search. The mark used to land on the whole row of
   the original session. A row mark you set on such a session before this fix
   still counts, and you can remove it.
+- Keyboard focus stays in the top bar when the window crosses phone width. The
+  focus used to disappear when the new width hid the focused control, such as the
+  home button or a row of the open **More actions** menu, so Enter did nothing. It
+  now moves to **More actions** or the home button.
 - Sessions that stopped mid tool call more than an hour ago no longer drop to
   the bottom of the sidebar below sessions from earlier days. Once a session has
   been idle for an hour, it sorts with the other inactive sessions by its last
