@@ -2267,31 +2267,117 @@ func TestCodexForkReplayMessagesAppliesRollbacks(t *testing.T) {
 }
 
 // The service trims the parent's stored rows to the replayed prefix by
-// comparing them one by one, so the prefix must hold the rows a completed
-// patch event adds to the parent.
-func TestCodexForkReplayMessagesKeepsPatchEvents(t *testing.T) {
+// comparing them one by one, so the prefix must hold every row the parent's
+// own parse stores.
+func TestCodexForkReplayMessagesMatchParentRows(t *testing.T) {
 	t.Parallel()
 	forkCreatedMs := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
-	history := testjsonl.JoinJSONL(
-		testjsonl.CodexSessionMetaJSON("parent-1", "/tmp", "user", tsEarly),
-		testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", testUUIDv7(forkCreatedMs-3600_000, 2), tsEarly),
-		testjsonl.CodexMsgJSON("user", "add a file", tsEarly),
-		`{"timestamp":"`+tsEarlyS1+`","type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"patch","status":"completed","changes":{"a.go":{"type":"add","content":"a"}}}}}`,
-		testjsonl.CodexMsgJSON("assistant", "added", tsEarlyS5),
+	const (
+		patch   = `{"timestamp":"` + tsEarlyS1 + `","type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"patch","status":"completed","changes":{"a.go":{"type":"add","content":"a"}}}}}`
+		compact = `{"timestamp":"` + tsEarlyS1 + `","type":"compacted","payload":{"message":"summary"}}`
 	)
-	_, parent := runCodexParserTest(t, "parent.jsonl", history, false)
-	require.Len(t, parent, 3)
+	for name, record := range map[string]string{
+		"completed patch": patch,
+		"compaction":      compact,
+		"usage only":      testjsonl.CodexTokenCountJSON(tsEarlyS1, 100, 40, 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			history := testjsonl.JoinJSONL(
+				testjsonl.CodexSessionMetaJSON("parent-1", "/tmp", "user", tsEarly),
+				testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", testUUIDv7(forkCreatedMs-3600_000, 2), tsEarly),
+				testjsonl.CodexMsgJSON("user", "add a file", tsEarly),
+				record,
+				testjsonl.CodexMsgJSON("assistant", "added", tsEarlyS5),
+			)
+			_, parent := runCodexParserTest(t, "parent.jsonl", history, false)
+			require.Len(t, parent, 3)
 
-	path := createTestFile(t, "fork.jsonl", testjsonl.JoinJSONL(
-		testjsonl.CodexForkedSessionMetaJSON(testUUIDv7(forkCreatedMs, 1), "parent-1", "/tmp", "user", tsEarly),
-	)+history+testjsonl.JoinJSONL(
-		testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", testUUIDv7(forkCreatedMs+1000, 5), tsLate),
-		testjsonl.CodexMsgJSON("user", "fork question", tsLate),
+			path := createTestFile(t, "fork.jsonl", testjsonl.JoinJSONL(
+				testjsonl.CodexForkedSessionMetaJSON(testUUIDv7(forkCreatedMs, 1), "parent-1", "/tmp", "user", tsEarly),
+			)+history+testjsonl.JoinJSONL(
+				testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", testUUIDv7(forkCreatedMs+1000, 5), tsLate),
+				testjsonl.CodexMsgJSON("user", "fork question", tsLate),
+			))
+			replay, ok, err := CodexForkReplayMessages(t.Context(), path)
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.Equal(t, parsedMessageContents(parent), parsedMessageContents(replay))
+		})
+	}
+}
+
+func TestReadCodexForkOrigin(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 7, 5, 14, 0, 0, 0, time.UTC)
+	forkID, baseID := testUUIDv7(created.UnixMilli(), 1), testUUIDv7(created.UnixMilli()-1000, 2)
+	base := map[string]any{
+		"forked_from_id": baseID, "history_mode": "paginated",
+		"history_base": map[string]any{"thread_id": baseID, "end_ordinal_exclusive": 7},
+	}
+	tests := []struct {
+		name, file string
+		fields     map[string]any
+		want       CodexForkOrigin
+	}{
+		{"referenced fork", forkID, base, CodexForkOrigin{CreatedAt: created, BaseRolloutID: baseID, BaseEndOrdinal: 7}},
+		{"copied fork", forkID, map[string]any{"forked_from_id": baseID}, CodexForkOrigin{CreatedAt: created}},
+		{"thread", forkID, nil, CodexForkOrigin{}},
+		// A page keeps its thread's ID, whose time is not the page's own.
+		{"revert page of a fork", forkID + "_" + testUUIDv7(created.UnixMilli()+1000, 3), base, CodexForkOrigin{BaseRolloutID: baseID, BaseEndOrdinal: 7}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			path := createTestFile(t, "rollout-2026-07-05T14-00-00-"+tt.file+".jsonl", testjsonl.JoinJSONL(
+				testjsonl.CodexSessionMetaWithFieldsJSON(forkID, "/tmp", "user", tsEarly, tt.fields),
+				testjsonl.CodexMsgJSON("user", "question", tsEarly),
+			))
+			origin, ok, err := ReadCodexForkOrigin(t.Context(), path)
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.True(t, tt.want.CreatedAt.Equal(origin.CreatedAt), "created at %s", origin.CreatedAt)
+			origin.CreatedAt = tt.want.CreatedAt
+			assert.Equal(t, tt.want, origin)
+		})
+	}
+}
+
+func TestCodexRolloutRecordTime(t *testing.T) {
+	t.Parallel()
+	numbered := testjsonl.JoinJSONL(
+		`{"timestamp":"2026-07-05T14:00:00Z","ordinal":4,"type":"session_meta","payload":{}}`,
+		`{"timestamp":"2026-07-05T14:00:01Z","ordinal":5,"type":"event_msg","payload":{}}`,
+		`{"timestamp":"2026-07-05T14:00:02Z","ordinal":6,"type":"event_msg","payload":{}}`,
+	)
+	root := t.TempDir()
+	plain := createTestFile(t, "rollout.jsonl", numbered)
+	compressed := writeFileIn(t, root, "rollout.jsonl.zst", zstdCompress(t, []byte(numbered)))
+	unnumbered := createTestFile(t, "legacy.jsonl", testjsonl.JoinJSONL(
+		testjsonl.CodexSessionMetaJSON("legacy", "/tmp", "user", tsEarly),
+		`{"timestamp":"2026-07-05T14:00:02Z","ordinal":6,"type":"event_msg","payload":{}}`,
 	))
-	replay, ok, err := CodexForkReplayMessages(t.Context(), path)
-	require.NoError(t, err)
-	require.True(t, ok)
-	assert.Equal(t, parsedMessageContents(parent), parsedMessageContents(replay))
+	for name, tt := range map[string]struct {
+		path    string
+		ordinal int64
+		want    string
+	}{
+		"plain":            {plain, 5, "2026-07-05T14:00:01Z"},
+		"compressed":       {compressed, 6, "2026-07-05T14:00:02Z"},
+		"compressed since": {filepath.Join(root, "rollout.jsonl"), 5, "2026-07-05T14:00:01Z"},
+		"past the end":     {plain, 7, ""},
+		"no ordinals":      {unnumbered, 5, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			at, ok, err := CodexRolloutRecordTime(t.Context(), tt.path, tt.ordinal)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want != "", ok)
+			if ok {
+				assert.Equal(t, tt.want, at.UTC().Format(time.RFC3339))
+			}
+		})
+	}
 }
 
 func TestCodexIncrementalNeedsFullParseForThreadRollback(t *testing.T) {

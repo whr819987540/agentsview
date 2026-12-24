@@ -801,19 +801,21 @@ func (b *directBackend) forkContext(
 		return currentMsgs, nil, nil
 	}
 
+	follow := b.forkContextLink(src)
+	parentID, boundary, ok, err := follow(ctx, current, currentMsgs)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !ok {
+		return currentMsgs, nil, nil
+	}
 	contextMsgs, err := ancestorMessages(
-		ctx,
-		src,
-		*current.ParentSessionID,
-		b.leaveBoundary(ctx, current, currentMsgs),
-		map[string]bool{current.ID: true},
-		isForkWithParent,
-		b.forkPoint,
+		ctx, src, parentID, boundary, map[string]bool{current.ID: true}, follow,
 	)
 	if err != nil {
 		return nil, nil, err
 	}
-	if replay, ok := b.codexForkReplayMessages(ctx, *current); ok {
+	if replay, ok := b.codexForkReplayMessages(ctx, current); ok {
 		contextMsgs = truncateForkContextToReplay(
 			contextMsgs, replay,
 		)
@@ -825,30 +827,6 @@ func isForkWithParent(s *db.Session) bool {
 	return s.RelationshipType == "fork" &&
 		s.ParentSessionID != nil &&
 		*s.ParentSessionID != ""
-}
-
-func (b *directBackend) codexForkReplayMessages(
-	ctx context.Context, current db.Session,
-) ([]parser.ParsedMessage, bool) {
-	if current.Agent != string(parser.AgentCodex) {
-		return nil, false
-	}
-	var full *db.Session
-	var err error
-	if b.local != nil {
-		full, err = b.local.GetSessionFull(ctx, current.ID)
-		if err == nil && full != nil {
-			current = *full
-		}
-	}
-	if current.FilePath == nil || *current.FilePath == "" {
-		return nil, false
-	}
-	msgs, ok, err := parser.CodexForkReplayMessages(ctx, *current.FilePath)
-	if err != nil || !ok {
-		return nil, false
-	}
-	return msgs, true
 }
 
 func truncateForkContextToReplay(
@@ -905,14 +883,6 @@ func (b *directBackend) forkPoint(ctx context.Context, id string) (string, error
 	return b.local.GetSessionForkPoint(ctx, id)
 }
 
-// leaveBoundary returns where session leaves its parent, given the
-// session's own messages on the path being built.
-func (b *directBackend) leaveBoundary(
-	ctx context.Context, session *db.Session, msgs []db.Message,
-) forkBoundary {
-	return sessionLeaveBoundary(ctx, session, msgs, b.forkPoint)
-}
-
 func sessionLeaveBoundary(
 	ctx context.Context,
 	session *db.Session,
@@ -931,17 +901,38 @@ func sessionLeaveBoundary(
 	return fb
 }
 
+// ancestorLink returns the session that session's inherited messages come from
+// and the boundary that ends them there, given the messages of session on the
+// path being built. ok is false when the path starts at session.
+type ancestorLink func(
+	ctx context.Context, session *db.Session, msgs []db.Message,
+) (parentID string, boundary forkBoundary, ok bool, err error)
+
+// parentLink follows the parent links that accept takes.
+func parentLink(
+	accept func(*db.Session) bool, forkPoint forkPointLookup,
+) ancestorLink {
+	return func(
+		ctx context.Context, session *db.Session, msgs []db.Message,
+	) (string, forkBoundary, bool, error) {
+		if !accept(session) {
+			return "", forkBoundary{}, false, nil
+		}
+		return *session.ParentSessionID,
+			sessionLeaveBoundary(ctx, session, msgs, forkPoint), true, nil
+	}
+}
+
 // ancestorMessages returns the messages of sessionID that a boundary
-// keeps, after those of its ancestors for as long as follow accepts the
-// link to the next one up.
+// keeps, after those of its ancestors for as long as follow finds the next
+// one up.
 func ancestorMessages(
 	ctx context.Context,
 	src forkMessageSource,
 	sessionID string,
 	boundary forkBoundary,
 	visited map[string]bool,
-	follow func(*db.Session) bool,
-	forkPoint forkPointLookup,
+	follow ancestorLink,
 ) ([]db.Message, error) {
 	if visited[sessionID] {
 		return nil, nil
@@ -958,17 +949,15 @@ func ancestorMessages(
 	}
 	msgs = boundary.inherited(msgs)
 
-	if !follow(session) {
+	parentID, parentBoundary, ok, err := follow(ctx, session, msgs)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
 		return msgs, nil
 	}
 	parentMsgs, err := ancestorMessages(
-		ctx,
-		src,
-		*session.ParentSessionID,
-		sessionLeaveBoundary(ctx, session, msgs, forkPoint),
-		visited,
-		follow,
-		forkPoint,
+		ctx, src, parentID, parentBoundary, visited, follow,
 	)
 	if err != nil {
 		return nil, err

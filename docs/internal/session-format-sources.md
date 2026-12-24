@@ -1470,6 +1470,30 @@ fixtures retain this field; missing identities remain source-local.
   shortening. These synthetic archive cases were rechecked on 2026-11-05 in
   both publication paths; they do not describe additional producer fields.
 
+- **Inherited fork history (checked 2026-12-24 at
+  `c0b7c8fdf612027e34882661609362ea20bf42a6`):** A fork either copies its
+  parent's records into its own rollout or refers to them
+  ([session.rs](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/core/src/session/session.rs#L946-L972)).
+  A fork that refers to them sets `history_base` in `session_meta`: the
+  rollout ID to continue, in a field still named `thread_id`,
+  `end_ordinal_exclusive`, and `end_byte_offset`
+  ([protocol.rs](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/protocol/src/protocol.rs#L3631-L3646)).
+  Every record of a paginated rollout carries an `ordinal`, and a fork's own
+  records go on counting from the end of its base
+  ([ordinal.rs](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/rollout/src/ordinal.rs#L22-L34)).
+  The base is the rollout that holds the fork's last inherited record, so it
+  can belong to an ancestor of `forked_from_id` or be a revert page of it. It
+  is absent when the fork starts before the first turn
+  ([paginated_fork.rs](https://github.com/openai/codex/blob/c0b7c8fdf612027e34882661609362ea20bf42a6/codex-rs/thread-store/src/local/paginated_fork.rs#L119-L208)).
+  AgentsView shows the inherited messages by reading that base up to the time
+  of the first record it leaves out, and goes on to the base's own base. A
+  copied prefix goes through the full parser's record handlers, so its rows
+  match the parent's, including compactions and usage-only rows. When neither
+  settles the end, the fork's creation time does, taken from its UUIDv7
+  thread ID. The stored rows are unchanged, so this needed no data version.
+  The `TestCodexPaginatedForkContext*` and `TestCodexCopiedForkContext*`
+  tests use synthetic rollouts in these shapes.
+
 - **Compressed rollouts (checked 2026-10-16, source at commit
   `6b991972c5b539198dcea9bac4fc14e57559c3af`):** A background worker started
   by the Codex app compresses rollouts whose modification time is at least
