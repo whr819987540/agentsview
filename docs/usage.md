@@ -987,8 +987,9 @@ AgentsView stores your reading progress for the 500 most recent sessions in the
 current browser. When a transcript changes after you have read it, the sidebar
 shows an unread dot and the transcript inserts a **New messages** boundary at
 the first unread region. In newest-first order, the same boundary is labeled
-**Earlier messages**. The marker clears once you move past the new region. It is
-browser-local and does not sync through SQLite or PostgreSQL.
+**Earlier messages**. The marker clears once you move past the new region, in
+every open tab of the browser. It is browser-local and does not sync through
+SQLite or PostgreSQL.
 
 ### Message layouts
 
@@ -1563,7 +1564,8 @@ ______________________________________________________________________
 To rename a session inline, double-click its name in the sidebar, or right-click
 the session and select **Rename**. Press Enter to save or Escape to cancel.
 AgentsView saves the custom name as `display_name` in the database and uses it
-instead of the default first-message title.
+instead of the default first-message title. If you leave the name as it was,
+nothing is saved and the title keeps following the agent.
 
 ### Trash
 
