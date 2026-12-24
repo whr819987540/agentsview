@@ -32,11 +32,36 @@ class TrendsStore {
     return Intl.DateTimeFormat().resolvedOptions().timeZone;
   }
 
+  /**
+   * The lines to count, one per term. The server names each series after its
+   * line's first variant, and the chart, table, and colors look series up by
+   * that name, so lines that start with the same variant become one line that
+   * holds the variants of all of them.
+   */
   get terms(): string[] {
-    return this.termText
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const terms = new Map<string, { line: string; variants: Set<string> }>();
+    for (const line of this.termText.split("\n")) {
+      const variants = line
+        .split("|")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const name = variants[0]?.toLowerCase();
+      if (name === undefined) continue;
+      const term = terms.get(name);
+      if (!term) {
+        terms.set(name, {
+          line: line.trim(),
+          variants: new Set(variants.map((variant) => variant.toLowerCase())),
+        });
+        continue;
+      }
+      for (const variant of variants) {
+        if (term.variants.has(variant.toLowerCase())) continue;
+        term.variants.add(variant.toLowerCase());
+        term.line += ` | ${variant}`;
+      }
+    }
+    return [...terms.values()].map((term) => term.line);
   }
 
   private params(): TrendsTermsParams {

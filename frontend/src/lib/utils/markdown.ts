@@ -826,6 +826,15 @@ function getAssetReference(src: string | null): string | undefined {
   }
 }
 
+/** Returns the asset:// URL an image was written with, or undefined for any
+ * other image. Its src is a loader URL, then the blob: URL loadAssetImages
+ * put in its place, and neither works outside this page. */
+export function assetImageURL(image: Element): string | undefined {
+  const reference =
+    image.getAttribute("data-agentsview-asset") ?? getAssetReference(image.getAttribute("src"));
+  return reference ? `asset://${reference}` : undefined;
+}
+
 export function loadAssetImages(node: HTMLElement, _content = "") {
   let destroyed = false;
   const blobURLs = new Set<string>();

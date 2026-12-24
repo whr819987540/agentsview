@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { renderMarkdown } from "./markdown.js";
+import { loadAssetImages, renderMarkdown } from "./markdown.js";
 import {
   handleMarkdownSelectionCopy,
   registerMarkdownSelectionCopy,
@@ -18,6 +18,14 @@ function selectElementContents(el: Node): Selection {
   const range = document.createRange();
   range.selectNodeContents(el);
   return selectRange(range);
+}
+
+function findText(root: Node, text: string): Node {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    if (walker.currentNode.textContent === text) return walker.currentNode;
+  }
+  throw new Error(`no text node ${JSON.stringify(text)}`);
 }
 
 function createFakeClipboardEvent(target: EventTarget): {
@@ -45,6 +53,8 @@ describe("selection-markdown", () => {
   afterEach(() => {
     window.getSelection()?.removeAllRanges();
     document.body.innerHTML = "";
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("restores headings, tables with alignment, bold, inline code, and links from rendered markdown", () => {
@@ -214,6 +224,154 @@ describe("selection-markdown", () => {
 
     expect(copied).toBe(markdown);
     expect(renderMarkdown(copied)).toBe(renderMarkdown(markdown));
+  });
+
+  describe("selections that start partway through a block", () => {
+    const table = [
+      "| Arm | p50 | p99 |",
+      "|---|---:|---:|",
+      "| `arm_1` | 16.8 | 20 |",
+      "| `arm_2` | 17.0 | 21 |",
+    ];
+
+    it.each([
+      {
+        name: "ordered list numbers when the selection leaves the list",
+        source: ["1. alpha", "2. beta", "3. gamma", "4. delta", "", "After the list"],
+        from: "gamma",
+        to: "After the list",
+        expected: ["3. gamma", "4. delta", "", "After the list"],
+      },
+      {
+        name: "numbers that follow a list's own start",
+        source: ["9. ninth", "10. tenth", "11. eleventh", "", "After the list"],
+        from: "tenth",
+        to: "After the list",
+        expected: ["10. tenth", "11. eleventh", "", "After the list"],
+      },
+      {
+        name: "numbers of an ordered list nested in a bullet list",
+        source: ["- top", "  1. one", "  2. two", "  3. three", "- next"],
+        from: "two",
+        to: "next",
+        expected: ["- 2. two", "  3. three", "- next"],
+      },
+      {
+        name: "numbers at every level of nested ordered lists",
+        source: ["1. a", "2. b", "   1. x", "   2. y", "3. c", "", "After the list"],
+        from: "y",
+        to: "After the list",
+        expected: ["2. 2. y", "3. c", "", "After the list"],
+      },
+      {
+        name: "table columns when the selection starts mid-row",
+        source: table,
+        from: "16.8",
+        to: "21",
+        expected: ["|  | 16.8 | 20 |", "| `arm_2` | 17.0 | 21 |"],
+      },
+      {
+        name: "table columns when the selection starts mid-row and leaves the table",
+        source: [...table, "", "After the table"],
+        from: "21",
+        to: "After the table",
+        expected: ["|  |  | 21 |", "", "After the table"],
+      },
+      {
+        name: "table columns and alignment when the selection starts mid-header",
+        source: table,
+        from: "p99",
+        to: "17.0",
+        expected: [
+          "|  |  | p99 |",
+          "|---|---:|---:|",
+          "| `arm_1` | 16.8 | 20 |",
+          "| `arm_2` | 17.0 |  |",
+        ],
+      },
+    ])("keeps $name", ({ source, from, to, expected }) => {
+      const container = document.createElement("div");
+      container.className = "markdown";
+      container.innerHTML = renderMarkdown(source.join("\n"));
+      document.body.appendChild(container);
+
+      const range = document.createRange();
+      range.setStart(findText(container, from), 0);
+      range.setEnd(findText(container, to), to.length);
+
+      expect(selectionToMarkdown(selectRange(range))?.markdown).toBe(expected.join("\n"));
+    });
+  });
+
+  it("keeps lists and tables inside a details block", () => {
+    const container = document.createElement("div");
+    container.className = "markdown";
+    container.innerHTML = renderMarkdown(
+      [
+        "<details>",
+        "<summary>Logs</summary>",
+        "",
+        "- one",
+        "- two",
+        "",
+        "| a | b |",
+        "|---|---|",
+        "| 1 | 2 |",
+        "",
+        "</details>",
+        "",
+        "after",
+      ].join("\n"),
+    );
+    document.body.appendChild(container);
+
+    expect(selectionToMarkdown(selectElementContents(container))?.markdown).toBe(
+      ["Logs", "", "- one", "- two", "", "| a | b |", "|---|---|", "| 1 | 2 |", "", "after"].join(
+        "\n",
+      ),
+    );
+  });
+
+  it("copies an asset image as the reference it was written with", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("image", { status: 200 })));
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:http://127.0.0.1/1234");
+    vi.spyOn(URL, "revokeObjectURL").mockReturnValue();
+    const source = "Before ![shot](asset://abc%20d.png) and ![web](https://example.com/a.png)";
+    const container = document.createElement("div");
+    container.className = "markdown";
+    container.innerHTML = renderMarkdown(source);
+    document.body.appendChild(container);
+    const copied = () => selectionToMarkdown(selectElementContents(container))?.markdown;
+
+    expect(copied()).toBe(source);
+
+    const loader = loadAssetImages(container);
+    try {
+      const image = container.querySelector("img")!;
+      await vi.waitFor(() => expect(image.src).toBe("blob:http://127.0.0.1/1234"));
+      expect(copied()).toBe(source);
+    } finally {
+      loader.destroy();
+    }
+  });
+
+  it("copies the notice, not a reference, for an asset image that is gone", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("", { status: 404 })));
+    const container = document.createElement("div");
+    container.className = "markdown";
+    container.innerHTML = renderMarkdown("Before ![shot](asset://gone.png) after");
+    document.body.appendChild(container);
+    const loader = loadAssetImages(container);
+    try {
+      await vi.waitFor(() =>
+        expect(container.querySelector("img")!.alt).toBe("[image unavailable]"),
+      );
+      expect(selectionToMarkdown(selectElementContents(container))?.markdown).toBe(
+        "Before [image unavailable] after",
+      );
+    } finally {
+      loader.destroy();
+    }
   });
 
   it("restores fenced code blocks across message-body prose and CodeBlock components while stripping UI chrome and search marks", () => {

@@ -764,10 +764,11 @@
                   }}
                   {expandedSubagentIds}
                 />
-                {#each turn.calls.filter((c) => !!c.subagent_session_id && expandedSubagentIds.has(c.subagent_session_id)) as expandedCall (expandedCall.tool_use_id)}
-                  {@const subT = subagentTimings.get(
-                    expandedCall.subagent_session_id!,
-                  )}
+                <!-- Some agents record no tool use ID, so the key adds the call's place in the turn. -->
+                {#each turn.calls as call, i (`${call.tool_use_id}:${i}`)}
+                  {@const subT = call.subagent_session_id && expandedSubagentIds.has(call.subagent_session_id)
+                    ? subagentTimings.get(call.subagent_session_id)
+                    : undefined}
                   {#if subT}
                     <SubagentCalls
                       timing={subT}
