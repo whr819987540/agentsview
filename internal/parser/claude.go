@@ -217,6 +217,9 @@ func claudeParseFile(
 		forkedFromSID    string
 		globalStart      time.Time
 		globalEnd        time.Time
+		// compactLinked reports a compact boundary that parentOf links to
+		// the conversation before it.
+		compactLinked bool
 		// replayedUUIDs holds the uuid of every record copied from the
 		// parent, and snapshotTimes the file-history-snapshot records,
 		// which bound the session once the copy is known.
@@ -282,9 +285,12 @@ func claudeParseFile(
 		// not just across user/assistant entries.
 		if recordUUID != "" {
 			if _, seen := parentOf[recordUUID]; !seen {
-				parentOf[strings.Clone(recordUUID)] = strings.Clone(
-					gjson.GetBytes(lineBytes, "parentUuid").Str,
-				)
+				parent := gjson.GetBytes(lineBytes, "parentUuid").Str
+				if parent == "" && claudeIsCompactBoundary(lineBytes) {
+					parent = claudeCompactedFrom(lineBytes, recordUUID, parentOf)
+					compactLinked = compactLinked || parent != ""
+				}
+				parentOf[strings.Clone(recordUUID)] = strings.Clone(parent)
 			}
 		}
 
@@ -683,7 +689,7 @@ func claudeParseFile(
 		results, owners, parseErr = parseDAG(
 			ctx, entries, resolvedParents, sessionID, project, machine,
 			parentSessionID, replayParentID, fileInfo, subagentMap,
-			globalStart, globalEnd, meta,
+			globalStart, globalEnd, meta, compactLinked,
 			slices.ContainsFunc(attachments, func(a claudeAttachment) bool { return a.hook != nil }),
 		)
 	} else {
@@ -2124,9 +2130,32 @@ func parseLinear(
 	return []ParseResult{{Session: sess, Messages: messages}}, nil
 }
 
+// claudeCompactedFrom returns the record a compact_boundary continues, or ""
+// when the boundary starts the file's chain. Claude Code writes the boundary
+// without a parentUuid and names the last record before it in
+// logicalParentUuid. A handoff or /fork child of a compacted session copies the
+// chain from the boundary on, and there logicalParentUuid names a record that
+// follows the boundary and descends from it. Only a record already read, whose
+// own chain does not lead back to the boundary, is a parent.
+func claudeCompactedFrom(
+	line []byte, boundary string, parentOf map[string]string,
+) string {
+	logical := gjson.GetBytes(line, "logicalParentUuid").Str
+	p := logical
+	for steps := 0; p != ""; steps++ {
+		next, ok := parentOf[p]
+		if !ok || p == boundary || steps > len(parentOf) {
+			return ""
+		}
+		p = next
+	}
+	return logical
+}
+
 // resolveClaudeDAGParents maps each entry's parentUuid to its
 // nearest ancestor that is itself a user/assistant entry, walking
-// up through non-message records (attachments, system entries) and
+// up through non-message records (attachments, system entries, and a
+// compact boundary parentOf links to the record it follows) and
 // through streaming chunks absorbed by message.id merging. Returns
 // ok=false when a parent reference cannot be resolved (dangling
 // uuid, cycle, or self-reference); callers must then fall back to
@@ -2233,7 +2262,7 @@ func parseDAG(
 	subagentMap map[string]string,
 	globalStart, globalEnd time.Time,
 	meta claudeSessionMeta,
-	collectHookOwners bool,
+	compactLinked, collectHookOwners bool,
 ) ([]ParseResult, map[string]int, error) {
 	// Build parent -> children ordered by line position. Resolution
 	// already guarantees every non-empty resolved parent is an
@@ -2258,9 +2287,10 @@ func parseDAG(
 	// start, and the walk below treats them like any other fork point.
 	// Any other shape falls back to linear parsing to avoid dropping
 	// messages (for example legacy files with embedded sidechain trees,
-	// or the parentless boundary /compact writes).
-	if len(roots) == 0 ||
-		(len(roots) > 1 && !claudeRootsArePrompts(ctx, entries, roots)) {
+	// a compact boundary that names no earlier record, or several roots
+	// in a compacted session).
+	if len(roots) == 0 || (len(roots) > 1 &&
+		(compactLinked || !claudeRootsArePrompts(ctx, entries, roots))) {
 		results, err := parseLinear(
 			ctx, entries, sessionID, project, machine,
 			parentSessionID, fileInfo, subagentMap,
@@ -2444,6 +2474,15 @@ func parseDAG(
 					// to this path, not to a branch a rewind abandoned.
 					if claudeAnswersToolCall(entries[current], entries[kid]) {
 						path = append(path, kid)
+						// More of the response can hang off such a result.
+						// Compacted sessions showed it while they were parsed
+						// in file order, and following the boundary must not
+						// drop it. Other sessions still leave it out.
+						if compactLinked {
+							path = appendClaudeResponseRest(
+								path, entries, children, current, kid,
+							)
+						}
 					}
 					continue
 				}
@@ -2631,6 +2670,36 @@ func parseDAG(
 	}
 
 	return results, owners, nil
+}
+
+// appendClaudeResponseRest appends the rest of the API response in
+// entries[call] that hangs off entries[result], the result of one of its tool
+// calls. Claude Code runs tools while the response still streams, so a later
+// chunk of the response, with its own calls and results, can follow the result
+// of an earlier call while the conversation goes on from another result.
+func appendClaudeResponseRest(
+	path []int, entries []dagEntry, children map[string][]int,
+	call, result int,
+) []int {
+	id := gjson.Get(entries[call].line, "message.id").Str
+	for _, chunk := range children[entries[result].uuid] {
+		// Records that repeat a uuid share their children, so skip what the
+		// path already holds.
+		if id == "" || entries[chunk].entryType != "assistant" ||
+			gjson.Get(entries[chunk].line, "message.id").Str != id ||
+			slices.Contains(path, chunk) {
+			continue
+		}
+		path = append(path, chunk)
+		for _, answer := range children[entries[chunk].uuid] {
+			if claudeAnswersToolCall(entries[chunk], entries[answer]) &&
+				!slices.Contains(path, answer) {
+				path = append(path, answer)
+				path = appendClaudeResponseRest(path, entries, children, chunk, answer)
+			}
+		}
+	}
+	return path
 }
 
 // claudeAnswersToolCall reports whether result is a tool result record for

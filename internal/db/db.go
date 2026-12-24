@@ -882,9 +882,11 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (261: count the tokens of each Gemini CLI request instead of their increase
 // from the previous one. Unscoped.)
 // (262: count the tokens of Codex turns that a rollback removed. Unscoped.)
+// (263: follow a Claude compact boundary's logicalParentUuid, so branches a
+// rewind abandoned stay out of the main transcript after /compact. Unscoped.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 262
+	dataVersion                         = 263
 )
 
 const archiveOnlyVersionBase = 1 << 20

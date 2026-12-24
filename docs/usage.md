@@ -703,7 +703,8 @@ for example, when you press Esc twice to rewind and send a different prompt.
 Large forks (more than 3 user turns) appear as separate session entries grouped
 with their parent. Smaller ones fold into the main session, which shows the
 conversation as it continued after the rewind. Their prompts are kept as
-rewound prompts for the **Inputs** tree below.
+rewound prompts for the **Inputs** tree below. Compacting the session with
+`/compact` afterwards does not bring them back.
 
 In the sidebar, a group of related sessions starts with the original
 session, as in the session tree. Expand the group to see its continuations,

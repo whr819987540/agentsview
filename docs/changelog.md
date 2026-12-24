@@ -17,7 +17,7 @@ The latest release is
   upgrade notes, such as the removal of the DuckDB mirror in 0.48.0 and the new
   built-in semantic search model in 0.52.0. Version numbers in those notes are
   upstream's: this build has HTTP API version 89, ClickHouse schema version 17,
-  and parser data version 262, and its `GET /api/v1/usage/hourly` returns the
+  and parser data version 263, and its `GET /api/v1/usage/hourly` returns the
   response described in [Hourly usage API](/docs/token-usage/#hourly-usage-api).
   The first start after you update re-parses every session once, which can take
   a while on a large archive. Stars, folders, and ended and later marks stay as
@@ -449,6 +449,14 @@ The latest release is
   moment AgentsView was reading the session. Repeated messages already in your
   archive go away after the next start re-reads your sessions, as long as Claude
   Code still has the file.
+- A Claude Code session that you rewound and then compacted shows only the
+  conversation you kept. `/compact` used to bring every abandoned turn back
+  into the transcript, and a long abandoned branch was listed a second time as
+  a fork. Abandoned prompts are now listed as rewound, and a branch of more
+  than three prompts stays a fork, as in sessions without a compaction. The
+  tokens of shorter abandoned branches no longer count toward the session,
+  which also matches other sessions. Existing sessions are corrected after the
+  next start.
 - Output token totals no longer count a Claude Code reply several times when it
   called several tools at once. The dashboard's output tokens and sorting
   sessions by output tokens were too high for these sessions, while their usage
