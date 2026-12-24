@@ -17,7 +17,7 @@ The latest release is
   upgrade notes, such as the removal of the DuckDB mirror in 0.48.0 and the new
   built-in semantic search model in 0.52.0. Version numbers in those notes are
   upstream's: this build has HTTP API version 89, ClickHouse schema version 17,
-  and parser data version 262, and its `GET /api/v1/usage/hourly` returns the
+  and parser data version 263, and its `GET /api/v1/usage/hourly` returns the
   response described in [Hourly usage API](/docs/token-usage/#hourly-usage-api).
   The first start after you update re-parses every session once, which can take
   a while on a large archive. Stars, folders, and ended and later marks stay as

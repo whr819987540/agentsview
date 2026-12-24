@@ -517,10 +517,34 @@ fixtures retain this field; missing identities remain source-local.
   prompt and its attachments. Native parsing now treats roots that are all
   parentless prompts as siblings at the conversation's start, so the root
   with the latest write leads the session and the others are abandoned
-  branches like any other. Roots of any other shape, such as the parentless
-  `compact_boundary` record or a legacy sidechain tree, still send the file
-  to linear parsing. Before this, the abandoned prompt became the session's
-  first message. Data version 134 reparses existing sessions once.
+  branches like any other. Roots of any other shape, such as a legacy
+  sidechain tree, still send the file to linear parsing. Before this, the
+  abandoned prompt became the session's first message. Data version 134
+  reparses existing sessions once.
+
+- **Compaction links (2026-12-24):** Checked against 19 local transcripts with
+  a compaction, 7 of sessions and 12 of subagents, written by Claude Code
+  2.1.331 through 2.1.346. `/compact` and automatic compaction append a
+  `system` record with `subtype:"compact_boundary"`, `parentUuid:null`, and
+  `logicalParentUuid`, then a user record with `isCompactSummary:true` that
+  hangs off the boundary, directly or through attachments. In 17 files
+  `logicalParentUuid` names the last record of the chain before the boundary,
+  which can be a `turn_duration`, `away_summary`, or attachment record. The
+  other 2 files are copies a background handoff made from the boundary on.
+  There it names a record after the boundary that descends from it, so the
+  boundary stays the root. `compactMetadata.preservedSegment` (`headUuid`,
+  `tailUuid`, `anchorUuid`) and `preservedMessages` list the messages Claude
+  Code kept in context. Those records stay where they were, before the
+  boundary, with their `parentUuid` unchanged, and `tailUuid` equals
+  `logicalParentUuid`, so the parser does not read them. Native parsing links
+  a boundary to the record `logicalParentUuid` names when that record was
+  already read and does not lead back to the boundary, and then selects
+  branches as in any other session. Without such a record, or with another
+  root in the file, parsing stays linear. A response can stream more tool calls
+  after the first results arrive, and those hang off a result the conversation
+  does not go on from. A linked session keeps them, as linear parsing did;
+  `internal/parser/claude_compact_branch_test.go` covers these shapes. Data
+  version 263 reparses existing sessions once.
 
 - **Peer user records (2026-11-06):** The Claude Code 2.1.310 transcript excerpt
   in [#2718](https://github.com/kenn-io/agentsview/issues/2718) contains
