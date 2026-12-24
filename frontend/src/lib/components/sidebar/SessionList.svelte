@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { showFlash } from "@kenn-io/kit-ui";
   import { oneOf } from "../../utils/settings.js";
   import { desktopSetting } from "../../api/desktopPreferences.js";
@@ -527,30 +527,53 @@
   // group it was revealed in do not re-trigger, so collapsing that
   // group keeps it collapsed. A rebuild that moves it to another group
   // reveals it again: a fork opened directly can load as its own group
-  // before the sidebar index places it under its root.
+  // before the sidebar index places it under its root. Folders that load
+  // after the reveal can file the session into a closed one, so they reveal
+  // it once more, unless the reader moved the list or closed its section by
+  // then. Later folder changes do not: filing the open session into a closed
+  // folder leaves that folder closed.
   let prevRevealedId: string | null = null;
   let prevRevealedGroupKey: string | null = null;
   let prevRevealedIndexed = false;
+  let prevRevealedFolders = false;
+  let revealedAtTop = 0;
+  let movedBeforeFolders = false;
+  $effect.pre(() => {
+    // Checked before the folders reach the DOM: a list they make shorter
+    // moves its own scroll position.
+    if (!sessionFolders.loaded) return;
+    untrack(() => {
+      movedBeforeFolders =
+        containerRef !== undefined &&
+        Math.abs(containerRef.scrollTop - revealedAtTop) > 1;
+    });
+  });
   $effect(() => {
     const activeId = sessions.activeSessionId;
     if (!activeId) {
       prevRevealedId = null;
       prevRevealedGroupKey = null;
       prevRevealedIndexed = false;
+      prevRevealedFolders = false;
       revealScrollTop = null;
       return;
     }
     const indexed = sessions.sidebarIndexVersion > 0;
-    if (
+    const foldersLoaded = sessionFolders.loaded;
+    const revealed =
       activeId === prevRevealedId &&
       (prevRevealedIndexed || !indexed) &&
       groups.some(
         (g) =>
           g.key === prevRevealedGroupKey &&
           g.sessions.some((s) => s.id === activeId),
-      )
-    ) {
-      return;
+      );
+    if (revealed) {
+      if (prevRevealedFolders || !foldersLoaded) return;
+      if (!folderView || movedBeforeFolders) {
+        prevRevealedFolders = true;
+        return;
+      }
     }
     if (sessions.loading) return;
     if (!containerRef || !ui.sidebarOpen) return;
@@ -593,7 +616,8 @@
             g.sessions.some((s) => s.id === activeId),
           );
           if (owns && collapsed.has(section.label)) {
-            toggleGroup(section.label);
+            if (revealed) prevRevealedFolders = true;
+            else toggleGroup(section.label);
             return;
           }
         }
@@ -612,6 +636,12 @@
             return;
           }
         }
+      }
+      // Only a folder can have hidden a session already revealed; the reader
+      // closed anything else.
+      if (revealed) {
+        prevRevealedFolders = true;
+        return;
       }
       // Session may be inside a collapsed continuation chain or nested child.
       // Auto-expand the ancestor path to reveal it.
@@ -635,11 +665,13 @@
     prevRevealedId = activeId;
     prevRevealedGroupKey = item.group?.key ?? null;
     prevRevealedIndexed = indexed;
+    prevRevealedFolders = foldersLoaded;
     const holdRevealScroll = sessions.isAppendedSession(activeId);
     const itemBottom = item.top + item.height;
     const viewTop = containerRef.scrollTop;
     const viewBottom = viewTop + clientHeight;
     if (item.top >= viewTop && itemBottom <= viewBottom) {
+      revealedAtTop = viewTop;
       if (!holdRevealScroll) revealScrollTop = null;
       return;
     }
@@ -650,6 +682,7 @@
     );
     containerRef.scrollTop = nextTop;
     const landedTop = containerRef.scrollTop;
+    revealedAtTop = landedTop;
     revealScrollTop = holdRevealScroll ? landedTop : null;
     scrollTop = landedTop;
   });

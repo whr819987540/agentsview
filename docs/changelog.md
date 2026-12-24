@@ -479,6 +479,11 @@ The latest release is
 - The sidebar keeps the sessions you scrolled to. In a list of more than 500 rows,
   every update used to cut the list back to its first 500 rows and move the
   scroll position.
+- The open session no longer vanishes from the sidebar when your folders load
+  after the session list. If the session sat in a closed folder, it showed for a
+  moment and then disappeared into that folder. The folder now opens around it,
+  as it does when the folders load first. A list you have already scrolled stays
+  where you left it.
 - Double-clicking a session title and then clicking elsewhere no longer turns the
   title into a name of your own, which stopped later titles from the agent from
   showing. To follow the agent's title again in a session where this happened,

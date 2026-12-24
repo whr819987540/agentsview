@@ -18,8 +18,9 @@ class SessionFoldersStore {
   folders: SessionFolder[] = $state([]);
   /** False on replicas and read-only archives: folders cannot change. */
   editable: boolean = $state(false);
+  /** Whether the server has answered with the folders. */
+  loaded: boolean = $state(false);
   private loading: Promise<void> | null = null;
-  private loaded = false;
   /** Bumped on every local change so an older list response cannot
    *  overwrite a newer edit. */
   private version = 0;
