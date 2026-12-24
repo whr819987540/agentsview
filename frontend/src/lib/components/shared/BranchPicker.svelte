@@ -8,6 +8,7 @@
   import { CheckIcon, ChevronDownIcon } from "../../icons.js";
   import { NO_BRANCH_FILTER_TOKEN } from "../../branchFilters.js";
   import { m } from "../../i18n/index.js";
+  import { isComposingKey } from "../../search/find-input.js";
   import LoadError from "./LoadError.svelte";
 
   export interface BranchPickerSearchParams {
@@ -220,6 +221,8 @@
   }
 
   function onPanelKeydown(event: KeyboardEvent) {
+    // Arrows and Escape belong to an input method while it composes.
+    if (isComposingKey(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       close();

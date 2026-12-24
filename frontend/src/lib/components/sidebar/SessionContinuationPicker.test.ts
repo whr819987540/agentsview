@@ -75,10 +75,10 @@ function chooseAllProjects() {
 const anchor = row("anchor", "alpha");
 let component: ReturnType<typeof mount> | undefined;
 
-function open() {
+function open(onclose: () => void = () => {}) {
   component = mount(SessionContinuationPicker, {
     target: document.body,
-    props: { x: 0, y: 0, session: anchor, mode: "set-previous", onclose: () => {} },
+    props: { x: 0, y: 0, session: anchor, mode: "set-previous", onclose },
   });
 }
 
@@ -128,6 +128,31 @@ describe("SessionContinuationPicker", () => {
     expect(titles()).toEqual(["Plan the storage migration"]);
     expect(listSessions).toHaveBeenCalledTimes(3);
   });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "stays open for the Escape that cancels a composition (%o)",
+    async (composing) => {
+      serve([anchor], 500);
+      const onclose = vi.fn();
+      open(onclose);
+      await settle();
+      // Safari empties the field before this Escape arrives.
+      const input = document.querySelector<HTMLInputElement>(".continuation-picker input")!;
+      const press = (init: KeyboardEventInit = {}) =>
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            bubbles: true,
+            cancelable: true,
+            ...init,
+          }),
+        );
+      press(composing);
+      expect(onclose).not.toHaveBeenCalled();
+      press();
+      expect(onclose).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("keeps the sidebar's sessions and says so when the server read fails", async () => {
     listSessions.mockRejectedValue(new Error("offline"));

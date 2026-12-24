@@ -114,6 +114,23 @@ describe("PrivacyStorageSettings", () => {
     expect(settingsService.putApiV1Settings).not.toHaveBeenCalled();
   });
 
+  it("adds a folder only once its name is confirmed in an input method", async () => {
+    const { getByRole, queryByRole } = render(PrivacyStorageSettings);
+    await fireEvent.click(getByRole("radio", { name: "Chosen folders" }));
+    const add = () => getByRole("textbox", { name: "Folder to add" }) as HTMLInputElement;
+    await fireEvent.input(add(), { target: { value: "~/ceshi" } });
+
+    await fireEvent.keyDown(add(), { key: "Enter", isComposing: true });
+    await fireEvent.keyDown(add(), { key: "Enter", keyCode: 229 });
+    expect(add().value).toBe("~/ceshi");
+    expect(queryByRole("textbox", { name: "Folder ~/ceshi" })).toBeNull();
+
+    await fireEvent.input(add(), { target: { value: "~/测试" } });
+    await fireEvent.keyDown(add(), { key: "Enter" });
+    expect(add().value).toBe("");
+    expect(getByRole("textbox", { name: /~\/测试/ })).toBeTruthy();
+  });
+
   it("explains pending content, category, and folder changes", async () => {
     const { container, getByRole } = render(PrivacyStorageSettings);
 

@@ -232,6 +232,48 @@ describe("BranchPicker", () => {
     view.unmount();
   });
 
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "leaves arrows and Escape to an input method that is composing (%o)",
+    async (composing) => {
+      component = mount(BranchPicker, {
+        target: document.body,
+        props: {
+          mode: "multi",
+          selected: [],
+          projects: [],
+          search: vi.fn().mockResolvedValue({ branches: [{ branch: "alpha" }], has_more: false }),
+          label: "Branch",
+          allLabel: "All branches",
+          placeholder: "Search branches",
+          clearSearchLabel: "Clear branch search",
+          loadingLabel: "Loading branches…",
+          emptyLabel: "No matching branches",
+          refineLabel: "More branches exist. Refine your search.",
+          onChange: () => {},
+        },
+      });
+      document.querySelector<HTMLButtonElement>(".branch-picker-trigger")!.click();
+      await flush();
+      const input = document.querySelector<HTMLInputElement>(".branch-picker-search input")!;
+      input.focus();
+
+      const press = (key: string, init: KeyboardEventInit = {}) =>
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }),
+        );
+      press("ArrowDown", composing);
+      expect(document.activeElement).toBe(input);
+      // Safari empties the field before the Escape that cancels a composition.
+      press("Escape", composing);
+      await flush();
+      expect(document.querySelector("[role=listbox]")).not.toBeNull();
+
+      press("Escape");
+      await flush();
+      expect(document.querySelector("[role=listbox]")).toBeNull();
+    },
+  );
+
   it("gives the full name of a branch too long for its row or the trigger", async () => {
     const long = "feat/usage-attribution-panel-treemap-fold-small-branches";
     const sibling = "feat/usage-attribution-panel-treemap-fold-small-projects";
