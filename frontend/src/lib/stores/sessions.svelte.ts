@@ -363,7 +363,7 @@ class SessionsStore {
     }
   }
 
-  resetFiltersForRoot(): void {
+  resetFiltersForRoot(options: { preserveActiveSession?: boolean } = {}): void {
     const previous = this.filters;
     this.resetMachineResolution();
     this.filters = defaultFilters();
@@ -377,7 +377,9 @@ class SessionsStore {
     ) {
       this.invalidateFilterCaches();
     }
-    this.setActiveSession(null);
+    if (!options.preserveActiveSession) {
+      this.setActiveSession(null);
+    }
   }
 
   restoreSavedFilters(): void {

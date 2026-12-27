@@ -1967,6 +1967,296 @@ describe("App root Sessions landing", () => {
   });
 });
 
+describe("App bare session deep-link landing", () => {
+  function setSessionUrl(id: string, params: Record<string, string> = {}) {
+    const path = `/sessions/${id}`;
+    const query = new URLSearchParams(params).toString();
+    window.history.replaceState(null, "", query ? `${path}?${query}` : path);
+    router.route = "sessions";
+    router.params = { ...params };
+    router.sessionId = id;
+    router.isRootPath = false;
+  }
+
+  function makeSidebarRow(overrides: {
+    id: string;
+    project: string;
+    agent: string;
+    first_message: string;
+    parent_session_id?: string;
+    started_at: string;
+    ended_at: string;
+  }) {
+    return {
+      id: overrides.id,
+      project: overrides.project,
+      machine: "local",
+      agent: overrides.agent,
+      first_message: overrides.first_message,
+      parent_session_id: overrides.parent_session_id,
+      started_at: overrides.started_at,
+      ended_at: overrides.ended_at,
+      created_at: overrides.started_at,
+      message_count: 4,
+      user_message_count: 2,
+      is_automated: false,
+    };
+  }
+
+  it("opens a bare session URL unfiltered so its tree loads without overwriting saved filters", async () => {
+    stubAppDependencies();
+    const savedRow = makeSidebarRow({
+      id: "saved-session",
+      project: "saved-project",
+      agent: "codex",
+      first_message: "Saved project work",
+      started_at: "2026-06-10T09:00:00Z",
+      ended_at: "2026-06-10T09:10:00Z",
+    });
+    const parentRow = makeSidebarRow({
+      id: "parent-session",
+      project: "target-project",
+      agent: "claude",
+      first_message: "Parent plan",
+      started_at: "2026-06-11T09:00:00Z",
+      ended_at: "2026-06-11T09:10:00Z",
+    });
+    const childRow = makeSidebarRow({
+      id: "child-session",
+      project: "target-project",
+      agent: "claude",
+      first_message: "Stage 1",
+      parent_session_id: "parent-session",
+      started_at: "2026-06-11T10:00:00Z",
+      ended_at: "2026-06-11T10:15:00Z",
+    });
+    const allRows = [savedRow, parentRow, childRow];
+    const requestedParams: Array<Record<string, unknown>> = [];
+    vi.spyOn(SessionsService, "getApiV1SessionsSidebarIndex").mockImplementation((params) => {
+      requestedParams.push({ ...params });
+      const matched = allRows.filter(
+        (row) =>
+          (!params?.project || row.project === params.project) &&
+          (!params?.agent || row.agent === params.agent),
+      );
+      return Promise.resolve({
+        sessions: matched,
+        total: matched.length,
+        next_cursor: null,
+      }) as never;
+    });
+    vi.spyOn(SessionsService, "getApiV1SessionsById").mockResolvedValue({
+      ...childRow,
+      compaction_count: 0,
+      consecutive_failure_max: 0,
+      edit_churn_count: 0,
+      ended_with_role: "",
+      final_failure_streak: 0,
+      has_peak_context_tokens: false,
+      has_total_output_tokens: false,
+      mid_task_compaction_count: 0,
+      outcome: "",
+      outcome_confidence: "",
+      peak_context_tokens: 0,
+      secret_leak_count: 0,
+      tool_failure_signal_count: 0,
+      tool_retry_count: 0,
+      total_output_tokens: 0,
+    } as never);
+    onTestFinished(() => {
+      sessions.details.clear();
+    });
+
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    starred.filterOnly = true;
+    yokedDates.setEnabled(true);
+    yokedDates.updateFromPanel({
+      from: "2026-06-01",
+      to: "2026-06-30",
+      mode: "fixed",
+    });
+    setSessionUrl("child-session");
+
+    component = mount(App, { target: document.body });
+    await vi.waitFor(() => {
+      expect(requestedParams.length).toBeGreaterThan(0);
+    });
+    await flushEffects();
+
+    expect(requestedParams[0]).toMatchObject({
+      project: undefined,
+      agent: undefined,
+      date_from: undefined,
+      date_to: undefined,
+      starred: undefined,
+    });
+    expect(sessions.filters.project).toBe("");
+    expect(sessions.filters.agent).toBe("");
+    expect(sessions.filters.dateFrom).toBe("");
+    expect(sessions.filters.dateTo).toBe("");
+    expect(starred.filterOnly).toBe(false);
+    expect(sessions.activeSessionId).toBe("child-session");
+
+    const targetGroup = sessions.groupedSessions.find((group) =>
+      group.sessions.some((s) => s.id === "child-session"),
+    );
+    expect(targetGroup?.sessions.map((s) => s.id)).toEqual(["parent-session", "child-session"]);
+
+    expect(window.location.pathname).toBe("/sessions/child-session");
+    expect(window.location.search).toBe("");
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+    expect(yokedDates.range).toMatchObject({
+      from: "2026-06-01",
+      to: "2026-06-30",
+      mode: "fixed",
+    });
+  });
+
+  it("resets saved filters for a session URL with only non-filter parameters", async () => {
+    stubAppDependencies();
+    vi.spyOn(sessions, "load").mockResolvedValue();
+    vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
+      sessions.activeSessionId = id;
+    });
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    setSessionUrl("child-session", { msg: "2", desktop: "1" });
+
+    component = mount(App, { target: document.body });
+    await flushEffects();
+
+    expect(sessions.filters.project).toBe("");
+    expect(sessions.filters.agent).toBe("");
+    expect(window.location.pathname).toBe("/sessions/child-session");
+    expect(window.location.search).toBe("?msg=2&desktop=1");
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+  });
+
+  it("keeps explicit filter parameters authoritative on a session URL", async () => {
+    stubAppDependencies();
+    vi.spyOn(sessions, "load").mockResolvedValue();
+    vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
+      sessions.activeSessionId = id;
+    });
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    setSessionUrl("child-session", { project: "explicit-project" });
+
+    component = mount(App, { target: document.body });
+    await flushEffects();
+
+    expect(sessions.filters.project).toBe("explicit-project");
+    expect(sessions.filters.agent).toBe("");
+    expect(window.location.pathname).toBe("/sessions/child-session");
+    expect(window.location.search).toBe("?project=explicit-project");
+  });
+
+  it("keeps the list unfiltered on detail exit and restores saved filters after leaving Sessions", async () => {
+    stubAppDependencies();
+    vi.spyOn(sessions, "load").mockResolvedValue();
+    vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
+      sessions.activeSessionId = id;
+    });
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    yokedDates.setEnabled(true);
+    yokedDates.updateFromPanel({
+      from: "2026-06-01",
+      to: "2026-06-30",
+      mode: "fixed",
+    });
+    setSessionUrl("child-session");
+
+    component = mount(App, { target: document.body });
+    await flushEffects();
+    expect(sessions.filters.project).toBe("");
+
+    sessions.deselectSession();
+    await flushEffects();
+    expect(window.location.pathname).toBe("/sessions");
+    expect(window.location.search).toBe("");
+    expect(sessions.filters.project).toBe("");
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+
+    router.navigate("usage");
+    await flushEffects();
+    router.navigate("sessions");
+    await flushEffects();
+
+    expect(window.location.pathname).toBe("/sessions");
+    expect(sessions.filters.project).toBe("saved-project");
+    expect(sessions.filters.agent).toBe("codex");
+  });
+
+  it("releases the filter hold and restores shared dates when a filter changes on a bare session URL", async () => {
+    stubAppDependencies();
+    vi.spyOn(sessions, "load").mockResolvedValue();
+    vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
+      sessions.activeSessionId = id;
+    });
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    yokedDates.setEnabled(true);
+    yokedDates.updateFromPanel({
+      from: "2026-06-01",
+      to: "2026-06-30",
+      mode: "fixed",
+    });
+    setSessionUrl("child-session");
+
+    component = mount(App, { target: document.body });
+    await flushEffects();
+    expect(sessions.filters.project).toBe("");
+    expect(sessions.filters.dateFrom).toBe("");
+    expect(sessions.filters.dateTo).toBe("");
+    expect(window.location.search).toBe("");
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+
+    sessions.filters.project = "chosen-project";
+    await flushEffects();
+
+    const params = new URLSearchParams(window.location.search);
+    expect(window.location.pathname).toBe("/sessions/child-session");
+    expect(params.get("project")).toBe("chosen-project");
+    expect(params.get("date_from")).toBe("2026-06-01");
+    expect(params.get("date_to")).toBe("2026-06-30");
+    expect(sessions.filters.dateFrom).toBe("2026-06-01");
+    expect(sessions.filters.dateTo).toBe("2026-06-30");
+    expect(JSON.parse(localStorage.getItem("session-filters") ?? "{}")).toMatchObject({
+      project: "chosen-project",
+      dateFrom: "2026-06-01",
+      dateTo: "2026-06-30",
+      version: 2,
+    });
+  });
+});
+
 function message(ordinal: number, role: Message["role"], isSystem = false) {
   return {
     kind: "message" as const,
