@@ -448,7 +448,10 @@
   // React to route changes: reload sessions and apply URL params.
   // Only apply URL deep-link params (initFromParams) when the URL
   // actually contains filter keys — a bare /sessions preserves the
-  // current store state (restored from localStorage).
+  // current store state (restored from localStorage), while the bare
+  // root landing (/) and an initial bare session deep-link
+  // (/sessions/<id>) start unfiltered without overwriting saved
+  // filters.
   // Only track route and params — NOT sessionId.
   $effect.pre(() => {
     const route = router.route;
@@ -472,11 +475,17 @@
     const wasSessionsRoute = previousDateRestoreRoute === "sessions";
     untrack(() => {
       let effectiveParams = params;
+      const isInitialRoute = previousDateRestoreRoute === null;
       previousDateRestoreRoute = route;
       previousRootLanding = rootLanding;
       const sid = router.sessionId;
       const directRootToList = leavingRootLanding && sid === null;
       const enteringSessions = enteringSessionsRoute || directRootToList;
+      const enteringBareSessionDeepLink =
+        isInitialRoute &&
+        route === "sessions" &&
+        sid !== null &&
+        !hasSessionFilterParams;
       const closingRootDetail =
         rootDetailOpened && previousSessionId !== null && sid === null &&
         route === "sessions";
@@ -493,6 +502,12 @@
         rootResetPending = true;
         rootDetailOpened = false;
         rootDetailDateRestoreSuppressed = false;
+        rootDetailExitDateRestorePending = false;
+      } else if (enteringBareSessionDeepLink) {
+        sessions.resetFiltersForRoot({ preserveActiveSession: true });
+        rootResetPending = true;
+        rootDetailOpened = true;
+        rootDetailDateRestoreSuppressed = true;
         rootDetailExitDateRestorePending = false;
       } else if (enteringUnfilteredSessionDetail) {
         sessions.restoreSavedFilters();

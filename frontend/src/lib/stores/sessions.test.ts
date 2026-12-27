@@ -484,6 +484,25 @@ describe("SessionsStore", () => {
       expect(localStorage.getItem("session-filters")).toBe(saved);
     });
 
+    it("can keep the active session when resetting filters for a bare session deep link", async () => {
+      const saved = JSON.stringify({
+        version: 2,
+        project: "saved-project",
+        agent: "codex",
+      });
+      localStorage.setItem("session-filters", saved);
+      const store = createSessionsStore();
+      store.selectSession("session-a");
+
+      store.resetFiltersForRoot({ preserveActiveSession: true });
+
+      expect(store.filters.project).toBe("");
+      expect(store.filters.agent).toBe("");
+      expect(store.activeSessionId).toBe("session-a");
+      await store.load();
+      expect(localStorage.getItem("session-filters")).toBe(saved);
+    });
+
     it("should fall back to defaults on corrupted localStorage", () => {
       localStorage.setItem("session-filters", "not json");
       const store = createSessionsStore();
