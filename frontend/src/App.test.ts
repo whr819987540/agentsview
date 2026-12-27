@@ -2071,16 +2071,17 @@ describe("App bare session deep-link landing", () => {
       version: 2,
       project: "saved-project",
       agent: "codex",
+      dateFrom: "2026-06-01",
+      dateTo: "2026-06-30",
     });
     localStorage.setItem("session-filters", saved);
-    sessions.initFromParams({ project: "saved-project", agent: "codex" });
-    starred.filterOnly = true;
-    yokedDates.setEnabled(true);
-    yokedDates.updateFromPanel({
-      from: "2026-06-01",
-      to: "2026-06-30",
-      mode: "fixed",
+    sessions.initFromParams({
+      project: "saved-project",
+      agent: "codex",
+      date_from: "2026-06-01",
+      date_to: "2026-06-30",
     });
+    starred.filterOnly = true;
     setSessionUrl("child-session");
 
     component = mount(App, { target: document.body });
@@ -2111,11 +2112,55 @@ describe("App bare session deep-link landing", () => {
     expect(window.location.pathname).toBe("/sessions/child-session");
     expect(window.location.search).toBe("");
     expect(localStorage.getItem("session-filters")).toBe(saved);
-    expect(yokedDates.range).toMatchObject({
+  });
+
+  it("applies opted-in linked dates on a bare session URL without restoring saved project filters", async () => {
+    stubAppDependencies();
+    const requestedParams: Array<Record<string, unknown>> = [];
+    vi.spyOn(SessionsService, "getApiV1SessionsSidebarIndex").mockImplementation((params) => {
+      requestedParams.push({ ...params });
+      return Promise.resolve({
+        sessions: [],
+        total: 0,
+        next_cursor: null,
+      }) as never;
+    });
+    vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
+      sessions.activeSessionId = id;
+    });
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    yokedDates.setEnabled(true);
+    yokedDates.updateFromPanel({
       from: "2026-06-01",
       to: "2026-06-30",
       mode: "fixed",
     });
+    setSessionUrl("child-session");
+
+    component = mount(App, { target: document.body });
+    await vi.waitFor(() => {
+      expect(requestedParams.length).toBeGreaterThan(0);
+    });
+    await flushEffects();
+
+    expect(requestedParams[0]).toMatchObject({
+      project: undefined,
+      agent: undefined,
+      date_from: "2026-06-01",
+      date_to: "2026-06-30",
+    });
+    expect(sessions.filters.project).toBe("");
+    expect(sessions.filters.agent).toBe("");
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("project")).toBeNull();
+    expect(params.get("date_from")).toBe("2026-06-01");
+    expect(params.get("date_to")).toBe("2026-06-30");
   });
 
   it("resets saved filters for a session URL with only non-filter parameters", async () => {
@@ -2180,12 +2225,6 @@ describe("App bare session deep-link landing", () => {
     });
     localStorage.setItem("session-filters", saved);
     sessions.initFromParams({ project: "saved-project", agent: "codex" });
-    yokedDates.setEnabled(true);
-    yokedDates.updateFromPanel({
-      from: "2026-06-01",
-      to: "2026-06-30",
-      mode: "fixed",
-    });
     setSessionUrl("child-session");
 
     component = mount(App, { target: document.body });
@@ -2209,9 +2248,13 @@ describe("App bare session deep-link landing", () => {
     expect(sessions.filters.agent).toBe("codex");
   });
 
-  it("releases the filter hold and restores shared dates when a filter changes on a bare session URL", async () => {
+  it("releases the filter hold when a filter changes on a bare session URL", async () => {
     stubAppDependencies();
-    vi.spyOn(sessions, "load").mockResolvedValue();
+    vi.spyOn(SessionsService, "getApiV1SessionsSidebarIndex").mockResolvedValue({
+      sessions: [],
+      total: 0,
+      next_cursor: null,
+    } as never);
     vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
       sessions.activeSessionId = id;
     });
@@ -2222,19 +2265,11 @@ describe("App bare session deep-link landing", () => {
     });
     localStorage.setItem("session-filters", saved);
     sessions.initFromParams({ project: "saved-project", agent: "codex" });
-    yokedDates.setEnabled(true);
-    yokedDates.updateFromPanel({
-      from: "2026-06-01",
-      to: "2026-06-30",
-      mode: "fixed",
-    });
     setSessionUrl("child-session");
 
     component = mount(App, { target: document.body });
     await flushEffects();
     expect(sessions.filters.project).toBe("");
-    expect(sessions.filters.dateFrom).toBe("");
-    expect(sessions.filters.dateTo).toBe("");
     expect(window.location.search).toBe("");
     expect(localStorage.getItem("session-filters")).toBe(saved);
 
@@ -2244,14 +2279,8 @@ describe("App bare session deep-link landing", () => {
     const params = new URLSearchParams(window.location.search);
     expect(window.location.pathname).toBe("/sessions/child-session");
     expect(params.get("project")).toBe("chosen-project");
-    expect(params.get("date_from")).toBe("2026-06-01");
-    expect(params.get("date_to")).toBe("2026-06-30");
-    expect(sessions.filters.dateFrom).toBe("2026-06-01");
-    expect(sessions.filters.dateTo).toBe("2026-06-30");
     expect(JSON.parse(localStorage.getItem("session-filters") ?? "{}")).toMatchObject({
       project: "chosen-project",
-      dateFrom: "2026-06-01",
-      dateTo: "2026-06-30",
       version: 2,
     });
   });

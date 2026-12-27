@@ -559,7 +559,7 @@
       ) {
         sessions.initFromParams(effectiveParams);
       }
-      if (enteringSessions && !rootLanding && !enteringBareSessionDeepLink) {
+      if (enteringSessions && !rootLanding) {
         const explicitState = sessionParamsToPanelDate(effectiveParams);
         if (explicitState) yokedDates.updateFromPanel(explicitState);
         const entryParams =
