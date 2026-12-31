@@ -1,3 +1,5 @@
+import { USAGE_SOURCE_DIR_PARAM, joinUsageSourceDirParam } from "./sessionRouteParams.js";
+
 export const DEFAULT_WINDOW_DAYS = 30;
 
 // 100 years is well beyond any realistic session history and stays
@@ -28,6 +30,7 @@ export interface UsageUrlState {
   excludedProjectKeys: string;
   excludedAgents: string;
   selectedGitBranch: string;
+  selectedSourceDirs?: string[];
   excludedModels: string;
 }
 
@@ -63,6 +66,10 @@ export function buildUsageUrlParams(state: UsageUrlState): Record<string, string
   // git_branch key when usage and session params merge into one URL.
   if (state.selectedGitBranch) {
     params["branch"] = state.selectedGitBranch;
+  }
+  const sourceDirs = joinUsageSourceDirParam(state.selectedSourceDirs ?? []);
+  if (sourceDirs) {
+    params[USAGE_SOURCE_DIR_PARAM] = sourceDirs;
   }
   return params;
 }

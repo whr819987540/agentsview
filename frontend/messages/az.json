@@ -705,6 +705,7 @@
   "shared_active_filters_clear_project": "Layihə süzgəcini təmizlə",
   "shared_active_filters_remove_machine": "{machine} süzgəcini çıxar",
   "shared_active_filters_remove_agent": "{agent} süzgəcini çıxar",
+  "shared_active_filters_remove_directory": "{directory} qovluq süzgəcini çıxar",
   "shared_active_filters_clear_min_prompts": "Minimum sorğu sayı süzgəcini təmizlə",
   "shared_active_filters_min_prompts": "≥{count} sorğu",
   "shared_active_filters_clear_recently_active": "Son vaxtlar aktiv sessiyalar süzgəcini təmizlə",
@@ -1103,6 +1104,10 @@
   "usage_filter_none": "{label}: yoxdur",
   "usage_filter_hidden": "{label}: {countLabel} gizlədilmiş",
   "usage_filter_search": "Axtar...",
+  "usage_filters_directory": "Qovluq",
+  "usage_filters_all_directories": "Bütün qovluqlar",
+  "usage_filters_search_directories": "Qovluqları axtar...",
+  "usage_filters_no_directories": "Qovluq yoxdur",
   "usage_filter_select_all": "Hamısını seç",
   "usage_filter_deselect_all": "Bütün seçimləri ləğv et",
   "usage_filter_all_items": [

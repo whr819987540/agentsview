@@ -8,22 +8,27 @@
     agentColor,
     agentLabel,
   } from "../../utils/agents.js";
+  import type { ActiveSourceDirFilter } from "../../utils/usageDirectories.js";
   import { XIcon } from "../../icons.js";
 
   interface Props {
     projectFilters?: string[];
     modelFilters?: string[];
+    sourceDirFilters?: ActiveSourceDirFilter[];
     onRemoveProject?: (project: string) => void;
     onClearProjects?: () => void;
     onRemoveModel?: (model: string) => void;
+    onRemoveSourceDir?: (token: string) => void;
   }
 
   let {
     projectFilters = [],
     modelFilters = [],
+    sourceDirFilters = [],
     onRemoveProject,
     onClearProjects,
     onRemoveModel,
+    onRemoveSourceDir,
   }: Props = $props();
 
   const selectedAgents = $derived(
@@ -47,7 +52,8 @@
     !!sessions.filters.project ||
       sessions.hasSharedFilters ||
       projectFilters.length > 0 ||
-    modelFilters.length > 0,
+      modelFilters.length > 0 ||
+      sourceDirFilters.length > 0,
   );
 
   function removeMachineTitle(machine: string): string {
@@ -60,6 +66,10 @@
     return m.shared_active_filters_remove_agent({
       agent: agentLabel(agent),
     });
+  }
+
+  function removeSourceDirTitle(directory: string): string {
+    return m.shared_active_filters_remove_directory({ directory });
   }
 
   function removeProjectTitle(project: string): string {
@@ -163,6 +173,23 @@
           style:background={agentColor(agent)}
         ></span>
         {agentLabel(agent)}
+        <span class="chip-x">
+          <XIcon size="11" strokeWidth="2.4" aria-hidden="true" />
+        </span>
+      </button>
+    {/each}
+
+    {#each sourceDirFilters as dir (dir.token)}
+      <button
+        class="filter-chip"
+        onclick={() => onRemoveSourceDir?.(dir.token)}
+        title={removeSourceDirTitle(dir.title)}
+      >
+        <span
+          class="agent-chip-dot"
+          style:background={agentColor(dir.agent)}
+        ></span>
+        {dir.label}
         <span class="chip-x">
           <XIcon size="11" strokeWidth="2.4" aria-hidden="true" />
         </span>

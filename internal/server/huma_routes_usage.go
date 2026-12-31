@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/money"
+	"go.kenn.io/agentsview/internal/parser"
 	"go.kenn.io/agentsview/internal/service"
 )
 
@@ -43,32 +44,34 @@ func (s *Server) registerUsageRoutes() {
 	}
 	costPerSessionSchema.Ref = ""
 	s.getLong(group, "/top-sessions", "Get top usage sessions", s.humaUsageTopSessions)
+	s.get(group, "/directories", "List usage source directories", s.humaUsageDirectories)
 }
 
 type UsageFilterInput struct {
-	From              string `query:"from" format:"date" doc:"Range start date"`
-	To                string `query:"to" format:"date" doc:"Range end date"`
-	Timezone          string `query:"timezone" doc:"IANA timezone name"`
-	Agent             string `query:"agent" doc:"Filter by agent"`
-	Project           string `query:"project" doc:"Filter by project"`
-	ProjectKey        string `query:"project_key" doc:"Filter by an opaque project key"`
-	Machine           string `query:"machine" doc:"Exact machine ID or alias, comma-separated IDs or aliases, or a unique whole display label (case-sensitive). Blank means all machines; unknown or ambiguous values return HTTP 400."`
-	GitBranch         string `query:"git_branch" doc:"Filter by branch name; multiple names use the branch list separator, and legacy project-qualified values remain accepted"`
-	SelectedGitBranch string `query:"selected_git_branch" doc:"Second branch include list, matched against git_branch by branch name and project; project-qualified values may use opaque project keys"`
-	ExcludeProject    string `query:"exclude_project" doc:"Exclude a project"`
-	ExcludeProjectKey string `query:"exclude_project_key" doc:"Exclude an opaque project key"`
-	ExcludeAgent      string `query:"exclude_agent" doc:"Exclude an agent"`
-	ExcludeModel      string `query:"exclude_model" doc:"Exclude a model"`
-	Model             string `query:"model" doc:"Filter by model"`
-	MinUserMessages   int    `query:"min_user_messages" minimum:"0" doc:"Minimum user message count"`
-	ActiveSince       string `query:"active_since" format:"date-time" doc:"Filter sessions active since this RFC3339 timestamp"`
-	Termination       string `query:"termination" doc:"Filter by termination status"`
-	IncludeOneShot    bool   `query:"include_one_shot" default:"true" doc:"Include one-shot sessions"`
-	IncludeAutomated  bool   `query:"include_automated" doc:"Include automated sessions"`
-	NoDefaultRange    bool   `query:"no_default_range" doc:"Preserve omitted from/to without applying default range"`
-	Breakdowns        bool   `query:"breakdowns" default:"true" doc:"Include per-model, per-project, and per-agent breakdowns"`
-	BranchBreakdowns  bool   `query:"branch_breakdowns" default:"false" doc:"Include per-project branch breakdowns"`
-	SessionCounts     bool   `query:"session_counts" default:"true" doc:"Include distinct session counts"`
+	From              string   `query:"from" format:"date" doc:"Range start date"`
+	To                string   `query:"to" format:"date" doc:"Range end date"`
+	Timezone          string   `query:"timezone" doc:"IANA timezone name"`
+	Agent             string   `query:"agent" doc:"Filter by agent"`
+	Project           string   `query:"project" doc:"Filter by project"`
+	ProjectKey        string   `query:"project_key" doc:"Filter by an opaque project key"`
+	Machine           string   `query:"machine" doc:"Exact machine ID or alias, comma-separated IDs or aliases, or a unique whole display label (case-sensitive). Blank means all machines; unknown or ambiguous values return HTTP 400."`
+	GitBranch         string   `query:"git_branch" doc:"Filter by branch name; multiple names use the branch list separator, and legacy project-qualified values remain accepted"`
+	SelectedGitBranch string   `query:"selected_git_branch" doc:"Second branch include list, matched against git_branch by branch name and project; project-qualified values may use opaque project keys"`
+	ExcludeProject    string   `query:"exclude_project" doc:"Exclude a project"`
+	ExcludeProjectKey string   `query:"exclude_project_key" doc:"Exclude an opaque project key"`
+	ExcludeAgent      string   `query:"exclude_agent" doc:"Exclude an agent"`
+	ExcludeModel      string   `query:"exclude_model" doc:"Exclude a model"`
+	Model             string   `query:"model" doc:"Filter by model"`
+	MinUserMessages   int      `query:"min_user_messages" minimum:"0" doc:"Minimum user message count"`
+	ActiveSince       string   `query:"active_since" format:"date-time" doc:"Filter sessions active since this RFC3339 timestamp"`
+	Termination       string   `query:"termination" doc:"Filter by termination status"`
+	SourceDir         []string `query:"source_dir,explode" doc:"Filter by configured session source directory as <agent>:<path>; repeatable"`
+	IncludeOneShot    bool     `query:"include_one_shot" default:"true" doc:"Include one-shot sessions"`
+	IncludeAutomated  bool     `query:"include_automated" doc:"Include automated sessions"`
+	NoDefaultRange    bool     `query:"no_default_range" doc:"Preserve omitted from/to without applying default range"`
+	Breakdowns        bool     `query:"breakdowns" default:"true" doc:"Include per-model, per-project, and per-agent breakdowns"`
+	BranchBreakdowns  bool     `query:"branch_breakdowns" default:"false" doc:"Include per-project branch breakdowns"`
+	SessionCounts     bool     `query:"session_counts" default:"true" doc:"Include distinct session counts"`
 }
 
 type UsageSummaryInput struct {
@@ -77,28 +80,29 @@ type UsageSummaryInput struct {
 }
 
 type UsageHourlyInput struct {
-	From              string `query:"from" format:"date" doc:"Range start date (defaults to to, or today in timezone when both omitted)"`
-	To                string `query:"to" format:"date" doc:"Range end date (defaults to from, or today in timezone when both omitted; max 31 days inclusive)"`
-	Timezone          string `query:"timezone" doc:"IANA timezone name"`
-	Agent             string `query:"agent" doc:"Filter by agent"`
-	Project           string `query:"project" doc:"Filter by project"`
-	ProjectKey        string `query:"project_key" doc:"Filter by an opaque project key"`
-	Machine           string `query:"machine" doc:"Exact machine ID or alias, comma-separated IDs or aliases, or a unique whole display label (case-sensitive). Blank means all machines; unknown or ambiguous values return HTTP 400."`
-	GitBranch         string `query:"git_branch" doc:"Filter by branch name; multiple names use the branch list separator, and legacy project-qualified values remain accepted"`
-	SelectedGitBranch string `query:"selected_git_branch" doc:"Second branch include list, matched against git_branch by branch name and project; project-qualified values may use opaque project keys"`
-	ExcludeProject    string `query:"exclude_project" doc:"Exclude a project"`
-	ExcludeProjectKey string `query:"exclude_project_key" doc:"Exclude an opaque project key"`
-	ExcludeAgent      string `query:"exclude_agent" doc:"Exclude an agent"`
-	ExcludeModel      string `query:"exclude_model" doc:"Exclude a model"`
-	Model             string `query:"model" doc:"Filter by model"`
-	MinUserMessages   int    `query:"min_user_messages" minimum:"0" doc:"Minimum user message count"`
-	ActiveSince       string `query:"active_since" format:"date-time" doc:"Filter sessions active since this RFC3339 timestamp"`
-	Termination       string `query:"termination" doc:"Filter by termination status"`
-	IncludeOneShot    bool   `query:"include_one_shot" default:"true" doc:"Include one-shot sessions"`
-	IncludeAutomated  bool   `query:"include_automated" doc:"Include automated sessions"`
-	NoDefaultRange    bool   `query:"no_default_range" doc:"Reject a request that omits from or to instead of filling it in"`
-	Breakdowns        bool   `query:"breakdowns" default:"true" doc:"Include per-project, per-agent, and per-machine breakdowns"`
-	GroupModels       bool   `query:"group_models" doc:"Group model aliases in report rows"`
+	From              string   `query:"from" format:"date" doc:"Range start date (defaults to to, or today in timezone when both omitted)"`
+	To                string   `query:"to" format:"date" doc:"Range end date (defaults to from, or today in timezone when both omitted; max 31 days inclusive)"`
+	Timezone          string   `query:"timezone" doc:"IANA timezone name"`
+	Agent             string   `query:"agent" doc:"Filter by agent"`
+	Project           string   `query:"project" doc:"Filter by project"`
+	ProjectKey        string   `query:"project_key" doc:"Filter by an opaque project key"`
+	Machine           string   `query:"machine" doc:"Exact machine ID or alias, comma-separated IDs or aliases, or a unique whole display label (case-sensitive). Blank means all machines; unknown or ambiguous values return HTTP 400."`
+	GitBranch         string   `query:"git_branch" doc:"Filter by branch name; multiple names use the branch list separator, and legacy project-qualified values remain accepted"`
+	SelectedGitBranch string   `query:"selected_git_branch" doc:"Second branch include list, matched against git_branch by branch name and project; project-qualified values may use opaque project keys"`
+	ExcludeProject    string   `query:"exclude_project" doc:"Exclude a project"`
+	ExcludeProjectKey string   `query:"exclude_project_key" doc:"Exclude an opaque project key"`
+	ExcludeAgent      string   `query:"exclude_agent" doc:"Exclude an agent"`
+	ExcludeModel      string   `query:"exclude_model" doc:"Exclude a model"`
+	Model             string   `query:"model" doc:"Filter by model"`
+	MinUserMessages   int      `query:"min_user_messages" minimum:"0" doc:"Minimum user message count"`
+	ActiveSince       string   `query:"active_since" format:"date-time" doc:"Filter sessions active since this RFC3339 timestamp"`
+	Termination       string   `query:"termination" doc:"Filter by termination status"`
+	SourceDir         []string `query:"source_dir,explode" doc:"Filter by configured session source directory as <agent>:<path>; repeatable"`
+	IncludeOneShot    bool     `query:"include_one_shot" default:"true" doc:"Include one-shot sessions"`
+	IncludeAutomated  bool     `query:"include_automated" doc:"Include automated sessions"`
+	NoDefaultRange    bool     `query:"no_default_range" doc:"Reject a request that omits from or to instead of filling it in"`
+	Breakdowns        bool     `query:"breakdowns" default:"true" doc:"Include per-project, per-agent, and per-machine breakdowns"`
+	GroupModels       bool     `query:"group_models" doc:"Group model aliases in report rows"`
 }
 
 func usageHourlyRequestFromInput(in UsageHourlyInput) service.UsageRequest {
@@ -120,6 +124,7 @@ func usageHourlyRequestFromInput(in UsageHourlyInput) service.UsageRequest {
 		MinUserMessages:   in.MinUserMessages,
 		ActiveSince:       in.ActiveSince,
 		Termination:       in.Termination,
+		SourceDirs:        in.SourceDir,
 		IncludeOneShot:    in.IncludeOneShot,
 		IncludeAutomated:  in.IncludeAutomated,
 		NoDefaultRange:    in.NoDefaultRange,
@@ -182,6 +187,7 @@ func usageRequestFromInput(in UsageFilterInput) service.UsageRequest {
 		MinUserMessages:   in.MinUserMessages,
 		ActiveSince:       in.ActiveSince,
 		Termination:       in.Termination,
+		SourceDirs:        in.SourceDir,
 		IncludeOneShot:    in.IncludeOneShot,
 		IncludeAutomated:  in.IncludeAutomated,
 		NoDefaultRange:    in.NoDefaultRange,
@@ -217,6 +223,46 @@ func usagePairwiseRequestFromInput(
 	}, nil
 }
 
+type usageDirectoriesInput struct {
+	IncludeOneShot   bool `query:"include_one_shot" default:"true" doc:"Include one-shot sessions"`
+	IncludeAutomated bool `query:"include_automated" doc:"Include automated sessions"`
+}
+
+func (s *Server) resolveUsageSourceDirs(
+	req service.UsageRequest,
+) (service.UsageRequest, error) {
+	if len(req.SourceDirs) == 0 {
+		return req, nil
+	}
+	parsed := make([]struct {
+		agent parser.AgentType
+		path  string
+	}, 0, len(req.SourceDirs))
+	for _, raw := range req.SourceDirs {
+		agent, path, err := service.ParseUsageSourceDir(raw)
+		if err != nil {
+			return service.UsageRequest{}, err
+		}
+		parsed = append(parsed, struct {
+			agent parser.AgentType
+			path  string
+		}{agent: agent, path: path})
+	}
+	s.mu.RLock()
+	var roots []db.SessionSourceRoot
+	for _, item := range parsed {
+		for _, dir := range s.cfg.ResolveUsageSourceDir(item.agent, item.path) {
+			roots = append(roots, db.SessionSourceRoot{
+				Agent: string(item.agent),
+				Path:  dir,
+			})
+		}
+	}
+	s.mu.RUnlock()
+	req.SourceRoots = service.NormalizeSourceRoots(roots)
+	return req, nil
+}
+
 // usageFilterFromInput validates and builds a db.UsageFilter via the
 // shared service validator (the single source of truth, also used by the
 // usage-summary seam method), mapping a validation failure to HTTP 400.
@@ -229,9 +275,12 @@ func (s *Server) usageFilterFromInput(
 	}
 	in.Machine = machine
 	req := usageRequestFromInput(in)
-	req, err = service.ResolveUsageProjectKeys(
-		ctx, s.db, req,
-	)
+	req, err = s.resolveUsageSourceDirs(req)
+	if err == nil {
+		req, err = service.ResolveUsageProjectKeys(
+			ctx, s.db, req,
+		)
+	}
 	if err == nil {
 		var f db.UsageFilter
 		f, err = service.BuildUsageFilter(req, s.modelGroups)
@@ -245,11 +294,75 @@ func (s *Server) usageFilterFromInput(
 	return db.UsageFilter{}, err
 }
 
+func (s *Server) humaUsageDirectories(
+	ctx context.Context,
+	in *usageDirectoriesInput,
+) (*jsonOutput[UsageDirectoriesResponse], error) {
+	excludeOneShot := !in.IncludeOneShot
+	excludeAutomated := !in.IncludeAutomated
+	agents, err := s.db.GetAgents(ctx, excludeOneShot, excludeAutomated)
+	if err != nil {
+		return nil, usageSummaryAPIError(err)
+	}
+	s.mu.RLock()
+	var groups []db.SourceRootGroup
+	displayPaths := make(map[string]string)
+	for _, agent := range agents {
+		for _, g := range s.cfg.AgentSourceGroups(parser.AgentType(agent.Name)) {
+			groups = append(groups, db.SourceRootGroup{
+				Agent: string(g.Agent),
+				Path:  g.Home,
+				Dirs:  g.Dirs,
+			})
+			displayPaths[string(g.Agent)+"\x00"+g.Home] = s.cfg.DisplaySessionPath(g.Home)
+		}
+	}
+	s.mu.RUnlock()
+
+	entries := make([]UsageDirectoryEntry, 0)
+	if len(groups) > 0 {
+		counts, err := s.db.CountSessionsBySourceGroups(ctx, groups, excludeOneShot, excludeAutomated)
+		if err != nil {
+			return nil, usageSummaryAPIError(err)
+		}
+		for _, c := range counts {
+			if c.SessionCount <= 0 {
+				continue
+			}
+			displayPath := displayPaths[c.Agent+"\x00"+c.Path]
+			if displayPath == "" {
+				displayPath = c.Path
+			}
+			entries = append(entries, UsageDirectoryEntry{
+				Agent:        c.Agent,
+				Path:         c.Path,
+				DisplayPath:  displayPath,
+				SessionCount: c.SessionCount,
+			})
+		}
+		slices.SortFunc(entries, func(a, b UsageDirectoryEntry) int {
+			if a.SessionCount != b.SessionCount {
+				return b.SessionCount - a.SessionCount
+			}
+			if c := strings.Compare(a.Agent, b.Agent); c != 0 {
+				return c
+			}
+			return strings.Compare(a.Path, b.Path)
+		})
+	}
+	return &jsonOutput[UsageDirectoriesResponse]{
+		Body: UsageDirectoriesResponse{Directories: entries},
+	}, nil
+}
+
 func (s *Server) humaUsageHourly(
 	ctx context.Context,
 	in *UsageHourlyInput,
 ) (*jsonOutput[HourlyUsageResponse], error) {
-	req := usageHourlyRequestFromInput(*in)
+	req, err := s.resolveUsageSourceDirs(usageHourlyRequestFromInput(*in))
+	if err != nil {
+		return nil, usageSummaryAPIError(err)
+	}
 	res, err := s.sessions.UsageHourly(ctx, req)
 	if err != nil {
 		return nil, usageSummaryAPIError(err)
@@ -265,6 +378,11 @@ func (s *Server) humaUsageSummary(
 ) (*jsonOutput[UsageSummaryResponse], error) {
 	req := usageSummaryRequestFromInput(in.UsageSummaryInput)
 	req.Partial = in.Partial
+	var err error
+	req, err = s.resolveUsageSourceDirs(req)
+	if err != nil {
+		return nil, usageSummaryAPIError(err)
+	}
 	res, err := s.sessions.UsageSummary(ctx, req)
 	if err != nil {
 		return nil, usageSummaryAPIError(err)
@@ -295,10 +413,15 @@ func (s *Server) humaUsageSummaryStream(
 	// SSE error event. The resolved request has no keys left, so UsageSummary
 	// skips them.
 	req := usageSummaryRequestFromInput(*in)
-	machine, err := db.ResolveMachineFilter(ctx, s.db, req.Machine)
+	var err error
+	req, err = s.resolveUsageSourceDirs(req)
 	if err == nil {
-		req.Machine = machine
-		req, err = service.ResolveUsageProjectKeys(ctx, s.db, req)
+		var machine string
+		machine, err = db.ResolveMachineFilter(ctx, s.db, req.Machine)
+		if err == nil {
+			req.Machine = machine
+			req, err = service.ResolveUsageProjectKeys(ctx, s.db, req)
+		}
 	}
 	if err == nil {
 		_, err = service.BuildUsageFilter(req, s.modelGroups)
@@ -370,6 +493,10 @@ func (s *Server) humaUsagePairwiseComparison(
 		}
 		return nil, err
 	}
+	req.UsageRequest, err = s.resolveUsageSourceDirs(req.UsageRequest)
+	if err != nil {
+		return nil, usageSummaryAPIError(err)
+	}
 	comparison, err := s.sessions.UsagePairwiseComparison(ctx, req)
 	if err != nil {
 		if ue, ok := errors.AsType[*service.UsageInputError](err); ok {
@@ -416,6 +543,7 @@ func (s *Server) computeUsageComparison(
 	priorFilter.To = priorTo.Format("2006-01-02")
 	priorFilter.ProjectLabels = slices.Clone(f.ProjectLabels)
 	priorFilter.ExcludeProjectLabels = slices.Clone(f.ExcludeProjectLabels)
+	priorFilter.SourceRoots = slices.Clone(f.SourceRoots)
 	priorFilter.Breakdowns = false
 	priorFilter.BranchBreakdowns = false
 	priorFilter.SkipSessionCounts = true

@@ -316,3 +316,162 @@ func TestRestoreScanDirsWithInaccessibleAncestor(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, previous, loaded.SavedAgentDirs(parser.AgentGemini))
 }
+
+func TestAgentSourceGroupsAndResolveUsageSourceDir(t *testing.T) {
+	home := canonicalTempDir(t)
+	setTestHome(t, home)
+	cfg := Config{
+		AgentDirs: map[parser.AgentType][]string{
+			parser.AgentCodex: {
+				filepath.Join(home, ".codex", "sessions"),
+				filepath.Join(home, ".codex", "archived_sessions"),
+				filepath.Join(home, ".codex-work", "sessions"),
+				filepath.Join(home, ".codex-work", "archived_sessions"),
+			},
+			parser.AgentClaude: {
+				filepath.Join(home, ".claude", "projects"),
+				filepath.Join(home, ".claude-work", "projects"),
+				filepath.Join(home, "custom-claude-flat"),
+			},
+			parser.AgentAntigravityCLI: {
+				filepath.Join(home, ".gemini", "antigravity-cli"),
+				filepath.Join(home, ".local", "share", "agy-profiles", "acc1"),
+				filepath.Join(home, ".local", "share", "agy-profiles", "acc2"),
+			},
+			parser.AgentAntigravity: {
+				filepath.Join(home, ".gemini", "antigravity"),
+				filepath.Join(home, ".gemini", "antigravity-ide"),
+			},
+			parser.AgentPi: {
+				filepath.Join(home, ".pi", "agent", "sessions"),
+				filepath.Join(home, "pi-work", "sessions"),
+			},
+			parser.AgentJunie: {
+				filepath.Join(home, ".junie", "sessions"),
+				filepath.Join(home, "junie-work", "sessions"),
+			},
+		},
+	}
+
+	assert.Equal(t, []SessionSourceGroup{
+		{
+			Agent: parser.AgentCodex,
+			Home:  filepath.Join(home, ".codex"),
+			Dirs: []string{
+				filepath.Join(home, ".codex", "sessions"),
+				filepath.Join(home, ".codex", "archived_sessions"),
+			},
+		},
+		{
+			Agent: parser.AgentCodex,
+			Home:  filepath.Join(home, ".codex-work"),
+			Dirs: []string{
+				filepath.Join(home, ".codex-work", "sessions"),
+				filepath.Join(home, ".codex-work", "archived_sessions"),
+			},
+		},
+	}, cfg.AgentSourceGroups(parser.AgentCodex))
+
+	assert.Equal(t, []SessionSourceGroup{
+		{
+			Agent: parser.AgentClaude,
+			Home:  filepath.Join(home, ".claude"),
+			Dirs:  []string{filepath.Join(home, ".claude", "projects")},
+		},
+		{
+			Agent: parser.AgentClaude,
+			Home:  filepath.Join(home, ".claude-work"),
+			Dirs:  []string{filepath.Join(home, ".claude-work", "projects")},
+		},
+		{
+			Agent: parser.AgentClaude,
+			Home:  filepath.Join(home, "custom-claude-flat"),
+			Dirs:  []string{filepath.Join(home, "custom-claude-flat")},
+		},
+	}, cfg.AgentSourceGroups(parser.AgentClaude))
+
+	assert.Equal(t, []SessionSourceGroup{
+		{
+			Agent: parser.AgentAntigravityCLI,
+			Home:  filepath.Join(home, ".gemini", "antigravity-cli"),
+			Dirs:  []string{filepath.Join(home, ".gemini", "antigravity-cli")},
+		},
+		{
+			Agent: parser.AgentAntigravityCLI,
+			Home:  filepath.Join(home, ".local", "share", "agy-profiles", "acc1"),
+			Dirs:  []string{filepath.Join(home, ".local", "share", "agy-profiles", "acc1")},
+		},
+		{
+			Agent: parser.AgentAntigravityCLI,
+			Home:  filepath.Join(home, ".local", "share", "agy-profiles", "acc2"),
+			Dirs:  []string{filepath.Join(home, ".local", "share", "agy-profiles", "acc2")},
+		},
+	}, cfg.AgentSourceGroups(parser.AgentAntigravityCLI))
+
+	// Providers without HomesSupported must not collapse distinct DefaultDirs
+	// under a shared parent directory.
+	assert.Equal(t, []SessionSourceGroup{
+		{
+			Agent: parser.AgentAntigravity,
+			Home:  filepath.Join(home, ".gemini", "antigravity"),
+			Dirs:  []string{filepath.Join(home, ".gemini", "antigravity")},
+		},
+		{
+			Agent: parser.AgentAntigravity,
+			Home:  filepath.Join(home, ".gemini", "antigravity-ide"),
+			Dirs:  []string{filepath.Join(home, ".gemini", "antigravity-ide")},
+		},
+	}, cfg.AgentSourceGroups(parser.AgentAntigravity))
+
+	assert.Equal(t, []SessionSourceGroup{
+		{
+			Agent: parser.AgentPi,
+			Home:  filepath.Join(home, ".pi", "agent"),
+			Dirs:  []string{filepath.Join(home, ".pi", "agent", "sessions")},
+		},
+		{
+			Agent: parser.AgentPi,
+			Home:  filepath.Join(home, "pi-work"),
+			Dirs:  []string{filepath.Join(home, "pi-work", "sessions")},
+		},
+	}, cfg.AgentSourceGroups(parser.AgentPi))
+
+	assert.Equal(t, []SessionSourceGroup{
+		{
+			Agent: parser.AgentJunie,
+			Home:  filepath.Join(home, ".junie"),
+			Dirs:  []string{filepath.Join(home, ".junie", "sessions")},
+		},
+		{
+			Agent: parser.AgentJunie,
+			Home:  filepath.Join(home, "junie-work"),
+			Dirs:  []string{filepath.Join(home, "junie-work", "sessions")},
+		},
+	}, cfg.AgentSourceGroups(parser.AgentJunie))
+
+	// Configured Codex home expands to both sessions and archived_sessions.
+	assert.Equal(t, []string{
+		filepath.Join(home, ".codex-work", "sessions"),
+		filepath.Join(home, ".codex-work", "archived_sessions"),
+	}, cfg.ResolveUsageSourceDir(parser.AgentCodex, "~/.codex-work"))
+
+	// Unconfigured Codex home (e.g. remote/replica archive) still expands.
+	assert.Equal(t, []string{
+		filepath.Join("/remote", "codex-alt", "sessions"),
+		filepath.Join("/remote", "codex-alt", "archived_sessions"),
+	}, cfg.ResolveUsageSourceDir(parser.AgentCodex, filepath.Join("/remote", "codex-alt")))
+
+	// Exact configured leaf directory resolves to that directory alone.
+	assert.Equal(t, []string{
+		filepath.Join(home, ".codex-work", "sessions"),
+	}, cfg.ResolveUsageSourceDir(parser.AgentCodex, filepath.Join(home, ".codex-work", "sessions")))
+
+	// S3 roots preserve their double slash.
+	assert.Equal(t, []string{"s3://bucket/claude"}, cfg.ResolveUsageSourceDir(parser.AgentClaude, "s3://bucket/claude/"))
+
+	// DisplaySessionPath shortens paths under $HOME.
+	assert.Equal(t, filepath.Join("~", ".local", "share", "agy-profiles", "acc2"),
+		cfg.DisplaySessionPath(filepath.Join(home, ".local", "share", "agy-profiles", "acc2")))
+	assert.Equal(t, "~", cfg.DisplaySessionPath(home))
+	assert.Equal(t, "s3://bucket/prefix", cfg.DisplaySessionPath("s3://bucket/prefix"))
+}

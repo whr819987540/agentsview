@@ -10527,6 +10527,39 @@ components:
         - messages
         - sessions
       type: object
+    UsageDirectoriesResponse:
+      additionalProperties: false
+      properties:
+        directories:
+          description: Configured source directories with matching sessions
+          items:
+            $ref: "#/components/schemas/UsageDirectoryEntry"
+          type: array
+      required:
+        - directories
+      type: object
+    UsageDirectoryEntry:
+      additionalProperties: false
+      properties:
+        agent:
+          description: Session provider agent ID
+          type: string
+        display_path:
+          description: Compact display path with home prefix shortened
+          type: string
+        path:
+          description: Canonical home or source root directory path
+          type: string
+        session_count:
+          description: Matching session count in this directory
+          format: int64
+          type: integer
+      required:
+        - agent
+        - path
+        - display_path
+        - session_count
+      type: object
     UsageSummaryResponse:
       additionalProperties: false
       properties:
@@ -31263,6 +31296,15 @@ paths:
           schema:
             description: Filter by termination status
             type: string
+        - description: Filter by configured session source directory as <agent>:<path>; repeatable
+          explode: true
+          in: query
+          name: source_dir
+          schema:
+            description: Filter by configured session source directory as <agent>:<path>; repeatable
+            items:
+              type: string
+            type: array
         - description: Include one-shot sessions
           explode: false
           in: query
@@ -31395,6 +31437,101 @@ paths:
       summary: Get usage comparison
       tags:
         - Usage
+  /api/v1/usage/directories:
+    get:
+      operationId: get-api-v1-usage-directories
+      parameters:
+        - description: Include one-shot sessions
+          explode: false
+          in: query
+          name: include_one_shot
+          schema:
+            default: true
+            description: Include one-shot sessions
+            type: boolean
+        - description: Include automated sessions
+          explode: false
+          in: query
+          name: include_automated
+          schema:
+            description: Include automated sessions
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsageDirectoriesResponse"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Conflict
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Not Implemented
+        "502":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Bad Gateway
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Service Unavailable
+        "504":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+          description: Gateway Timeout
+      summary: List usage source directories
+      tags:
+        - Usage
   /api/v1/usage/hourly:
     get:
       operationId: get-api-v1-usage-hourly
@@ -31523,6 +31660,15 @@ paths:
           schema:
             description: Filter by termination status
             type: string
+        - description: Filter by configured session source directory as <agent>:<path>; repeatable
+          explode: true
+          in: query
+          name: source_dir
+          schema:
+            description: Filter by configured session source directory as <agent>:<path>; repeatable
+            items:
+              type: string
+            type: array
         - description: Include one-shot sessions
           explode: false
           in: query
@@ -31771,6 +31917,15 @@ paths:
           schema:
             description: Filter by termination status
             type: string
+        - description: Filter by configured session source directory as <agent>:<path>; repeatable
+          explode: true
+          in: query
+          name: source_dir
+          schema:
+            description: Filter by configured session source directory as <agent>:<path>; repeatable
+            items:
+              type: string
+            type: array
         - description: Include one-shot sessions
           explode: false
           in: query
@@ -32063,6 +32218,15 @@ paths:
           schema:
             description: Filter by termination status
             type: string
+        - description: Filter by configured session source directory as <agent>:<path>; repeatable
+          explode: true
+          in: query
+          name: source_dir
+          schema:
+            description: Filter by configured session source directory as <agent>:<path>; repeatable
+            items:
+              type: string
+            type: array
         - description: Include one-shot sessions
           explode: false
           in: query
@@ -32327,6 +32491,15 @@ paths:
           schema:
             description: Filter by termination status
             type: string
+        - description: Filter by configured session source directory as <agent>:<path>; repeatable
+          explode: true
+          in: query
+          name: source_dir
+          schema:
+            description: Filter by configured session source directory as <agent>:<path>; repeatable
+            items:
+              type: string
+            type: array
         - description: Include one-shot sessions
           explode: false
           in: query
@@ -32577,6 +32750,15 @@ paths:
           schema:
             description: Filter by termination status
             type: string
+        - description: Filter by configured session source directory as <agent>:<path>; repeatable
+          explode: true
+          in: query
+          name: source_dir
+          schema:
+            description: Filter by configured session source directory as <agent>:<path>; repeatable
+            items:
+              type: string
+            type: array
         - description: Include one-shot sessions
           explode: false
           in: query

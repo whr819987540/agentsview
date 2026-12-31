@@ -1,5 +1,6 @@
 import { Setting, type SettingCodec } from "@kenn-io/kit-ui";
 import { isTreemapScale, type TreemapScale } from "../components/usage/treemapScale.js";
+import { normalizeUsageSourceDirs } from "../utils/usageDirectories.js";
 
 // Usage page choices remembered in localStorage: chart and attribution
 // toggles, and the picker exclusions.
@@ -97,6 +98,7 @@ export interface UsageFilterState {
   excludedProjectKeys?: string;
   excludedAgents: string;
   selectedGitBranch: string;
+  selectedSourceDirs?: string[];
   excludedModels: string;
 }
 
@@ -106,6 +108,7 @@ function defaultUsageFilters(): UsageFilterState {
     excludedProjectKeys: "",
     excludedAgents: "",
     selectedGitBranch: "",
+    selectedSourceDirs: [],
     excludedModels: "",
   };
 }
@@ -120,6 +123,7 @@ const usageFiltersCodec: SettingCodec<UsageFilterState> = {
         excludedAgents: typeof saved.excludedAgents === "string" ? saved.excludedAgents : "",
         selectedGitBranch:
           typeof saved.selectedGitBranch === "string" ? saved.selectedGitBranch : "",
+        selectedSourceDirs: normalizeUsageSourceDirs(saved.selectedSourceDirs),
         excludedModels: typeof saved.excludedModels === "string" ? saved.excludedModels : "",
       };
     } catch {
@@ -131,6 +135,7 @@ const usageFiltersCodec: SettingCodec<UsageFilterState> = {
       excludedProjects: value.excludedProjects,
       excludedAgents: value.excludedAgents,
       selectedGitBranch: value.selectedGitBranch,
+      selectedSourceDirs: normalizeUsageSourceDirs(value.selectedSourceDirs),
       excludedModels: value.excludedModels,
     }),
 };

@@ -282,7 +282,7 @@ func verifyForwardUsageRollupSessions(
 		baked                usageBakedSession
 		passesFilter         bool
 	}
-	canRefreshFilter := filter.ActiveSince == "" && filter.Termination == ""
+	canRefreshFilter := !filter.RequiresArchiveSessionFilter()
 	filterArgCount := 0
 	if canRefreshFilter {
 		b := NewQueryBuilder(SQLiteQueryDialect(), 0)

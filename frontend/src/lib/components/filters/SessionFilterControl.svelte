@@ -11,7 +11,12 @@
     agentColor,
     agentForeground,
     agentLabel,
+    agentShortLabel,
   } from "../../utils/agents.js";
+  import {
+    decodeUsageSourceDir,
+    type SourceDirectoryFilterOption,
+  } from "../../utils/usageDirectories.js";
   import type { GroupMode } from "../sidebar/session-list-utils.js";
   import { CheckIcon, FunnelIcon } from "../../icons.js";
   import { isComposingKey } from "../../search/find-input.js";
@@ -38,6 +43,12 @@
     extraActive?: boolean;
     onClearExtra?: () => void;
     extraSections?: Snippet;
+    /** Optional per-page source directory filter section rendered right below Agent. */
+    sourceDirectories?: SourceDirectoryFilterOption[];
+    selectedSourceDirs?: string[];
+    onToggleSourceDir?: (token: string) => void;
+    onClearSourceDirs?: () => void;
+    onOpenPopover?: () => void;
   }
 
   let {
@@ -52,6 +63,11 @@
     extraActive = false,
     onClearExtra,
     extraSections,
+    sourceDirectories,
+    selectedSourceDirs = [],
+    onToggleSourceDir,
+    onClearSourceDirs,
+    onOpenPopover,
   }: Props = $props();
 
   let open = $state(false);
@@ -60,6 +76,7 @@
   let dropdownRef: HTMLDivElement | undefined =
     $state(undefined);
   let agentSearch = $state("");
+  let dirSearch = $state("");
   let machineSearch = $state("");
   let labelDraft = $state("");
   let prDraft = $state("");
@@ -86,10 +103,61 @@
     );
   });
 
+  const selectedSourceDirSet = $derived(new Set(selectedSourceDirs));
+
+  const scopedSourceDirectories = $derived.by(() => {
+    if (sourceDirectories === undefined) return [];
+    const selectedAgentSet = sessions.filters.agent
+      ? new Set(sessions.filters.agent.split(",").filter(Boolean))
+      : null;
+    const byToken = new Map<string, SourceDirectoryFilterOption>();
+    for (const dir of sourceDirectories) {
+      if (
+        selectedAgentSet &&
+        !selectedAgentSet.has(dir.agent) &&
+        !selectedSourceDirSet.has(dir.token)
+      ) {
+        continue;
+      }
+      byToken.set(dir.token, dir);
+    }
+    for (const token of selectedSourceDirs) {
+      if (byToken.has(token)) continue;
+      const decoded = decodeUsageSourceDir(token);
+      if (!decoded) continue;
+      const segments = decoded.path.split(/[\\/]+/).filter(Boolean);
+      byToken.set(token, {
+        token,
+        agent: decoded.agent,
+        path: decoded.path,
+        displayPath: decoded.path,
+        label: segments.at(-1) ?? decoded.path,
+        sessionCount: 0,
+      });
+    }
+    return [...byToken.values()];
+  });
+
+  const filteredSourceDirectories = $derived.by(() => {
+    if (!dirSearch) return scopedSourceDirectories;
+    const q = dirSearch.toLowerCase();
+    return scopedSourceDirectories.filter(
+      (dir) =>
+        dir.label.toLowerCase().includes(q) ||
+        dir.displayPath.toLowerCase().includes(q) ||
+        dir.path.toLowerCase().includes(q) ||
+        agentLabel(dir.agent).toLowerCase().includes(q),
+    );
+  });
+
   $effect(() => {
     if (open) {
-      untrack(() => { sessions.refreshFilterOptions(); });
+      untrack(() => {
+        sessions.refreshFilterOptions();
+        onOpenPopover?.();
+      });
       agentSearch = "";
+      dirSearch = "";
       machineSearch = "";
       labelDraft = "";
       prDraft = "";
@@ -408,6 +476,77 @@
         {/each}
       </div>
     </div>
+    {#if sourceDirectories !== undefined && scopedSourceDirectories.length > 0}
+      <div class="filter-section">
+        <div class="filter-section-label">{m.usage_filters_directory()}</div>
+        {#if scopedSourceDirectories.length > 5}
+          <input
+            class="agent-search"
+            type="text"
+            placeholder={m.usage_filters_search_directories()}
+            bind:value={dirSearch}
+          />
+        {/if}
+        <div class="agent-select-list">
+          <button
+            class="agent-select-row"
+            class:selected={selectedSourceDirs.length === 0}
+            style:--agent-color={"var(--accent-blue)"}
+            style:--agent-foreground={"var(--accent-blue-foreground)"}
+            onclick={() => onClearSourceDirs?.()}
+          >
+            <span
+              class="agent-check"
+              class:on={selectedSourceDirs.length === 0}
+            >
+              {#if selectedSourceDirs.length === 0}
+                <CheckIcon size="8" strokeWidth="2.4" aria-hidden="true" />
+              {/if}
+            </span>
+            <span class="agent-select-name">{m.usage_filters_all_directories()}</span>
+          </button>
+          {#each filteredSourceDirectories as dir (dir.token)}
+            {@const selected = selectedSourceDirSet.has(dir.token)}
+            <button
+              class="agent-select-row dir-select-row"
+              class:selected
+              style:--agent-color={agentColor(dir.agent)}
+              style:--agent-foreground={agentForeground(dir.agent)}
+              title={`${agentLabel(dir.agent)} · ${dir.displayPath}`}
+              onclick={() => onToggleSourceDir?.(dir.token)}
+            >
+              <span
+                class="agent-check"
+                class:on={selected}
+              >
+                {#if selected}
+                  <CheckIcon size="8" strokeWidth="2.4" aria-hidden="true" />
+                {/if}
+              </span>
+              <span
+                class="agent-dot-mini"
+                style:background={agentColor(dir.agent)}
+              ></span>
+              <span class="dir-select-text">
+                <span class="dir-select-label">{dir.label}</span>
+                <span class="dir-select-meta">
+                  {agentShortLabel(dir.agent)} · {dir.displayPath}
+                </span>
+              </span>
+              {#if dir.sessionCount > 0}
+                <span class="agent-select-count">
+                  {formatCount(dir.sessionCount)}
+                </span>
+              {/if}
+            </button>
+          {:else}
+            <span class="agent-select-empty">
+              {dirSearch ? m.sidebar_filters_no_match() : m.usage_filters_no_directories()}
+            </span>
+          {/each}
+        </div>
+      </div>
+    {/if}
     {#if sessions.machines.length > 0 || sessions.machineFilterPending || sessions.machineFilterUpdateFailed || sessions.machineFilterError}
       <div class="filter-section">
         <div class="filter-section-label">{m.sidebar_filters_machine()}</div>
@@ -769,6 +908,43 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .dir-select-row {
+    align-items: flex-start;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .dir-select-row .agent-check,
+  .dir-select-row .agent-dot-mini,
+  .dir-select-row .agent-select-count {
+    margin-top: 3px;
+  }
+
+  .dir-select-text {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    gap: 1px;
+  }
+
+  .dir-select-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 1.25;
+  }
+
+  .dir-select-meta {
+    font-size: 9px;
+    font-weight: 400;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 1.2;
   }
 
   .agent-select-count {

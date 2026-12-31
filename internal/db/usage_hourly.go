@@ -584,7 +584,7 @@ func (db *DB) getHourlyUsageUncached(ctx context.Context, filter UsageFilter) (H
 		return HourlyUsageResult{}, err
 	}
 	kind := usageQueryKindToken
-	if filter.ActiveSince == "" && filter.Termination == "" {
+	if !filter.RequiresArchiveSessionFilter() {
 		kind = usageQueryKindDayTotals
 	}
 	var facts []usageRollupFact

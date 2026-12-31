@@ -1,14 +1,19 @@
 import { rollingRange } from "../utils/dates.js";
+import { USAGE_SOURCE_DIR_PARAM, normalizeUsageSourceDirs } from "../utils/usageDirectories.js";
 
 export const SESSION_ANALYTICS_WINDOW_PARAM = "window_days";
 export const SESSION_LABEL_PARAM = "label";
 export const SESSION_PR_PARAM = "pr";
+export { USAGE_SOURCE_DIR_PARAM };
 
-// Route params are a flat string record, but `label` repeats in the URL
-// (?label=a&label=b) to match the API. Inside the record its values are
-// joined with a newline: the server rejects labels containing control
-// characters, so the separator never collides with a real label.
-const REPEATED_QUERY_PARAMS: ReadonlySet<string> = new Set([SESSION_LABEL_PARAM]);
+// Route params are a flat string record, but `label` and `source_dir` repeat
+// in the URL (?label=a&label=b) to match the API. Inside the record their
+// values are joined with a newline: the server rejects control characters, so
+// the separator never collides with a real value.
+const REPEATED_QUERY_PARAMS: ReadonlySet<string> = new Set([
+  SESSION_LABEL_PARAM,
+  USAGE_SOURCE_DIR_PARAM,
+]);
 const REPEATED_VALUE_SEPARATOR = "\n";
 
 /** Trims label filter values, drops empty ones, and removes duplicates
@@ -33,6 +38,17 @@ export function joinLabelFilterParam(labels: readonly string[]): string {
 export function splitLabelFilterParam(raw: string | undefined): string[] {
   if (!raw) return [];
   return normalizeLabelFilters(raw.split(REPEATED_VALUE_SEPARATOR));
+}
+
+/** Encodes usage source directory filters as one route param value. */
+export function joinUsageSourceDirParam(dirs: readonly string[]): string {
+  return normalizeUsageSourceDirs(dirs).join(REPEATED_VALUE_SEPARATOR);
+}
+
+/** Decodes a route param value written by joinUsageSourceDirParam. */
+export function splitUsageSourceDirParam(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return normalizeUsageSourceDirs(raw.split(REPEATED_VALUE_SEPARATOR));
 }
 
 /** Reads a query string into route params. Repeated keys such as `label`

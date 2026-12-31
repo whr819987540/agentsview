@@ -366,6 +366,40 @@ func (s *Store) GetAgents(ctx context.Context, excludeOneShot, excludeAutomated 
 	return out, rows.Err()
 }
 
+func (s *Store) CountSessionsBySourceGroups(
+	ctx context.Context,
+	groups []db.SourceRootGroup,
+	excludeOneShot, excludeAutomated bool,
+) ([]db.SourceRootCount, error) {
+	if len(groups) == 0 {
+		return nil, nil
+	}
+	const chunkSize = 32
+	out := make([]db.SourceRootCount, 0, len(groups))
+	for start := 0; start < len(groups); start += chunkSize {
+		end := min(start+chunkSize, len(groups))
+		chunk := groups[start:end]
+		b := db.NewQueryBuilder(db.ClickHouseQueryDialect(), 0)
+		query := db.BuildSourceGroupCountQuery(b, chunk, excludeOneShot, excludeAutomated)
+		counts := make([]int64, len(chunk))
+		dest := make([]any, len(chunk))
+		for i := range counts {
+			dest[i] = &counts[i]
+		}
+		if err := s.pageQueryRowContext(ctx, query, b.Args()...).Scan(dest...); err != nil {
+			return nil, fmt.Errorf("counting clickhouse sessions by source groups: %w", err)
+		}
+		for i, group := range chunk {
+			out = append(out, db.SourceRootCount{
+				Agent:        group.Agent,
+				Path:         group.Path,
+				SessionCount: int(counts[i]),
+			})
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) GetMachines(ctx context.Context, excludeOneShot, excludeAutomated bool) ([]string, error) {
 	rows, err := s.pageQueryContext(ctx,
 		`SELECT DISTINCT machine FROM sessions WHERE `+

@@ -66,6 +66,9 @@ func BuildUsageSessionFilter(f UsageFilter, b *QueryBuilder, sessionID string) [
 	if pred := b.reportTerminationPredicate(f.Termination, "s."); pred != "" {
 		preds = append(preds, pred)
 	}
+	if pred := b.SourceRootsPredicate(f.SourceRoots, func(col string) string { return "s." + col }); pred != "" {
+		preds = append(preds, pred)
+	}
 	return preds
 }
 

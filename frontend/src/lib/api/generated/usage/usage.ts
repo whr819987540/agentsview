@@ -5,6 +5,7 @@ import type {
   Comparison,
   DbTopSessionEntry,
   GetApiV1UsageComparisonParams,
+  GetApiV1UsageDirectoriesParams,
   GetApiV1UsageHourlyParams,
   GetApiV1UsagePairwiseComparisonParams,
   GetApiV1UsageSummaryParams,
@@ -12,6 +13,7 @@ import type {
   GetApiV1UsageTopSessionsParams,
   HourlyUsageResponse,
   ServiceUsagePairwiseComparisonResponse,
+  UsageDirectoriesResponse,
   UsageSummaryResponse,
 } from "../models";
 
@@ -22,6 +24,15 @@ export const getGetApiV1UsageComparisonUrl = (params: GetApiV1UsageComparisonPar
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["source_dir"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? "null" : String(v));
+      });
+      return;
+    }
+
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? "null" : String(value));
     }
@@ -47,10 +58,48 @@ export const getApiV1UsageComparison = async (
   });
 };
 
+export const getGetApiV1UsageDirectoriesUrl = (params?: GetApiV1UsageDirectoriesParams) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? "null" : String(value));
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0
+    ? `/api/v1/usage/directories?${stringifiedParams}`
+    : `/api/v1/usage/directories`;
+};
+
+/**
+ * @summary List usage source directories
+ */
+export const getApiV1UsageDirectories = async (
+  params?: GetApiV1UsageDirectoriesParams,
+  options?: Parameters<typeof orvalFetch>[1],
+): Promise<UsageDirectoriesResponse> => {
+  return orvalFetch<UsageDirectoriesResponse>(getGetApiV1UsageDirectoriesUrl(params), {
+    ...options,
+    method: "GET",
+  });
+};
+
 export const getGetApiV1UsageHourlyUrl = (params?: GetApiV1UsageHourlyParams) => {
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["source_dir"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? "null" : String(v));
+      });
+      return;
+    }
+
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? "null" : String(value));
     }
@@ -82,6 +131,15 @@ export const getGetApiV1UsagePairwiseComparisonUrl = (
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["source_dir"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? "null" : String(v));
+      });
+      return;
+    }
+
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? "null" : String(value));
     }
@@ -114,6 +172,15 @@ export const getGetApiV1UsageSummaryUrl = (params?: GetApiV1UsageSummaryParams) 
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["source_dir"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? "null" : String(v));
+      });
+      return;
+    }
+
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? "null" : String(value));
     }
@@ -143,6 +210,15 @@ export const getGetApiV1UsageSummaryStreamUrl = (params?: GetApiV1UsageSummarySt
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["source_dir"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? "null" : String(v));
+      });
+      return;
+    }
+
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? "null" : String(value));
     }
@@ -172,6 +248,15 @@ export const getGetApiV1UsageTopSessionsUrl = (params?: GetApiV1UsageTopSessions
   const normalizedParams = new URLSearchParams();
 
   Object.entries(params || {}).forEach(([key, value]) => {
+    const explodeParameters = ["source_dir"];
+
+    if (Array.isArray(value) && explodeParameters.includes(key)) {
+      value.forEach((v) => {
+        normalizedParams.append(key, v === null ? "null" : String(v));
+      });
+      return;
+    }
+
     if (value !== undefined) {
       normalizedParams.append(key, value === null ? "null" : String(value));
     }

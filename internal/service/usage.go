@@ -5,11 +5,13 @@ package service
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"go.kenn.io/agentsview/internal/config"
 	"go.kenn.io/agentsview/internal/db"
 	"go.kenn.io/agentsview/internal/export"
 	"go.kenn.io/agentsview/internal/money"
@@ -21,30 +23,31 @@ import (
 // the include_* polarity of the HTTP query parameters; BuildUsageFilter
 // inverts them to the db layer's exclude_* form.
 type UsageRequest struct {
-	Partial           bool   `json:"partial,omitempty"`
-	From              string `json:"from,omitempty"`
-	To                string `json:"to,omitempty"`
-	Timezone          string `json:"timezone,omitempty"`
-	Agent             string `json:"agent,omitempty"`
-	Project           string `json:"project,omitempty"`
-	Machine           string `json:"machine,omitempty"`
-	GitBranch         string `json:"git_branch,omitempty"`
-	ExcludeProject    string `json:"exclude_project,omitempty"`
-	ProjectKey        string `json:"project_key,omitempty"`
-	ExcludeProjectKey string `json:"exclude_project_key,omitempty"`
-	ExcludeAgent      string `json:"exclude_agent,omitempty"`
-	ExcludeModel      string `json:"exclude_model,omitempty"`
-	Model             string `json:"model,omitempty"`
-	GroupModels       bool   `json:"group_models,omitempty"`
-	MinUserMessages   int    `json:"min_user_messages,omitempty"`
-	ActiveSince       string `json:"active_since,omitempty"`
-	Termination       string `json:"termination,omitempty"`
-	IncludeOneShot    bool   `json:"include_one_shot,omitempty"`
-	IncludeAutomated  bool   `json:"include_automated,omitempty"`
-	NoDefaultRange    bool   `json:"no_default_range,omitempty"`
-	Breakdowns        *bool  `json:"breakdowns,omitempty"`
-	BranchBreakdowns  *bool  `json:"branch_breakdowns,omitempty"`
-	SessionCounts     *bool  `json:"session_counts,omitempty"`
+	Partial           bool     `json:"partial,omitempty"`
+	From              string   `json:"from,omitempty"`
+	To                string   `json:"to,omitempty"`
+	Timezone          string   `json:"timezone,omitempty"`
+	Agent             string   `json:"agent,omitempty"`
+	Project           string   `json:"project,omitempty"`
+	Machine           string   `json:"machine,omitempty"`
+	GitBranch         string   `json:"git_branch,omitempty"`
+	ExcludeProject    string   `json:"exclude_project,omitempty"`
+	ProjectKey        string   `json:"project_key,omitempty"`
+	ExcludeProjectKey string   `json:"exclude_project_key,omitempty"`
+	ExcludeAgent      string   `json:"exclude_agent,omitempty"`
+	ExcludeModel      string   `json:"exclude_model,omitempty"`
+	Model             string   `json:"model,omitempty"`
+	GroupModels       bool     `json:"group_models,omitempty"`
+	MinUserMessages   int      `json:"min_user_messages,omitempty"`
+	ActiveSince       string   `json:"active_since,omitempty"`
+	Termination       string   `json:"termination,omitempty"`
+	SourceDirs        []string `json:"source_dirs,omitempty"`
+	IncludeOneShot    bool     `json:"include_one_shot,omitempty"`
+	IncludeAutomated  bool     `json:"include_automated,omitempty"`
+	NoDefaultRange    bool     `json:"no_default_range,omitempty"`
+	Breakdowns        *bool    `json:"breakdowns,omitempty"`
+	BranchBreakdowns  *bool    `json:"branch_breakdowns,omitempty"`
+	SessionCounts     *bool    `json:"session_counts,omitempty"`
 	// SelectedGitBranch is a second branch include list, ANDed with
 	// GitBranch. The usage page sends its own branch selection here, apart
 	// from the shared branch filter, so the server can match the two after it
@@ -53,8 +56,9 @@ type UsageRequest struct {
 	// ProjectLabels and ExcludeProjectLabels carry exact internal labels
 	// resolved from opaque keys. Unlike the public string fields, they are
 	// never parsed as comma-separated transport input.
-	ProjectLabels        []string `json:"-"`
-	ExcludeProjectLabels []string `json:"-"`
+	ProjectLabels        []string               `json:"-"`
+	ExcludeProjectLabels []string               `json:"-"`
+	SourceRoots          []db.SessionSourceRoot `json:"-"`
 
 	// Progress is local to a streaming request and is never serialized.
 	Progress func(string) `json:"-"`
@@ -201,6 +205,94 @@ type UsageInputError struct {
 
 func (e *UsageInputError) Error() string { return e.Msg }
 
+// ParseUsageSourceDir parses one "<agent>:<path>" source_dir filter value.
+func ParseUsageSourceDir(raw string) (parser.AgentType, string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", &UsageInputError{Msg: "invalid source_dir: expected <agent>:<path>"}
+	}
+	if strings.ContainsAny(trimmed, "\x00\n\r") {
+		return "", "", &UsageInputError{Msg: "invalid source_dir: contains control characters"}
+	}
+	rawAgent, rawPath, ok := strings.Cut(trimmed, ":")
+	if !ok {
+		return "", "", &UsageInputError{Msg: fmt.Sprintf("invalid source_dir %q: expected <agent>:<path>", raw)}
+	}
+	agent := parser.AgentType(strings.ToLower(strings.TrimSpace(rawAgent)))
+	if _, known := parser.AgentByType(agent); !known {
+		return "", "", &UsageInputError{Msg: fmt.Sprintf("unknown agent %q in source_dir", rawAgent)}
+	}
+	path := strings.TrimSpace(rawPath)
+	if path == "" {
+		return "", "", &UsageInputError{Msg: fmt.Sprintf("invalid source_dir %q: path is required", raw)}
+	}
+	return agent, path, nil
+}
+
+// NormalizeSourceRoots cleans, deduplicates, and sorts source roots so
+// equivalent filters produce identical UsageSlot cache keys.
+func NormalizeSourceRoots(roots []db.SessionSourceRoot) []db.SessionSourceRoot {
+	if len(roots) == 0 {
+		return nil
+	}
+	out := make([]db.SessionSourceRoot, 0, len(roots))
+	for _, root := range roots {
+		agent := strings.ToLower(strings.TrimSpace(root.Agent))
+		path := strings.TrimSpace(root.Path)
+		if agent == "" || path == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(path), "s3://") {
+			path = strings.TrimRight(path, "/")
+		} else {
+			path = filepath.Clean(path)
+		}
+		out = append(out, db.SessionSourceRoot{Agent: agent, Path: path})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.SortFunc(out, func(a, b db.SessionSourceRoot) int {
+		if c := strings.Compare(a.Agent, b.Agent); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+	return slices.Compact(out)
+}
+
+func expandUsageSourceDirs(rawDirs []string) ([]db.SessionSourceRoot, error) {
+	if len(rawDirs) == 0 {
+		return nil, nil
+	}
+	var roots []db.SessionSourceRoot
+	for _, raw := range rawDirs {
+		agent, path, err := ParseUsageSourceDir(raw)
+		if err != nil {
+			return nil, err
+		}
+		def, _ := parser.AgentByType(agent)
+		if strings.HasPrefix(strings.ToLower(path), "s3://") {
+			roots = append(roots, db.SessionSourceRoot{
+				Agent: string(agent),
+				Path:  strings.TrimRight(path, "/"),
+			})
+			continue
+		}
+		clean := filepath.Clean(path)
+		if def.HomesSupported && config.SessionSourceGroupHome(def, clean) == clean {
+			if derived := config.AgentHomeDirs(def, clean); len(derived) > 0 {
+				for _, dir := range derived {
+					roots = append(roots, db.SessionSourceRoot{Agent: string(agent), Path: dir})
+				}
+				continue
+			}
+		}
+		roots = append(roots, db.SessionSourceRoot{Agent: string(agent), Path: clean})
+	}
+	return NormalizeSourceRoots(roots), nil
+}
+
 // BuildUsageFilter validates a UsageRequest and maps it to a
 // db.UsageFilter. It is the single source of truth for usage filter
 // validation, shared by the usage summary seam method and the server's
@@ -245,6 +337,16 @@ func BuildUsageFilter(req UsageRequest, groups ModelGroups) (db.UsageFilter, err
 	if req.SessionCounts != nil {
 		sessionCounts = *req.SessionCounts
 	}
+	var sourceRoots []db.SessionSourceRoot
+	if len(req.SourceRoots) > 0 {
+		sourceRoots = NormalizeSourceRoots(req.SourceRoots)
+	} else if len(req.SourceDirs) > 0 {
+		var err error
+		sourceRoots, err = expandUsageSourceDirs(req.SourceDirs)
+		if err != nil {
+			return db.UsageFilter{}, err
+		}
+	}
 	return db.UsageFilter{
 		Partial: req.Partial,
 		From:    from,
@@ -271,6 +373,7 @@ func BuildUsageFilter(req UsageRequest, groups ModelGroups) (db.UsageFilter, err
 		ExcludeAutomated:  !req.IncludeAutomated,
 		ActiveSince:       req.ActiveSince,
 		Termination:       req.Termination,
+		SourceRoots:       sourceRoots,
 		Breakdowns:        breakdowns,
 		BranchBreakdowns:  branchBreakdowns,
 		SkipSessionCounts: !sessionCounts,

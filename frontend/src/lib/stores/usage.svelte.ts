@@ -9,6 +9,7 @@ import {
   type DbTopSessionEntry,
   type HourlyUsageResponse,
   type ServiceUsagePairwiseComparisonResponse,
+  type UsageDirectoryEntry,
   type UsageSummaryResponse,
 } from "../api/generated/index";
 import { ApiError, isAbortError, responseTimingOf } from "../api/runtime.js";
@@ -17,6 +18,7 @@ import { perf, type PerfEntryStatus } from "./perf.svelte.js";
 import { moneyFromMicrodollars, type Money } from "../money.js";
 import { rollingRange, today } from "../utils/dates.js";
 import { ALL_TOKEN_TYPES, canonicalTokenTypes, type UsageTokenType } from "./usageTokenTypes.js";
+import { normalizeUsageSourceDirs } from "../utils/usageDirectories.js";
 import {
   BRANCH_LIST_SEP,
   branchFilterToken,
@@ -135,9 +137,12 @@ class UsageStore {
   excludedProjectKeys: string = $state("");
   excludedAgents: string = $state("");
   selectedGitBranch: string = $state("");
+  selectedSourceDirs: string[] = $state([]);
   excludedModels: string = $state("");
   knownProjects: UsageProjectFilterItem[] = $state([]);
   knownAgents: Array<{ name: string; count?: number }> = $state([]);
+  directories: UsageDirectoryEntry[] = $state([]);
+  private directoriesVersion = 0;
 
   constructor() {
     const saved = loadUsageFilters();
@@ -145,6 +150,7 @@ class UsageStore {
     this.excludedProjectKeys = saved.excludedProjectKeys ?? "";
     this.excludedAgents = saved.excludedAgents;
     this.selectedGitBranch = branchNameList(saved.selectedGitBranch);
+    this.selectedSourceDirs = normalizeUsageSourceDirs(saved.selectedSourceDirs);
     this.excludedModels = saved.excludedModels;
   }
 
@@ -406,6 +412,9 @@ class UsageStore {
     }
     if (this.excludedModels) {
       p.exclude_model = this.excludedModels;
+    }
+    if (this.selectedSourceDirs.length > 0) {
+      p.source_dir = [...this.selectedSourceDirs];
     }
     if (this.selectedProjectKey) p.project_key = this.selectedProjectKey;
     if (this.selectedModel) p.model = this.selectedModel;
@@ -846,6 +855,35 @@ class UsageStore {
     void this.fetchAll();
   }
 
+  async loadDirectories(): Promise<void> {
+    const version = ++this.directoriesVersion;
+    try {
+      const res = await UsageService.getApiV1UsageDirectories({
+        include_one_shot: sessions.filters.includeOneShot,
+        include_automated: sessions.filters.includeAutomated || undefined,
+      });
+      if (version !== this.directoriesVersion) return;
+      this.directories = res.directories ?? [];
+    } catch {
+      // Servers predating /api/v1/usage/directories leave the list unchanged.
+    }
+  }
+
+  toggleSourceDir(token: string): void {
+    const normalized = normalizeUsageSourceDirs([token])[0];
+    if (!normalized) return;
+    this.selectedSourceDirs = this.selectedSourceDirs.includes(normalized)
+      ? this.selectedSourceDirs.filter((item) => item !== normalized)
+      : [...this.selectedSourceDirs, normalized];
+    void this.fetchAll();
+  }
+
+  clearSourceDirs(): void {
+    if (this.selectedSourceDirs.length === 0) return;
+    this.selectedSourceDirs = [];
+    void this.fetchAll();
+  }
+
   private toggleCsv(csv: string, name: string): string {
     const current = csv ? csv.split(",") : [];
     const idx = current.indexOf(name);
@@ -923,6 +961,7 @@ class UsageStore {
     this.excludedProjectKeys = "";
     this.excludedAgents = "";
     this.selectedGitBranch = "";
+    this.selectedSourceDirs = [];
     this.excludedModels = "";
     if (refresh) void this.fetchAll();
   }
@@ -936,6 +975,7 @@ class UsageStore {
       this.excludedProjectKeys !== "" ||
       this.excludedAgents !== "" ||
       this.selectedGitBranch !== "" ||
+      this.selectedSourceDirs.length > 0 ||
       this.excludedModels !== ""
     );
   }

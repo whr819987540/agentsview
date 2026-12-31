@@ -7,11 +7,14 @@ import (
 	"log"
 	"maps"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 	"go.kenn.io/agentsview/internal/parser"
+	"go.kenn.io/agentsview/internal/pathutil"
 )
 
 // AgentDirectoryConfig is the shared [agents.<id>] configuration. A nil
@@ -139,6 +142,241 @@ func setAgentList(config map[string]any, key string, lists map[parser.AgentType]
 		delete(config, "agents")
 	}
 	return nil
+}
+
+// SessionSourceGroup is one selectable directory root for a provider. For
+// providers that support alternate homes, sibling subdirectories under the
+// same home (for example Codex's sessions and archived_sessions) are grouped
+// under that home path. Other configured directories stay as their own group.
+type SessionSourceGroup struct {
+	Agent parser.AgentType
+	Home  string
+	Dirs  []string
+}
+
+func agentDefaultDirHomeSuffixes(def parser.AgentDef) []string {
+	if !def.HomesSupported || len(def.DefaultDirs) == 0 {
+		return nil
+	}
+	sep := string(filepath.Separator)
+	cleanDefault := ""
+	if def.DefaultRootDir != "" {
+		cleanDefault = filepath.Clean(def.DefaultRootDir)
+	}
+	seen := make(map[string]struct{}, len(def.DefaultDirs))
+	var suffixes []string
+	for _, rel := range def.DefaultDirs {
+		cleanRel := filepath.Clean(rel)
+		var suffix string
+		if cleanDefault != "" {
+			if cleanRel == cleanDefault {
+				continue
+			}
+			if strings.HasPrefix(cleanRel, cleanDefault+sep) {
+				suffix = strings.TrimPrefix(cleanRel, cleanDefault+sep)
+			}
+		} else if _, tail, ok := strings.Cut(cleanRel, sep); ok && tail != "" {
+			suffix = tail
+		}
+		if suffix == "" {
+			continue
+		}
+		if _, dup := seen[suffix]; dup {
+			continue
+		}
+		seen[suffix] = struct{}{}
+		suffixes = append(suffixes, suffix)
+	}
+	slices.SortFunc(suffixes, func(a, b string) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return strings.Compare(a, b)
+	})
+	return suffixes
+}
+
+func hasPathSuffix(clean, suffix string) bool {
+	if len(clean) <= len(suffix) {
+		return false
+	}
+	tail := clean[len(clean)-len(suffix):]
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(tail, suffix)
+	}
+	return tail == suffix
+}
+
+// SessionSourceGroupHome returns the logical home directory for one configured
+// session root of def. Providers with HomesSupported strip their known
+// home-relative session subdirectory suffix (such as "projects" for Claude or
+// "sessions"/"archived_sessions" for Codex); other providers keep dir intact.
+func SessionSourceGroupHome(def parser.AgentDef, dir string) string {
+	if strings.HasPrefix(strings.ToLower(dir), "s3://") {
+		return strings.TrimRight(dir, "/")
+	}
+	clean := filepath.Clean(dir)
+	sep := string(filepath.Separator)
+	for _, suffix := range agentDefaultDirHomeSuffixes(def) {
+		tail := sep + suffix
+		if !hasPathSuffix(clean, tail) {
+			continue
+		}
+		candidate := clean[:len(clean)-len(tail)]
+		if candidate == "" || candidate == filepath.VolumeName(clean) {
+			continue
+		}
+		return filepath.Clean(candidate)
+	}
+	return clean
+}
+
+// AgentSourceGroups returns the configured session roots for agent grouped by
+// logical home directory, preserving first-seen order.
+func (c Config) AgentSourceGroups(agent parser.AgentType) []SessionSourceGroup {
+	def, ok := parser.AgentByType(agent)
+	if !ok {
+		return nil
+	}
+	dirs := c.AgentDirs[agent]
+	if len(dirs) == 0 {
+		return nil
+	}
+	indexByKey := make(map[string]int, len(dirs))
+	groups := make([]SessionSourceGroup, 0, len(dirs))
+	for _, dir := range dirs {
+		home := SessionSourceGroupHome(def, dir)
+		key, err := sessionSourceComparisonKey(home)
+		if err != nil {
+			key = home
+		}
+		if idx, exists := indexByKey[key]; exists {
+			if !slices.Contains(groups[idx].Dirs, dir) {
+				groups[idx].Dirs = append(groups[idx].Dirs, dir)
+			}
+			continue
+		}
+		indexByKey[key] = len(groups)
+		groups = append(groups, SessionSourceGroup{
+			Agent: agent,
+			Home:  home,
+			Dirs:  []string{dir},
+		})
+	}
+	return groups
+}
+
+// ResolveUsageSourceDir maps a user-supplied directory path for agent to the
+// underlying session root paths to match against sessions.file_path. When
+// rawPath names a configured home group (such as a Codex home), every session
+// directory under that home is returned. Unconfigured paths still expand via
+// AgentHomeDirs for home-supporting providers so remote/replica servers and
+// bookmarked URLs keep working.
+func (c Config) ResolveUsageSourceDir(agent parser.AgentType, rawPath string) []string {
+	def, ok := parser.AgentByType(agent)
+	if !ok {
+		return nil
+	}
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return nil
+	}
+	keys := make(map[string]struct{}, 4)
+	addKey := func(p string) {
+		if p == "" {
+			return
+		}
+		keys[p] = struct{}{}
+		if strings.HasPrefix(strings.ToLower(p), "s3://") {
+			keys[strings.TrimRight(p, "/")] = struct{}{}
+			return
+		}
+		clean := filepath.Clean(p)
+		keys[clean] = struct{}{}
+		if k, err := sessionSourceComparisonKey(clean); err == nil {
+			keys[k] = struct{}{}
+		}
+	}
+	addKey(trimmed)
+	expanded := trimmed
+	if !strings.HasPrefix(strings.ToLower(trimmed), "s3://") {
+		if exp, err := pathutil.ExpandHomeIn(c.env, trimmed); err == nil {
+			expanded = exp
+			addKey(exp)
+		}
+		if resolved, _, err := normalizeRuntimeSessionRoot(c.env, agent, trimmed); err == nil {
+			addKey(resolved)
+		}
+	}
+
+	for _, group := range c.AgentSourceGroups(agent) {
+		if _, ok := keys[group.Home]; ok {
+			return slices.Clone(group.Dirs)
+		}
+		if k, err := sessionSourceComparisonKey(group.Home); err == nil {
+			if _, ok := keys[k]; ok {
+				return slices.Clone(group.Dirs)
+			}
+		}
+	}
+	for _, dir := range c.AgentDirs[agent] {
+		if _, ok := keys[dir]; ok {
+			return []string{dir}
+		}
+		if k, err := sessionSourceComparisonKey(dir); err == nil {
+			if _, ok := keys[k]; ok {
+				return []string{dir}
+			}
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(expanded), "s3://") {
+		return []string{strings.TrimRight(expanded, "/")}
+	}
+	clean := filepath.Clean(expanded)
+	if def.HomesSupported && SessionSourceGroupHome(def, clean) == clean {
+		if derived := AgentHomeDirs(def, clean); len(derived) > 0 {
+			return derived
+		}
+	}
+	return []string{clean}
+}
+
+// DisplaySessionPath shortens a local path under the current user's home
+// directory to start with "~" for compact UI display.
+func (c Config) DisplaySessionPath(path string) string {
+	if strings.HasPrefix(strings.ToLower(path), "s3://") {
+		return path
+	}
+	clean := filepath.Clean(path)
+	home, err := c.env.HomeDir()
+	if err != nil || home == "" {
+		return clean
+	}
+	candidates := []string{filepath.Clean(home)}
+	if resolved, err := pathutil.ResolveAbsolute(candidates[0]); err == nil && resolved != candidates[0] {
+		candidates = append(candidates, resolved)
+	}
+	sep := string(filepath.Separator)
+	for _, candidate := range candidates {
+		if runtime.GOOS == "windows" {
+			if strings.EqualFold(clean, candidate) {
+				return "~"
+			}
+			prefix := candidate + sep
+			if len(clean) > len(prefix) && strings.EqualFold(clean[:len(prefix)], prefix) {
+				return "~" + clean[len(candidate):]
+			}
+			continue
+		}
+		if clean == candidate {
+			return "~"
+		}
+		prefix := candidate + sep
+		if strings.HasPrefix(clean, prefix) {
+			return "~" + clean[len(candidate):]
+		}
+	}
+	return clean
 }
 
 // HiddenSessionDirs returns the agent's current session roots that Settings

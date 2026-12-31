@@ -560,7 +560,7 @@ func (db *DB) GetTopSessionsByCost(
 	ctx context.Context, filter UsageFilter, limit int,
 ) ([]TopSessionEntry, error) {
 	kind := usageQueryKindToken
-	if filter.ActiveSince == "" && filter.Termination == "" {
+	if !filter.RequiresArchiveSessionFilter() {
 		kind = usageQueryKindTopSessions
 	}
 	snapshot, facts, _, err := db.queryUsageRollups(

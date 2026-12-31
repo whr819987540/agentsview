@@ -13,7 +13,17 @@
   import {
     SESSION_LABEL_PARAM,
     SESSION_PR_PARAM,
+    USAGE_SOURCE_DIR_PARAM,
+    splitUsageSourceDirParam,
   } from "../../stores/sessionRouteParams.js";
+  import { agentLabel, agentShortLabel } from "../../utils/agents.js";
+  import {
+    compactDirectoryLabels,
+    decodeUsageSourceDir,
+    encodeUsageSourceDir,
+    type ActiveSourceDirFilter,
+    type SourceDirectoryFilterOption,
+  } from "../../utils/usageDirectories.js";
   import { events } from "../../stores/events.svelte.js";
   import { router } from "../../stores/router.svelte.js";
   import { sync } from "../../stores/sync.svelte.js";
@@ -165,6 +175,54 @@
 
   const agentItems = $derived(usage.knownAgents);
 
+  const sourceDirectoryOptions = $derived.by((): SourceDirectoryFilterOption[] => {
+    const entries = usage.directories.map((dir) => ({
+      agent: dir.agent,
+      path: dir.path,
+      displayPath: dir.display_path || dir.path,
+      sessionCount: dir.session_count,
+    }));
+    const labels = compactDirectoryLabels(entries);
+    return entries.map((entry) => {
+      const token = encodeUsageSourceDir(entry.agent, entry.path);
+      return {
+        token,
+        agent: entry.agent,
+        path: entry.path,
+        displayPath: entry.displayPath,
+        label: labels.get(token) ?? entry.displayPath,
+        sessionCount: entry.sessionCount,
+      };
+    });
+  });
+
+  const activeSourceDirChips = $derived.by((): ActiveSourceDirFilter[] => {
+    const byToken = new Map(sourceDirectoryOptions.map((item) => [item.token, item]));
+    const chips: ActiveSourceDirFilter[] = [];
+    for (const token of usage.selectedSourceDirs) {
+      const found = byToken.get(token);
+      if (found) {
+        chips.push({
+          token,
+          agent: found.agent,
+          label: `${agentShortLabel(found.agent)} · ${found.label}`,
+          title: `${agentLabel(found.agent)} · ${found.displayPath}`,
+        });
+        continue;
+      }
+      const decoded = decodeUsageSourceDir(token);
+      if (!decoded) continue;
+      const shortName = decoded.path.split(/[\\/]+/).filter(Boolean).at(-1) ?? decoded.path;
+      chips.push({
+        token,
+        agent: decoded.agent,
+        label: `${agentShortLabel(decoded.agent)} · ${shortName}`,
+        title: `${agentLabel(decoded.agent)} · ${decoded.path}`,
+      });
+    }
+    return chips;
+  });
+
   const earliestUsage = $derived(
     [sync.stats?.earliest_session, sync.stats?.earliest_account_usage]
       .filter((timestamp): timestamp is string => !!timestamp)
@@ -288,6 +346,7 @@
   const USAGE_FILTER_KEYS = new Set([
     "from", "to", "window_days",
     "exclude_model", "exclude_agent", "branch",
+    USAGE_SOURCE_DIR_PARAM,
   ]);
   const SESSION_FILTER_KEYS = new Set([
     "project", "machine", "git_branch", "agent",
@@ -473,6 +532,14 @@
         usage.focusedBranch = null;
         changed = true;
       }
+      const newSourceDirs = splitUsageSourceDirParam(params[USAGE_SOURCE_DIR_PARAM]);
+      if (
+        newSourceDirs.length !== usage.selectedSourceDirs.length ||
+        newSourceDirs.some((value, i) => value !== usage.selectedSourceDirs[i])
+      ) {
+        usage.selectedSourceDirs = newSourceDirs;
+        changed = true;
+      }
       const newExModel = params["exclude_model"] ?? "";
       if (newExModel !== usage.excludedModels) {
         usage.excludedModels = newExModel;
@@ -497,6 +564,7 @@
       excludedProjectKeys: usage.excludedProjectKeys,
       excludedAgents: usage.excludedAgents,
       selectedGitBranch: usage.selectedGitBranch,
+      selectedSourceDirs: usage.selectedSourceDirs,
       excludedModels: usage.excludedModels,
     };
     const nextParams = withSelectedTokenTypes(
@@ -533,14 +601,27 @@
     });
   });
 
+  $effect(() => {
+    void sessions.filters.includeOneShot;
+    void sessions.filters.includeAutomated;
+    if (!mounted) return;
+    untrack(() => {
+      void usage.loadDirectories();
+    });
+  });
+
   onMount(() => {
     mounted = true;
     document.addEventListener("visibilitychange", onVisibilityChange);
     // The Agent dropdown reads sessions.agents, which is otherwise loaded
     // lazily by the sidebar filter control; a direct /usage visit needs it too.
     sessions.loadAgents();
+    void usage.loadDirectories();
     unsubEvents = events.subscribe((event) => {
-      if (event.scope === "sessions" || event.scope === "sync") sessions.refreshFilterOptions();
+      if (event.scope === "sessions" || event.scope === "sync") {
+        sessions.refreshFilterOptions();
+        void usage.loadDirectories();
+      }
       usage.markNewData();
     });
     tick().then(() => {
@@ -577,6 +658,11 @@
           showLabelFilters={false}
           align="left"
           extraActive={usage.hasActiveFilters || !!sessions.filters.project}
+          sourceDirectories={sourceDirectoryOptions}
+          selectedSourceDirs={usage.selectedSourceDirs}
+          onToggleSourceDir={(token) => usage.toggleSourceDir(token)}
+          onClearSourceDirs={() => usage.clearSourceDirs()}
+          onOpenPopover={() => void usage.loadDirectories()}
           onClearExtra={() => {
             sessions.filters.project = "";
             usage.clearFilters();
@@ -662,9 +748,13 @@
 
   <!-- Clear all also resets session filters, whose change effect does the one refresh. -->
   <SessionActiveFilters
+    sourceDirFilters={activeSourceDirChips}
+    onRemoveSourceDir={(token) => usage.toggleSourceDir(token)}
     onClearProjects={() => {
+      const willRefreshFromSessionChange =
+        JSON.stringify(filtersToParams(sessions.filters)) !== lastRefreshedSignature;
       usage.clearTimeRange(false);
-      usage.clearFilters(false);
+      usage.clearFilters(!willRefreshFromSessionChange);
     }}
   />
 

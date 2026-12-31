@@ -695,6 +695,7 @@
   "shared_active_filters_clear_project": "プロジェクトフィルターをクリア",
   "shared_active_filters_remove_machine": "{machine} フィルターを削除します",
   "shared_active_filters_remove_agent": "{agent} フィルターを削除します",
+  "shared_active_filters_remove_directory": "{directory} ディレクトリフィルターを削除します",
   "shared_active_filters_clear_min_prompts": "最小プロンプトフィルターをクリア",
   "shared_active_filters_min_prompts": "≥{count} プロンプト",
   "shared_active_filters_clear_recently_active": "最近アクティブなフィルターをクリアします",
@@ -1093,6 +1094,10 @@
   "usage_filter_none": "{label}: なし",
   "usage_filter_hidden": "{label}: {countLabel} を非表示にしました",
   "usage_filter_search": "検索...",
+  "usage_filters_directory": "ディレクトリ",
+  "usage_filters_all_directories": "すべてのディレクトリ",
+  "usage_filters_search_directories": "ディレクトリを検索...",
+  "usage_filters_no_directories": "ディレクトリがありません",
   "usage_filter_select_all": "すべて選択",
   "usage_filter_deselect_all": "すべての選択を解除します",
   "usage_filter_all_items": [

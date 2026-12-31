@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import { buildUsageUrlParams, mergeUsageAndSessionUrlParams, parseWindowDays } from "./usageUrl.js";
+import {
+  routeParamsFromSearch,
+  searchFromRouteParams,
+  splitUsageSourceDirParam,
+} from "./sessionRouteParams.js";
 
 describe("buildUsageUrlParams", () => {
   it("omits from/to when isPinned is false with default window, includes header filters", () => {
@@ -100,6 +105,34 @@ describe("buildUsageUrlParams", () => {
       from: "2026-01-01",
       to: "2026-01-15",
     });
+  });
+
+  it("round-trips repeatable source_dir filters through URL search params", () => {
+    const params = buildUsageUrlParams({
+      from: "",
+      to: "",
+      isPinned: false,
+      windowDays: 30,
+      excludedProjects: "",
+      excludedProjectKeys: "",
+      excludedAgents: "",
+      selectedGitBranch: "",
+      selectedSourceDirs: [
+        "antigravity-cli:/home/u/.local/share/agy-profiles/acc2",
+        "codex:C:\\Users\\alice\\.codex-work",
+      ],
+      excludedModels: "",
+    });
+    const search = searchFromRouteParams(params);
+    expect(search.getAll("source_dir")).toEqual([
+      "antigravity-cli:/home/u/.local/share/agy-profiles/acc2",
+      "codex:C:\\Users\\alice\\.codex-work",
+    ]);
+    const parsed = routeParamsFromSearch(search);
+    expect(splitUsageSourceDirParam(parsed["source_dir"])).toEqual([
+      "antigravity-cli:/home/u/.local/share/agy-profiles/acc2",
+      "codex:C:\\Users\\alice\\.codex-work",
+    ]);
   });
 });
 

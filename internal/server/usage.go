@@ -7,6 +7,20 @@ import (
 	"go.kenn.io/agentsview/internal/service"
 )
 
+// UsageDirectoryEntry describes one configured source directory group that
+// owns archived sessions, returned by GET /api/v1/usage/directories.
+type UsageDirectoryEntry struct {
+	Agent        string `json:"agent" doc:"Session provider agent ID"`
+	Path         string `json:"path" doc:"Canonical home or source root directory path"`
+	DisplayPath  string `json:"display_path" doc:"Compact display path with home prefix shortened"`
+	SessionCount int    `json:"session_count" doc:"Matching session count in this directory"`
+}
+
+// UsageDirectoriesResponse is returned by GET /api/v1/usage/directories.
+type UsageDirectoriesResponse struct {
+	Directories []UsageDirectoryEntry `json:"directories" doc:"Configured source directories with matching sessions"`
+}
+
 // Comparison holds the prior-period cost comparison returned by
 // GET /api/v1/usage/comparison.
 type Comparison struct {

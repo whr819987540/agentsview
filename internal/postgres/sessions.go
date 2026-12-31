@@ -1230,6 +1230,42 @@ func (s *Store) GetAgents(
 	return agents, rows.Err()
 }
 
+// CountSessionsBySourceGroups returns session counts for each SourceRootGroup
+// in the order given, matching GetAgents visibility semantics.
+func (s *Store) CountSessionsBySourceGroups(
+	ctx context.Context,
+	groups []db.SourceRootGroup,
+	excludeOneShot, excludeAutomated bool,
+) ([]db.SourceRootCount, error) {
+	if len(groups) == 0 {
+		return nil, nil
+	}
+	const chunkSize = 32
+	out := make([]db.SourceRootCount, 0, len(groups))
+	for start := 0; start < len(groups); start += chunkSize {
+		end := min(start+chunkSize, len(groups))
+		chunk := groups[start:end]
+		b := db.NewQueryBuilder(db.PostgresQueryDialect(), 0)
+		query := db.BuildSourceGroupCountQuery(b, chunk, excludeOneShot, excludeAutomated)
+		counts := make([]int, len(chunk))
+		dest := make([]any, len(chunk))
+		for i := range counts {
+			dest[i] = &counts[i]
+		}
+		if err := s.pg.QueryRowContext(ctx, query, b.Args()...).Scan(dest...); err != nil {
+			return nil, fmt.Errorf("counting sessions by source groups: %w", err)
+		}
+		for i, group := range chunk {
+			out = append(out, db.SourceRootCount{
+				Agent:        group.Agent,
+				Path:         group.Path,
+				SessionCount: counts[i],
+			})
+		}
+	}
+	return out, nil
+}
+
 func machineVisibilitySQL(prefix string, excludeOneShot, excludeAutomated bool) string {
 	var clauses string
 	if excludeOneShot {
