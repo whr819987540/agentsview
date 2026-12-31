@@ -289,3 +289,87 @@ describe("SessionFilterControl label and pull request filters", () => {
     expect(sessions.filters.pr).toBe("acme/widgets#42");
   });
 });
+
+describe("SessionFilterControl source directory section", () => {
+  it("renders Directory directly beneath Agent, filters by selected agent, and toggles selections", async () => {
+    vi.spyOn(sessions, "loadAgents").mockResolvedValue();
+    vi.spyOn(sessions, "loadMachines").mockResolvedValue();
+    vi.spyOn(sessions, "load").mockResolvedValue();
+    sessions.agents = [
+      { name: "antigravity-cli", session_count: 15 },
+      { name: "codex", session_count: 8 },
+    ];
+    const sourceDirectories = [
+      {
+        token: "antigravity-cli:/home/u/.local/share/agy-profiles/acc1",
+        agent: "antigravity-cli",
+        path: "/home/u/.local/share/agy-profiles/acc1",
+        displayPath: "~/.local/share/agy-profiles/acc1",
+        label: "acc1",
+        sessionCount: 10,
+      },
+      {
+        token: "antigravity-cli:/home/u/.local/share/agy-profiles/acc2",
+        agent: "antigravity-cli",
+        path: "/home/u/.local/share/agy-profiles/acc2",
+        displayPath: "~/.local/share/agy-profiles/acc2",
+        label: "acc2",
+        sessionCount: 5,
+      },
+      {
+        token: "codex:/home/u/.codex-work",
+        agent: "codex",
+        path: "/home/u/.codex-work",
+        displayPath: "~/.codex-work",
+        label: ".codex-work",
+        sessionCount: 8,
+      },
+    ];
+    const onToggleSourceDir = vi.fn();
+    const onClearSourceDirs = vi.fn();
+    const onOpenPopover = vi.fn();
+
+    component = mount(SessionFilterControl, {
+      target: document.body,
+      props: {
+        sourceDirectories,
+        selectedSourceDirs: ["codex:/home/u/.codex-work"],
+        onToggleSourceDir,
+        onClearSourceDirs,
+        onOpenPopover,
+      },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    expect(onOpenPopover).toHaveBeenCalledOnce();
+
+    // Directory section sits directly below Agent in section order.
+    const labels = [...document.querySelectorAll(".filter-section-label")].map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(labels.indexOf("Directory")).toBe(labels.indexOf("Agent") + 1);
+
+    // Selecting Antigravity CLI keeps its directories plus any already-selected directory.
+    sessions.filters.agent = "antigravity-cli";
+    flushSync();
+    const rowLabels = [...document.querySelectorAll(".dir-select-label")].map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(rowLabels).toEqual(["acc1", "acc2", ".codex-work"]);
+
+    await fireEvent.click(screen.getByRole("button", { name: /acc2/ }));
+    expect(onToggleSourceDir).toHaveBeenCalledWith(
+      "antigravity-cli:/home/u/.local/share/agy-profiles/acc2",
+    );
+
+    await fireEvent.click(screen.getByRole("button", { name: "All directories" }));
+    expect(onClearSourceDirs).toHaveBeenCalledOnce();
+  });
+
+  it("omits Directory section when sourceDirectories prop is not provided", async () => {
+    vi.spyOn(sessions, "loadAgents").mockResolvedValue();
+    vi.spyOn(sessions, "loadMachines").mockResolvedValue();
+    component = mount(SessionFilterControl, { target: document.body });
+    await fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    expect(screen.queryByText("Directory")).toBeNull();
+  });
+});

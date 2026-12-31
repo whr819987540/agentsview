@@ -1217,6 +1217,7 @@ func (b *httpBackend) UsageSummary(
 		ExcludeProjectKey: optString(req.ExcludeProjectKey), ExcludeAgent: optString(req.ExcludeAgent),
 		ExcludeModel: optString(req.ExcludeModel), Model: optString(req.Model),
 		ActiveSince: activeSince, Termination: optString(req.Termination),
+		SourceDir:       req.SourceDirs,
 		MinUserMessages: optPositiveInt64(req.MinUserMessages),
 		// include_one_shot defaults to true on the server, so send both explicitly.
 		IncludeOneShot: new(req.IncludeOneShot), IncludeAutomated: new(req.IncludeAutomated),
@@ -1336,6 +1337,7 @@ func (b *httpBackend) UsageHourly(
 		ExcludeProjectKey: optString(req.ExcludeProjectKey), ExcludeAgent: optString(req.ExcludeAgent),
 		ExcludeModel: optString(req.ExcludeModel), Model: optString(req.Model),
 		ActiveSince: activeSince, Termination: optString(req.Termination),
+		SourceDir:       req.SourceDirs,
 		MinUserMessages: optPositiveInt64(req.MinUserMessages),
 		IncludeOneShot:  new(req.IncludeOneShot), IncludeAutomated: new(req.IncludeAutomated),
 	}
@@ -1518,6 +1520,9 @@ func (b *httpBackend) UsagePairwiseComparison(
 	}
 	if req.Termination != "" {
 		q.Termination = new(req.Termination)
+	}
+	if len(req.SourceDirs) > 0 {
+		q.SourceDir = append([]string(nil), req.SourceDirs...)
 	}
 	if req.LeftDimension != "" {
 		q.LeftDimension = new(req.LeftDimension)

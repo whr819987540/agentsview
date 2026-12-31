@@ -685,6 +685,7 @@
   "shared_active_filters_remove_machine": "{machine} 필터 제거",
   "shared_active_filters_remove_branch": "{branch} 브랜치 필터 제거",
   "shared_active_filters_remove_agent": "{agent} 필터 제거",
+  "shared_active_filters_remove_directory": "{directory} 디렉터리 필터 제거",
   "shared_active_filters_clear_min_prompts": "최소 프롬프트 필터 지우기",
   "shared_active_filters_min_prompts": "≥{count} 프롬프트",
   "shared_active_filters_clear_recently_active": "최근 활동 필터 지우기",
@@ -1072,6 +1073,10 @@
   "usage_filter_none": "{label}: 없음",
   "usage_filter_hidden": "{label}: {countLabel}개 숨김",
   "usage_filter_search": "검색...",
+  "usage_filters_directory": "디렉터리",
+  "usage_filters_all_directories": "모든 디렉터리",
+  "usage_filters_search_directories": "디렉터리 검색...",
+  "usage_filters_no_directories": "디렉터리 없음",
   "usage_filter_select_all": "전체 선택",
   "usage_filter_deselect_all": "전체 선택 해제",
   "usage_filter_all_items": [

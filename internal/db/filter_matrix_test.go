@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -136,6 +137,31 @@ func TestFilterMatrixUsage(t *testing.T) {
 			b = NewQueryBuilder(d.dialect, 0)
 			preds = BuildUsageSessionFilter(UsageFilter{ExcludeOneShot: true, AutomatedScope: "automated"}, b, "")
 			assert.Equal(t, "(s.user_message_count > 1 OR "+automated+" = "+d.trueSQL+") AND "+automated+" = "+d.trueSQL, strings.Join(preds, " AND "))
+
+			t.Run("source roots", func(t *testing.T) {
+				b := NewQueryBuilder(d.dialect, 0)
+				root := filepath.FromSlash("/homes/agy-acc1")
+				exact, prefix := sessionSourceRootPrefix(root)
+				preds := BuildUsageSessionFilter(UsageFilter{
+					SourceRoots: []SessionSourceRoot{{Agent: "antigravity-cli", Path: root}},
+				}, b, "")
+				var prefixExpr string
+				switch d.name {
+				case "clickhouse":
+					prefixExpr = "startsWith(COALESCE(s.file_path, ''), ?)"
+				case "postgres":
+					prefixExpr = "left(COALESCE(s.file_path, ''), length(?)) = ?"
+				default:
+					prefixExpr = "substr(COALESCE(s.file_path, ''), 1, length(?)) = ?"
+				}
+				want := "((s.agent = ? AND (COALESCE(s.file_path, '') = ? OR " + prefixExpr + ")))"
+				assert.Equal(t, []string{matrixSQL(d, want, 0)}, preds)
+				if d.name == "clickhouse" {
+					assert.Equal(t, []any{"antigravity-cli", exact, prefix}, b.Args())
+				} else {
+					assert.Equal(t, []any{"antigravity-cli", exact, prefix, prefix}, b.Args())
+				}
+			})
 		})
 	}
 }

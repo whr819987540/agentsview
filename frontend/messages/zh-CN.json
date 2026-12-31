@@ -685,6 +685,7 @@
   "shared_active_filters_remove_machine": "移除 {machine} 筛选器",
   "shared_active_filters_remove_branch": "移除 {branch} 筛选器",
   "shared_active_filters_remove_agent": "移除 {agent} 筛选器",
+  "shared_active_filters_remove_directory": "移除 {directory} 目录筛选器",
   "shared_active_filters_clear_min_prompts": "清除最少提示数筛选器",
   "shared_active_filters_min_prompts": "≥{count} 条提示",
   "shared_active_filters_clear_recently_active": "清除最近活跃筛选器",
@@ -1070,6 +1071,10 @@
   "usage_filter_none": "{label}：无",
   "usage_filter_hidden": "{label}：已隐藏 {countLabel} 个",
   "usage_filter_search": "搜索...",
+  "usage_filters_directory": "目录",
+  "usage_filters_all_directories": "所有目录",
+  "usage_filters_search_directories": "搜索目录...",
+  "usage_filters_no_directories": "无目录",
   "usage_filter_select_all": "全选",
   "usage_filter_deselect_all": "取消全选",
   "usage_filter_all_items": [

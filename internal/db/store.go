@@ -73,6 +73,7 @@ type Store interface {
 	GetProjects(ctx context.Context, excludeOneShot, excludeAutomated bool, hidden []SessionSourceRoot) ([]ProjectInfo, error)
 	GetActiveProjectLabels(ctx context.Context) ([]string, error)
 	GetAgents(ctx context.Context, excludeOneShot, excludeAutomated bool) ([]AgentInfo, error)
+	CountSessionsBySourceGroups(ctx context.Context, groups []SourceRootGroup, excludeOneShot, excludeAutomated bool) ([]SourceRootCount, error)
 	GetMachines(ctx context.Context, excludeOneShot, excludeAutomated bool) ([]string, error)
 	GetMatchingMachineIDs(ctx context.Context, candidates []string) ([]string, error)
 	GetMachineLabels(ctx context.Context) (map[string]string, error)

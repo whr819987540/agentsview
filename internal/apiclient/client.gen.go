@@ -28883,6 +28883,9 @@ type GetAPIV1UsageHourlyQuery struct {
 	// Termination Filter by termination status
 	Termination *string `json:"termination,omitempty"`
 
+	// SourceDir Filter by configured session source directory as <agent>:<path>; repeatable
+	SourceDir []string `json:"source_dir,omitempty"`
+
 	// IncludeOneShot Include one-shot sessions
 	IncludeOneShot *bool `json:"include_one_shot,omitempty"`
 
@@ -28980,6 +28983,9 @@ type GetAPIV1UsagePairwiseComparisonQuery struct {
 
 	// Termination Filter by termination status
 	Termination *string `json:"termination,omitempty"`
+
+	// SourceDir Filter by configured session source directory as <agent>:<path>; repeatable
+	SourceDir []string `json:"source_dir,omitempty"`
 
 	// IncludeOneShot Include one-shot sessions
 	IncludeOneShot *bool `json:"include_one_shot,omitempty"`
@@ -29097,6 +29103,9 @@ type GetAPIV1UsageSummaryQuery struct {
 	// Termination Filter by termination status
 	Termination *string `json:"termination,omitempty"`
 
+	// SourceDir Filter by configured session source directory as <agent>:<path>; repeatable
+	SourceDir []string `json:"source_dir,omitempty"`
+
 	// IncludeOneShot Include one-shot sessions
 	IncludeOneShot *bool `json:"include_one_shot,omitempty"`
 
@@ -29200,6 +29209,9 @@ type GetAPIV1UsageSummaryStreamQuery struct {
 
 	// Termination Filter by termination status
 	Termination *string `json:"termination,omitempty"`
+
+	// SourceDir Filter by configured session source directory as <agent>:<path>; repeatable
+	SourceDir []string `json:"source_dir,omitempty"`
 
 	// IncludeOneShot Include one-shot sessions
 	IncludeOneShot *bool `json:"include_one_shot,omitempty"`

@@ -708,6 +708,7 @@
   "shared_active_filters_remove_machine": "Remove {machine} filter",
   "shared_active_filters_remove_branch": "Remove {branch} filter",
   "shared_active_filters_remove_agent": "Remove {agent} filter",
+  "shared_active_filters_remove_directory": "Remove {directory} directory filter",
   "shared_active_filters_clear_min_prompts": "Clear min prompts filter",
   "shared_active_filters_min_prompts": "≥{count} prompts",
   "shared_active_filters_clear_recently_active": "Clear recently active filter",
@@ -1107,6 +1108,10 @@
   "usage_filter_none": "{label}: None",
   "usage_filter_hidden": "{label}: {countLabel} hidden",
   "usage_filter_search": "Search...",
+  "usage_filters_directory": "Directory",
+  "usage_filters_all_directories": "All directories",
+  "usage_filters_search_directories": "Search directories...",
+  "usage_filters_no_directories": "No directories",
   "usage_filter_select_all": "Select all",
   "usage_filter_deselect_all": "Deselect all",
   "usage_filter_all_items": [

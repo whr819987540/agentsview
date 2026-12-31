@@ -7395,6 +7395,43 @@ type AgentInfo struct {
 	SessionCount int    `json:"session_count"`
 }
 
+const sourceGroupCountChunkSize = 32
+
+// CountSessionsBySourceGroups returns session counts for each SourceRootGroup
+// in the order given, matching GetAgents visibility semantics.
+func (db *DB) CountSessionsBySourceGroups(
+	ctx context.Context,
+	groups []SourceRootGroup,
+	excludeOneShot, excludeAutomated bool,
+) ([]SourceRootCount, error) {
+	if len(groups) == 0 {
+		return nil, nil
+	}
+	out := make([]SourceRootCount, 0, len(groups))
+	for start := 0; start < len(groups); start += sourceGroupCountChunkSize {
+		end := min(start+sourceGroupCountChunkSize, len(groups))
+		chunk := groups[start:end]
+		b := NewQueryBuilder(SQLiteQueryDialect(), 0)
+		query := BuildSourceGroupCountQuery(b, chunk, excludeOneShot, excludeAutomated)
+		counts := make([]int, len(chunk))
+		dest := make([]any, len(chunk))
+		for i := range counts {
+			dest[i] = &counts[i]
+		}
+		if err := db.getReader().QueryRowContext(ctx, query, b.Args()...).Scan(dest...); err != nil {
+			return nil, fmt.Errorf("counting sessions by source groups: %w", err)
+		}
+		for i, group := range chunk {
+			out = append(out, SourceRootCount{
+				Agent:        group.Agent,
+				Path:         group.Path,
+				SessionCount: counts[i],
+			})
+		}
+	}
+	return out, nil
+}
+
 // GetMachines returns distinct machine names.
 func (db *DB) GetMachines(
 	ctx context.Context,

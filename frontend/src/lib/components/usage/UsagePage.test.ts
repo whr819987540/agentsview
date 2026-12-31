@@ -157,6 +157,8 @@ afterEach(() => {
   usage.backToProjects();
   usage.selectedProjectKey = "";
   usage.selectedGitBranch = "";
+  usage.selectedSourceDirs = [];
+  usage.directories = [];
   usage.focusedBranch = null;
   usage.excludedProjects = "";
   usage.excludedProjectKeys = "";
@@ -1579,5 +1581,99 @@ describe("Usage attribution navigation", () => {
     expect(panelButtons()).not.toContain("Clear selection");
     usage.cancelInFlightReads();
     usage.excludedModels = "";
+  });
+
+  it("filters usage by source directory from the filter popover, syncs URL, and clears from chip", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const acc1Token = "antigravity-cli:/home/u/.local/share/agy-profiles/acc1";
+    const acc2Token = "antigravity-cli:/home/u/.local/share/agy-profiles/acc2";
+    vi.spyOn(UsageService, "getApiV1UsageDirectories").mockResolvedValue({
+      directories: [
+        {
+          agent: "antigravity-cli",
+          path: "/home/u/.local/share/agy-profiles/acc1",
+          display_path: "~/.local/share/agy-profiles/acc1",
+          session_count: 12,
+        },
+        {
+          agent: "antigravity-cli",
+          path: "/home/u/.local/share/agy-profiles/acc2",
+          display_path: "~/.local/share/agy-profiles/acc2",
+          session_count: 7,
+        },
+      ],
+    });
+    const summarySpy = vi
+      .spyOn(UsageService, "getApiV1UsageSummary")
+      .mockResolvedValue(usageSummaryWithUnsupported());
+    vi.spyOn(UsageService, "getApiV1UsageTopSessions").mockResolvedValue([]);
+    vi.spyOn(UsageService, "getApiV1UsageComparison").mockResolvedValue({
+      priorFrom: "2024-05-01",
+      priorTo: "2024-05-31",
+      priorTotalCost: testMoney(0),
+      deltaPct: 0,
+    });
+    vi.spyOn(UsageService, "getApiV1UsagePairwiseComparison").mockRejectedValue(
+      new Error("pairwise not under test"),
+    );
+    vi.spyOn(sessions, "loadAgents").mockResolvedValue();
+    vi.spyOn(sessions, "loadMachines").mockResolvedValue();
+
+    router.route = "usage";
+    router.params = { source_dir: acc1Token };
+    component = mount(UsagePage, { target: document.body });
+    await vi.waitFor(() =>
+      expect(summarySpy).toHaveBeenCalledWith(
+        expect.objectContaining({ source_dir: [acc1Token] }),
+        expect.anything(),
+      ),
+    );
+    await vi.waitFor(() => expect(usage.directories).toHaveLength(2));
+
+    // Open filter popover and toggle acc2 on too.
+    document.querySelector<HTMLButtonElement>(".filter-btn")?.click();
+    await flushEffects();
+    const acc2Btn = [...document.querySelectorAll<HTMLButtonElement>(".dir-select-row")].find(
+      (btn) => btn.querySelector(".dir-select-label")?.textContent?.trim() === "acc2",
+    );
+    expect(acc2Btn).toBeTruthy();
+    acc2Btn?.click();
+    await vi.waitFor(() =>
+      expect(summarySpy).toHaveBeenCalledWith(
+        expect.objectContaining({ source_dir: [acc1Token, acc2Token] }),
+        expect.anything(),
+      ),
+    );
+    expect(router.params["source_dir"]).toBe(`${acc1Token}\n${acc2Token}`);
+
+    // Active filter chips show both selected directories and clicking one removes it.
+    const chips = [...document.querySelectorAll<HTMLButtonElement>(".active-filters .filter-chip")];
+    expect(chips.map((c) => c.textContent?.trim())).toEqual(["Agy CLI · acc1", "Agy CLI · acc2"]);
+    chips[0]!.click();
+    await vi.waitFor(() =>
+      expect(summarySpy).toHaveBeenCalledWith(
+        expect.objectContaining({ source_dir: [acc2Token] }),
+        expect.anything(),
+      ),
+    );
+    expect(usage.selectedSourceDirs).toEqual([acc2Token]);
+
+    // Clear all removes the remaining directory filter and refreshes without source_dir.
+    summarySpy.mockClear();
+    document.querySelector<HTMLButtonElement>(".active-filters .clear-all")?.click();
+    await vi.waitFor(() => {
+      expect(summarySpy).toHaveBeenCalled();
+      const lastParams = summarySpy.mock.calls.at(-1)?.[0];
+      expect(lastParams?.source_dir).toBeUndefined();
+    });
+    expect(usage.selectedSourceDirs).toEqual([]);
+    usage.cancelInFlightReads();
   });
 });

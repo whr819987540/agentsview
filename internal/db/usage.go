@@ -136,23 +136,26 @@ type UsageFilter struct {
 	ProjectLabels        []string
 	ExcludeProjectLabels []string
 	// GitBranch is a branchListSep-joined list of opaque (project, branch) tokens (EncodeBranchFilterToken).
-	GitBranch          string
-	Model              string // "" for all; supports comma-separated
-	ExcludeProject     string // comma-separated projects to exclude
-	ExcludeAgent       string // comma-separated agents to exclude
-	ExcludeModel       string // comma-separated models to exclude
-	Timezone           string // IANA timezone, "" for UTC
-	MinUserMessages    int    // user_message_count >= N
-	ExcludeOneShot     bool   // user_message_count > 1
-	ExcludeAutomated   bool   // is_automated = false
-	AutomatedScope     string // "", "human", "all", or "automated"
-	ActiveSince        string // RFC3339 session recency cutoff
-	Termination        string // "", "clean", "unclean", "active", or "stale"
-	Breakdowns         bool   // populate Project/AgentBreakdowns per day
-	BranchBreakdowns   bool   // populate BranchBreakdowns per day
-	PairwiseSides      bool   // request ranking-derived comparison metadata
-	SkipSessionCounts  bool   // skip distinct session counts when callers do not need them
-	TopSessionsByGroup bool   // merge runs by project and group before ranking
+	GitBranch        string
+	Model            string // "" for all; supports comma-separated
+	ExcludeProject   string // comma-separated projects to exclude
+	ExcludeAgent     string // comma-separated agents to exclude
+	ExcludeModel     string // comma-separated models to exclude
+	Timezone         string // IANA timezone, "" for UTC
+	MinUserMessages  int    // user_message_count >= N
+	ExcludeOneShot   bool   // user_message_count > 1
+	ExcludeAutomated bool   // is_automated = false
+	AutomatedScope   string // "", "human", "all", or "automated"
+	ActiveSince      string // RFC3339 session recency cutoff
+	Termination      string // "", "clean", "unclean", "active", or "stale"
+	// SourceRoots restricts usage to sessions stored under at least one
+	// listed (agent, root path) prefix.
+	SourceRoots        []SessionSourceRoot
+	Breakdowns         bool // populate Project/AgentBreakdowns per day
+	BranchBreakdowns   bool // populate BranchBreakdowns per day
+	PairwiseSides      bool // request ranking-derived comparison metadata
+	SkipSessionCounts  bool // skip distinct session counts when callers do not need them
+	TopSessionsByGroup bool // merge runs by project and group before ranking
 	// TopSessionsSort ranks GetTopSessionsByCost results: ""/"cost"
 	// (default) or "tokens". Ignored by other usage queries.
 	TopSessionsSort string
@@ -205,9 +208,17 @@ func (f UsageFilter) RequiresSessionScope() bool {
 	return len(f.ProjectFilterLabels()) > 0 ||
 		len(f.ExcludedProjectFilterLabels()) > 0 ||
 		len(CSVFilterValues(f.Machine)) > 0 || f.GitBranch != "" ||
+		len(f.SourceRoots) > 0 ||
 		f.MinUserMessages > 0 ||
 		f.ExcludeOneShot ||
 		f.ActiveSince != ""
+}
+
+// RequiresArchiveSessionFilter reports whether f filters on live session
+// columns (active_since, termination, or file_path source roots) that are
+// evaluated against the archive sessions table instead of usage_day_totals.
+func (f UsageFilter) RequiresArchiveSessionFilter() bool {
+	return f.ActiveSince != "" || f.Termination != "" || len(f.SourceRoots) > 0
 }
 
 func (f UsageFilter) appendUsageBranchFilterClauses(

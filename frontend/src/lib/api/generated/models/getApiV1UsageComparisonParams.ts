@@ -73,6 +73,10 @@ export type GetApiV1UsageComparisonParams = {
    */
   termination?: string;
   /**
+   * Filter by configured session source directory as <agent>:<path>; repeatable
+   */
+  source_dir?: string[];
+  /**
    * Include one-shot sessions
    */
   include_one_shot?: boolean;

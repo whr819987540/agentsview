@@ -27,6 +27,10 @@ func (h *HostedStore) GetAgents(ctx context.Context, excludeOneShot, excludeAuto
 	return h.physical.GetAgents(ctx, excludeOneShot, excludeAutomated)
 }
 
+func (h *HostedStore) CountSessionsBySourceGroups(ctx context.Context, groups []db.SourceRootGroup, excludeOneShot, excludeAutomated bool) ([]db.SourceRootCount, error) {
+	return h.physical.CountSessionsBySourceGroups(ctx, groups, excludeOneShot, excludeAutomated)
+}
+
 func (h *HostedStore) GetMachineAliases(ctx context.Context) (map[string]string, error) {
 	return h.physical.GetMachineAliases(ctx)
 }

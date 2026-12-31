@@ -685,6 +685,7 @@
   "shared_active_filters_remove_machine": "移除 {machine} 篩選器",
   "shared_active_filters_remove_branch": "移除 {branch} 篩選器",
   "shared_active_filters_remove_agent": "移除 {agent} 篩選器",
+  "shared_active_filters_remove_directory": "移除 {directory} 目錄篩選器",
   "shared_active_filters_clear_min_prompts": "清除最少提示數篩選器",
   "shared_active_filters_min_prompts": "≥{count} 條提示",
   "shared_active_filters_clear_recently_active": "清除最近活躍篩選器",
@@ -1070,6 +1071,10 @@
   "usage_filter_none": "{label}：無",
   "usage_filter_hidden": "{label}：已隱藏 {countLabel} 個",
   "usage_filter_search": "搜尋...",
+  "usage_filters_directory": "目錄",
+  "usage_filters_all_directories": "所有目錄",
+  "usage_filters_search_directories": "搜尋目錄...",
+  "usage_filters_no_directories": "無目錄",
   "usage_filter_select_all": "全選",
   "usage_filter_deselect_all": "取消全選",
   "usage_filter_all_items": [

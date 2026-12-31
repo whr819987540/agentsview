@@ -39,4 +39,33 @@ describe("SessionActiveFilters clear all", () => {
     expect(sessions.filters.labels).toEqual(["ticket=example"]);
     expect(sessions.filters.pr).toBe("acme/widgets#42");
   });
+
+  it("renders source directory chips and removes one on click", () => {
+    const onRemoveSourceDir = vi.fn();
+    component = mount(SessionActiveFilters, {
+      target: document.body,
+      props: {
+        sourceDirFilters: [
+          {
+            token: "antigravity-cli:/home/u/.local/share/agy-profiles/acc2",
+            agent: "antigravity-cli",
+            label: "Agy CLI · acc2",
+            title: "Antigravity CLI · ~/.local/share/agy-profiles/acc2",
+          },
+        ],
+        onRemoveSourceDir,
+      },
+    });
+    flushSync();
+
+    const chip = document.querySelector<HTMLButtonElement>(".filter-chip");
+    expect(chip?.textContent?.trim()).toBe("Agy CLI · acc2");
+    expect(chip?.title).toBe(
+      "Remove Antigravity CLI · ~/.local/share/agy-profiles/acc2 directory filter",
+    );
+    chip?.click();
+    expect(onRemoveSourceDir).toHaveBeenCalledWith(
+      "antigravity-cli:/home/u/.local/share/agy-profiles/acc2",
+    );
+  });
 });

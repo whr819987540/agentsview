@@ -37,7 +37,7 @@ func (db *DB) getDailyUsageUncached(
 ) (DailyUsageResult, error) {
 	defer db.holdUsageRollup()()
 	kind := usageQueryKindToken
-	if filter.ActiveSince == "" && filter.Termination == "" {
+	if !filter.RequiresArchiveSessionFilter() {
 		kind = usageQueryKindDayTotals
 	}
 	snapshot, facts, resolver, err := db.queryUsageRollups(
