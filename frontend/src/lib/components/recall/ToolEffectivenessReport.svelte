@@ -495,6 +495,7 @@
   <div class="markdown-body" use:loadAssetImages={insight.content}>
     {@html renderMarkdown(insight.content, {
       renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted,
+      singleTildeStrikethrough: ui.singleTildeStrikethrough,
     })}
   </div>
 {/if}

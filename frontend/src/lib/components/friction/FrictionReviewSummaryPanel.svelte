@@ -172,6 +172,7 @@
     <article class="markdown-body">
       {@html renderMarkdown(summary.content, {
         renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted,
+        singleTildeStrikethrough: ui.singleTildeStrikethrough,
       })}
     </article>
     {@render controls(m.friction_review_summary_regenerate(), true)}

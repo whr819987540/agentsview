@@ -53,6 +53,7 @@ describe("AppearanceSettings", () => {
     messageColors.applyPreset("default");
     ui.setZoomLevel(100);
     ui.renderUnknownXmlBlocksAsPreformatted = false;
+    ui.singleTildeStrikethrough = false;
     ui.agentFilterWholeTree = true;
     ui.alwaysShowYear = false;
     sessions.filters.agent = "";
@@ -229,6 +230,18 @@ describe("AppearanceSettings", () => {
     expect((checkbox as HTMLInputElement).checked).toBe(false);
     await fireEvent.click(checkbox);
     expect(ui.renderUnknownXmlBlocksAsPreformatted).toBe(true);
+    expect((checkbox as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("toggles rendering single-tilde strikethrough", async () => {
+    const { getByRole } = render(AppearanceSettings);
+    const checkbox = getByRole("checkbox", {
+      name: "Render single-tilde (~text~) as strikethrough",
+    });
+
+    expect((checkbox as HTMLInputElement).checked).toBe(false);
+    await fireEvent.click(checkbox);
+    expect(ui.singleTildeStrikethrough).toBe(true);
     expect((checkbox as HTMLInputElement).checked).toBe(true);
   });
 

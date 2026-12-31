@@ -233,6 +233,16 @@
 
   <div class="setting-row column">
     <Checkbox
+      checked={ui.singleTildeStrikethrough}
+      onchange={() => ui.toggleSingleTildeStrikethrough()}
+      ariaLabel={m.appearance_single_tilde_strikethrough()}
+      label={m.appearance_single_tilde_strikethrough()}
+    />
+    <p class="setting-hint">{m.appearance_single_tilde_strikethrough_description()}</p>
+  </div>
+
+  <div class="setting-row column">
+    <Checkbox
       checked={ui.agentFilterWholeTree}
       onchange={() => {
         ui.toggleAgentFilterWholeTree();

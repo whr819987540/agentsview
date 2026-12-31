@@ -10,7 +10,7 @@
   import { m } from "../../i18n/index.js";
 
   let activeIndex = $state(-1);
-  let groups = $derived(groupFindResults(messages.messages, inSessionSearch.matches, (message) => collectSearchBlocks(message, { renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted }), ui.sortNewestFirst));
+  let groups = $derived(groupFindResults(messages.messages, inSessionSearch.matches, (message) => collectSearchBlocks(message, { renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted, singleTildeStrikethrough: ui.singleTildeStrikethrough }), ui.sortNewestFirst));
   let rows = $derived(resultRows(groups));
   $effect(() => {
     const current = inSessionSearch.resolvedCurrent;

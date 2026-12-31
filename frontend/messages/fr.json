@@ -3001,6 +3001,8 @@
   "settings_image_cleanup_compacted_none": "Aucun espace à récupérer dans l’archive.",
   "settings_image_cleanup_compact_failed": "Le compactage a échoué.",
   "appearance_render_unknown_xml_blocks": "Afficher les blocs XML inconnus en texte préformaté",
+  "appearance_single_tilde_strikethrough": "Afficher le tilde simple (~text~) en texte barré",
+  "appearance_single_tilde_strikethrough_description": "Lorsqu'elle est désactivée, seuls les doubles tildes (~~text~~) sont barrés afin que les tildes simples dans les plages comme 100~600 restent littéraux.",
   "appearance_agent_filter_whole_tree": "Conserver les arbres de sessions complets lors du filtrage par agent",
   "appearance_agent_filter_whole_tree_description": "Lors du filtrage par agent, affiche l'arbre complet dès qu'au moins une session correspond, y compris les sessions d'autres agents.",
   "go_to_session_title": "Accéder à une session",

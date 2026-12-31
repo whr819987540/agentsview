@@ -2916,6 +2916,8 @@
   "settings_image_cleanup_compacted_none": "沒有可釋放的封存空間。",
   "settings_image_cleanup_compact_failed": "壓縮失敗。",
   "appearance_render_unknown_xml_blocks": "將未知 XML 區塊以預格式化文字呈現",
+  "appearance_single_tilde_strikethrough": "將單波浪號（~text~）渲染為刪除線",
+  "appearance_single_tilde_strikethrough_description": "關閉時僅雙波浪號（~~text~~）渲染為刪除線，避免 100~600 等區間或約數中的單個 ~ 被誤判。",
   "appearance_agent_filter_whole_tree": "依 Agent 篩選時保留整棵工作階段樹",
   "appearance_agent_filter_whole_tree_description": "依 Agent 篩選時，只要工作階段樹中包含任意符合的節點，便豁免同樹其他 Agent 工作階段並完整顯示整棵樹。",
   "go_to_session_title": "跳轉至對話",

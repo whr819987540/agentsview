@@ -242,6 +242,7 @@
     >
       {@html renderMarkdown(insight.content, {
         renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted,
+        singleTildeStrikethrough: ui.singleTildeStrikethrough,
       })}
     </article>
   {:else}

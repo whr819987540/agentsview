@@ -271,3 +271,29 @@ for (const preformatted of [false, true]) {
     }
   });
 }
+
+for (const singleTilde of [false, true]) {
+  test(`uses the displayed strikethrough text when single-tilde mode is ${singleTilde}`, async ({
+    page,
+  }) => {
+    await page.addInitScript(
+      (value) => localStorage.setItem("agentsview-single-tilde-strikethrough", String(value)),
+      singleTilde,
+    );
+    await installMessages(page, [message(0, "Estimate ~520~620 PRs")]);
+    const input = await find(page);
+    await input.fill("~520~620");
+    await expect(page.locator(".search-announcement")).toHaveText(
+      singleTilde ? "No results" : "Match 1 of 1",
+    );
+    if (singleTilde) {
+      await expect(page.locator(".markdown del")).toHaveText("520");
+      await input.fill("520620");
+      await expect(page.locator(".search-announcement")).toHaveText("Match 1 of 1");
+      await expect(page.locator('[data-search-current="true"]')).toContainText("520620");
+    } else {
+      await expect(page.locator(".markdown del")).toHaveCount(0);
+      await expect(page.locator('[data-search-current="true"]')).toContainText("~520~620");
+    }
+  });
+}

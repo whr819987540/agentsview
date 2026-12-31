@@ -79,6 +79,19 @@ describe("collectSearchBlocks", () => {
     expect(preformatted[0]!.key).toBe(normal[0]!.key);
   });
 
+  it("updates Markdown text and caches separately when single-tilde strikethrough changes", () => {
+    const source = message("Estimate ~520~620 PRs");
+    const defaultBlocks = collectSearchBlocks(source);
+    const singleTildeBlocks = collectSearchBlocks(source, { singleTildeStrikethrough: true });
+
+    expect(defaultBlocks[0]!.text).toContain("~520~620");
+    expect(singleTildeBlocks[0]!.text).toContain("520620");
+    expect(singleTildeBlocks[0]!.text).not.toContain("~");
+    expect(collectSearchBlocks(source)).toBe(defaultBlocks);
+    expect(collectSearchBlocks(source, { singleTildeStrikethrough: true })).toBe(singleTildeBlocks);
+    expect(singleTildeBlocks[0]!.key).toBe(defaultBlocks[0]!.key);
+  });
+
   it("does not index hidden link destinations or Markdown delimiters", () => {
     const [block] = collectSearchBlocks(
       message("[**visible**](https://example.test/hidden-target)"),

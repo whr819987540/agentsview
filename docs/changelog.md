@@ -360,6 +360,11 @@ The latest release is
   second Ctrl+C exits at once. The server also stays up while
   `agentsview update` downloads, and stops only for the install. A backup that
   `agentsview switch` could not finish is removed instead of filling the disk.
+- Single tildes in ranges and estimates such as `100~600` or `~520~620` no
+  longer render as strikethrough text. Only double tildes (`~~text~~`) trigger
+  strikethrough by default; turn on **Render single-tilde (~text~) as
+  strikethrough** in **Settings > Appearance** to restore GitHub Flavored
+  Markdown single-tilde strikethrough.
 - Naming an HTML tag in a message no longer hides what follows it. A sentence
   such as "why does `<script>` fail", written without backticks, used to cut the
   message off at the tag, and `<textarea>`, `<select>`, `<title>`, `<iframe>`,
