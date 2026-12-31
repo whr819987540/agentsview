@@ -172,8 +172,8 @@ func agentDefaultDirHomeSuffixes(def parser.AgentDef) []string {
 			if cleanRel == cleanDefault {
 				continue
 			}
-			if strings.HasPrefix(cleanRel, cleanDefault+sep) {
-				suffix = strings.TrimPrefix(cleanRel, cleanDefault+sep)
+			if tail, ok := strings.CutPrefix(cleanRel, cleanDefault+sep); ok {
+				suffix = tail
 			}
 		} else if _, tail, ok := strings.Cut(cleanRel, sep); ok && tail != "" {
 			suffix = tail

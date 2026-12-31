@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -57,7 +58,7 @@ func TestUsageDirectoriesAndSourceDirFilter(t *testing.T) {
 			m.Role = "assistant"
 			m.Timestamp = ts
 			m.Model = "claude-sonnet-4-20250514"
-			m.TokenUsage = []byte(`{"input_tokens":` + itoaForTest(inputTokens) + `,"output_tokens":20}`)
+			m.TokenUsage = []byte(`{"input_tokens":` + strconv.Itoa(inputTokens) + `,"output_tokens":20}`)
 		})
 	}
 
@@ -148,13 +149,13 @@ func TestUsageDirectoriesAndSourceDirFilter(t *testing.T) {
 		"to":                   {"2024-06-10"},
 		"timezone":             {"UTC"},
 		"source_dir":           {"antigravity-cli:" + agyAcc1},
-		"current_microdollars": {itoaForTest(int(acc1Summary.Totals.TotalCost.Microdollars))},
+		"current_microdollars": {strconv.FormatInt(acc1Summary.Totals.TotalCost.Microdollars, 10)},
 	}
 	w = te.get(t, "/api/v1/usage/comparison?"+qCompare.Encode())
 	assertStatus(t, w, http.StatusOK)
 	cmpResp := decode[server.Comparison](t, w)
 	assert.Equal(t, "2024-06-09", cmpResp.PriorFrom)
-	assert.Greater(t, cmpResp.PriorTotalCost.Microdollars, int64(0))
+	assert.Positive(t, cmpResp.PriorTotalCost.Microdollars)
 
 	// 6. Malformed and unknown-agent source_dir values fail with HTTP 400
 	//    (including on the SSE stream before starting a 200 response).
@@ -167,18 +168,4 @@ func TestUsageDirectoriesAndSourceDirFilter(t *testing.T) {
 		w := te.get(t, endpoint)
 		assertStatus(t, w, http.StatusBadRequest)
 	}
-}
-
-func itoaForTest(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits [20]byte
-	i := len(digits)
-	for n > 0 {
-		i--
-		digits[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(digits[i:])
 }
