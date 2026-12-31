@@ -125,6 +125,7 @@ const BLOCK_FILTER_KEY = "agentsview-block-filters";
 const TRANSCRIPT_MODE_KEY = "agentsview-transcript-mode";
 const ALWAYS_SHOW_YEAR_KEY = "agentsview-always-show-year";
 const UNKNOWN_XML_PREFORMATTED_KEY = "agentsview-unknown-xml-preformatted";
+const SINGLE_TILDE_STRIKETHROUGH_KEY = "agentsview-single-tilde-strikethrough";
 const AGENT_FILTER_WHOLE_TREE_KEY = "agentsview-agent-filter-whole-tree";
 const VITALS_KEY = "agentsview-session-vitals";
 const VITALS_CALLS_EXPANDED_KEY = "agentsview-session-vitals-calls-expanded";
@@ -392,6 +393,12 @@ class UIStore {
   renderUnknownXmlBlocksAsPreformatted: boolean = $state(
     this.renderUnknownXmlBlocksAsPreformattedSetting.value,
   );
+  private singleTildeStrikethroughSetting = new Setting<boolean>(
+    SINGLE_TILDE_STRIKETHROUGH_KEY,
+    false,
+    flagCodec,
+  );
+  singleTildeStrikethrough: boolean = $state(this.singleTildeStrikethroughSetting.value);
   private agentFilterWholeTreeSetting = new Setting<boolean>(
     AGENT_FILTER_WHOLE_TREE_KEY,
     true,
@@ -448,6 +455,7 @@ class UIStore {
         this.renderUnknownXmlBlocksAsPreformattedSetting,
         () => this.renderUnknownXmlBlocksAsPreformatted,
       );
+      persist(this.singleTildeStrikethroughSetting, () => this.singleTildeStrikethrough);
       persist(this.agentFilterWholeTreeSetting, () => this.agentFilterWholeTree);
       persist(this.vitalsOpenSetting, () => this.vitalsOpen);
       persist(this.vitalsCallsExpandedSetting, () => this.vitalsCallsExpanded);
@@ -643,6 +651,10 @@ class UIStore {
 
   toggleUnknownXmlBlocksAsPreformatted() {
     this.renderUnknownXmlBlocksAsPreformatted = !this.renderUnknownXmlBlocksAsPreformatted;
+  }
+
+  toggleSingleTildeStrikethrough() {
+    this.singleTildeStrikethrough = !this.singleTildeStrikethrough;
   }
 
   toggleAgentFilterWholeTree() {

@@ -2998,6 +2998,8 @@
   "settings_image_cleanup_compacted_none": "No archive space to reclaim.",
   "settings_image_cleanup_compact_failed": "Compaction failed.",
   "appearance_render_unknown_xml_blocks": "Render unknown XML blocks as preformatted text",
+  "appearance_single_tilde_strikethrough": "Render single-tilde (~text~) as strikethrough",
+  "appearance_single_tilde_strikethrough_description": "When off, only double tildes (~~text~~) render as strikethrough so single tildes in ranges like 100~600 stay literal.",
   "appearance_agent_filter_whole_tree": "Keep whole session trees under agent filters",
   "appearance_agent_filter_whole_tree_description": "When filtering by agent, include the entire session tree whenever any session in it matches (including sessions from other agents).",
   "go_to_session_title": "Go to session",

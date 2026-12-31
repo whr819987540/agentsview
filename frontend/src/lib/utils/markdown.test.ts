@@ -1346,6 +1346,96 @@ describe("renderMarkdown", () => {
     });
   });
 
+  describe("strikethrough", () => {
+    it("keeps single tildes literal by default for ranges and estimates", () => {
+      const estimates = parseHTML(
+        renderMarkdown("~520~620 PR / ~1,400~1,750 commits (~4,360~5,360)"),
+      );
+      expect(estimates.querySelectorAll("del")).toHaveLength(0);
+      expect(estimates.querySelector("p")?.textContent).toBe(
+        "~520~620 PR / ~1,400~1,750 commits (~4,360~5,360)",
+      );
+
+      const ranges = parseHTML(renderMarkdown("Target 100~600 lines, commit 50~250 lines"));
+      expect(ranges.querySelectorAll("del")).toHaveLength(0);
+      expect(ranges.querySelector("p")?.textContent).toBe(
+        "Target 100~600 lines, commit 50~250 lines",
+      );
+
+      const boldRange = parseHTML(renderMarkdown("Average ~2,170 lines split into **6~7 PRs**"));
+      expect(boldRange.querySelectorAll("del")).toHaveLength(0);
+      expect(boldRange.querySelector("strong")?.textContent).toBe("6~7 PRs");
+    });
+
+    it("renders double-tilde strikethrough while preserving single tildes by default", () => {
+      const dom = parseHTML(renderMarkdown("~approx~ and ~~removed~~ and ~~520~620~~"));
+      expect([...dom.querySelectorAll("del")].map((el) => el.textContent)).toEqual([
+        "removed",
+        "520~620",
+      ]);
+      expect(dom.querySelector("p")?.textContent).toBe("~approx~ and removed and 520~620");
+    });
+
+    it("renders single-tilde strikethrough when opted in and caches modes separately", () => {
+      const source = "~520~620 PR";
+      const defaultDom = parseHTML(renderMarkdown(source));
+      const optedInDom = parseHTML(renderMarkdown(source, { singleTildeStrikethrough: true }));
+
+      expect(defaultDom.querySelectorAll("del")).toHaveLength(0);
+      expect(defaultDom.querySelector("p")?.textContent).toBe("~520~620 PR");
+      expect([...optedInDom.querySelectorAll("del")].map((el) => el.textContent)).toEqual(["520"]);
+      expect(optedInDom.querySelector("p")?.textContent).toBe("520620 PR");
+      expect(renderMarkdown(source)).toBe(defaultDom.innerHTML);
+    });
+
+    it("aligns preformatted XML block scanning with single-tilde strikethrough", () => {
+      const wrappedHeading = "~before\n<policy>\n# heading\n</policy>\nafter~";
+      const defaultHeadingDom = parseHTML(
+        renderMarkdown(wrappedHeading, { renderUnknownXmlBlocksAsPreformatted: true }),
+      );
+      expect(defaultHeadingDom.querySelector("pre.unknown-xml-block > code")?.textContent).toBe(
+        "<policy>\n# heading\n</policy>\n",
+      );
+      expect(defaultHeadingDom.querySelector("h1")).toBeNull();
+
+      const optedInHeadingDefault = renderMarkdown(wrappedHeading, {
+        singleTildeStrikethrough: true,
+      });
+      const optedInHeadingPreformatted = renderMarkdown(wrappedHeading, {
+        renderUnknownXmlBlocksAsPreformatted: true,
+        singleTildeStrikethrough: true,
+      });
+      expect(optedInHeadingPreformatted).toBe(optedInHeadingDefault);
+      expect(parseHTML(optedInHeadingPreformatted).querySelector("pre > code")).toBeNull();
+
+      const wrappedParagraph = "~before\n<policy>\nbody\n</policy>\nafter~";
+      const defaultParagraphDom = parseHTML(
+        renderMarkdown(wrappedParagraph, { renderUnknownXmlBlocksAsPreformatted: true }),
+      );
+      expect(defaultParagraphDom.querySelector("pre.unknown-xml-block > code")?.textContent).toBe(
+        "<policy>\nbody\n</policy>\n",
+      );
+      expect(defaultParagraphDom.querySelector("del")).toBeNull();
+
+      const optedInParagraphDom = parseHTML(
+        renderMarkdown(wrappedParagraph, {
+          renderUnknownXmlBlocksAsPreformatted: true,
+          singleTildeStrikethrough: true,
+        }),
+      );
+      expect(optedInParagraphDom.querySelector("pre > code")).toBeNull();
+      expect(optedInParagraphDom.querySelector("del")).not.toBeNull();
+
+      const acrossTag = "<policy>\n~100\n</policy>\n~200";
+      const acrossTagDom = parseHTML(
+        renderMarkdown(acrossTag, { renderUnknownXmlBlocksAsPreformatted: true }),
+      );
+      expect(acrossTagDom.querySelector("pre.unknown-xml-block > code")?.textContent).toBe(
+        "<policy>\n~100\n</policy>\n",
+      );
+    });
+  });
+
   describe("edge cases", () => {
     it("loads remote asset images with the configured origin and bearer token", async () => {
       localStorage.setItem("agentsview-server-url", "https://remote.example.test/agentsview");

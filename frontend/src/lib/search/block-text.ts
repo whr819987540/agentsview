@@ -29,7 +29,19 @@ export interface SearchBlock {
   label?: string;
 }
 
-let messageBlocks = [new WeakMap<Message, SearchBlock[]>(), new WeakMap<Message, SearchBlock[]>()];
+function renderModeIndex(options: MarkdownRenderOptions): number {
+  return (
+    (options.renderUnknownXmlBlocksAsPreformatted ? 1 : 0) +
+    (options.singleTildeStrikethrough ? 2 : 0)
+  );
+}
+
+let messageBlocks = [
+  new WeakMap<Message, SearchBlock[]>(),
+  new WeakMap<Message, SearchBlock[]>(),
+  new WeakMap<Message, SearchBlock[]>(),
+  new WeakMap<Message, SearchBlock[]>(),
+];
 // Rendered plain text by source text, bounded by entry count and by about
 // a million UTF-16 code units of source and text per render mode.
 const TEXT_CACHE_MAX_UNITS = 1_000_000;
@@ -38,6 +50,8 @@ const textBudget = {
   sizeOf: (content: string, text: string) => content.length + text.length,
 };
 const markdownText = [
+  new LRUCache<string, string>(500, textBudget),
+  new LRUCache<string, string>(500, textBudget),
   new LRUCache<string, string>(500, textBudget),
   new LRUCache<string, string>(500, textBudget),
 ];
@@ -49,7 +63,7 @@ const markdownText = [
  * rebuilds them on demand.
  */
 export function releaseSearchBlocks(): void {
-  messageBlocks = [new WeakMap(), new WeakMap()];
+  messageBlocks = [new WeakMap(), new WeakMap(), new WeakMap(), new WeakMap()];
 }
 
 /** Keys are independent of filters, mount state, and search query. */
@@ -58,7 +72,7 @@ export function blockKey(ordinal: number, kind: SearchBlockKind, index: number |
 }
 
 function renderedText(content: string, options: MarkdownRenderOptions): string {
-  const cache = markdownText[options.renderUnknownXmlBlocksAsPreformatted ? 1 : 0]!;
+  const cache = markdownText[renderModeIndex(options)]!;
   const cached = cache.get(content);
   if (cached !== undefined) return cached;
   // Text and skill blocks render file links as text, so index the same output.
@@ -78,7 +92,7 @@ export function collectSearchBlocks(
   message: Message,
   options: MarkdownRenderOptions = {},
 ): SearchBlock[] {
-  const cache = messageBlocks[options.renderUnknownXmlBlocksAsPreformatted ? 1 : 0]!;
+  const cache = messageBlocks[renderModeIndex(options)]!;
   const cached = cache.get(message);
   if (cached) return cached;
   const blocks: SearchBlock[] = [];

@@ -445,6 +445,7 @@ import type { DbMessage as Message } from "../../api/generated/index.js";
             use:highlightCodeFences={{ content: segment.content }} use:loadAssetImages={segment.content}>
             {@html renderMarkdown(segment.content, {
               renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted,
+              singleTildeStrikethrough: ui.singleTildeStrikethrough,
               fileLinksAsText: true,
             })}
           </div>

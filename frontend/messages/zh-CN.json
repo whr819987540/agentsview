@@ -2916,6 +2916,8 @@
   "settings_image_cleanup_compacted_none": "没有可释放的归档空间。",
   "settings_image_cleanup_compact_failed": "压缩失败。",
   "appearance_render_unknown_xml_blocks": "将未知 XML 块渲染为预格式化文本",
+  "appearance_single_tilde_strikethrough": "将单波浪号（~text~）渲染为删除线",
+  "appearance_single_tilde_strikethrough_description": "关闭时仅双波浪号（~~text~~）渲染为删除线，避免 100~600 等区间或约数中的单个 ~ 被误删。",
   "appearance_agent_filter_whole_tree": "按 Agent 筛选时保留整棵会话树",
   "appearance_agent_filter_whole_tree_description": "按 Agent 筛选时，只要会话树中包含任意匹配节点，就对同树其他 Agent 会话豁免并完整显示整棵树。",
   "go_to_session_title": "跳转到会话",

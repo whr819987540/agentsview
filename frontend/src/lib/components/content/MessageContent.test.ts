@@ -34,6 +34,8 @@ const uiState = vi.hoisted(() => {
       visibleBlocks: string[];
     } | null,
     alwaysShowYear: false,
+    renderUnknownXmlBlocksAsPreformatted: false,
+    singleTildeStrikethrough: false,
     isBlockVisible: (type: string) => !hidden.has(type),
     hideBlock: (type: string) => hidden.add(type),
     showAllBlocks: () => hidden.clear(),
@@ -180,6 +182,8 @@ afterEach(async () => {
   uiState.showAllBlocks();
   uiState.bulkCollapseCommand = null;
   uiState.alwaysShowYear = false;
+  uiState.renderUnknownXmlBlocksAsPreformatted = false;
+  uiState.singleTildeStrikethrough = false;
 });
 
 describe("MessageContent", () => {
@@ -251,6 +255,31 @@ describe("MessageContent", () => {
     const shown = domText(document.querySelector(".text-content")!);
     expect(shown).toContain("tip.py /home/me/app/tip.py:12");
     expect(collectSearchBlocks(source)[0]!.text).toBe(shown);
+  });
+
+  it("respects the single-tilde strikethrough setting in rendered text and search blocks", async () => {
+    const source = message({ content: "Estimate ~520~620 PRs and ~~old~~" });
+
+    await render(source);
+    const defaultBody = document.querySelector(".text-content")!;
+    expect([...defaultBody.querySelectorAll("del")].map((el) => el.textContent)).toEqual(["old"]);
+    expect(domText(defaultBody)).toContain("~520~620 PRs");
+    expect(collectSearchBlocks(source)[0]!.text).toBe(domText(defaultBody));
+
+    for (const component of components.splice(0)) await unmount(component);
+    document.body.replaceChildren();
+    uiState.singleTildeStrikethrough = true;
+
+    await render(source);
+    const optedInBody = document.querySelector(".text-content")!;
+    expect([...optedInBody.querySelectorAll("del")].map((el) => el.textContent)).toEqual([
+      "520",
+      "old",
+    ]);
+    expect(domText(optedInBody)).toContain("520620 PRs");
+    expect(collectSearchBlocks(source, { singleTildeStrikethrough: true })[0]!.text).toBe(
+      domText(optedInBody),
+    );
   });
 
   // The fork keeps its header buttons (copy, pin, play, fold) and does not

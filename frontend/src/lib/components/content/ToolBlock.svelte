@@ -295,7 +295,10 @@
           <div class="tool-content output-content formatted-output"
             {@attach searchBlock(outputKey)} use:highlightCodeFences={{ content: formattedOutputContent }}
             use:loadAssetImages={formattedOutputContent}>
-            {@html renderMarkdown(formattedOutputContent, { renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted })}
+            {@html renderMarkdown(formattedOutputContent, {
+              renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted,
+              singleTildeStrikethrough: ui.singleTildeStrikethrough,
+            })}
           </div>
         {:else}
           <pre class="tool-content output-content" {@attach searchBlock(outputKey)}>{outputContent}</pre>

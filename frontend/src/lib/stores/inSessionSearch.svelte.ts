@@ -45,6 +45,7 @@ export interface SearchView {
   visibleBlocks?: ReadonlySet<BlockType>;
   hasBlockFilters?: boolean;
   renderUnknownXmlBlocksAsPreformatted?: boolean;
+  singleTildeStrikethrough?: boolean;
 }
 
 export function linkedOrdinal(sessionId: string | null): number | undefined {
@@ -112,7 +113,10 @@ export class InSessionSearchStore {
       scope.messages,
       this.debouncedQuery,
       (message, block) => scope.allowsBlock(message, block.kind),
-      { renderUnknownXmlBlocksAsPreformatted: this.view.renderUnknownXmlBlocksAsPreformatted },
+      {
+        renderUnknownXmlBlocksAsPreformatted: this.view.renderUnknownXmlBlocksAsPreformatted,
+        singleTildeStrikethrough: this.view.singleTildeStrikethrough,
+      },
       this.wholeWord,
     );
   });

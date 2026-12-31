@@ -2962,6 +2962,8 @@
   "settings_image_cleanup_compacted_none": "アーカイブに解放できる領域はありません。",
   "settings_image_cleanup_compact_failed": "圧縮に失敗しました。",
   "appearance_render_unknown_xml_blocks": "不明なXMLブロックを整形済みテキストとして表示",
+  "appearance_single_tilde_strikethrough": "単一チルダ（~text~）を取り消し線として表示",
+  "appearance_single_tilde_strikethrough_description": "オフのときは二重チルダ（~~text~~）のみ取り消し線になり、100~600 などの範囲表記の単一 ~ はそのまま表示されます。",
   "appearance_agent_filter_whole_tree": "エージェント絞り込み時にセッションツリー全体を維持",
   "appearance_agent_filter_whole_tree_description": "エージェントで絞り込む際、ツリー内に一致するセッションが1つでもあれば、他エージェントのセッションを含めツリー全体を表示します。",
   "go_to_session_title": "セッションへ移動",

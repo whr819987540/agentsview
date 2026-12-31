@@ -2976,6 +2976,8 @@
   "settings_image_cleanup_compacted_none": "Arxivdə boşaldılacaq yer yoxdur.",
   "settings_image_cleanup_compact_failed": "Sıxlaşdırma alınmadı.",
   "appearance_render_unknown_xml_blocks": "Naməlum XML bloklarını əvvəlcədən formatlanmış mətn kimi göstər",
+  "appearance_single_tilde_strikethrough": "Tək tildanı (~text~) üstü xəttli kimi göstər",
+  "appearance_single_tilde_strikethrough_description": "Sönülü olduqda yalnız qoşa tildalar (~~text~~) üstü xəttli göstərilir ki, 100~600 kimi aralıqlardakı tək ~ işarələri olduğu kimi qalsın.",
   "appearance_agent_filter_whole_tree": "Agent filtrlərində tam sessiya ağaclarını saxla",
   "appearance_agent_filter_whole_tree_description": "Agentə görə süzərkən ağacda uyğun gələn ən azı bir sessiya olduqda, digər agentlərin sessiyaları da daxil olmaqla bütün ağacı göstər.",
   "go_to_session_title": "Sessiyaya keç",

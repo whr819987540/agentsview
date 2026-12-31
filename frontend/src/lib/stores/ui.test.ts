@@ -1277,6 +1277,120 @@ describe("UIStore", () => {
     });
   });
 
+  describe("singleTildeStrikethrough", () => {
+    beforeEach(() => {
+      ui.singleTildeStrikethrough = false;
+    });
+
+    it("persists true and false under its own key", async () => {
+      const original = globalThis.localStorage;
+      const setItem = vi.fn();
+      Object.defineProperty(globalThis, "localStorage", {
+        value: { getItem: vi.fn(() => null), setItem },
+        writable: true,
+        configurable: true,
+      });
+      try {
+        // @ts-expect-error -- query string busts module cache
+        const mod = await import("./ui.svelte.js?persistSingleTildePreference");
+        setItem.mockClear();
+
+        expect(mod.ui.singleTildeStrikethrough).toBe(false);
+        mod.ui.toggleSingleTildeStrikethrough();
+        await tick();
+        expect(setItem).toHaveBeenCalledWith("agentsview-single-tilde-strikethrough", "true");
+
+        mod.ui.toggleSingleTildeStrikethrough();
+        await tick();
+        expect(setItem).toHaveBeenLastCalledWith("agentsview-single-tilde-strikethrough", "false");
+      } finally {
+        Object.defineProperty(globalThis, "localStorage", {
+          value: original,
+          writable: true,
+          configurable: true,
+        });
+      }
+    });
+
+    it("loads a stored true value and rejects invalid values", async () => {
+      const original = globalThis.localStorage;
+      Object.defineProperty(globalThis, "localStorage", {
+        value: {
+          getItem: vi.fn((key: string) =>
+            key === "agentsview-single-tilde-strikethrough" ? "true" : null,
+          ),
+          setItem: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+      try {
+        // @ts-expect-error -- query string busts module cache
+        const stored = await import("./ui.svelte.js?storedSingleTildePreference");
+        expect(stored.ui.singleTildeStrikethrough).toBe(true);
+      } finally {
+        Object.defineProperty(globalThis, "localStorage", {
+          value: original,
+          writable: true,
+          configurable: true,
+        });
+      }
+
+      Object.defineProperty(globalThis, "localStorage", {
+        value: {
+          getItem: vi.fn((key: string) =>
+            key === "agentsview-single-tilde-strikethrough" ? "yes" : null,
+          ),
+          setItem: vi.fn(),
+        },
+        writable: true,
+        configurable: true,
+      });
+      try {
+        // @ts-expect-error -- query string busts module cache
+        const invalid = await import("./ui.svelte.js?invalidSingleTildePreference");
+        expect(invalid.ui.singleTildeStrikethrough).toBe(false);
+      } finally {
+        Object.defineProperty(globalThis, "localStorage", {
+          value: original,
+          writable: true,
+          configurable: true,
+        });
+      }
+    });
+
+    it("keeps toggling usable when storage is unavailable", async () => {
+      const original = globalThis.localStorage;
+      const unavailableStorage = {
+        getItem: vi.fn(() => {
+          throw new Error("storage unavailable");
+        }),
+        setItem: vi.fn(() => {
+          throw new Error("storage unavailable");
+        }),
+      };
+      Object.defineProperty(globalThis, "localStorage", {
+        value: unavailableStorage,
+        writable: true,
+        configurable: true,
+      });
+      try {
+        // @ts-expect-error -- query string busts module cache
+        const mod = await import("./ui.svelte.js?unavailableSingleTildePreference");
+        expect(mod.ui.singleTildeStrikethrough).toBe(false);
+        mod.ui.toggleSingleTildeStrikethrough();
+        await tick();
+        expect(mod.ui.singleTildeStrikethrough).toBe(true);
+      } finally {
+        Object.defineProperty(globalThis, "localStorage", {
+          value: original,
+          writable: true,
+          configurable: true,
+        });
+      }
+    });
+  });
+
   describe("shared zoom", () => {
     const originalUrl = window.location.href;
     let stored: Map<string, string>;

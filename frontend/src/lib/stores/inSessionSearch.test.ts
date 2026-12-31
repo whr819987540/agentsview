@@ -367,3 +367,20 @@ it("reindexes and navigates whole words without changing the query", async () =>
   expect(store.total).toBe(3);
   expect(store.query).toBe("needle");
 });
+
+it("reindexes matches when single-tilde strikethrough toggles", async () => {
+  const { store, view } = setup([message(0, "Estimate ~520~620 PRs")]);
+  await search(store, "~520~620");
+  expect(store.total).toBe(1);
+
+  view.singleTildeStrikethrough = true;
+  await tick();
+  expect(store.total).toBe(0);
+
+  await search(store, "520620");
+  expect(store.total).toBe(1);
+
+  view.singleTildeStrikethrough = false;
+  await tick();
+  expect(store.total).toBe(0);
+});

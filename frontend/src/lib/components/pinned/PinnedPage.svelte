@@ -178,6 +178,7 @@
                 >
                   {@html renderMarkdown(pin.content, {
                     renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted,
+                    singleTildeStrikethrough: ui.singleTildeStrikethrough,
                     fileLinksAsText: true,
                   })}
                 </div>

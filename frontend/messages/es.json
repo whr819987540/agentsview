@@ -2991,6 +2991,8 @@
   "settings_image_cleanup_compacted_none": "No hay espacio del archivo que recuperar.",
   "settings_image_cleanup_compact_failed": "La compactación falló.",
   "appearance_render_unknown_xml_blocks": "Mostrar los bloques XML desconocidos como texto preformateado",
+  "appearance_single_tilde_strikethrough": "Mostrar la virgulilla simple (~text~) como tachado",
+  "appearance_single_tilde_strikethrough_description": "Si está desactivado, solo las virgulillas dobles (~~text~~) se muestran tachadas para que las virgulillas simples en rangos como 100~600 se mantengan literales.",
   "appearance_agent_filter_whole_tree": "Conservar árboles de sesiones completos al filtrar por agente",
   "appearance_agent_filter_whole_tree_description": "Al filtrar por agente, muestra el árbol completo siempre que al menos una sesión coincida, incluidas las sesiones de otros agentes.",
   "go_to_session_title": "Ir a sesión",

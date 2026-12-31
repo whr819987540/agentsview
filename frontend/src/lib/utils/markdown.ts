@@ -282,6 +282,7 @@ type ScannerToken =
 type MarkdownScanner = {
   tokenizer: Tokenizer;
   links: Links;
+  singleTildeStrikethrough: boolean;
   ignoredFenceRange?: { start: number; end: number };
 };
 
@@ -334,11 +335,14 @@ function collectReferenceLinks(src: string): Links {
   return tokens.links ?? (Object.create(null) as Links);
 }
 
-function createMarkdownScanner(links: Links = Object.create(null) as Links): MarkdownScanner {
+function createMarkdownScanner(
+  links: Links = Object.create(null) as Links,
+  singleTildeStrikethrough = false,
+): MarkdownScanner {
   const lexer = new Lexer({ gfm: true, breaks: true }) as unknown as {
     tokenizer: Tokenizer;
   };
-  return { tokenizer: lexer.tokenizer, links };
+  return { tokenizer: lexer.tokenizer, links, singleTildeStrikethrough };
 }
 
 function getLexerTokens(value: unknown): unknown {
@@ -534,13 +538,15 @@ function nextScannerToken(
 
   if (src[offset] === "~") {
     const rest = src.slice(offset, end);
-    const strikethrough = scanner.tokenizer.del(rest, rest, offset > 0 ? src[offset - 1] : "");
-    if (strikethrough) {
-      return {
-        kind: "protected",
-        start: offset,
-        end: offset + strikethrough.raw.length,
-      };
+    if (scanner.singleTildeStrikethrough || rest.startsWith("~~")) {
+      const strikethrough = scanner.tokenizer.del(rest, rest, offset > 0 ? src[offset - 1] : "");
+      if (strikethrough) {
+        return {
+          kind: "protected",
+          start: offset,
+          end: offset + strikethrough.raw.length,
+        };
+      }
     }
   }
 
@@ -560,9 +566,10 @@ function scanMarkdownTokens(
   start: number,
   end: number,
   links: Links,
+  singleTildeStrikethrough: boolean,
   visit: (token: ScannerToken) => boolean,
 ): void {
-  const scanner = createMarkdownScanner(links);
+  const scanner = createMarkdownScanner(links, singleTildeStrikethrough);
   let offset = start;
   while (offset < end) {
     const token = nextScannerToken(src, offset, end, scanner);
@@ -582,6 +589,7 @@ function matchUnknownXmlBlockAt(
   allowIncomplete = false,
   links: Links = {},
   recordResult?: (start: number, end: number | undefined) => void,
+  singleTildeStrikethrough = false,
 ): number | undefined {
   if (offset < 0 || offset >= src.length || (offset > 0 && src[offset - 1] !== "\n")) {
     recordResult?.(offset, undefined);
@@ -611,44 +619,51 @@ function matchUnknownXmlBlockAt(
   const openHtmlTags: string[] = [];
   let result: number | undefined;
   let failed = false;
-  scanMarkdownTokens(src, offset + openingText.length, end, links, (token) => {
-    if (token.kind === "protected" || token.kind === "ignored") return true;
-    const tag = new RegExp(`^${XML_TAG_ESCAPE_RE.source}`).exec(token.raw);
-    const name = tag?.[1]?.toLowerCase();
-    if (!name) return true;
+  scanMarkdownTokens(
+    src,
+    offset + openingText.length,
+    end,
+    links,
+    singleTildeStrikethrough,
+    (token) => {
+      if (token.kind === "protected" || token.kind === "ignored") return true;
+      const tag = new RegExp(`^${XML_TAG_ESCAPE_RE.source}`).exec(token.raw);
+      const name = tag?.[1]?.toLowerCase();
+      if (!name) return true;
 
-    const closing = token.raw.startsWith("</");
-    const selfClosing = isSelfClosingTag(token.raw);
-    if (isPreservedHtmlTag(name)) {
+      const closing = token.raw.startsWith("</");
+      const selfClosing = isSelfClosingTag(token.raw);
+      if (isPreservedHtmlTag(name)) {
+        if (closing) {
+          if (openHtmlTags.at(-1) === name) openHtmlTags.pop();
+        } else if (!selfClosing && !VOID_HTML_TAGS.has(name)) {
+          openHtmlTags.push(name);
+        }
+        return true;
+      }
+
+      if (openHtmlTags.length > 0 || selfClosing || isProtectedAutolink(token.raw)) return true;
       if (closing) {
-        if (openHtmlTags.at(-1) === name) openHtmlTags.pop();
-      } else if (!selfClosing && !VOID_HTML_TAGS.has(name)) {
-        openHtmlTags.push(name);
+        if (stack.at(-1)?.name !== name) {
+          // Namespaced openers such as <ns:item> scan as URI autolinks, so their
+          // closers have no stack entry to pair with.
+          if (name.includes(":")) return true;
+          failed = true;
+          return false;
+        }
+        stack.pop();
+        if (stack.length === 0) {
+          result = token.end;
+          recordResult?.(offset, result);
+          return false;
+        }
+        return true;
       }
-      return true;
-    }
 
-    if (openHtmlTags.length > 0 || selfClosing || isProtectedAutolink(token.raw)) return true;
-    if (closing) {
-      if (stack.at(-1)?.name !== name) {
-        // Namespaced openers such as <ns:item> scan as URI autolinks, so their
-        // closers have no stack entry to pair with.
-        if (name.includes(":")) return true;
-        failed = true;
-        return false;
-      }
-      stack.pop();
-      if (stack.length === 0) {
-        result = token.end;
-        recordResult?.(offset, result);
-        return false;
-      }
+      stack.push({ name, start: token.start });
       return true;
-    }
-
-    stack.push({ name, start: token.start });
-    return true;
-  });
+    },
+  );
 
   if (failed) {
     for (const entry of stack) recordResult?.(entry.start, undefined);
@@ -673,6 +688,7 @@ function findUnknownXmlCandidate(
   src: string,
   links?: Links,
   scan?: { context: UnknownXmlScanContext; offset: number },
+  singleTildeStrikethrough = false,
 ): number | undefined {
   if (src.indexOf("<") < 0) return undefined;
 
@@ -687,7 +703,7 @@ function findUnknownXmlCandidate(
   const blankLine = /(?:^|\n)[ \t]*(?:\n|$)/.exec(src);
   const windowEnd = blankLine?.index ?? src.length;
   const openHtmlTags: string[] = [];
-  const scanner = createMarkdownScanner(referenceLinks);
+  const scanner = createMarkdownScanner(referenceLinks, singleTildeStrikethrough);
   let cursor = 0;
   let atLineStart = true;
 
@@ -727,6 +743,7 @@ function findUnknownXmlCandidate(
                   );
                 }
               : undefined,
+            singleTildeStrikethrough,
           );
           if (matched === undefined) return undefined;
           candidateResults?.set(base, absoluteStart);
@@ -760,7 +777,9 @@ function findUnknownXmlCandidate(
   return undefined;
 }
 
-function unknownXmlBlockExtension(): TokenizerAndRendererExtension {
+function unknownXmlBlockExtension(
+  singleTildeStrikethrough: boolean,
+): TokenizerAndRendererExtension {
   return {
     name: "unknownXmlBlock",
     level: "block",
@@ -788,6 +807,7 @@ function unknownXmlBlockExtension(): TokenizerAndRendererExtension {
               );
             }
           : undefined,
+        singleTildeStrikethrough,
       );
       if (end === undefined) return undefined;
       const raw = src.slice(0, end);
@@ -801,23 +821,33 @@ function unknownXmlBlockExtension(): TokenizerAndRendererExtension {
   };
 }
 
-function unknownXmlParagraphBoundary() {
+function unknownXmlParagraphBoundary(singleTildeStrikethrough: boolean) {
   return {
     paragraph(src: string) {
       const scan = getUnknownXmlScanContext(getLexerTokens(this), src, getLexerLinks(this, src));
-      const candidate = findUnknownXmlCandidate(src, scan?.context.links, scan);
+      const candidate = findUnknownXmlCandidate(
+        src,
+        scan?.context.links,
+        scan,
+        singleTildeStrikethrough,
+      );
       if (candidate === undefined || candidate === 0) return false;
       return Tokenizer.prototype.paragraph.call(this, src.slice(0, candidate)) ?? false;
     },
   };
 }
 
-function unknownXmlHtmlBoundary() {
+function unknownXmlHtmlBoundary(singleTildeStrikethrough: boolean) {
   return {
     html(src: string) {
       if (/^<(?:!|\?|script\b|pre\b|style\b|textarea\b)/i.test(src)) return false;
       const scan = getUnknownXmlScanContext(getLexerTokens(this), src, getLexerLinks(this, src));
-      const candidate = findUnknownXmlCandidate(src, scan?.context.links, scan);
+      const candidate = findUnknownXmlCandidate(
+        src,
+        scan?.context.links,
+        scan,
+        singleTildeStrikethrough,
+      );
       if (candidate === undefined || candidate === 0) return false;
 
       const token = Tokenizer.prototype.html.call(this, src);
@@ -849,7 +879,19 @@ function unclosedHtmlBoundary() {
   };
 }
 
-function createParser(renderUnknownXmlBlocksAsPreformatted: boolean): Marked {
+/** Require double tildes (~~text~~) for strikethrough so single tildes stay literal. */
+function doubleTildeStrikethroughBoundary() {
+  return {
+    del(src: string) {
+      return src.startsWith("~~") ? (false as const) : undefined;
+    },
+  };
+}
+
+function createParser(
+  renderUnknownXmlBlocksAsPreformatted: boolean,
+  singleTildeStrikethrough: boolean,
+): Marked {
   const instance = new Marked({
     gfm: true,
     breaks: true,
@@ -857,23 +899,39 @@ function createParser(renderUnknownXmlBlocksAsPreformatted: boolean): Marked {
 
   instance.use({
     extensions: [
-      ...(renderUnknownXmlBlocksAsPreformatted ? [unknownXmlBlockExtension()] : []),
+      ...(renderUnknownXmlBlocksAsPreformatted
+        ? [unknownXmlBlockExtension(singleTildeStrikethrough)]
+        : []),
       bashWrapperExtension("bashInput", "bash-input", "!", "shell"),
       bashWrapperExtension("bashStdout", "bash-stdout", "", ""),
       bashWrapperExtension("bashStderr", "bash-stderr", "", ""),
       hiddenInlineTextExtension(),
     ],
     ...(renderUnknownXmlBlocksAsPreformatted
-      ? { tokenizer: { ...unknownXmlHtmlBoundary(), ...unknownXmlParagraphBoundary() } }
+      ? {
+          tokenizer: {
+            ...unknownXmlHtmlBoundary(singleTildeStrikethrough),
+            ...unknownXmlParagraphBoundary(singleTildeStrikethrough),
+          },
+        }
       : {}),
   });
-  instance.use({ tokenizer: unclosedHtmlBoundary() });
+  instance.use({
+    tokenizer: {
+      ...unclosedHtmlBoundary(),
+      ...(singleTildeStrikethrough ? {} : doubleTildeStrikethroughBoundary()),
+    },
+  });
 
   return instance;
 }
 
-const parser = createParser(false);
-const preformattedParser = createParser(true);
+const parsers = [
+  createParser(false, false),
+  createParser(true, false),
+  createParser(false, true),
+  createParser(true, true),
+] as const;
 
 type RenderCacheEntry = (string | undefined)[];
 
@@ -1116,6 +1174,8 @@ export interface MarkdownRenderOptions {
   renderUnknownXmlBlocksAsPreformatted?: boolean;
   /** Show links that name files as plain code instead of links. */
   fileLinksAsText?: boolean;
+  /** Render single-tilde (~text~) GFM strikethrough in addition to ~~text~~. */
+  singleTildeStrikethrough?: boolean;
 }
 
 function showFileLinksAsText(html: string): string {
@@ -1135,12 +1195,15 @@ export function renderMarkdown(text: string, options: MarkdownRenderOptions = {}
   const renderUnknownXmlBlocksAsPreformatted =
     options.renderUnknownXmlBlocksAsPreformatted === true;
   const fileLinksAsText = options.fileLinksAsText === true;
-  const modeIndex = (renderUnknownXmlBlocksAsPreformatted ? 1 : 0) + (fileLinksAsText ? 2 : 0);
+  const singleTildeStrikethrough = options.singleTildeStrikethrough === true;
+  const parserIndex =
+    (renderUnknownXmlBlocksAsPreformatted ? 1 : 0) + (singleTildeStrikethrough ? 2 : 0);
+  const modeIndex = parserIndex + (fileLinksAsText ? 4 : 0);
   const cached = cache.get(text)?.[modeIndex];
   if (cached !== undefined) return cached;
 
   const resolvedText = resolveAssetURLs(text);
-  const markdownParser = renderUnknownXmlBlocksAsPreformatted ? preformattedParser : parser;
+  const markdownParser = parsers[parserIndex]!;
   const resolved = escapeCustomXmlTags(resolvedText, markdownParser);
   const html = markdownParser.parser(resolved) as string;
   const safe = sanitizeHTML(fileLinksAsText ? showFileLinksAsText(html) : html);

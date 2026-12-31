@@ -59,6 +59,7 @@
     >
       {@html renderMarkdown(content, {
         renderUnknownXmlBlocksAsPreformatted: ui.renderUnknownXmlBlocksAsPreformatted,
+        singleTildeStrikethrough: ui.singleTildeStrikethrough,
         fileLinksAsText: true,
       })}
     </div>
