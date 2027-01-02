@@ -425,13 +425,14 @@ func (b *codexSessionBuilder) processLine(ctx context.Context,
 		// file but no longer part of the thread. The source
 		// position above still counts it, so origins keep matching
 		// the file.
-		if b.forkGate.lineagePositive {
+		ts := parseTimestamp(gjson.Get(line, "timestamp").Str)
+		emitted := b.processRolledBack(lineType, gjson.Get(line, "payload"), ts)
+		if !emitted && b.forkGate.lineagePositive {
 			if b.rolledBackOrigins == nil {
 				b.rolledBackOrigins = make(map[CodexMessageOrigin]time.Time)
 			}
-			b.rolledBackOrigins[b.sourceOrigin()] = parseTimestamp(gjson.Get(line, "timestamp").Str)
+			b.rolledBackOrigins[b.sourceOrigin()] = ts
 		}
-		b.processRolledBack(lineType, gjson.Get(line, "payload"), parseTimestamp(gjson.Get(line, "timestamp").Str))
 		return false, nil
 	}
 	tsStr := gjson.Get(line, "timestamp").Str
@@ -505,7 +506,7 @@ func (b *codexSessionBuilder) processLine(ctx context.Context,
 // other, because later ones are compared with them.
 func (b *codexSessionBuilder) processRolledBack(
 	lineType string, payload gjson.Result, ts time.Time,
-) {
+) bool {
 	var raw string
 	var spent bool
 	switch lineType {
@@ -527,13 +528,13 @@ func (b *codexSessionBuilder) processRolledBack(
 	}
 	// Copied history was spent in the parent session.
 	if !spent || b.suppresses(lineType, payload) {
-		return
+		return false
 	}
 	b.sourceTimestamp = ts
 	if ts.After(b.endedAt) {
 		b.endedAt = ts
 	}
-	b.appendUsageOnlyMessage(raw)
+	return b.appendUsageOnlyMessage(raw)
 }
 
 func (b *codexSessionBuilder) applyTurnContext(payload gjson.Result) {
@@ -1134,7 +1135,7 @@ func (b *codexSessionBuilder) attachTokenUsage(raw string) {
 // appendUsageOnlyMessage appends the hidden row that carries token usage no
 // assistant message can take: none in the current turn is left without usage,
 // or the user rolled the turn back.
-func (b *codexSessionBuilder) appendUsageOnlyMessage(raw string) {
+func (b *codexSessionBuilder) appendUsageOnlyMessage(raw string) bool {
 	msg := ParsedMessage{
 		CodexOrigin:     CodexMessageOrigin{Line: b.sourceLine, TurnID: b.sourceTurnID, InTurn: b.sourceInTurn, TurnContext: len(b.sourceTurnContexts)},
 		Timestamp:       b.sourceTimestamp,
@@ -1145,7 +1146,9 @@ func (b *codexSessionBuilder) appendUsageOnlyMessage(raw string) {
 	applyCodexTokenUsage(&msg, raw)
 	if msg, ok := usageOnlyMessage(msg); ok {
 		b.sink.AppendMessage(msg)
+		return true
 	}
+	return false
 }
 
 func (b *codexSessionBuilder) handleCollabAgentSpawnEnd(

@@ -884,9 +884,12 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (262: count the tokens of Codex turns that a rollback removed. Unscoped.)
 // (263: follow a Claude compact boundary's logicalParentUuid, so branches a
 // rewind abandoned stay out of the main transcript after /compact. Unscoped.)
+// (264: honor Claude recorded derived-from fork links in uploads, materialized
+// files, and late records, and keep Codex rolled-back hidden usage rows out of
+// rolledBackOrigins for fork reconciliation. Unscoped.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 263
+	dataVersion                         = 264
 )
 
 const archiveOnlyVersionBase = 1 << 20

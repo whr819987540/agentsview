@@ -178,3 +178,65 @@ func TestClaudeUploadedMarkedForkUsesItsOwnIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeUploadedRecordedForkLinksParent(t *testing.T) {
+	t.Parallel()
+	provider, ok := NewProvider(AgentClaude, ProviderConfig{})
+	require.True(t, ok)
+	uploader := provider.(ClaudeUploadParser)
+
+	t.Run("derived-from fork without forkedFrom", func(t *testing.T) {
+		t.Parallel()
+		content := strings.Join([]string{
+			`{"type":"derived-from","v":1,"sessions":[{"id":"orig-1111","via":"fork"}]}`,
+			`{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"actual-fork","isSidechain":false,"timestamp":"2026-01-01T10:00:00Z","message":{"content":"copied prompt"}}`,
+			`{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"actual-fork","isSidechain":false,"timestamp":"2026-01-01T10:00:05Z","message":{"content":[{"type":"text","text":"copied answer"}]}}`,
+			`{"type":"user","uuid":"u2","parentUuid":"a1","sessionId":"actual-fork","isSidechain":false,"timestamp":"2026-01-01T10:01:00Z","message":{"content":"fork prompt"}}`,
+		}, "\n") + "\n"
+		path := filepath.Join(t.TempDir(), "transport.jsonl")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		uploaded, err := uploader.ParseUploadedTranscript(t.Context(), path, "chosen-project", "remote")
+		require.NoError(t, err)
+		require.Len(t, uploaded, 1)
+		assert.Equal(t, "actual-fork", uploaded[0].Session.ID)
+		assert.Equal(t, "orig-1111", uploaded[0].Session.ParentSessionID)
+		assert.Equal(t, RelFork, uploaded[0].Session.RelationshipType)
+		assert.Equal(t, []string{"copied prompt", "copied answer", "fork prompt"}, ownLines(uploaded))
+	})
+
+	t.Run("derived-from fork overrides forkedFrom grandparent", func(t *testing.T) {
+		t.Parallel()
+		content := strings.Join([]string{
+			`{"type":"derived-from","v":1,"sessions":[{"id":"grandparent","via":"fork"},{"id":"direct-parent","via":"fork"}]}`,
+			`{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"actual-fork","isSidechain":false,"forkedFrom":{"sessionId":"grandparent"},"timestamp":"2026-01-01T10:00:00Z","message":{"content":"copied"}}`,
+			`{"type":"user","uuid":"u2","parentUuid":"u1","sessionId":"actual-fork","isSidechain":false,"timestamp":"2026-01-01T11:00:00Z","message":{"content":"own prompt"}}`,
+		}, "\n") + "\n"
+		path := filepath.Join(t.TempDir(), "transport.jsonl")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		uploaded, err := uploader.ParseUploadedTranscript(t.Context(), path, "chosen-project", "remote")
+		require.NoError(t, err)
+		require.Len(t, uploaded, 1)
+		assert.Equal(t, "actual-fork", uploaded[0].Session.ID)
+		assert.Equal(t, "direct-parent", uploaded[0].Session.ParentSessionID)
+		assert.Equal(t, RelFork, uploaded[0].Session.RelationshipType)
+		require.NotNil(t, uploaded[0].Session.ForkPointUUID)
+		assert.Equal(t, "u1", *uploaded[0].Session.ForkPointUUID)
+		assert.Equal(t, []string{"own prompt"}, ownLines(uploaded))
+	})
+
+	t.Run("derived-from fork naming adopted upload self is ignored", func(t *testing.T) {
+		t.Parallel()
+		content := strings.Join([]string{
+			`{"type":"derived-from","v":1,"sessions":[{"id":"actual-fork","via":"fork"}]}`,
+			`{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"actual-fork","isSidechain":false,"timestamp":"2026-01-01T10:00:00Z","message":{"content":"own prompt"}}`,
+		}, "\n") + "\n"
+		path := filepath.Join(t.TempDir(), "transport.jsonl")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		uploaded, err := uploader.ParseUploadedTranscript(t.Context(), path, "chosen-project", "remote")
+		require.NoError(t, err)
+		require.Len(t, uploaded, 1)
+		assert.Equal(t, "actual-fork", uploaded[0].Session.ID)
+		assert.Empty(t, uploaded[0].Session.ParentSessionID)
+		assert.Equal(t, RelNone, uploaded[0].Session.RelationshipType)
+	})
+}

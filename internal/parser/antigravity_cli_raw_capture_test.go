@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -173,4 +174,137 @@ func TestAntigravityCLIRawDiscoveryNeedsNoTemporaryDirectory(t *testing.T) {
 	sources, err := DiscoverRawCaptureSources(t.Context(), provider)
 	require.NoError(t, err)
 	require.Len(t, sources.Sources, 2)
+}
+
+func TestAntigravityCLIRawCaptureIncludesForkAncestors(t *testing.T) {
+	t.Parallel()
+	const (
+		rootID   = "11111111-2222-4333-8444-555555555501"
+		midBID   = "11111111-2222-4333-8444-555555555502"
+		midCID   = "11111111-2222-4333-8444-555555555503"
+		leafID   = "11111111-2222-4333-8444-555555555504"
+		cycleAID = "11111111-2222-4333-8444-555555555511"
+		cycleBID = "11111111-2222-4333-8444-555555555512"
+	)
+
+	t.Run("multi-hop chain captures intermediate ancestor DBs and skips root DB", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		rootPath := writeAgyForkTestDB(t, root, rootID, agyForkParentSteps(), nil, nil)
+		midBPath := writeAgyForkTestDB(t, root, midBID, agyForkParentSteps(),
+			[][]byte{agyForkReference(rootID, 1, agTrajectoryReferenceTypeFork)}, nil)
+		midCPath := writeAgyForkTestDB(t, root, midCID, agyForkParentSteps(),
+			[][]byte{agyForkReference(midBID, 1, agTrajectoryReferenceTypeFork)}, nil)
+		leafPath := writeAgyForkTestDB(t, root, leafID, agyForkParentSteps(),
+			[][]byte{agyForkReference(midCID, 1, agTrajectoryReferenceTypeFork)}, nil)
+
+		// Put midB in WAL mode with uncommitted frames so non-empty -wal is captured too.
+		walDB, err := sql.Open("sqlite3", midBPath)
+		require.NoError(t, err)
+		_, err = walDB.ExecContext(t.Context(), `PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;`)
+		require.NoError(t, err)
+		_, err = walDB.ExecContext(t.Context(), `INSERT INTO parent_references(idx, data) VALUES (1, ?)`,
+			agyForkReference(rootID, 1, agTrajectoryReferenceTypeFork))
+		require.NoError(t, err)
+		t.Cleanup(func() { walDB.Close() })
+
+		provider, ok := NewProvider(AgentAntigravityCLI, ProviderConfig{Roots: []string{root}})
+		require.True(t, ok)
+		raw, err := DiscoverRawCaptureSources(t.Context(), provider)
+		require.NoError(t, err)
+		var leafSource SourceRef
+		for _, s := range raw.Sources {
+			if s.Key == leafPath {
+				leafSource = s
+				break
+			}
+		}
+		require.Equal(t, leafPath, leafSource.Key)
+
+		plan, supported, err := ResolveRawCapturePlan(t.Context(), provider, leafSource)
+		require.NoError(t, err)
+		require.True(t, supported)
+		assert.Equal(t, "conversations/"+leafID+".db", plan.SnapshotPath)
+		assert.Contains(t, plan.Entries, RawCaptureEntry{Path: "conversations/" + leafID + ".db", LocalPath: leafPath})
+		assert.Contains(t, plan.Entries, RawCaptureEntry{Path: "conversations/" + midCID + ".db", LocalPath: midCPath})
+		assert.Contains(t, plan.Entries, RawCaptureEntry{Path: "conversations/" + midBID + ".db", LocalPath: midBPath})
+		assert.Contains(t, plan.Entries, RawCaptureEntry{Path: "conversations/" + midBID + ".db-wal", LocalPath: midBPath + "-wal"})
+		assert.NotContains(t, plan.Entries, RawCaptureEntry{Path: "conversations/" + rootID + ".db", LocalPath: rootPath})
+	})
+
+	t.Run("parent_references cycle terminates cleanly", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		aPath := writeAgyForkTestDB(t, root, cycleAID, agyForkParentSteps(),
+			[][]byte{agyForkReference(cycleBID, 1, agTrajectoryReferenceTypeFork)}, nil)
+		bPath := writeAgyForkTestDB(t, root, cycleBID, agyForkParentSteps(),
+			[][]byte{agyForkReference(cycleAID, 1, agTrajectoryReferenceTypeFork)}, nil)
+		provider, ok := NewProvider(AgentAntigravityCLI, ProviderConfig{Roots: []string{root}})
+		require.True(t, ok)
+		raw, err := DiscoverRawCaptureSources(t.Context(), provider)
+		require.NoError(t, err)
+		var aSource SourceRef
+		for _, s := range raw.Sources {
+			if s.Key == aPath {
+				aSource = s
+				break
+			}
+		}
+		require.Equal(t, aPath, aSource.Key)
+		plan, supported, err := ResolveRawCapturePlan(t.Context(), provider, aSource)
+		require.NoError(t, err)
+		require.True(t, supported)
+		assert.Contains(t, plan.Entries, RawCaptureEntry{Path: "conversations/" + cycleAID + ".db", LocalPath: aPath})
+		assert.Contains(t, plan.Entries, RawCaptureEntry{Path: "conversations/" + cycleBID + ".db", LocalPath: bPath})
+		assert.Len(t, plan.Entries, 2)
+	})
+
+	t.Run("escaping ancestor symlink is not included", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		outsideRoot := t.TempDir()
+		outsideMid := writeAgyForkTestDB(t, outsideRoot, midBID, agyForkParentSteps(),
+			[][]byte{agyForkReference(rootID, 1, agTrajectoryReferenceTypeFork)}, nil)
+		leafPath := writeAgyForkTestDB(t, root, leafID, agyForkParentSteps(),
+			[][]byte{agyForkReference(midBID, 1, agTrajectoryReferenceTypeFork)}, nil)
+		require.NoError(t, os.Symlink(outsideMid, filepath.Join(root, "conversations", midBID+".db")))
+
+		provider, ok := NewProvider(AgentAntigravityCLI, ProviderConfig{Roots: []string{root}})
+		require.True(t, ok)
+		source := provider.(*antigravityCLIProvider).antigravityRawSource(SourceRef{
+			Provider:       AgentAntigravityCLI,
+			Key:            leafPath,
+			DisplayPath:    leafPath,
+			ConfiguredRoot: root,
+			Opaque:         antigravityCLISource{Root: root, Path: leafPath, ID: leafID},
+		})
+		plan, err := provider.(*antigravityCLIProvider).planRawCapture(t.Context(), source, RawCaptureMaxEntries)
+		require.NoError(t, err)
+		assert.Equal(t, []RawCaptureEntry{{Path: "conversations/" + leafID + ".db", LocalPath: leafPath}}, plan.Entries)
+	})
+
+	t.Run("maxEntries quota enforces ancestor limit", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		writeAgyForkTestDB(t, root, rootID, agyForkParentSteps(), nil, nil)
+		writeAgyForkTestDB(t, root, midBID, agyForkParentSteps(),
+			[][]byte{agyForkReference(rootID, 1, agTrajectoryReferenceTypeFork)}, nil)
+		writeAgyForkTestDB(t, root, midCID, agyForkParentSteps(),
+			[][]byte{agyForkReference(midBID, 1, agTrajectoryReferenceTypeFork)}, nil)
+		leafPath := writeAgyForkTestDB(t, root, leafID, agyForkParentSteps(),
+			[][]byte{agyForkReference(midCID, 1, agTrajectoryReferenceTypeFork)}, nil)
+
+		provider, ok := NewProvider(AgentAntigravityCLI, ProviderConfig{Roots: []string{root}})
+		require.True(t, ok)
+		source := provider.(*antigravityCLIProvider).antigravityRawSource(SourceRef{
+			Provider:       AgentAntigravityCLI,
+			Key:            leafPath,
+			DisplayPath:    leafPath,
+			ConfiguredRoot: root,
+			Opaque:         antigravityCLISource{Root: root, Path: leafPath, ID: leafID},
+		})
+		_, err := provider.(*antigravityCLIProvider).planRawCapture(t.Context(), source, 2)
+		require.Error(t, err)
+		assert.True(t, OnlyRawCaptureOmissions(err))
+	})
 }

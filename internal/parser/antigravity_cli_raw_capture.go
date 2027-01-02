@@ -76,9 +76,21 @@ func (p *antigravityCLIProvider) planRawCapture(ctx context.Context, source Sour
 	if err != nil {
 		return RawCapturePlan{}, err
 	}
+	srcResolved, err := filepath.EvalSymlinks(src.Path)
+	if err != nil {
+		return RawCapturePlan{}, err
+	}
+	if !rawCapturePathWithin(root, srcResolved) {
+		return RawCapturePlan{}, rawCaptureOmittedSourceError{src.Path + " leaves the instance root"}
+	}
 	plan := RawCapturePlan{ConfiguredRoot: source.ConfiguredRoot, CaptureRoot: root, SourceKey: source.Key}
 	id := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(src.Path), ".db"), ".pb")
 	paths := append([]string{src.Path}, antigravityCLICompanionPaths(src.Path)...)
+	ancestors, err := antigravityCLIForkAncestorPaths(ctx, src.Root, root, src.Path, id)
+	if err != nil {
+		return RawCapturePlan{}, err
+	}
+	paths = append(paths, ancestors...)
 	summaries := filepath.Join(src.Root, AntigravitySummariesDBName)
 	paths = append(paths, filepath.Join(src.Root, "annotations", id+".pbtxt"), filepath.Join(src.Root, "cache", "last_conversations.json"), summaries, summaries+"-wal")
 	seen := map[string]bool{}
@@ -104,7 +116,7 @@ func (p *antigravityCLIProvider) planRawCapture(ctx context.Context, source Sour
 		if !rawCapturePathWithin(root, resolved) {
 			return RawCapturePlan{}, rawCaptureOmittedSourceError{local + " leaves the instance root"}
 		}
-		if !info.Mode().IsRegular() || (local == summaries+"-wal" && info.Size() == 0) {
+		if !info.Mode().IsRegular() || (strings.HasSuffix(local, "-wal") && info.Size() == 0) {
 			continue
 		}
 		if len(plan.Entries) == maxEntries {
@@ -176,6 +188,69 @@ var (
 	_ RawCaptureSourceProvider          = (*antigravityCLIProvider)(nil)
 	_ RawSnapshotSessionProvider        = (*antigravityCLIProvider)(nil)
 )
+
+// antigravityCLIForkAncestorPaths walks FORK parent_references from srcPath
+// up to maxAntigravityForkHops hops and returns intermediate ancestor
+// conversations/<parentID>.db files (and their -wal siblings) needed to
+// inherit workspace attribution during hosted derivation. Terminal root DBs
+// with no fork parent are not needed because resolveAntigravityCLIForkWorkspace
+// looks up workspace paths in history/cache/summaries, never inside a root DB.
+func antigravityCLIForkAncestorPaths(
+	ctx context.Context, srcRoot, resolvedRoot, srcPath, id string,
+) ([]string, error) {
+	if filepath.Base(filepath.Dir(srcPath)) != "conversations" || !strings.HasSuffix(srcPath, ".db") {
+		return nil, nil
+	}
+	self := canonicalAgyCascadeID(id)
+	if self == "" {
+		return nil, nil
+	}
+	fork, err := loadAntigravityCLIForkFromPath(ctx, srcPath, self)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, nil //nolint:nilerr // Unreadable or non-fork DB skips ancestor lookup cleanly.
+	}
+	if !fork.ok() {
+		return nil, nil
+	}
+	seen := make(map[string]bool, maxAntigravityForkHops+1)
+	seen[self] = true
+	cur := fork.parentID
+	var out []string
+	for range maxAntigravityForkHops - 1 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if cur == "" || seen[cur] {
+			break
+		}
+		seen[cur] = true
+		parentPath := filepath.Join(srcRoot, "conversations", cur+".db")
+		info, statErr := os.Stat(parentPath)
+		if statErr != nil || !info.Mode().IsRegular() {
+			break
+		}
+		resolved, linkErr := filepath.EvalSymlinks(parentPath)
+		if linkErr != nil || !rawCapturePathWithin(resolvedRoot, resolved) {
+			break
+		}
+		parentFork, loadErr := loadAntigravityCLIForkFromPath(ctx, parentPath, cur)
+		if loadErr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			break
+		}
+		if !parentFork.ok() {
+			break
+		}
+		out = append(out, parentPath, parentPath+"-wal")
+		cur = parentFork.parentID
+	}
+	return out, nil
+}
 
 // antigravityCLIRawCapturePath selects the formats supported by hosted capture.
 func antigravityCLIRawCapturePath(path string) bool {
