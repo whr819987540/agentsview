@@ -45,6 +45,7 @@ func TestAntigravityProviderAppliesSummaryStore(t *testing.T) {
 	found, ok, err := provider.FindSource(t.Context(), FindSourceRequest{RawSessionID: summaryTestID})
 	require.NoError(t, err)
 	require.True(t, ok)
+	writeSourceFile(t, dbPath+"-wal", walWithFramesFixture)
 	changed, err := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{Path: dbPath + "-wal", EventKind: "write"})
 	require.NoError(t, err)
 	require.Len(t, changed, 1)

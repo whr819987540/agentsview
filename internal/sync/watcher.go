@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"go.kenn.io/agentsview/internal/parser"
 )
 
 type RecursiveWatchResult struct {
@@ -768,6 +770,9 @@ func (s *watchEventSink) TryAccumulate(
 	held := s.emptyLike(s.pending)
 	ephemeral := s.emptyLike(s.ephemeral)
 	meaningful := accumulate(func(event backendEvent) bool {
+		if shouldIgnoreSQLiteWatchEvent(event) {
+			return true
+		}
 		if s.livePace(event.Root, event.Path) {
 			ephemeral.AddBackendEvent(event)
 			// Held changes later in the delivery still need their own lane.
@@ -791,6 +796,9 @@ func (s *watchEventSink) TryAccumulate(
 }
 
 func (s *watchEventSink) Add(event backendEvent) {
+	if shouldIgnoreSQLiteWatchEvent(event) {
+		return
+	}
 	s.mu.Lock()
 	s.absorbHandoff()
 	s.laneLocked(event.Root, event.Path).AddBackendEvent(event)
@@ -798,10 +806,62 @@ func (s *watchEventSink) Add(event backendEvent) {
 }
 
 func (s *watchEventSink) AddCreatedSubtreePath(path, root string) bool {
+	if shouldIgnoreSQLiteWatchPath(path) {
+		return true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.absorbHandoff()
 	return s.laneLocked(root, path).AddCreatedSubtreePath(path, root)
+}
+
+// shouldIgnoreSQLiteWatchEvent reports whether event is a SQLite WAL sidecar
+// lifecycle event carrying no committed data: any "-shm" WAL index beside an
+// existing database file, or any "-wal" file beside an existing database file
+// when the WAL is missing, empty, or header-only (<= 32 bytes, no transaction
+// frames). Read-only SQLite connections (including AgentsView's own readers
+// and helper tools) can create, rewrite, or unlink these sidecars while
+// inspecting a quiet database. Real commits append frames (> 32 bytes) to
+// "-wal" or checkpoint pages into the main database file.
+func shouldIgnoreSQLiteWatchEvent(event backendEvent) bool {
+	if event.Path == "" ||
+		event.ItemType == backendItemDirectory ||
+		event.Lifecycle.valid() ||
+		event.Op&(backendOpFullSync|backendOpReconcileRootChange) != 0 {
+		return false
+	}
+	return shouldIgnoreSQLiteWatchPath(event.Path)
+}
+
+func shouldIgnoreSQLiteWatchPath(path string) bool {
+	clean := filepath.Clean(path)
+	if base, ok := strings.CutSuffix(clean, "-shm"); ok {
+		if base == "" || !parser.IsRegularFile(base) {
+			return false
+		}
+		info, err := os.Stat(clean)
+		if err != nil {
+			return errors.Is(err, os.ErrNotExist)
+		}
+		return !info.IsDir()
+	}
+	if base, ok := strings.CutSuffix(clean, "-wal"); ok {
+		if base == "" || !parser.IsRegularFile(base) {
+			return false
+		}
+		info, err := os.Stat(clean)
+		if err != nil {
+			// A missing WAL after reader close or checkpoint carries no
+			// uncheckpointed frames (checkpoints write the main DB).
+			// Unexpected stat errors fail open so real updates are never lost.
+			return errors.Is(err, os.ErrNotExist)
+		}
+		if info.IsDir() {
+			return false
+		}
+		return !parser.SQLiteWALInfoHasFrames(info)
+	}
+	return false
 }
 
 // RetainAuthoritative records a lifecycle-bearing full reconciliation through

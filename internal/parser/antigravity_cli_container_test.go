@@ -168,7 +168,8 @@ func TestAntigravityCLIProviderExpandsMetaHarnessContainers(t *testing.T) {
 			assert.Empty(t, parsedImplicit.Results[0].Result.Session.SessionName)
 			assert.False(t, parsedImplicit.Results[0].Result.Session.SessionNamePresent)
 
-			// Changed-path routing maps .db-wal and brain transcript directly to the owning session.
+			// Changed-path routing maps framed .db-wal and brain transcript directly to the owning session.
+			writeSourceFile(t, dbPathA+"-wal", walWithFramesFixture)
 			changed, err := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{
 				Path: dbPathA + "-wal", WatchRoot: configuredRoot, EventKind: "write",
 			})
@@ -225,12 +226,20 @@ func TestAntigravityCLIProviderContainerWatchPlanAndRelevance(t *testing.T) {
 		assert.Equal(t, ChangedPathNonData, got, "path %s", path)
 	}
 
-	// Actual conversation database writes remain data-bearing.
+	// Frameless conversation WAL events stay non-data; framed WAL writes remain data-bearing.
+	convWAL := filepath.Join(instanceRoot, "conversations", id+".db-wal")
 	got, err := relevance.ChangedPathRelevance(t.Context(), ChangedPathRequest{
-		Path: filepath.Join(instanceRoot, "conversations", id+".db-wal"), WatchRoot: container, EventKind: "write",
+		Path: convWAL, WatchRoot: container, EventKind: "write",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, ChangedPathUnclassified, got)
+	assert.Equal(t, ChangedPathNonData, got)
+
+	writeSourceFile(t, convWAL, walWithFramesFixture)
+	got, err = relevance.ChangedPathRelevance(t.Context(), ChangedPathRequest{
+		Path: convWAL, WatchRoot: container, EventKind: "write",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, ChangedPathDataBearing, got)
 }
 
 func TestAntigravityCLIProviderContainerChangedPathDoesNotScanSiblings(t *testing.T) {
@@ -256,6 +265,7 @@ func TestAntigravityCLIProviderContainerChangedPathDoesNotScanSiblings(t *testin
 	require.True(t, ok)
 
 	dbPath := filepath.Join(healthyRoot, "conversations", id+".db")
+	writeSourceFile(t, dbPath+"-wal", walWithFramesFixture)
 	changed, err := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{
 		Path: dbPath + "-wal", WatchRoot: container, EventKind: "write",
 	})
@@ -430,6 +440,7 @@ func TestAntigravityCLIProviderContainerInstanceNamedCacheOrBrain(t *testing.T) 
 			require.NoError(t, err)
 			assertAntigravityCLISourcePaths(t, discovered, dbPath, implicitPath)
 
+			writeSourceFile(t, dbPath+"-wal", walWithFramesFixture)
 			for _, eventPath := range []string{dbPath + "-wal", artifactPath, transcriptPath} {
 				changed, changeErr := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{
 					Path: eventPath, WatchRoot: container, EventKind: "write",

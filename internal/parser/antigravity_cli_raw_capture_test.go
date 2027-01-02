@@ -44,6 +44,13 @@ func TestAntigravityCLIRawCapturePlanAndRouting(t *testing.T) {
 			assert.Equal(t, "conversations/"+id+".db", plan.SnapshotPath)
 		}
 	}
+	// A frameless conversation WAL must not trigger raw capture routing.
+	require.NoError(t, os.WriteFile(primary+"-wal", nil, 0o600))
+	routedFrameless, err := provider.(RawCaptureSourceProvider).RawCaptureSourcesForChangedPath(t.Context(), ChangedPathRequest{Path: primary + "-wal"})
+	require.NoError(t, err)
+	assert.Empty(t, routedFrameless)
+
+	writeSourceFile(t, primary+"-wal", walWithFramesFixture)
 	for _, event := range []string{primary, primary + "-wal", filepath.Join(root, "annotations", id+".pbtxt"), filepath.Join(root, "brain", id, "notes.md")} {
 		routed, err := provider.(RawCaptureSourceProvider).RawCaptureSourcesForChangedPath(t.Context(), ChangedPathRequest{Path: event})
 		require.NoError(t, err)

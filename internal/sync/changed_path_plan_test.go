@@ -1022,16 +1022,27 @@ func TestPlanChangedPathsAntigravityCompanions(t *testing.T) {
 				})
 				t.Cleanup(engine.Close)
 
-				for _, suffix := range []string{"", "-wal", "-shm"} {
-					t.Run(suffix, func(t *testing.T) {
-						path := source + suffix
-						require.NoError(t, os.WriteFile(path, nil, 0o600))
+				for _, tc := range []struct {
+					name    string
+					suffix  string
+					content []byte
+					want    bool
+				}{
+					{name: "main_db", suffix: "", want: true},
+					{name: "empty_wal", suffix: "-wal", content: nil, want: false},
+					{name: "header_only_wal", suffix: "-wal", content: make([]byte, 32), want: false},
+					{name: "framed_wal", suffix: "-wal", content: make([]byte, 64), want: true},
+					{name: "shm", suffix: "-shm", content: nil, want: false},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						path := source + tc.suffix
+						require.NoError(t, os.WriteFile(path, tc.content, 0o600))
 						plan, err := engine.PlanChangedPathsContext(t.Context(), []string{path})
 						require.NoError(t, err)
 						assert.Empty(t, plan.FallbackProviders,
 							"SQLite companions must not rescan overlapping roots")
-						if suffix == "-shm" {
-							assert.Empty(t, plan.Files, "a WAL index contains no session changes")
+						if !tc.want {
+							assert.Empty(t, plan.Files, "non-data SQLite sidecar %s contains no session changes", tc.name)
 						} else if assert.Len(t, plan.Files, 1) {
 							assert.Equal(t, source, plan.Files[0].Path)
 							assert.Equal(t, provider.agent, plan.Files[0].Agent)
