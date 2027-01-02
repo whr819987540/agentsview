@@ -438,41 +438,42 @@ func TestOpenSQLiteReadOnlyLiveWALTruncateSafety(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, reader.Close()) })
 
-		rows, err := reader.QueryContext(t.Context(), `SELECT id, body FROM messages ORDER BY id`)
-		require.NoError(t, err)
-
-		for range 5 {
-			require.True(t, rows.Next())
-			var id int
-			var body string
-			require.NoError(t, rows.Scan(&id, &body))
-		}
-
-		// Writer wakes up mid-scan, mutates pages, and checkpoints back into the main DB.
-		tx2, err := writer.BeginTx(t.Context(), nil)
-		require.NoError(t, err)
-		_, err = tx2.ExecContext(t.Context(), `DELETE FROM messages WHERE id >= 10`)
-		require.NoError(t, err)
-		for i := 1000; i < 1400; i++ {
-			_, err = tx2.ExecContext(t.Context(), `INSERT INTO messages(id, body) VALUES (?, ?)`, i, strings.Repeat("Z", 3500))
+		func() {
+			rows, err := reader.QueryContext(t.Context(), `SELECT id, body FROM messages ORDER BY id`)
 			require.NoError(t, err)
-		}
-		require.NoError(t, tx2.Commit())
-		mustExec(t, writer, `PRAGMA wal_checkpoint(TRUNCATE);`)
+			defer rows.Close()
 
-		var scanErr error
-		for rows.Next() {
-			var id int
-			var body string
-			if err := rows.Scan(&id, &body); err != nil {
-				scanErr = err
-				break
+			for range 5 {
+				require.True(t, rows.Next())
+				var id int
+				var body string
+				require.NoError(t, rows.Scan(&id, &body))
 			}
-		}
-		rowsErr := rows.Err()
-		closeErr := rows.Close()
-		assert.Error(t, errors.Join(scanErr, rowsErr, closeErr),
-			"mid-scan checkpoint during proactive immutable read must fail closed rather than silently returning torn rows")
+
+			// Writer wakes up mid-scan, mutates pages, and checkpoints back into the main DB.
+			tx2, err := writer.BeginTx(t.Context(), nil)
+			require.NoError(t, err)
+			_, err = tx2.ExecContext(t.Context(), `DELETE FROM messages WHERE id >= 10`)
+			require.NoError(t, err)
+			for i := 1000; i < 1400; i++ {
+				_, err = tx2.ExecContext(t.Context(), `INSERT INTO messages(id, body) VALUES (?, ?)`, i, strings.Repeat("Z", 3500))
+				require.NoError(t, err)
+			}
+			require.NoError(t, tx2.Commit())
+			mustExec(t, writer, `PRAGMA wal_checkpoint(TRUNCATE);`)
+
+			var scanErr error
+			for rows.Next() {
+				var id int
+				var body string
+				if err := rows.Scan(&id, &body); err != nil {
+					scanErr = err
+					break
+				}
+			}
+			require.Error(t, errors.Join(scanErr, rows.Err()),
+				"mid-scan checkpoint during proactive immutable read must fail closed rather than silently returning torn rows")
+		}()
 
 		// Subsequent query on the same *sql.DB must recover cleanly via WAL-aware mode=ro.
 		var count int

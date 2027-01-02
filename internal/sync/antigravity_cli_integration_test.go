@@ -1668,18 +1668,18 @@ func TestSyncPathsAntigravityCLIHistoryWriteOnlyReparsesAffectedSession(t *testi
 		"22222222-1111-4111-8111-000000000005",
 	}
 	base := time.UnixMilli(1716244800000)
-	var initialHistory string
+	var initialHistory strings.Builder
 	for i, id := range ids {
 		dbPath := filepath.Join(convDir, id+".db")
 		createAntigravityCLIDisplayStepDB(t, dbPath, fmt.Sprintf("Prompt for session %d", i+1))
 		require.NoError(t, os.Chtimes(dbPath, base, base))
-		initialHistory += fmt.Sprintf(
+		fmt.Fprintf(&initialHistory,
 			`{"conversationId": %q, "workspace": "/tmp/proj-%d", "timestamp": %d, "display": "Prompt for session %d"}`+"\n",
 			id, i+1, base.UnixMilli(), i+1,
 		)
 	}
 	historyPath := filepath.Join(root, "history.jsonl")
-	require.NoError(t, os.WriteFile(historyPath, []byte(initialHistory), 0o600))
+	require.NoError(t, os.WriteFile(historyPath, []byte(initialHistory.String()), 0o600))
 	require.NoError(t, os.Chtimes(historyPath, base, base))
 
 	database, err := db.OpenIsolated(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
@@ -1709,7 +1709,7 @@ func TestSyncPathsAntigravityCLIHistoryWriteOnlyReparsesAffectedSession(t *testi
 
 	// Appending a tagged prompt line for session #5 must only reparse session #5.
 	later := base.Add(time.Minute)
-	updatedHistory := initialHistory + fmt.Sprintf(
+	updatedHistory := initialHistory.String() + fmt.Sprintf(
 		`{"conversationId": %q, "workspace": "/tmp/proj-5-updated", "timestamp": %d, "display": "Follow-up prompt"}`+"\n",
 		ids[4], later.UnixMilli(),
 	)
