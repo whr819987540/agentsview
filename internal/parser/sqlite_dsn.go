@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -66,33 +67,70 @@ func openSQLiteReadOnly(path string, options sqliteReadOptions) (*sql.DB, error)
 const sqliteImmutableParam = "&immutable=1"
 
 // sqliteReadConnector opens a live source database read-only. A WAL database
-// whose application has exited has no -wal or -shm file, and SQLite must
-// create them to read it. Where the daemon cannot write beside the database,
-// such as under a service manager's read-only home, that fails. Without WAL
-// frames or a rollback journal the main file holds exactly the committed
-// data, so the connector then opens it as immutable, which needs neither file.
+// without WAL frames or a rollback journal holds all committed data in the
+// main file. Opening a quiet WAL database with plain mode=ro makes SQLite
+// create or rewrite -wal and -shm sidecars on writable directories (triggering
+// filesystem watchers, including our own) and fail on read-only mounts. In
+// both cases, opening directly as immutable avoids sidecar writes while still
+// using normal WAL-aware reads whenever active WAL frames or a rollback
+// journal are present.
 type sqliteReadConnector struct{ path, dsn string }
 
 func (sqliteReadConnector) Driver() driver.Driver { return &sqlite3.SQLiteDriver{} }
 
 func (c sqliteReadConnector) Connect(context.Context) (driver.Conn, error) {
+	if isSQLiteWALMode(c.path) && c.canOpenImmutable() {
+		if conn, err := c.Driver().Open(c.dsn + sqliteImmutableParam); err == nil {
+			if c.canOpenImmutable() {
+				return conn, nil
+			}
+			_ = conn.Close()
+		}
+	}
 	// Open reads the schema, so it fails when SQLite cannot open the WAL files.
 	conn, err := c.Driver().Open(c.dsn)
 	sqliteErr, _ := errors.AsType[sqlite3.Error](err)
 	needsWrite := sqliteErr.Code == sqlite3.ErrCantOpen || sqliteErr.Code == sqlite3.ErrReadonly
+	if !needsWrite || !c.canOpenImmutable() {
+		return conn, err
+	}
+	return c.Driver().Open(c.dsn + sqliteImmutableParam)
+}
+
+func (c sqliteReadConnector) canOpenImmutable() bool {
 	// SQLite keeps these files beside the target of a symlink, except on
 	// Windows, where they are beside the link.
 	target, linkErr := filepath.EvalSymlinks(c.path)
-	if !needsWrite || linkErr != nil {
-		return conn, err
+	if linkErr != nil {
+		return false
 	}
-	for _, path := range []string{c.path, target} {
+	paths := []string{c.path}
+	if target != c.path {
+		paths = append(paths, target)
+	}
+	for _, path := range paths {
 		_, statErr := os.Stat(path + "-journal")
 		if sqliteWALHasFrames(path+"-wal") || !errors.Is(statErr, os.ErrNotExist) {
-			return conn, err
+			return false
 		}
 	}
-	return c.Driver().Open(c.dsn + sqliteImmutableParam)
+	return true
+}
+
+// isSQLiteWALMode reports whether path's 100-byte SQLite header declares WAL
+// format version 2 in its write or read version byte (bytes 18 and 19).
+func isSQLiteWALMode(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var header [20]byte
+	if _, err := f.ReadAt(header[:], 0); err != nil {
+		return false
+	}
+	return bytes.Equal(header[:len(sqliteHeaderMagic)], sqliteHeaderMagic) &&
+		(header[18] == 2 || header[19] == 2)
 }
 
 // OpenSQLiteReadOnly opens another application's live SQLite database

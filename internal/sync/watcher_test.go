@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -2980,5 +2981,146 @@ func TestWatcherDueRetryWaitsForFreshIndependentPaths(t *testing.T) {
 		second := requireReceiveWithin(t, calls, time.Second)
 		assert.Contains(t, second.ReconcileRoots, "/retry")
 		assert.Contains(t, second.ReconcileRoots, "/other")
+	})
+}
+
+func TestWatcherIgnoresSQLiteSHMAndFramelessWALEvents(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sink drops shm and frameless wal across Add, TryAccumulate, and AddCreatedSubtreePath", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "session.db")
+		shmPath := dbPath + "-shm"
+		walPath := dbPath + "-wal"
+		require.NoError(t, os.WriteFile(dbPath, []byte("db"), 0o600))
+		require.NoError(t, os.WriteFile(shmPath, make([]byte, 32*1024), 0o600))
+
+		sink := newWatchEventSink(defaultWatchBatchMaxEntries, defaultWatchBatchMaxPathBytes)
+
+		// SHM create/write/remove beside an existing DB is ignored.
+		sink.Add(backendEvent{Path: shmPath, Root: dir, Op: backendOpWrite, ItemType: backendItemFile})
+		sink.TryAccumulate(func(add func(backendEvent) bool) bool {
+			return add(backendEvent{Path: shmPath, Root: dir, Op: backendOpWrite, ItemType: backendItemFile})
+		})
+		assert.True(t, sink.AddCreatedSubtreePath(shmPath, dir))
+		assert.True(t, sink.Empty(), "SHM events beside existing DB must not enter the watch sink")
+
+		// Missing, 0-byte, and 32-byte header-only WALs are ignored.
+		for _, size := range []int{-1, 0, 32} {
+			if size < 0 {
+				_ = os.Remove(walPath)
+			} else {
+				require.NoError(t, os.WriteFile(walPath, make([]byte, size), 0o600))
+			}
+			sink.Add(backendEvent{Path: walPath, Root: dir, Op: backendOpWrite, ItemType: backendItemFile})
+			sink.TryAccumulate(func(add func(backendEvent) bool) bool {
+				return add(backendEvent{Path: walPath, Root: dir, Op: backendOpWrite, ItemType: backendItemFile})
+			})
+			assert.True(t, sink.AddCreatedSubtreePath(walPath, dir))
+			assert.True(t, sink.Empty(), "frameless WAL (size=%d) must not enter the watch sink", size)
+		}
+
+		// Framed WAL (> 32 bytes) IS delivered.
+		require.NoError(t, os.WriteFile(walPath, make([]byte, 33), 0o600))
+		sink.Add(backendEvent{Path: walPath, Root: dir, Op: backendOpWrite, ItemType: backendItemFile})
+		batch, ok := sink.TakePending(nil)
+		require.True(t, ok)
+		assert.Equal(t, []string{walPath}, batch.Paths)
+
+		// Main DB event IS delivered.
+		sink.Add(backendEvent{Path: dbPath, Root: dir, Op: backendOpWrite, ItemType: backendItemFile})
+		batch, ok = sink.TakePending(nil)
+		require.True(t, ok)
+		assert.Equal(t, []string{dbPath}, batch.Paths)
+
+		// When the base DB is missing, sidecar events fail open (not ignored).
+		require.NoError(t, os.Remove(dbPath))
+		require.NoError(t, os.WriteFile(walPath, nil, 0o600))
+		sink.Add(backendEvent{Path: walPath, Root: dir, Op: backendOpRemove, ItemType: backendItemFile})
+		batch, ok = sink.TakePending(nil)
+		require.True(t, ok)
+		assert.Equal(t, []string{walPath}, batch.Paths)
+
+		// A directory ending in -shm or -wal is never dropped.
+		dirBase := filepath.Join(dir, "odd")
+		require.NoError(t, os.WriteFile(dirBase, []byte("x"), 0o600))
+		dirSHM := dirBase + "-shm"
+		require.NoError(t, os.Mkdir(dirSHM, 0o755))
+		sink.Add(backendEvent{Path: dirSHM, Root: dir, Op: backendOpCreate, ItemType: backendItemDirectory})
+		batch, ok = sink.TakePending(nil)
+		require.True(t, ok)
+		assert.Equal(t, []string{dirSHM}, batch.Paths)
+
+		// Stat failure on -wal fails open so real updates are never suppressed.
+		if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+			lockedDir := filepath.Join(dir, "locked")
+			require.NoError(t, os.Mkdir(lockedDir, 0o755))
+			lockedDB := filepath.Join(lockedDir, "locked.db")
+			lockedWAL := lockedDB + "-wal"
+			require.NoError(t, os.WriteFile(lockedDB, []byte("db"), 0o600))
+			require.NoError(t, os.WriteFile(lockedWAL, make([]byte, 64), 0o600))
+			require.NoError(t, os.Chmod(lockedDir, 0o000))
+			t.Cleanup(func() { _ = os.Chmod(lockedDir, 0o755) })
+			sink.Add(backendEvent{Path: lockedWAL, Root: lockedDir, Op: backendOpWrite, ItemType: backendItemFile})
+			batch, ok = sink.TakePending(nil)
+			require.True(t, ok)
+			assert.Equal(t, []string{lockedWAL}, batch.Paths)
+		}
+	})
+
+	t.Run("real watcher suppresses shm and frameless wal before marker event", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "session.db")
+		shmPath := dbPath + "-shm"
+		walPath := dbPath + "-wal"
+		markerPath := filepath.Join(dir, "marker.txt")
+		require.NoError(t, os.WriteFile(dbPath, []byte("db"), 0o600))
+
+		batches := make(chan WatchBatch, 16)
+		w, err := NewWatcher(25*time.Millisecond, func(batch WatchBatch) {
+			batches <- batch
+		}, nil)
+		require.NoError(t, err)
+		require.True(t, w.WatchShallow(dir))
+		require.NoError(t, w.Start())
+		t.Cleanup(w.Stop)
+
+		// Produce -shm and frameless -wal lifecycle events, then write a marker.
+		require.NoError(t, os.WriteFile(shmPath, make([]byte, 32*1024), 0o600))
+		require.NoError(t, os.WriteFile(walPath, nil, 0o600))
+		require.NoError(t, os.WriteFile(walPath, make([]byte, 32), 0o600))
+		require.NoError(t, os.Remove(walPath))
+		require.NoError(t, os.Remove(shmPath))
+		require.NoError(t, os.WriteFile(markerPath, []byte("done"), 0o600))
+
+		var observed []string
+		deadline := time.After(watcherTestTimeout)
+		for !slices.Contains(observed, markerPath) {
+			select {
+			case batch := <-batches:
+				observed = append(observed, batch.Paths...)
+			case <-deadline:
+				require.FailNowf(t, "timed out waiting for marker event", "observed=%v", observed)
+			}
+		}
+		assert.NotContains(t, observed, shmPath, "watcher must ignore -shm sidecar events")
+		assert.NotContains(t, observed, walPath, "watcher must ignore frameless -wal sidecar events")
+		assert.Contains(t, observed, markerPath)
+
+		// Now write a framed WAL (> 32 bytes) and verify the watcher delivers it.
+		require.NoError(t, os.WriteFile(walPath, make([]byte, 4152), 0o600))
+		var walObserved []string
+		walDeadline := time.After(watcherTestTimeout)
+		for !slices.Contains(walObserved, walPath) {
+			select {
+			case batch := <-batches:
+				walObserved = append(walObserved, batch.Paths...)
+			case <-walDeadline:
+				require.FailNowf(t, "timed out waiting for framed WAL event", "observed=%v", walObserved)
+			}
+		}
+		assert.Contains(t, walObserved, walPath)
 	})
 }

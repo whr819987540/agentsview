@@ -1468,6 +1468,7 @@ func TestAntigravityCLIForkInheritsParentWorkspace(t *testing.T) {
 		}, src.CwdResolution, "streamed %s", src.Key)
 	}
 
+	writeSourceFile(t, grandchildPath+"-wal", walWithFramesFixture)
 	changed, err := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{
 		Path: grandchildPath + "-wal",
 	})

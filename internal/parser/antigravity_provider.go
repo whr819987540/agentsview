@@ -69,18 +69,39 @@ func (p *antigravityProvider) ChangedPathRelevance(
 	if err := ctx.Err(); err != nil {
 		return ChangedPathUnclassified, err
 	}
+	cleanPath := filepath.Clean(req.Path)
 	for _, configured := range p.sources.roots {
 		root, ok := antigravityChangedRoot(configured, req, antigravityContainerSpec, antigravityWatchRootMatches)
 		if !ok {
 			continue
 		}
-		rel, ok := relUnder(root, filepath.Clean(req.Path))
-		if ok && (antigravityConversationIndexPath(rel) ||
-			rel == AntigravitySummariesDBName+"-shm") {
-			return ChangedPathNonData, nil
+		rel, ok := relUnder(root, cleanPath)
+		if !ok {
+			continue
+		}
+		if relevance, matched := antigravitySQLiteCompanionRelevance(rel, cleanPath); matched {
+			return relevance, nil
 		}
 	}
 	return ChangedPathUnclassified, nil
+}
+
+// antigravitySQLiteCompanionRelevance classifies SQLite WAL sidecars for
+// conversation databases and conversation_summaries.db. A "-shm" index never
+// carries committed data; a "-wal" file is non-data when missing, empty, or
+// header-only (<= 32 bytes, no transaction frames) and data-bearing when it
+// holds frames (or cannot be stat'd, failing open).
+func antigravitySQLiteCompanionRelevance(rel, path string) (ChangedPathRelevance, bool) {
+	if antigravityConversationIndexPath(rel) || rel == AntigravitySummariesDBName+"-shm" {
+		return ChangedPathNonData, true
+	}
+	if antigravityConversationWALPath(rel) || rel == AntigravitySummariesDBName+"-wal" {
+		if !sqliteWALHasFrames(path) {
+			return ChangedPathNonData, true
+		}
+		return ChangedPathDataBearing, true
+	}
+	return ChangedPathUnclassified, false
 }
 
 // antigravityConversationIndexPath reports whether rel names the WAL index of
@@ -91,6 +112,13 @@ func antigravityConversationIndexPath(rel string) bool {
 	return filepath.Dir(rel) == "conversations" &&
 		strings.HasSuffix(name, ".db-shm") &&
 		IsValidSessionID(strings.TrimSuffix(name, ".db-shm"))
+}
+
+func antigravityConversationWALPath(rel string) bool {
+	name := filepath.Base(rel)
+	return filepath.Dir(rel) == "conversations" &&
+		strings.HasSuffix(name, ".db-wal") &&
+		IsValidSessionID(strings.TrimSuffix(name, ".db-wal"))
 }
 
 func (p *antigravityProvider) FindSource(
@@ -692,10 +720,13 @@ func antigravityConversationDBForPath(root, path string) (string, string, bool) 
 	if len(parts) != 2 || parts[0] != "conversations" {
 		return "", "", false
 	}
-	// A bare "-shm" event never resolves to the session: every parse's
-	// read-only open rewrites that index, so honoring it would make each
-	// parse schedule the next one. Committed writes land in the main file
-	// or the -wal.
+	// A bare "-shm" event or a frameless "-wal" event (missing, 0 bytes, or
+	// header-only <= 32 bytes) never resolves to the session: read-only opens
+	// can create or rewrite those sidecars without changing session data.
+	// Committed writes land in the main file or as frames in the -wal.
+	if strings.HasSuffix(parts[1], ".db-wal") && !sqliteWALHasFrames(path) {
+		return "", "", false
+	}
 	name := strings.TrimSuffix(parts[1], "-wal")
 	if !strings.HasSuffix(name, ".db") {
 		return "", "", false

@@ -59,6 +59,7 @@ func TestAntigravityProviderSourceMethods(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, dbPath, found.DisplayPath)
 
+	writeSourceFile(t, dbPath+"-wal", walWithFramesFixture)
 	for _, changedPath := range []string{
 		dbPath + "-wal",
 		filepath.Join(root, "annotations", id+".pbtxt"),
@@ -279,6 +280,7 @@ func TestAntigravityCLIProviderSourceMethods(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, implicitPath, foundImplicit.DisplayPath)
 
+	writeSourceFile(t, dbPath+"-wal", walWithFramesFixture)
 	changed, err := provider.SourcesForChangedPath(
 		t.Context(),
 		ChangedPathRequest{Path: dbPath + "-wal", EventKind: "write"},
@@ -1151,7 +1153,7 @@ func TestAntigravityProvidersIgnoreBareShmEvents(t *testing.T) {
 			conversations := filepath.Join(root, "conversations")
 			dbPath := filepath.Join(conversations, id+".db")
 			tc.fixture(t, root, id)
-			writeSourceFile(t, dbPath+"-wal", "wal")
+			writeSourceFile(t, dbPath+"-wal", walWithFramesFixture)
 			writeSourceFile(t, dbPath+"-shm", "shm")
 
 			provider, ok := NewProvider(tc.agent, ProviderConfig{Roots: []string{root}})

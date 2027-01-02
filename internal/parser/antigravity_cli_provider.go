@@ -69,15 +69,18 @@ func (p *antigravityCLIProvider) ChangedPathRelevance(
 	if err := ctx.Err(); err != nil {
 		return ChangedPathUnclassified, err
 	}
+	cleanPath := filepath.Clean(req.Path)
 	for _, configured := range p.sources.roots {
 		sessionRoot, ok := antigravityChangedRoot(configured, req, antigravityCLIContainerSpec, antigravityCLIWatchRootMatches)
 		if !ok {
 			continue
 		}
-		rel, ok := relUnder(sessionRoot, filepath.Clean(req.Path))
-		if ok && (antigravityConversationIndexPath(rel) ||
-			rel == AntigravitySummariesDBName+"-shm") {
-			return ChangedPathNonData, nil
+		rel, ok := relUnder(sessionRoot, cleanPath)
+		if !ok {
+			continue
+		}
+		if relevance, matched := antigravitySQLiteCompanionRelevance(rel, cleanPath); matched {
+			return relevance, nil
 		}
 	}
 	return ChangedPathUnclassified, nil
@@ -994,13 +997,16 @@ func antigravityCLISourcePathForEvent(root, path string) (string, string, bool) 
 	}
 	name := parts[1]
 	switch {
-	// A bare ".db-shm" event never resolves to the session: every parse's
-	// read-only open rewrites that index, so honoring it would make each
-	// parse schedule the next one. Committed writes land in the main file
-	// or the -wal.
+	// A bare ".db-shm" event or a frameless ".db-wal" event (missing, 0 bytes,
+	// or header-only <= 32 bytes) never resolves to the session: read-only
+	// opens can create or rewrite those sidecars without changing session data.
+	// Committed writes land in the main file or as frames in the -wal.
 	case strings.HasSuffix(name, ".db") ||
 		strings.HasSuffix(name, ".db-wal"):
 		if parts[0] != "conversations" {
+			return "", "", false
+		}
+		if strings.HasSuffix(name, ".db-wal") && !sqliteWALHasFrames(path) {
 			return "", "", false
 		}
 		id := strings.TrimSuffix(strings.TrimSuffix(name, "-wal"), ".db")

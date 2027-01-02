@@ -50,6 +50,7 @@ func TestAntigravityNestedHomes(t *testing.T) {
 			require.True(t, ok)
 			require.Equal(t, home, restored.Root)
 		}
+		writeSourceFile(t, db+"-wal", walWithFramesFixture)
 		for _, path := range []string{db, db + "-wal", filepath.Join(home, "annotations", id+".pbtxt"), filepath.Join(home, "brain", id, "plan.md")} {
 			refs, err := provider.SourcesForChangedPath(t.Context(), ChangedPathRequest{WatchRoot: root, Path: path})
 			require.NoError(t, err)

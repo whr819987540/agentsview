@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -144,4 +145,137 @@ func TestOpenSQLiteReadOnlyWithoutSharedMemory(t *testing.T) {
 			assert.Equal(t, tc.want, count)
 		})
 	}
+}
+
+func TestOpenSQLiteReadOnlyClosedWALDoesNotCreateOrTouchSidecars(t *testing.T) {
+	t.Parallel()
+
+	createClosedWALDB := func(t *testing.T, dbPath string) {
+		t.Helper()
+		writer, err := sql.Open("sqlite3", dbPath)
+		require.NoError(t, err)
+		mustExec(t, writer, `PRAGMA journal_mode=WAL;
+			CREATE TABLE messages (content TEXT);
+			INSERT INTO messages VALUES ('committed')`)
+		require.NoError(t, writer.Close())
+		require.NoFileExists(t, dbPath+"-wal")
+		require.NoFileExists(t, dbPath+"-shm")
+	}
+
+	t.Run("closed WAL database creates no sidecars", func(t *testing.T) {
+		t.Parallel()
+		dbPath := filepath.Join(t.TempDir(), "closed.db")
+		createClosedWALDB(t, dbPath)
+
+		reader, err := openSQLiteReadOnly(dbPath, sqliteReadOptions{})
+		require.NoError(t, err)
+		var content string
+		require.NoError(t, reader.QueryRowContext(t.Context(), "SELECT content FROM messages").Scan(&content))
+		assert.Equal(t, "committed", content)
+		assert.NoFileExists(t, dbPath+"-wal", "reading a closed WAL DB must not create -wal while open")
+		assert.NoFileExists(t, dbPath+"-shm", "reading a closed WAL DB must not create -shm while open")
+		require.NoError(t, reader.Close())
+		assert.NoFileExists(t, dbPath+"-wal", "reading a closed WAL DB must not leave -wal after close")
+		assert.NoFileExists(t, dbPath+"-shm", "reading a closed WAL DB must not leave -shm after close")
+	})
+
+	t.Run("closed WAL database with leftover empty sidecars does not touch them", func(t *testing.T) {
+		t.Parallel()
+		dbPath := filepath.Join(t.TempDir(), "polluted.db")
+		createClosedWALDB(t, dbPath)
+
+		walPath := dbPath + "-wal"
+		shmPath := dbPath + "-shm"
+		oldTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+		require.NoError(t, os.WriteFile(walPath, nil, 0o600))
+		require.NoError(t, os.WriteFile(shmPath, make([]byte, 32*1024), 0o600))
+		require.NoError(t, os.Chtimes(walPath, oldTime, oldTime))
+		require.NoError(t, os.Chtimes(shmPath, oldTime, oldTime))
+		walBefore, err := os.Stat(walPath)
+		require.NoError(t, err)
+		shmBefore, err := os.Stat(shmPath)
+		require.NoError(t, err)
+
+		reader, err := openSQLiteReadOnly(dbPath, sqliteReadOptions{})
+		require.NoError(t, err)
+		var content string
+		require.NoError(t, reader.QueryRowContext(t.Context(), "SELECT content FROM messages").Scan(&content))
+		assert.Equal(t, "committed", content)
+		require.NoError(t, reader.Close())
+
+		walAfter, err := os.Stat(walPath)
+		require.NoError(t, err, "leftover empty -wal should not be deleted or recreated")
+		assert.Equal(t, walBefore.ModTime(), walAfter.ModTime(), "leftover empty -wal mtime must stay unchanged")
+		assert.Equal(t, walBefore.Size(), walAfter.Size())
+
+		shmAfter, err := os.Stat(shmPath)
+		require.NoError(t, err, "leftover -shm should not be deleted or recreated")
+		assert.Equal(t, shmBefore.ModTime(), shmAfter.ModTime(), "leftover -shm mtime must stay unchanged")
+		assert.Equal(t, shmBefore.Size(), shmAfter.Size())
+	})
+
+	t.Run("symlink to closed WAL database creates no sidecars", func(t *testing.T) {
+		t.Parallel()
+		target := filepath.Join(t.TempDir(), "target.db")
+		link := filepath.Join(t.TempDir(), "link.db")
+		createClosedWALDB(t, target)
+		require.NoError(t, os.Symlink(target, link))
+
+		reader, err := openSQLiteReadOnly(link, sqliteReadOptions{})
+		require.NoError(t, err)
+		var content string
+		require.NoError(t, reader.QueryRowContext(t.Context(), "SELECT content FROM messages").Scan(&content))
+		assert.Equal(t, "committed", content)
+		require.NoError(t, reader.Close())
+
+		for _, base := range []string{target, link} {
+			assert.NoFileExists(t, base+"-wal")
+			assert.NoFileExists(t, base+"-shm")
+		}
+	})
+
+	t.Run("rollback journal database remains readable without sidecars", func(t *testing.T) {
+		t.Parallel()
+		dbPath := filepath.Join(t.TempDir(), "delete-mode.db")
+		writer, err := sql.Open("sqlite3", dbPath)
+		require.NoError(t, err)
+		mustExec(t, writer, `PRAGMA journal_mode=DELETE;
+			CREATE TABLE messages (content TEXT);
+			INSERT INTO messages VALUES ('delete-mode')`)
+		require.NoError(t, writer.Close())
+
+		reader, err := openSQLiteReadOnly(dbPath, sqliteReadOptions{})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+		var content string
+		require.NoError(t, reader.QueryRowContext(t.Context(), "SELECT content FROM messages").Scan(&content))
+		assert.Equal(t, "delete-mode", content)
+		assert.NoFileExists(t, dbPath+"-wal")
+		assert.NoFileExists(t, dbPath+"-shm")
+	})
+
+	t.Run("live WAL database with frames still reads uncommitted WAL rows", func(t *testing.T) {
+		t.Parallel()
+		dbPath := filepath.Join(t.TempDir(), "live.db")
+		writer, err := sql.Open("sqlite3", dbPath)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, writer.Close()) })
+		writer.SetMaxOpenConns(1)
+		mustExec(t, writer, `PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+			CREATE TABLE messages (content TEXT);
+			INSERT INTO messages VALUES ('checkpointed');
+			PRAGMA wal_checkpoint(TRUNCATE);
+			INSERT INTO messages VALUES ('in-wal')`)
+
+		walInfo, err := os.Stat(dbPath + "-wal")
+		require.NoError(t, err)
+		require.Greater(t, walInfo.Size(), sqliteWALHeaderSize)
+
+		reader, err := openSQLiteReadOnly(dbPath, sqliteReadOptions{})
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, reader.Close()) })
+		var count int
+		require.NoError(t, reader.QueryRowContext(t.Context(), "SELECT count(*) FROM messages").Scan(&count))
+		assert.Equal(t, 2, count)
+	})
 }

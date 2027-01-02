@@ -1532,3 +1532,124 @@ func TestSyncEngineAntigravityCLI_ToolOutputsPairWithCalls(t *testing.T) {
 	require.NotNil(t, sess)
 	assert.Equal(t, 1, sess.UserMessageCount)
 }
+
+func TestSyncEngineAntigravityCLIClosedWALDoesNotTriggerWatcherLoop(t *testing.T) {
+	t.Parallel()
+	env := setupSingleAgentTestEnv(t, parser.AgentAntigravityCLI)
+	convDir := filepath.Join(env.antigravityCLIDir, "conversations")
+	require.NoError(t, os.MkdirAll(convDir, 0o755))
+
+	const (
+		cleanID1   = "11111111-aaaa-4bbb-8ccc-000000000001"
+		cleanID2   = "11111111-aaaa-4bbb-8ccc-000000000002"
+		pollutedID = "11111111-aaaa-4bbb-8ccc-000000000003"
+	)
+
+	createClosedWALConversation := func(id, prompt string) string {
+		t.Helper()
+		dbPath := filepath.Join(convDir, id+".db")
+		createAntigravityCLIDisplayStepDB(t, dbPath, prompt)
+		w := openAntigravityCLITestWALDB(t, dbPath)
+		require.NoError(t, w.Close())
+		require.NoFileExists(t, dbPath+"-wal")
+		require.NoFileExists(t, dbPath+"-shm")
+		return dbPath
+	}
+
+	cleanDB1 := createClosedWALConversation(cleanID1, "First closed WAL conversation")
+	cleanDB2 := createClosedWALConversation(cleanID2, "Second closed WAL conversation")
+	pollutedDB := createClosedWALConversation(pollutedID, "Closed WAL conversation with stale sidecars")
+
+	// Simulate leftover 0-byte -wal and 32 KB -shm left by an older reader.
+	staleTime := time.Now().Add(-time.Hour).Truncate(time.Second)
+	require.NoError(t, os.WriteFile(pollutedDB+"-wal", nil, 0o600))
+	require.NoError(t, os.WriteFile(pollutedDB+"-shm", make([]byte, 32*1024), 0o600))
+	require.NoError(t, os.Chtimes(pollutedDB+"-wal", staleTime, staleTime))
+	require.NoError(t, os.Chtimes(pollutedDB+"-shm", staleTime, staleTime))
+	staleWALBefore, err := os.Stat(pollutedDB + "-wal")
+	require.NoError(t, err)
+	staleSHMBefore, err := os.Stat(pollutedDB + "-shm")
+	require.NoError(t, err)
+
+	batches := make(chan sync.WatchBatch, 16)
+	watcher, err := sync.NewWatcher(25*time.Millisecond, func(batch sync.WatchBatch) {
+		batches <- batch
+	}, nil)
+	require.NoError(t, err)
+	require.True(t, watcher.WatchShallow(convDir))
+	require.NoError(t, watcher.Start())
+	t.Cleanup(watcher.Stop)
+
+	runSyncAndAssert(t, env.engine, sync.SyncStats{
+		TotalSessions: 3,
+		Synced:        3,
+		Skipped:       0,
+		Anomalies:     agyCLIUnknownSchemaAnomaly(3),
+	})
+
+	// Reading closed WAL DBs must not create or touch any -wal/-shm sidecars.
+	for _, dbPath := range []string{cleanDB1, cleanDB2} {
+		assert.NoFileExists(t, dbPath+"-wal")
+		assert.NoFileExists(t, dbPath+"-shm")
+	}
+	staleWALAfter, err := os.Stat(pollutedDB + "-wal")
+	require.NoError(t, err)
+	assert.Equal(t, staleWALBefore.ModTime(), staleWALAfter.ModTime(), "stale empty -wal must not be touched")
+	staleSHMAfter, err := os.Stat(pollutedDB + "-shm")
+	require.NoError(t, err)
+	assert.Equal(t, staleSHMBefore.ModTime(), staleSHMAfter.ModTime(), "stale -shm must not be touched")
+
+	// Synchronize with the watcher via a marker file written after SyncAll.
+	markerPath := filepath.Join(convDir, "sync-marker.tmp")
+	require.NoError(t, os.WriteFile(markerPath, []byte("ok"), 0o600))
+	var observed []string
+	deadline := time.After(5 * time.Second)
+	for !slices.Contains(observed, markerPath) {
+		select {
+		case batch := <-batches:
+			observed = append(observed, batch.Paths...)
+		case <-deadline:
+			require.FailNowf(t, "timed out waiting for post-sync marker", "observed=%v", observed)
+		}
+	}
+	assert.Equal(t, []string{markerPath}, observed,
+		"SyncAll of closed Antigravity WAL DBs must not self-trigger watcher events")
+
+	// Direct SyncPathsContext with -shm or frameless -wal must not reparse.
+	writer := openAntigravityCLITestWALDB(t, cleanDB1)
+	insertAntigravityCLIStep(t, writer, 1, 15, "Updated behind engine's back")
+	require.NoError(t, writer.Close())
+	require.NoFileExists(t, cleanDB1+"-wal")
+
+	require.NoError(t, env.engine.SyncPathsContext(t.Context(), []string{cleanDB1 + "-wal"}))
+	assertSessionMessageCount(t, env.db, "antigravity-cli:"+cleanID1, 1)
+
+	require.NoError(t, os.WriteFile(cleanDB1+"-wal", make([]byte, 32), 0o600))
+	require.NoError(t, os.WriteFile(cleanDB1+"-shm", make([]byte, 32*1024), 0o600))
+	require.NoError(t, env.engine.SyncPathsContext(t.Context(), []string{cleanDB1 + "-wal", cleanDB1 + "-shm"}))
+	assertSessionMessageCount(t, env.db, "antigravity-cli:"+cleanID1, 1)
+	require.NoError(t, os.Remove(cleanDB1+"-wal"))
+	require.NoError(t, os.Remove(cleanDB1+"-shm"))
+
+	// A real live WAL writer committing frames (> 32 bytes) must still sync via watcher.
+	liveWriter := openAntigravityCLITestWALDB(t, cleanDB2)
+	t.Cleanup(func() { _ = liveWriter.Close() })
+	insertAntigravityCLIStep(t, liveWriter, 1, 15, "Live WAL assistant reply")
+	walInfo, err := os.Stat(cleanDB2 + "-wal")
+	require.NoError(t, err)
+	require.Greater(t, walInfo.Size(), int64(32))
+
+	walPath := cleanDB2 + "-wal"
+	var liveObserved []string
+	liveDeadline := time.After(5 * time.Second)
+	for !slices.Contains(liveObserved, walPath) {
+		select {
+		case batch := <-batches:
+			liveObserved = append(liveObserved, batch.Paths...)
+		case <-liveDeadline:
+			require.FailNowf(t, "timed out waiting for live WAL event", "observed=%v", liveObserved)
+		}
+	}
+	require.NoError(t, env.engine.SyncPathsContext(t.Context(), []string{walPath}))
+	assertSessionMessageCount(t, env.db, "antigravity-cli:"+cleanID2, 2)
+}
