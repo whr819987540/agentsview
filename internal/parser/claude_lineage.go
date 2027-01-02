@@ -411,7 +411,8 @@ var claudeDerivedFromMarker = []byte(`"derived-from"`)
 func claudeFileRecordedForkParent(ctx context.Context, path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", nil //nolint:nilerr // Unavailable optional lineage metadata yields no lineage hint.
+		// Unavailable optional lineage metadata yields no lineage hint.
+		return "", nil
 	}
 	defer f.Close()
 	lr := newLineReaderContext(ctx, f, maxLineSize)
