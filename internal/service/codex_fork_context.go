@@ -9,9 +9,7 @@ import (
 	"go.kenn.io/agentsview/internal/parser"
 )
 
-const codexSessionIDPrefix = "codex:"
-
-// forkContextLink follows forks to the parents they branched from. A Codex
+// forkContextLink follows forks to the parents they branched from. A Codex-format
 // rollout can also name the rollout its history continues, which decides both
 // the session to read next and where that history ends in it.
 func (b *directBackend) forkContextLink(src forkMessageSource) ancestorLink {
@@ -19,7 +17,7 @@ func (b *directBackend) forkContextLink(src forkMessageSource) ancestorLink {
 	return func(
 		ctx context.Context, session *db.Session, msgs []db.Message,
 	) (string, forkBoundary, bool, error) {
-		if session.Agent != string(parser.AgentCodex) ||
+		if !parser.IsCodexFormatAgent(parser.AgentType(session.Agent)) ||
 			!isForkWithParent(session) && session.RelationshipType != "continuation" {
 			return forks(ctx, session, msgs)
 		}
@@ -66,6 +64,11 @@ func (fb forkBoundary) notAfter(t time.Time) forkBoundary {
 func codexRolloutSession(
 	ctx context.Context, src forkMessageSource, session *db.Session, rolloutID string,
 ) (*db.Session, error) {
+	def, ok := parser.AgentByType(parser.AgentType(session.Agent))
+	if !ok || def.IDPrefix == "" {
+		return nil, nil
+	}
+	prefix := def.IDPrefix
 	host, _ := parser.StripHostPrefix(session.ID)
 	if host != "" {
 		host += "~"
@@ -77,11 +80,11 @@ func codexRolloutSession(
 	}
 	for _, id := range related {
 		_, key := parser.StripHostPrefix(id)
-		thread := parser.CodexThreadIDFromSessionKey(strings.TrimPrefix(key, codexSessionIDPrefix))
+		thread := parser.CodexThreadIDFromSessionKey(strings.TrimPrefix(key, prefix))
 		keys = append(keys, thread+"_"+rolloutID)
 	}
 	for _, key := range keys {
-		found, err := src.GetSession(ctx, host+codexSessionIDPrefix+key)
+		found, err := src.GetSession(ctx, host+prefix+key)
 		if err != nil || found != nil {
 			return found, err
 		}
@@ -121,14 +124,15 @@ func (b *directBackend) codexRecordTime(
 func (b *directBackend) codexForkReplayMessages(
 	ctx context.Context, session *db.Session,
 ) ([]parser.ParsedMessage, bool) {
-	if session.Agent != string(parser.AgentCodex) {
+	agent := parser.AgentType(session.Agent)
+	if !parser.IsCodexFormatAgent(agent) {
 		return nil, false
 	}
 	path := b.sessionFilePath(ctx, session)
 	if path == "" {
 		return nil, false
 	}
-	msgs, ok, err := parser.CodexForkReplayMessages(ctx, path)
+	msgs, ok, err := parser.CodexForkReplayMessagesForAgent(ctx, path, agent)
 	return msgs, ok && err == nil
 }
 

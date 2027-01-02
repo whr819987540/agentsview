@@ -160,9 +160,16 @@ type claudeParseOptions struct {
 	// siblingLineage enables background-fork lineage resolution
 	// against sibling transcripts in the same directory.
 	siblingLineage bool
-	// recordedLineage enables the launcher link a transcript records itself
-	// for sources with no sibling files. siblingLineage implies it.
+	// recordedLineage enables the launcher and fork links a transcript
+	// records itself for sources with no sibling files. siblingLineage
+	// implies it.
 	recordedLineage bool
+	// lineageResolved and resolvedLineage carry a recorded-fork lineage
+	// plan discovered on the first full scan (past the leading head-sniff
+	// window) into a single re-parse pass so replayed rows are marked in
+	// pass 1.
+	lineageResolved bool
+	resolvedLineage *claudeLineagePlan
 	// uploadIdentity enables adoption of explicit rooted transcript IDs.
 	uploadIdentity bool
 	// compatibleTitleEvents enables the sessionName and ai-title fields
@@ -518,6 +525,9 @@ type claudeLineageMarks struct {
 	// forkSourceAt lists, for each <fork-source> notification, how many
 	// uuid-bearing lines precede it.
 	forkSourceAt []int
+	// forkParentID is the fork parent named by any version 1 derived-from
+	// record in the transcript, including records past the head-sniff window.
+	forkParentID string
 }
 
 // namesChild reports whether the marks name stem as a session this
@@ -648,6 +658,11 @@ func claudeScanUUIDs(
 					marks.continuedIn = append(marks.continuedIn, strings.Clone(id))
 				}
 			}
+			if entryType == "derived-from" {
+				if id := claudeDerivedFromForkParent(lineBytes); id != "" {
+					marks.forkParentID = id
+				}
+			}
 			continue
 		}
 		if entryType == "system" {
@@ -735,25 +750,26 @@ func claudeLineageCaptureSiblings(ctx context.Context, path string) ([]string, e
 // bg-marked fork.
 func claudeResolveSiblingLineage(
 	ctx context.Context, path string,
-) (*claudeLineagePlan, error) {
+) (*claudeLineagePlan, string, error) {
 	self, err := claudeSniffHead(ctx, path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if parentID := claudeRecordedForkParent(path, self); parentID != "" {
-		return claudeResolveRecordedForkLineage(ctx, path, parentID)
+		plan, err := claudeResolveRecordedForkLineage(ctx, path, parentID)
+		return plan, parentID, err
 	}
 	if !self.ok || !self.rootIsBG {
-		return nil, nil
+		return nil, "", nil
 	}
 	copySource, err := claudeCopySourceID(ctx, path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	dir := filepath.Dir(path)
 	dirEntries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, nil //nolint:nilerr // Unavailable optional lineage metadata yields no lineage hint.
+		return nil, "", nil //nolint:nilerr // Unavailable optional lineage metadata yields no lineage hint.
 	}
 	base := filepath.Base(path)
 	type candidate struct {
@@ -765,7 +781,7 @@ func claudeResolveSiblingLineage(
 	var candidates []candidate
 	for _, de := range dirEntries {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		name := de.Name()
 		if de.IsDir() || name == base ||
@@ -775,7 +791,7 @@ func claudeResolveSiblingLineage(
 		}
 		sibling, err := claudeSniffHead(ctx, filepath.Join(dir, name))
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		stem := strings.TrimSuffix(name, ".jsonl")
 		if !claudeLineageCandidate(self, copySource, sibling, stem) {
@@ -789,7 +805,7 @@ func claudeResolveSiblingLineage(
 		})
 	}
 	if len(candidates) == 0 {
-		return nil, nil
+		return nil, "", nil
 	}
 	// Non-bg candidates first so an interactive original wins a run
 	// tie against an unrelated bg fork of the same original.
@@ -805,10 +821,10 @@ func claudeResolveSiblingLineage(
 		forkSeq = append(forkSeq, uuid)
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !complete || len(forkSeq) == 0 {
-		return nil, nil
+		return nil, "", nil
 	}
 
 	// Pick the candidate whose uuid set covers the longest contiguous
@@ -835,7 +851,7 @@ func claudeResolveSiblingLineage(
 	bestTied := false
 	for _, c := range candidates {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		// A session that names this transcript as its handoff or /fork
 		// child, or records it as its fork parent, descends from it.
@@ -854,7 +870,7 @@ func claudeResolveSiblingLineage(
 			seqLen++
 		})
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if !complete {
 			continue
@@ -898,7 +914,7 @@ func claudeResolveSiblingLineage(
 	if handedOff != nil {
 		best = handedOff
 	} else if best == nil || bestTied {
-		return nil, nil
+		return nil, "", nil
 	} else {
 		// Content alone elected the parent. When the elected session
 		// would elect this transcript by the same rules, the pair shares
@@ -908,11 +924,11 @@ func claudeResolveSiblingLineage(
 		// /fork child, which keeps its link; otherwise both fail open.
 		reverse, err := best.electsByContent(ctx, self, forkStem, forkUUIDs)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if reverse && (!selfMarks.forkSourceAfter(best.run) ||
 			best.marks.forkSourceAfter(best.backRun)) {
-			return nil, nil
+			return nil, "", nil
 		}
 	}
 	// A continued-in record makes the transcript a handoff, whatever else
@@ -926,7 +942,7 @@ func claudeResolveSiblingLineage(
 		parentSessionID: best.stem,
 		relationship:    relationship,
 		replayCount:     best.run,
-	}, nil
+	}, "", nil
 }
 
 // claudeLineageScore is a sibling scored as the possible source of a
@@ -1017,6 +1033,9 @@ func claudeResolveRecordedForkLineage(
 	}
 	if !complete {
 		return plan, nil
+	}
+	if parentMarks.forkParentID == selfStem && selfStem < parentID {
+		return nil, nil
 	}
 	if parentMarks.continues(selfStem) {
 		plan.relationship = RelContinuation

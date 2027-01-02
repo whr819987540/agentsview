@@ -2273,13 +2273,15 @@ func TestCodexForkReplayMessagesMatchParentRows(t *testing.T) {
 	t.Parallel()
 	forkCreatedMs := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
 	const (
-		patch   = `{"timestamp":"` + tsEarlyS1 + `","type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"patch","status":"completed","changes":{"a.go":{"type":"add","content":"a"}}}}}`
-		compact = `{"timestamp":"` + tsEarlyS1 + `","type":"compacted","payload":{"message":"summary"}}`
+		patch        = `{"timestamp":"` + tsEarlyS1 + `","type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","id":"patch","status":"completed","changes":{"a.go":{"type":"add","content":"a"}}}}}`
+		compact      = `{"timestamp":"` + tsEarlyS1 + `","type":"compacted","payload":{"message":"summary"}}`
+		notification = `<subagent_notification>{"agent_id":"019c9c96-6ee7-77c0-ba4c-380f844289d5","status":{"completed":"done"}}</subagent_notification>`
 	)
 	for name, record := range map[string]string{
-		"completed patch": patch,
-		"compaction":      compact,
-		"usage only":      testjsonl.CodexTokenCountJSON(tsEarlyS1, 100, 40, 0),
+		"completed patch":                patch,
+		"compaction":                     compact,
+		"usage only":                     testjsonl.CodexTokenCountJSON(tsEarlyS1, 100, 40, 0),
+		"unpaired subagent notification": testjsonl.CodexMsgJSON("user", notification, tsEarlyS1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -2305,6 +2307,82 @@ func TestCodexForkReplayMessagesMatchParentRows(t *testing.T) {
 			assert.Equal(t, parsedMessageContents(parent), parsedMessageContents(replay))
 		})
 	}
+}
+
+func TestCodexForkRolledBackOriginsExcludesEmittedUsageRow(t *testing.T) {
+	t.Parallel()
+	const (
+		parentID = "a2000000-0000-4000-8000-000000000001"
+		childID  = "a2000000-0000-4000-8000-000000000002"
+	)
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(root, "rollout-2026-01-10T10-00-00-"+parentID+".jsonl"),
+		[]byte(testjsonl.JoinJSONL(
+			testjsonl.CodexSessionMetaJSON(parentID, "/tmp", "user", tsEarly),
+			testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", "parent-turn", tsEarly),
+			testjsonl.CodexMsgJSON("user", "parent prompt", tsEarly),
+			testjsonl.CodexMsgJSON("assistant", "parent answer", tsEarlyS1),
+		)), 0o600,
+	))
+	forkPath := filepath.Join(root, "rollout-2026-01-10T10-01-00-"+childID+".jsonl")
+	require.NoError(t, os.WriteFile(forkPath, []byte(testjsonl.JoinJSONL(
+		testjsonl.CodexForkedSessionMetaJSON(childID, parentID, "/tmp", "user", tsEarly),
+		testjsonl.CodexSessionMetaJSON(parentID, "/tmp", "user", tsEarly),
+		testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", "parent-turn", tsEarly),
+		testjsonl.CodexMsgJSON("user", "parent prompt", tsEarly),
+		testjsonl.CodexMsgJSON("assistant", "parent answer", tsEarlyS1),
+		testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", "child-rolled-turn", tsEarlyS5),
+		testjsonl.CodexMsgJSON("user", "rolled question", tsEarlyS5),
+		testjsonl.CodexMsgJSON("assistant", "rolled answer", tsLate),
+		testjsonl.CodexTokenCountJSON(tsLate, 100, 25, 0),
+		testjsonl.CodexThreadRolledBackJSON(tsLateS5, 1),
+		testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", "child-kept-turn", tsLateS5),
+		testjsonl.CodexMsgJSON("user", "kept question", tsLateS5),
+	)), 0o600))
+
+	sess, msgs, err := newCodexTestProvider(t, root).parseSession(forkPath, "local", false)
+	require.NoError(t, err)
+	require.NotNil(t, sess)
+	require.NotNil(t, sess.CodexFork)
+	require.Len(t, msgs, 2)
+	usageMsg := msgs[0]
+	assert.True(t, usageMsg.IsSystem)
+	assert.Empty(t, usageMsg.Content)
+	assert.Equal(t, 25, usageMsg.OutputTokens)
+	assert.Equal(t, "kept question", msgs[1].Content)
+
+	assert.NotContains(t, sess.CodexFork.RolledBack, usageMsg.CodexOrigin,
+		"a rolled-back token_count that emitted a hidden usage-only row must not mark its own origin rolled back")
+	// Rolled-back user and assistant lines (lines 7 and 8) produced no rows
+	// and must remain marked rolled back.
+	assert.Contains(t, sess.CodexFork.RolledBack, CodexMessageOrigin{Line: 7, TurnID: "child-rolled-turn", InTurn: true, TurnContext: 2})
+	assert.Contains(t, sess.CodexFork.RolledBack, CodexMessageOrigin{Line: 8, TurnID: "child-rolled-turn", InTurn: true, TurnContext: 2})
+}
+
+func TestCodexForkReplayMessagesForAgentTraeX(t *testing.T) {
+	t.Parallel()
+	forkCreatedMs := time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC).UnixMilli()
+	mutation := `{"timestamp":"` + tsEarlyS1 + `","type":"history_mutation","payload":{"version":1,"operation":"append","items":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"traex appended reply"}]}]}}`
+	path := createTestFile(t, "traex-fork.jsonl", testjsonl.JoinJSONL(
+		testjsonl.CodexForkedSessionMetaJSON(testUUIDv7(forkCreatedMs, 1), "parent-1", "/tmp", "user", tsEarly),
+		testjsonl.CodexSessionMetaJSON("parent-1", "/tmp", "user", tsEarly),
+		testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", testUUIDv7(forkCreatedMs-3600_000, 2), tsEarly),
+		testjsonl.CodexMsgJSON("user", "traex question", tsEarly),
+		mutation,
+		testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", testUUIDv7(forkCreatedMs+1000, 5), tsLate),
+		testjsonl.CodexMsgJSON("user", "child question", tsLate),
+	))
+
+	traexMsgs, ok, err := CodexForkReplayMessagesForAgent(t.Context(), path, AgentTraeX)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, []string{"traex question", "traex appended reply"}, parsedMessageContents(traexMsgs))
+
+	codexMsgs, ok, err := CodexForkReplayMessagesForAgent(t.Context(), path, AgentCodex)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, []string{"traex question"}, parsedMessageContents(codexMsgs))
 }
 
 func TestReadCodexForkOrigin(t *testing.T) {

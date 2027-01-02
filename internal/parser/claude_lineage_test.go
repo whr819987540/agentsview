@@ -1591,3 +1591,176 @@ func TestClaudeLaunchedChildKeepsInFileForksDelegated(t *testing.T) {
 		assert.Equal(t, RelSubagent, r.Session.RelationshipType, r.Session.ID)
 	}
 }
+
+func TestClaudeMaterializedRecordedForkLinksParent(t *testing.T) {
+	t.Parallel()
+	t.Run("derived-from fork without forkedFrom", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		projDir := filepath.Join(root, "-work-proj")
+		require.NoError(t, os.MkdirAll(projDir, 0o755))
+		// Place a sibling transcript beside the materialized file to prove
+		// single-file materialized parses keep isolation and never read
+		// unrelated sibling directories.
+		require.NoError(t, os.WriteFile(
+			filepath.Join(projDir, "orig-1111.jsonl"),
+			[]byte(compactedOriginalContent()), 0o600,
+		))
+		forkPath := filepath.Join(projDir, "fork-2222.jsonl")
+		require.NoError(t, os.WriteFile(forkPath, []byte(compactedForkContent(
+			lineageDerivedFromLine("fork-2222", "fork:orig-1111"),
+		)), 0o600))
+		provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}, Machine: "s3-host"})
+		require.True(t, ok)
+		outcome, err := provider.Parse(t.Context(), ParseRequest{
+			Source: SourceRef{
+				Provider:    AgentClaude,
+				Key:         forkPath,
+				DisplayPath: forkPath,
+				Opaque:      MaterializedFileSource{Path: forkPath},
+			},
+			Machine: "s3-host",
+		})
+		require.NoError(t, err)
+		require.Len(t, outcome.Results, 1)
+		sess := outcome.Results[0].Result.Session
+		assert.Equal(t, "orig-1111", sess.ParentSessionID)
+		assert.Equal(t, RelFork, sess.RelationshipType)
+		assert.Len(t, outcome.Results[0].Result.Messages, 4)
+	})
+
+	t.Run("fork-of-a-fork prefers derived-from over forkedFrom", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		forkPath := filepath.Join(root, "fork-2222.jsonl")
+		content := strings.Join([]string{
+			lineageDerivedFromLine("fork-2222", "fork:grand-0000", "fork:orig-1111"),
+			markedForkLine(lineageUserLine("u1", "", "2026-01-01T10:00:00Z", "fork-2222", "", "copied"), "grand-0000"),
+			lineageUserLine("u2", "u1", "2026-01-01T11:00:00Z", "fork-2222", "", "own prompt"),
+		}, "\n") + "\n"
+		require.NoError(t, os.WriteFile(forkPath, []byte(content), 0o600))
+		provider, ok := NewProvider(AgentClaude, ProviderConfig{Roots: []string{root}, Machine: "s3-host"})
+		require.True(t, ok)
+		outcome, err := provider.Parse(t.Context(), ParseRequest{
+			Source: SourceRef{
+				Provider:    AgentClaude,
+				Key:         forkPath,
+				DisplayPath: forkPath,
+				Opaque:      MaterializedFileSource{Path: forkPath},
+			},
+			Machine: "s3-host",
+		})
+		require.NoError(t, err)
+		require.Len(t, outcome.Results, 1)
+		sess := outcome.Results[0].Result.Session
+		assert.Equal(t, "orig-1111", sess.ParentSessionID)
+		assert.Equal(t, RelFork, sess.RelationshipType)
+		require.Len(t, outcome.Results[0].Result.Messages, 1)
+		assert.Equal(t, "own prompt", outcome.Results[0].Result.Messages[0].Content)
+	})
+}
+
+func TestClaudeLateDerivedFromForkLinksAndTrims(t *testing.T) {
+	t.Parallel()
+	nonBGCompacted := strings.ReplaceAll(compactedForkContent(), `"sessionKind":"bg",`, "")
+
+	t.Run("derived-from past 256-line head sniff window", func(t *testing.T) {
+		t.Parallel()
+		var padding strings.Builder
+		for i := range claudeLineageSniffMaxLines + 4 {
+			fmt.Fprintf(&padding, `{"type":"summary","summary":"note %d"}`+"\n", i)
+		}
+		forkContent := padding.String() +
+			lineageDerivedFromLine("fork-2222", "fork:orig-1111") + "\n" +
+			nonBGCompacted
+		_, forkPath := writeLineageFixture(t,
+			"orig-1111.jsonl", compactedOriginalContent(),
+			"fork-2222.jsonl", forkContent,
+		)
+		results, excluded, err := claudeParseFile(t.Context(),
+			forkPath, "my_app", "local", claudeParseOptions{siblingLineage: true},
+		)
+		require.NoError(t, err)
+		assert.Empty(t, excluded)
+		require.Len(t, results, 1)
+		sess := results[0].Session
+		assert.Equal(t, "orig-1111", sess.ParentSessionID)
+		assert.Equal(t, RelFork, sess.RelationshipType)
+		require.NotNil(t, sess.ForkPointUUID)
+		assert.Equal(t, "a2", *sess.ForkPointUUID)
+		assert.Equal(t, []string{"fork question", "fork answer"}, ownLines(results))
+	})
+
+	t.Run("derived-from after first chain entry", func(t *testing.T) {
+		t.Parallel()
+		forkContent := nonBGCompacted + lineageDerivedFromLine("fork-2222", "fork:orig-1111") + "\n"
+		_, forkPath := writeLineageFixture(t,
+			"orig-1111.jsonl", compactedOriginalContent(),
+			"fork-2222.jsonl", forkContent,
+		)
+		results, _, err := claudeParseFile(t.Context(),
+			forkPath, "my_app", "local", claudeParseOptions{siblingLineage: true},
+		)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		sess := results[0].Session
+		assert.Equal(t, "orig-1111", sess.ParentSessionID)
+		assert.Equal(t, RelFork, sess.RelationshipType)
+		require.NotNil(t, sess.ForkPointUUID)
+		assert.Equal(t, "a2", *sess.ForkPointUUID)
+		assert.Equal(t, []string{"fork question", "fork answer"}, ownLines(results))
+	})
+
+	t.Run("late derived-from with parent continued-in stays continuation", func(t *testing.T) {
+		t.Parallel()
+		origWithCont := compactedOriginalContent() +
+			`{"type":"continued-in","continuedInSessionId":"fork-2222","timestamp":"2026-01-01T10:35:00Z"}` + "\n"
+		forkContent := nonBGCompacted + lineageDerivedFromLine("fork-2222", "fork:orig-1111") + "\n"
+		_, forkPath := writeLineageFixture(t,
+			"orig-1111.jsonl", origWithCont,
+			"fork-2222.jsonl", forkContent,
+		)
+		results, _, err := claudeParseFile(t.Context(),
+			forkPath, "my_app", "local", claudeParseOptions{siblingLineage: true},
+		)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		assert.Equal(t, "orig-1111", results[0].Session.ParentSessionID)
+		assert.Equal(t, RelContinuation, results[0].Session.RelationshipType)
+		assert.Equal(t, []string{"fork question", "fork answer"}, ownLines(results))
+	})
+
+	t.Run("late derived-from without parent transcript links untrimmed", func(t *testing.T) {
+		t.Parallel()
+		forkPath := writeLineageFile(t, "fork-2222.jsonl",
+			nonBGCompacted+lineageDerivedFromLine("fork-2222", "fork:orig-1111")+"\n",
+		)
+		results, _, err := claudeParseFile(t.Context(),
+			forkPath, "my_app", "local", claudeParseOptions{siblingLineage: true},
+		)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		assert.Equal(t, "orig-1111", results[0].Session.ParentSessionID)
+		assert.Equal(t, RelFork, results[0].Session.RelationshipType)
+		assert.Len(t, results[0].Messages, 4)
+	})
+
+	t.Run("late derived-from breaks mutual cycle on smaller stem", func(t *testing.T) {
+		t.Parallel()
+		aBody := strings.ReplaceAll(nonBGCompacted, "fork-2222", "a-fork")
+		bBody := strings.ReplaceAll(nonBGCompacted, "fork-2222", "b-fork")
+		aContent := aBody + lineageDerivedFromLine("a-fork", "fork:b-fork") + "\n"
+		bContent := bBody + lineageDerivedFromLine("b-fork", "fork:a-fork") + "\n"
+		aPath, bPath := writeLineageFixture(t, "a-fork.jsonl", aContent, "b-fork.jsonl", bContent)
+
+		aRes, _, err := claudeParseFile(t.Context(), aPath, "my_app", "local", claudeParseOptions{siblingLineage: true})
+		require.NoError(t, err)
+		require.Len(t, aRes, 1)
+		assert.Empty(t, aRes[0].Session.ParentSessionID)
+
+		bRes, _, err := claudeParseFile(t.Context(), bPath, "my_app", "local", claudeParseOptions{siblingLineage: true})
+		require.NoError(t, err)
+		require.Len(t, bRes, 1)
+		assert.Equal(t, "a-fork", bRes[0].Session.ParentSessionID)
+	})
+}

@@ -349,3 +349,128 @@ func TestCodexCopiedForkContextAfterRollback(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexCopiedForkContextWithUnpairedSubagentNotification(t *testing.T) {
+	t.Parallel()
+	r := newCodexForkRollouts(t)
+	notification := `<subagent_notification>{"agent_id":"019c9c96-6ee7-77c0-ba4c-380f844289d5","status":{"completed":"background finished"}}</subagent_notification>`
+	copiedPrefix := func(ts string) []string {
+		return joinLines(
+			[]string{testjsonl.CodexSessionMetaJSON(codexForkRootID, "/tmp", "user", ts)},
+			codexTurn("019f3278-b7c0-7000-8000-0000000000a1", ts, "first"),
+			[]string{testjsonl.CodexMsgJSON("user", notification, ts)},
+			codexTurn("019f327d-4ba0-7000-8000-0000000000a2", ts, "second"),
+		)
+	}
+	r.write(t, codexForkRootID, joinLines(
+		copiedPrefix("2026-07-05T13:30:00Z"),
+		codexTurn("019f3281-df80-7000-8000-0000000000a3", "2026-07-05T13:40:00Z", "after"),
+	)...)
+	r.write(t, codexForkChildID, joinLines(
+		[]string{testjsonl.CodexForkedSessionMetaJSON(codexForkChildID, codexForkRootID, "/tmp", "user", "2026-07-05T14:12:53Z")},
+		copiedPrefix("2026-07-05T14:12:53Z"),
+		codexChildTurn(),
+	)...)
+
+	assert.Equal(t, []string{
+		"first question", "first answer", "background finished", "second question", "second answer",
+		"codex:" + codexForkRootID,
+		"child question", "child answer",
+	}, r.context(t, codexForkChildID))
+}
+
+func TestCodexFormatAgentsForkContextAndHistoryBase(t *testing.T) {
+	t.Parallel()
+	agents := []struct {
+		agent  parser.AgentType
+		prefix string
+	}{
+		{parser.AgentTraeX, "traex:"},
+		{parser.AgentAugureCode, "augure-code:"},
+		{parser.AgentInterpreter, "open-interpreter:"},
+	}
+	for _, tc := range agents {
+		t.Run(string(tc.agent)+"/paginated_revert_page", func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			database := dbtest.OpenTestDB(t)
+			engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{
+				AgentDirs: map[parser.AgentType][]string{tc.agent: {root}},
+				Machine:   "local",
+			})
+			t.Cleanup(engine.Close)
+			svc := service.NewDirectBackend(database, engine)
+			writeRollout := func(key string, lines ...string) {
+				dir := filepath.Join(root, "2026", "07", "05")
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				path := filepath.Join(dir, "rollout-2026-07-05T13-00-00-"+key+".jsonl")
+				require.NoError(t, os.WriteFile(path, []byte(testjsonl.JoinJSONL(lines...)), 0o600))
+			}
+
+			writeRollout(codexForkRootID, codexPagedRoot()...)
+			writeRollout(codexForkRootID+"_"+codexForkPageID, codexPagedLines(4, joinLines(
+				[]string{codexPagedMeta(codexForkRootID, "2026-07-05T13:42:00Z", map[string]any{
+					"history_base": codexHistoryBase(codexForkRootID, 4),
+				})},
+				codexTurn("019f3284-9ea0-7000-8000-0000000000a6", "2026-07-05T13:43:00Z", "redo"),
+				codexTurn("019f3286-7360-7000-8000-0000000000a7", "2026-07-05T13:45:00Z", "after"),
+			)...)...)
+			writeRollout(codexForkChildID, codexPagedLines(8, joinLines(
+				[]string{codexPagedMeta(codexForkChildID, "2026-07-05T14:12:53Z", map[string]any{
+					"forked_from_id": codexForkRootID, "history_base": codexHistoryBase(codexForkPageID, 8),
+				})},
+				codexChildTurn(),
+			)...)...)
+
+			engine.SyncAll(t.Context(), nil)
+			list, err := svc.Messages(t.Context(), tc.prefix+codexForkChildID, service.MessageFilter{
+				IncludeForkContext: true, Limit: 50,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, []string{
+				"first question", "first answer", "redo question", "redo answer",
+				tc.prefix + codexForkRootID,
+				"child question", "child answer",
+			}, messageContents(list.Messages))
+		})
+
+		t.Run(string(tc.agent)+"/copied_fork_trims_post_fork_parent_turns", func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			database := dbtest.OpenTestDB(t)
+			engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{
+				AgentDirs: map[parser.AgentType][]string{tc.agent: {root}},
+				Machine:   "local",
+			})
+			t.Cleanup(engine.Close)
+			svc := service.NewDirectBackend(database, engine)
+			writeRollout := func(key string, lines ...string) {
+				dir := filepath.Join(root, "2026", "07", "05")
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				path := filepath.Join(dir, "rollout-2026-07-05T13-00-00-"+key+".jsonl")
+				require.NoError(t, os.WriteFile(path, []byte(testjsonl.JoinJSONL(lines...)), 0o600))
+			}
+
+			writeRollout(codexForkRootID, joinLines(
+				codexCompactedParent("2026-07-05T13:30:00Z"),
+				codexTurn("019f3281-df80-7000-8000-0000000000a3", "2026-07-05T13:40:00Z", "third"),
+			)...)
+			writeRollout(codexForkChildID, joinLines(
+				[]string{testjsonl.CodexForkedSessionMetaJSON(codexForkChildID, codexForkRootID, "/tmp", "user", "2026-07-05T14:12:53Z")},
+				codexCompactedParent("2026-07-05T14:12:53Z"),
+				codexChildTurn(),
+			)...)
+
+			engine.SyncAll(t.Context(), nil)
+			list, err := svc.Messages(t.Context(), tc.prefix+codexForkChildID, service.MessageFilter{
+				IncludeForkContext: true, Limit: 50,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, []string{
+				"first question", "first answer", "summary", "second question", "second answer",
+				tc.prefix + codexForkRootID,
+				"child question", "child answer",
+			}, messageContents(list.Messages))
+		})
+	}
+}

@@ -163,9 +163,12 @@ func claudeParseFile(
 	// after parsing: uuid-less fork-own records (a prompt queued at
 	// handoff) can carry the fork's only message.
 	var lineage *claudeLineagePlan
+	var headRecordedParent string
 	recordedLineage := opts.siblingLineage || opts.recordedLineage
-	if opts.siblingLineage {
-		lineage, err = claudeResolveSiblingLineage(ctx, path)
+	if opts.lineageResolved {
+		lineage = opts.resolvedLineage
+	} else if opts.siblingLineage {
+		lineage, headRecordedParent, err = claudeResolveSiblingLineage(ctx, path)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -599,6 +602,41 @@ func claudeParseFile(
 		parentSessionID = launcherSessionID
 	}
 
+	// If a full scan found a recorded derived-from fork parent that the
+	// leading head sniff did not already resolve (for example past the
+	// 256-line sniff window or after the first chain entry), resolve
+	// sibling recorded-fork lineage now so prefix trimming, continued-in
+	// classification, and cycle breaking match leading records.
+	recordedForkRejected := (opts.lineageResolved && lineage == nil) ||
+		(headRecordedParent != "" && recordedForkParent == headRecordedParent && lineage == nil)
+	if opts.siblingLineage && !opts.lineageResolved &&
+		recordedForkParent != "" && recordedForkParent != headRecordedParent {
+		plan, err := claudeResolveRecordedForkLineage(ctx, path, recordedForkParent)
+		if err != nil {
+			return nil, nil, err
+		}
+		prevReplay := 0
+		if lineage != nil {
+			prevReplay = lineage.replayCount
+		}
+		nextReplay := 0
+		if plan != nil {
+			nextReplay = plan.replayCount
+		}
+		if prevReplay != nextReplay {
+			retryOpts := opts
+			retryOpts.lineageResolved = true
+			retryOpts.resolvedLineage = plan
+			return claudeParseFile(ctx, path, project, machine, retryOpts)
+		}
+		lineage = plan
+		if plan == nil {
+			recordedForkRejected = true
+		} else if launcherSessionID == "" {
+			parentSessionID = plan.parentSessionID
+		}
+	}
+
 	// Detect truncation: last line is non-empty, invalid JSON,
 	// AND the file did not end with a newline. A newline-
 	// terminated invalid line is just a complete malformed
@@ -653,12 +691,14 @@ func claudeParseFile(
 	}
 
 	// replayParentID names the session the file's replayed head was
-	// copied from: the parent a background fork replays, or the session
-	// a /branch file was forked from.
+	// copied from: the parent a background fork replays, a recorded
+	// derived-from fork parent, or the session a /branch file was forked from.
 	replayParentID := ""
 	switch {
 	case lineage != nil:
 		replayParentID = lineage.parentSessionID
+	case recordedForkParent != "" && recordedForkParent != sessionID && !recordedForkRejected:
+		replayParentID = recordedForkParent
 	case forkedFromSID != "" && forkedFromSID != sessionID:
 		replayParentID = forkedFromSID
 	}

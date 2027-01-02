@@ -322,3 +322,68 @@ func TestCodexForkRollbackUsageWaitsForParent(t *testing.T) {
 	}
 	assert.Equal(t, []string{"right question", "right answer"}, shown)
 }
+
+// A rolled-back child turn that spent tokens emits a hidden usage-only row at
+// that record's origin. Subsequent fork reconciliation must recognize the
+// archived hidden row as the fork's own rather than dropping it as rolled back,
+// keeping usage events attached to its ordinal.
+func TestCodexForkRollbackRetainsUsageEventsOnHiddenRow(t *testing.T) {
+	t.Parallel()
+	env := setupTestEnv(t)
+	const (
+		parentTurn = "019f3289-1116-71e3-8642-dd342794a025"
+		rolledTurn = "019f329c-1116-71e3-8642-dd342794a025"
+		keptTurn   = "019f329e-1116-71e3-8642-dd342794a025"
+		laterTurn  = "019f329f-1116-71e3-8642-dd342794a025"
+	)
+	turn := func(id, text string, output int) []string {
+		return []string{
+			testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", id, rollbackTime),
+			testjsonl.CodexMsgJSON("user", text+" question", rollbackTime),
+			testjsonl.CodexMsgJSON("assistant", text+" answer", rollbackTime),
+			testjsonl.CodexTokenCountJSON(rollbackTime, 100, output, 0),
+		}
+	}
+	parent := append(
+		[]string{testjsonl.CodexSessionMetaJSON(rollbackParent, "/tmp", "user", rollbackTime)},
+		turn(parentTurn, "copied", 1)...,
+	)
+	env.writeCodexSession(t, "2026/07/05", "rollout-2026-07-05T13-49-32-"+rollbackParent+".jsonl", testjsonl.JoinJSONL(parent...))
+
+	lines := append([]string{testjsonl.CodexForkedSessionMetaJSON(rollbackThread, rollbackParent, "/tmp", "user", rollbackTime)}, parent...)
+	lines = append(lines, turn(rolledTurn, "wrong", 4)...)
+	lines = append(lines, testjsonl.CodexThreadRolledBackJSON(rollbackTime, 1))
+	lines = append(lines, turn(keptTurn, "right", 8)...)
+	path := env.writeCodexSession(t, "2026/07/05", rollbackFile, testjsonl.JoinJSONL(lines...))
+
+	env.engine.SyncAll(t.Context(), nil)
+	id := "codex:" + rollbackThread
+	initial := fetchMessages(t, env.db, id)
+	require.Len(t, initial, 3)
+	require.True(t, initial[0].IsSystem)
+	require.Empty(t, initial[0].Content)
+	require.Equal(t, 4, initial[0].OutputTokens)
+
+	// Attach an independently imported usage event to the hidden usage-only
+	// row's ordinal, then resync after appending a new turn.
+	require.NoError(t, env.db.ReplaceSessionUsageEvents(t.Context(), id, []db.UsageEvent{{
+		SessionID:      id,
+		MessageOrdinal: new(0),
+		Source:         "turn",
+		Model:          "gpt-5.4",
+		InputTokens:    50,
+		OutputTokens:   5,
+		OccurredAt:     rollbackTime,
+		DedupKey:       "imported-rolled-back-usage",
+	}}))
+
+	rollbackAppend(t, path, turn(laterTurn, "later", 6)...)
+	env.engine.SyncPaths([]string{path})
+
+	events, err := env.db.GetUsageEvents(t.Context(), id)
+	require.NoError(t, err)
+	require.Len(t, events, 1, "reconcileCodexFork must not drop retained usage events bound to a rolled-back hidden usage row")
+	assert.Equal(t, "imported-rolled-back-usage", events[0].DedupKey)
+	require.NotNil(t, events[0].MessageOrdinal)
+	assert.Zero(t, *events[0].MessageOrdinal)
+}

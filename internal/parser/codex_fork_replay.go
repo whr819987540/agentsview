@@ -181,8 +181,20 @@ func CodexRolloutRecordTime(
 func CodexForkReplayMessages(
 	ctx context.Context, path string,
 ) ([]ParsedMessage, bool, error) {
+	return CodexForkReplayMessagesForAgent(ctx, path, AgentCodex)
+}
+
+// CodexForkReplayMessagesForAgent returns the parent-history messages replayed
+// at the top of a forked Codex-format rollout for the given agent (Codex,
+// TraeX, Augure Code, or Open Interpreter).
+func CodexForkReplayMessagesForAgent(
+	ctx context.Context, path string, agent AgentType,
+) ([]ParsedMessage, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
+	}
+	if agent == "" {
+		agent = AgentCodex
 	}
 	origin, ok, err := ReadCodexForkOrigin(ctx, path)
 	if err != nil || !ok || origin.BaseRolloutID != "" {
@@ -192,7 +204,7 @@ func CodexForkReplayMessages(
 	// A nil parent-turn resolver keeps the builder's own fork gate
 	// disarmed: this scan feeds it only replayed records and wants
 	// them collected, not suppressed.
-	b := newCodexSessionBuilder(AgentCodex, false, nil, sink)
+	b := newCodexSessionBuilder(agent, false, nil, sink)
 
 	// The stored path can name the form of the rollout that is gone, since
 	// Codex compresses a rollout in place after a while.
@@ -284,6 +296,9 @@ func CodexForkReplayMessages(
 	}
 	if !sawForkMeta || !usable {
 		return nil, false, nil
+	}
+	if err := b.flushPendingAgentResultsContext(ctx); err != nil {
+		return nil, false, err
 	}
 	sink.Finalize()
 	return sink.Messages(), true, nil
