@@ -223,7 +223,7 @@
 
 ## Batch C：解析器谱系、多跳 Raw Capture、Codex 分叉回放与回滚对账（Channel 2）
 
-### - [x] `M-02` [Batch C] [Parser · Medium] Claude `derived-from` `via:"fork"`（`recordedForkParent`）在 `opts.siblingLineage == false`（HTTP 上传与 S3 物化转录）或记录越过头部嗅探窗口且无 `launcherSessionID` 时被忽略（PR #131）
+### - [x] `M-02` [Batch C] [Parser · Medium] Claude `derived-from` `via:"fork"`（`recordedForkParent`）在 `opts.siblingLineage == false`（HTTP 上传与 S3 物化转录）或记录越过头部嗅探窗口且无 `launcherSessionID` 时被忽略（PR #131、#132）
 - **来源 PR**：PR `#105`（`92fea637d`）
 - **位置**：
   - `internal/parser/claude.go:162-168,600-608,658-671`（`claudeResolveSiblingLineage` 调用门控、`recordedForkParent` 提取、`replayParentID` 分支选择）
@@ -240,7 +240,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/parser ./internal/db -run 'TestClaude|TestParsedOutputMatchesDataVersion|TestDataVersion' -count=1`
 
-### - [x] `M-03` [Batch C] [Parser / Raw Capture · Medium] Antigravity CLI 托管原始采集（`planRawCapture`）遗漏多跳 `/fork` / `/branch` / `/btw` 工作区继承所需的中间祖先 `.db` 文件（PR #131）
+### - [x] `M-03` [Batch C] [Parser / Raw Capture · Medium] Antigravity CLI 托管原始采集（`planRawCapture`）遗漏多跳 `/fork` / `/branch` / `/btw` 工作区继承所需的中间祖先 `.db` 文件（PR #131、#132）
 - **来源 PR**：PR `#105`（`92fea637d`）
 - **位置**：
   - `internal/parser/antigravity_cli_raw_capture.go:80-121`（`planRawCapture`）
@@ -255,7 +255,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/parser ./internal/rawderive -run 'TestAntigravityCLI' -count=1`
 
-### - [x] `M-04` [Batch C] [Parser / Service · Medium] Codex 分叉上下文回放与 `history_base` 拼接硬编码 `AgentCodex` / `"codex:"`，且在 EOF 漏调 `flushPendingAgentResultsContext`（PR #131）
+### - [x] `M-04` [Batch C] [Parser / Service · Medium] Codex 分叉上下文回放与 `history_base` 拼接硬编码 `AgentCodex` / `"codex:"`，且在 EOF 漏调 `flushPendingAgentResultsContext`（PR #131、#132）
 - **来源 PR**：PR `#105`（`92fea637d`）
 - **位置**：
   - `internal/service/codex_fork_context.go:12,22-25,67-90,122-130`（`codexSessionIDPrefix`、`forkContextLink`、`codexRolloutSession`、`codexForkReplayMessages`）
@@ -271,7 +271,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/parser ./internal/service -run 'TestCodexFork' -count=1`
 
-### - [x] `L-02` [Batch C] [Parser / Sync · Low] Codex 分叉 `rolledBackOrigins` 将自身刚发出的隐藏仅用量行也标为已回滚，导致后续 `reconcileCodexFork` 丢弃其 `retainedEvents` 与已证实的 `TokenUsage` 回退（PR #131）
+### - [x] `L-02` [Batch C] [Parser / Sync · Low] Codex 分叉 `rolledBackOrigins` 将自身刚发出的隐藏仅用量行也标为已回滚，导致后续 `reconcileCodexFork` 丢弃其 `retainedEvents` 与已证实的 `TokenUsage` 回退（PR #131、#132）
 - **来源 PR**：PR `#105`（`92fea637d`）
 - **位置**：
   - `internal/parser/codex.go:423-435,506-537`（`rolledBackLines` 分支、`processRolledBack`）

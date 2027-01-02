@@ -887,9 +887,11 @@ CREATE INDEX IF NOT EXISTS idx_provider_freshness_updated_at
 // (264: honor Claude recorded derived-from fork links in uploads, materialized
 // files, and late records, and keep Codex rolled-back hidden usage rows out of
 // rolledBackOrigins for fork reconciliation. Unscoped.)
+// (265: honor later Claude derived-from clear/self transitions and exclude
+// late-recorded descendants from background-fork sibling election. Unscoped.)
 const (
 	codexUsageClassificationDataVersion = 204
-	dataVersion                         = 264
+	dataVersion                         = 265
 )
 
 const archiveOnlyVersionBase = 1 << 20

@@ -3,6 +3,7 @@ package parser
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -56,6 +57,18 @@ func prependDerivedFrom(t *testing.T, path string, links ...string) {
 	id = id[:len(id)-len(".jsonl")]
 	record := lineageDerivedFromLine(id, links...) + "\n"
 	require.NoError(t, os.WriteFile(path, append([]byte(record), content...), 0o644))
+}
+
+// appendDerivedFrom writes a late derived-from record after the transcript's
+// chain entries, outside the leading head-sniff window.
+func appendDerivedFrom(t *testing.T, path string, links ...string) {
+	t.Helper()
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	id := filepath.Base(path)
+	id = id[:len(id)-len(".jsonl")]
+	record := lineageDerivedFromLine(id, links...) + "\n"
+	require.NoError(t, os.WriteFile(path, append(content, []byte(record)...), 0o644))
 }
 
 // A handoff that was later forked shares nearly all of its history with
@@ -112,6 +125,48 @@ func TestClaudeForkOfHandoffFamilyHasNoParentCycle(t *testing.T) {
 			record: func(t *testing.T, paths map[string]string) {
 				t.Helper()
 				prependDerivedFrom(t, paths[ptrFork2ID], "fork:"+ptrContID)
+			},
+			wantParents: map[string]string{
+				ptrOrigID: "", ptrFork1ID: ptrOrigID,
+				ptrContID: ptrOrigID, ptrFork2ID: ptrContID,
+			},
+			wantRels: map[string]RelationshipType{
+				ptrFork1ID: RelFork, ptrContID: RelContinuation,
+				ptrFork2ID: RelFork,
+			},
+		},
+		{
+			// A late derived-from record on the newest fork must rule it
+			// out as an ancestor of the unrecorded handoff, just like a
+			// leading record.
+			name: "only the newest fork records its parent late",
+			opts: ptrFamilyOpts{trailingTurn: true},
+			record: func(t *testing.T, paths map[string]string) {
+				t.Helper()
+				appendDerivedFrom(t, paths[ptrFork2ID], "fork:"+ptrContID)
+			},
+			wantParents: map[string]string{
+				ptrOrigID: "", ptrFork1ID: ptrOrigID,
+				ptrContID: ptrOrigID, ptrFork2ID: ptrContID,
+			},
+			wantRels: map[string]RelationshipType{
+				ptrFork1ID: RelFork, ptrContID: RelContinuation,
+				ptrFork2ID: RelFork,
+			},
+		},
+		{
+			// Even when the late-recorded descendant carries no bg stamp
+			// (so reverse content election cannot catch the cycle), the
+			// unrecorded handoff must not elect its own descendant.
+			name: "non-bg descendant records its parent late",
+			opts: ptrFamilyOpts{trailingTurn: true},
+			record: func(t *testing.T, paths map[string]string) {
+				t.Helper()
+				raw, err := os.ReadFile(paths[ptrFork2ID])
+				require.NoError(t, err)
+				stripped := strings.ReplaceAll(string(raw), `"sessionKind":"bg",`, "")
+				require.NoError(t, os.WriteFile(paths[ptrFork2ID], []byte(stripped), 0o644))
+				appendDerivedFrom(t, paths[ptrFork2ID], "fork:"+ptrContID)
 			},
 			wantParents: map[string]string{
 				ptrOrigID: "", ptrFork1ID: ptrOrigID,

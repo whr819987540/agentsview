@@ -83,6 +83,15 @@ func (p *antigravityCLIProvider) planRawCapture(ctx context.Context, source Sour
 	if !rawCapturePathWithin(root, srcResolved) {
 		return RawCapturePlan{}, rawCaptureOmittedSourceError{src.Path + " leaves the instance root"}
 	}
+	if strings.HasSuffix(src.Path, ".db") {
+		escaping, err := antigravityCLISQLiteSidecarEscape(root, src.Path)
+		if err != nil {
+			return RawCapturePlan{}, err
+		}
+		if escaping != "" {
+			return RawCapturePlan{}, rawCaptureOmittedSourceError{escaping + " leaves the instance root"}
+		}
+	}
 	plan := RawCapturePlan{ConfiguredRoot: source.ConfiguredRoot, CaptureRoot: root, SourceKey: source.Key}
 	id := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(src.Path), ".db"), ".pb")
 	paths := append([]string{src.Path}, antigravityCLICompanionPaths(src.Path)...)
@@ -236,6 +245,9 @@ func antigravityCLIForkAncestorPaths(
 		if linkErr != nil || !rawCapturePathWithin(resolvedRoot, resolved) {
 			break
 		}
+		if escaping, sidecarErr := antigravityCLISQLiteSidecarEscape(resolvedRoot, parentPath); sidecarErr != nil || escaping != "" {
+			break
+		}
 		parentFork, loadErr := loadAntigravityCLIForkFromPath(ctx, parentPath, cur)
 		if loadErr != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -250,6 +262,32 @@ func antigravityCLIForkAncestorPaths(
 		cur = parentFork.parentID
 	}
 	return out, nil //nolint:nilerr // Missing, escaping, or unreadable ancestor DB stops fork traversal cleanly.
+}
+
+// antigravityCLISQLiteSidecarEscape reports any existing SQLite WAL or rollback
+// journal sibling of dbPath whose symlink target escapes resolvedRoot.
+func antigravityCLISQLiteSidecarEscape(resolvedRoot, dbPath string) (string, error) {
+	for _, suffix := range []string{"-wal", "-journal"} {
+		sidecar := dbPath + suffix
+		info, err := os.Lstat(sidecar)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		resolved, err := filepath.EvalSymlinks(sidecar)
+		if err != nil {
+			if info.Mode()&os.ModeSymlink == 0 && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return "", err
+		}
+		if !rawCapturePathWithin(resolvedRoot, resolved) {
+			return sidecar, nil
+		}
+	}
+	return "", nil
 }
 
 // antigravityCLIRawCapturePath selects the formats supported by hosted capture.

@@ -345,7 +345,7 @@ func claudeSniffHeadLines(
 		uuid := gjson.GetBytes(lineBytes, "uuid").Str
 		if uuid == "" {
 			if gjson.GetBytes(lineBytes, "type").Str == "derived-from" {
-				if id := claudeDerivedFromForkParent(lineBytes); id != "" {
+				if id, changed := claudeDerivedFromForkTransition(lineBytes); changed {
 					sniff.forkParentID = id
 				}
 			}
@@ -374,30 +374,75 @@ func claudeSniffHeadLines(
 	return sniff, lr.bytesRead, nil
 }
 
-// claudeDerivedFromForkParent returns the session a version 1
-// derived-from record names as forked from. The record lists inherited
-// links before its own, so the last via:"fork" entry is the nearest
-// ancestor, unless a later via:"clear" entry started unrelated work.
-// Other via values (compact, resume, subprocess) are not transitions
-// between conversations.
-func claudeDerivedFromForkParent(line []byte) string {
+// claudeDerivedFromForkTransition evaluates a single version 1 derived-from
+// record for fork/clear transitions. changed is true when the record lists at
+// least one via:"fork" or via:"clear" entry, so a later via:"clear" record
+// clears an earlier fork parent while non-fork records (subprocess, compact,
+// resume, or unsupported versions) leave it intact.
+func claudeDerivedFromForkTransition(line []byte) (parent string, changed bool) {
 	if gjson.GetBytes(line, "v").Raw != "1" {
-		return ""
+		return "", false
 	}
-	var parent string
 	gjson.GetBytes(line, "sessions").ForEach(func(_, s gjson.Result) bool {
 		switch s.Get("via").Str {
 		case "fork":
 			parent = s.Get("id").Str
+			changed = true
 		case "clear":
 			parent = ""
+			changed = true
 		}
 		return true
 	})
-	if !IsValidSessionID(parent) {
-		return ""
+	if !changed {
+		return "", false
 	}
-	return strings.Clone(parent)
+	if !IsValidSessionID(parent) {
+		return "", true
+	}
+	return strings.Clone(parent), true
+}
+
+var claudeDerivedFromMarker = []byte(`"derived-from"`)
+
+// claudeFileRecordedForkParent returns the effective fork parent named by
+// version 1 derived-from records anywhere in path, or "" when none holds, a
+// later record cleared it, or it names the transcript itself.
+func claudeFileRecordedForkParent(ctx context.Context, path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		// Unavailable optional lineage metadata yields no lineage hint.
+		return "", nil
+	}
+	defer f.Close()
+	lr := newLineReaderContext(ctx, f, maxLineSize)
+	defer releaseLineReader(lr)
+	var parent string
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		lineBytes, ok := lr.nextBytes()
+		if !ok {
+			break
+		}
+		if !bytes.Contains(lineBytes, claudeDerivedFromMarker) || !gjson.ValidBytes(lineBytes) {
+			continue
+		}
+		if gjson.GetBytes(lineBytes, "type").Str != "derived-from" {
+			continue
+		}
+		if id, changed := claudeDerivedFromForkTransition(lineBytes); changed {
+			parent = id
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if parent == strings.TrimSuffix(filepath.Base(path), ".jsonl") {
+		return "", nil
+	}
+	return parent, nil
 }
 
 // claudeRecordedForkParent returns the fork parent the head of path
@@ -648,6 +693,11 @@ func claudeScanUUIDs(
 		if claudeIsForkSourceNotice(lineBytes, entryType) {
 			marks.forkSourceAt = append(marks.forkSourceAt, uuidLines)
 		}
+		if entryType == "derived-from" {
+			if id, changed := claudeDerivedFromForkTransition(lineBytes); changed {
+				marks.forkParentID = id
+			}
+		}
 		if uuid == "" {
 			if uuidLines > 0 && !interrupted {
 				interrupted = true
@@ -656,11 +706,6 @@ func claudeScanUUIDs(
 			if entryType == "continued-in" {
 				if id := gjson.GetBytes(lineBytes, "continuedInSessionId").Str; id != "" {
 					marks.continuedIn = append(marks.continuedIn, strings.Clone(id))
-				}
-			}
-			if entryType == "derived-from" {
-				if id := claudeDerivedFromForkParent(lineBytes); id != "" {
-					marks.forkParentID = id
 				}
 			}
 			continue
@@ -696,8 +741,13 @@ func claudeLineageCaptureSiblings(ctx context.Context, path string) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	// A recorded fork reads only the transcript its record names.
-	if parentID := claudeRecordedForkParent(path, self); parentID != "" {
+	// A recorded fork reads only the transcript its record names, including
+	// when the derived-from record appears past the head-sniff window.
+	parentID, err := claudeFileRecordedForkParent(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	if parentID != "" {
 		if parentPath := claudeFindForkParentTranscript(path, parentID); parentPath != "" {
 			return []string{parentPath}, nil
 		}
@@ -875,6 +925,18 @@ func claudeResolveSiblingLineage(
 		if !complete {
 			continue
 		}
+		// Apply the same recorded-fork exclusion to siblings whose
+		// derived-from record appeared past the head-sniff window so an
+		// unrecorded background fork cannot elect its own descendant.
+		candidateRecordedParent := marks.forkParentID
+		if candidateRecordedParent == c.stem {
+			candidateRecordedParent = ""
+		}
+		if candidateRecordedParent == forkStem ||
+			(candidateRecordedParent != "" &&
+				c.stem != self.compactSourceID && c.stem != copySource) {
+			continue
+		}
 		run := 0
 		for _, uuid := range forkSeq {
 			if _, ok := set[uuid]; !ok {
@@ -972,7 +1034,11 @@ func (c *claudeLineageScore) electsByContent(
 	ctx context.Context, self claudeHeadSniff, forkStem string,
 	forkUUIDs map[string]struct{},
 ) (bool, error) {
-	if !c.sniff.ok || !c.sniff.rootIsBG || c.sniff.forkParentID != "" ||
+	recordedParent := c.marks.forkParentID
+	if recordedParent == c.stem {
+		recordedParent = ""
+	}
+	if !c.sniff.ok || !c.sniff.rootIsBG || recordedParent != "" ||
 		c.marks.namesChild(forkStem) || c.backRun == 0 ||
 		c.backRun > c.marks.contiguous {
 		return false, nil
@@ -1018,12 +1084,6 @@ func claudeResolveRecordedForkLineage(
 	if err != nil {
 		return nil, err
 	}
-	if parentSniff.forkParentID == selfStem && selfStem < parentID {
-		// Two transcripts that each record the other as their fork
-		// parent would form a cycle. Only the larger stem keeps its
-		// link, as the election does for equal-set twins.
-		return nil, nil
-	}
 	parentUUIDs := make(map[string]struct{})
 	parentMarks, complete, err := claudeScanUUIDs(ctx, parentPath, func(uuid string) {
 		parentUUIDs[uuid] = struct{}{}
@@ -1032,6 +1092,12 @@ func claudeResolveRecordedForkLineage(
 		return nil, err
 	}
 	if !complete {
+		if parentSniff.forkParentID == selfStem && selfStem < parentID {
+			// Two transcripts that each record the other as their fork
+			// parent would form a cycle. Only the larger stem keeps its
+			// link, as the election does for equal-set twins.
+			return nil, nil
+		}
 		return plan, nil
 	}
 	if parentMarks.forkParentID == selfStem && selfStem < parentID {

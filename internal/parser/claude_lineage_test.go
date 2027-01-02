@@ -1763,4 +1763,66 @@ func TestClaudeLateDerivedFromForkLinksAndTrims(t *testing.T) {
 		require.Len(t, bRes, 1)
 		assert.Equal(t, "a-fork", bRes[0].Session.ParentSessionID)
 	})
+
+	t.Run("raw capture siblings include parent of late derived-from fork", func(t *testing.T) {
+		t.Parallel()
+		origPath, forkPath := writeLineageFixture(t,
+			"orig-1111.jsonl", compactedOriginalContent(),
+			"fork-2222.jsonl", nonBGCompacted+lineageDerivedFromLine("fork-2222", "fork:orig-1111")+"\n",
+		)
+		siblings, err := claudeLineageCaptureSiblings(t.Context(), forkPath)
+		require.NoError(t, err)
+		assert.Equal(t, []string{origPath}, siblings)
+	})
+
+	t.Run("later derived-from clear record clears earlier fork parent", func(t *testing.T) {
+		t.Parallel()
+		for name, content := range map[string]string{
+			"two leading records": lineageDerivedFromLine("fork-2222", "fork:orig-1111") + "\n" +
+				lineageDerivedFromLine("fork-2222", "clear:fork-2222") + "\n" + nonBGCompacted,
+			"leading fork then late clear": lineageDerivedFromLine("fork-2222", "fork:orig-1111") + "\n" +
+				nonBGCompacted + lineageDerivedFromLine("fork-2222", "clear:fork-2222") + "\n",
+			"leading fork then late self-fork": lineageDerivedFromLine("fork-2222", "fork:orig-1111") + "\n" +
+				nonBGCompacted + lineageDerivedFromLine("fork-2222", "fork:fork-2222") + "\n",
+		} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				_, forkPath := writeLineageFixture(t,
+					"orig-1111.jsonl", compactedOriginalContent(),
+					"fork-2222.jsonl", content,
+				)
+				results, _, err := claudeParseFile(t.Context(),
+					forkPath, "my_app", "local", claudeParseOptions{siblingLineage: true},
+				)
+				require.NoError(t, err)
+				require.Len(t, results, 1)
+				assert.Empty(t, results[0].Session.ParentSessionID)
+				assert.Equal(t, RelNone, results[0].Session.RelationshipType)
+				assert.Len(t, results[0].Messages, 4)
+
+				siblings, err := claudeLineageCaptureSiblings(t.Context(), forkPath)
+				require.NoError(t, err)
+				assert.Empty(t, siblings)
+			})
+		}
+	})
+
+	t.Run("later non-fork derived-from subprocess record preserves earlier fork parent", func(t *testing.T) {
+		t.Parallel()
+		forkContent := nonBGCompacted +
+			lineageDerivedFromLine("fork-2222", "fork:orig-1111") + "\n" +
+			`{"type":"derived-from","v":1,"sessions":[{"id":"launcher-9999","via":"subprocess","started":"other-session"}]}` + "\n"
+		_, forkPath := writeLineageFixture(t,
+			"orig-1111.jsonl", compactedOriginalContent(),
+			"fork-2222.jsonl", forkContent,
+		)
+		results, _, err := claudeParseFile(t.Context(),
+			forkPath, "my_app", "local", claudeParseOptions{siblingLineage: true},
+		)
+		require.NoError(t, err)
+		require.Len(t, results, 1)
+		assert.Equal(t, "orig-1111", results[0].Session.ParentSessionID)
+		assert.Equal(t, RelFork, results[0].Session.RelationshipType)
+		assert.Equal(t, []string{"fork question", "fork answer"}, ownLines(results))
+	})
 }

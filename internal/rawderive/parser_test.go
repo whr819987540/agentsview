@@ -655,6 +655,74 @@ func TestProviderParserHostedParseMatchesLocalBackgroundForkLineage(t *testing.T
 		"the hosted session must keep the captured client path")
 }
 
+func TestProviderParserHostedParseMatchesLocalLateDerivedFromFork(t *testing.T) {
+	t.Parallel()
+	clientRoot := t.TempDir()
+	projectDir := filepath.Join(clientRoot, "demo-project")
+	require.NoError(t, os.MkdirAll(projectDir, 0o755))
+	origContent := strings.Join([]string{
+		`{"type":"user","uuid":"c1","parentUuid":null,"timestamp":"2026-01-01T10:00:00Z","sessionId":"orig-1111","cwd":"/work/project","message":{"content":"first question"}}`,
+		`{"type":"assistant","uuid":"a1","parentUuid":"c1","timestamp":"2026-01-01T10:00:05Z","sessionId":"orig-1111","cwd":"/work/project","message":{"id":"msg_a1","content":[{"type":"text","text":"first answer"}]}}`,
+	}, "\n") + "\n"
+	forkContent := strings.Join([]string{
+		`{"type":"user","uuid":"c1","parentUuid":null,"timestamp":"2026-01-01T10:00:00Z","sessionId":"fork-2222","cwd":"/work/project","message":{"content":"first question"}}`,
+		`{"type":"assistant","uuid":"a1","parentUuid":"c1","timestamp":"2026-01-01T10:00:05Z","sessionId":"fork-2222","cwd":"/work/project","message":{"id":"msg_a1","content":[{"type":"text","text":"first answer"}]}}`,
+		`{"type":"derived-from","v":1,"sessionId":"fork-2222","sessions":[{"type":"claude_code_session","id":"orig-1111","via":"fork"}]}`,
+		`{"type":"user","uuid":"u2","parentUuid":"a1","timestamp":"2026-01-01T11:00:00Z","sessionId":"fork-2222","cwd":"/work/project","message":{"content":"fork question"}}`,
+		`{"type":"assistant","uuid":"a2","parentUuid":"u2","timestamp":"2026-01-01T11:00:05Z","sessionId":"fork-2222","cwd":"/work/project","message":{"id":"msg_a2","content":[{"type":"text","text":"fork answer"}]}}`,
+	}, "\n") + "\n"
+	origPath := filepath.Join(projectDir, "orig-1111.jsonl")
+	forkPath := filepath.Join(projectDir, "fork-2222.jsonl")
+	require.NoError(t, os.WriteFile(origPath, []byte(origContent), 0o644))
+	require.NoError(t, os.WriteFile(forkPath, []byte(forkContent), 0o644))
+
+	localProvider, ok := parser.NewProvider(parser.AgentClaude, parser.ProviderConfig{
+		Roots: []string{clientRoot}, Machine: "hosted-worker",
+	})
+	require.True(t, ok)
+	sources, err := localProvider.Discover(t.Context())
+	require.NoError(t, err)
+	var forkSource parser.SourceRef
+	for _, s := range sources {
+		if strings.HasSuffix(s.Key, "fork-2222.jsonl") {
+			forkSource = s
+		}
+	}
+	require.NotEmpty(t, forkSource.Key)
+	localOutcome, err := localProvider.Parse(t.Context(), parser.ParseRequest{
+		Source: forkSource, Fingerprint: parser.SourceFingerprint{Key: forkPath},
+		Machine: "hosted-worker",
+	})
+	require.NoError(t, err)
+	require.Len(t, localOutcome.Results, 1)
+	localSession := localOutcome.Results[0].Result.Session
+	require.Equal(t, "orig-1111", localSession.ParentSessionID)
+	require.Len(t, localOutcome.Results[0].Result.Messages, 2)
+
+	manifest, objects := manifestFromCapturePlan(t, parser.AgentClaude, localProvider, forkSource)
+	require.Len(t, manifest.Manifest.Entries, 2,
+		"late derived-from raw capture must bundle the recorded parent transcript")
+	materialized, err := (Materializer{
+		Store: &materializerStore{objects: objects}, BaseDir: t.TempDir(), MaxTotalBytes: 1 << 20,
+	}).Materialize(t.Context(), manifest)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, materialized.Cleanup()) })
+	dispatch, err := NewProviderParser(parser.ProviderFactories(), "hosted-worker")
+	require.NoError(t, err)
+
+	hosted, err := dispatch.Parse(t.Context(), manifest, materialized)
+	require.NoError(t, err)
+	require.Len(t, hosted.Outcome.Results, 1)
+	hostedRes := hosted.Outcome.Results[0].Result
+	assert.Equal(t, "orig-1111", hostedRes.Session.ParentSessionID)
+	assert.Equal(t, parser.RelFork, hostedRes.Session.RelationshipType)
+	require.NotNil(t, hostedRes.Session.ForkPointUUID)
+	assert.Equal(t, "a1", *hostedRes.Session.ForkPointUUID)
+	require.Len(t, hostedRes.Messages, 2)
+	assert.Equal(t, "fork question", hostedRes.Messages[0].Content)
+	assert.Equal(t, "fork answer", hostedRes.Messages[1].Content)
+}
+
 func TestProviderParserHostedParseMatchesLocalCodexForkLineage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

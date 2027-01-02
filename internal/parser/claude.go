@@ -594,26 +594,32 @@ func claudeParseFile(
 		if id := claudeDerivedFromLauncher(record, sessionID); id != "" {
 			launcherSessionID = id
 		}
-		if id := claudeDerivedFromForkParent(record); id != "" && id != sessionID {
+		if id, changed := claudeDerivedFromForkTransition(record); changed {
 			recordedForkParent = id
 		}
+	}
+	if recordedForkParent == sessionID {
+		recordedForkParent = ""
 	}
 	if launcherSessionID != "" {
 		parentSessionID = launcherSessionID
 	}
 
-	// If a full scan found a recorded derived-from fork parent that the
-	// leading head sniff did not already resolve (for example past the
-	// 256-line sniff window or after the first chain entry), resolve
-	// sibling recorded-fork lineage now so prefix trimming, continued-in
-	// classification, and cycle breaking match leading records.
+	// If a full scan found a recorded derived-from fork parent that differs
+	// from the leading head sniff (for example past the 256-line sniff window,
+	// after the first chain entry, or cleared by a later via:"clear" / self
+	// record), reconcile sibling recorded-fork lineage now so prefix trimming,
+	// continued-in classification, and cycle breaking match leading records.
 	recordedForkRejected := (opts.lineageResolved && lineage == nil) ||
 		(headRecordedParent != "" && recordedForkParent == headRecordedParent && lineage == nil)
 	if opts.siblingLineage && !opts.lineageResolved &&
-		recordedForkParent != "" && recordedForkParent != headRecordedParent {
-		plan, err := claudeResolveRecordedForkLineage(ctx, path, recordedForkParent)
-		if err != nil {
-			return nil, nil, err
+		recordedForkParent != headRecordedParent {
+		var plan *claudeLineagePlan
+		if recordedForkParent != "" {
+			plan, err = claudeResolveRecordedForkLineage(ctx, path, recordedForkParent)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		prevReplay := 0
 		if lineage != nil {
@@ -623,16 +629,16 @@ func claudeParseFile(
 		if plan != nil {
 			nextReplay = plan.replayCount
 		}
-		if prevReplay != nextReplay {
+		if prevReplay != nextReplay || (lineage != nil && plan == nil) {
 			retryOpts := opts
 			retryOpts.lineageResolved = true
 			retryOpts.resolvedLineage = plan
 			return claudeParseFile(ctx, path, project, machine, retryOpts)
 		}
 		lineage = plan
-		if plan == nil {
+		if plan == nil && recordedForkParent != "" {
 			recordedForkRejected = true
-		} else if launcherSessionID == "" {
+		} else if plan != nil && launcherSessionID == "" {
 			parentSessionID = plan.parentSessionID
 		}
 	}
