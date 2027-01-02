@@ -679,4 +679,32 @@ describe("RouterStore", () => {
 
     expect(href).toBe("/sessions/abc-123?starred=true");
   });
+
+  it("increments popstateSeq only on popstate events", () => {
+    setURL("/sessions/child-session");
+    store = new RouterStore();
+    expect(store.popstateSeq).toBe(0);
+
+    store.navigate("usage");
+    store.replaceParams({ window_days: "30" });
+    expect(store.popstateSeq).toBe(0);
+
+    setURL("/sessions/child-session");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(store.popstateSeq).toBe(1);
+  });
+
+  it("preserves explicit historyState in replaceParams and clears it by default", () => {
+    setURL("/sessions/child-session");
+    store = new RouterStore();
+
+    store.replaceParams(
+      { date_from: "2026-06-01", date_to: "2026-06-30" },
+      { historyState: { agentsviewSessionFilterOrigin: "bare" } },
+    );
+    expect(window.history.state).toEqual({ agentsviewSessionFilterOrigin: "bare" });
+
+    store.replaceParams({ project: "chosen" });
+    expect(window.history.state).toBeNull();
+  });
 });

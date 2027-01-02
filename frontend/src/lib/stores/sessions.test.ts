@@ -499,8 +499,57 @@ describe("SessionsStore", () => {
       expect(store.filters.project).toBe("");
       expect(store.filters.agent).toBe("");
       expect(store.activeSessionId).toBe("session-a");
+      expect(store.filterPersistenceHeld).toBe(true);
       await store.load();
       expect(localStorage.getItem("session-filters")).toBe(saved);
+    });
+
+    it("preserves the persistence hold when seeding panel dates on a bare deep link", async () => {
+      const saved = JSON.stringify({
+        version: 2,
+        project: "saved-project",
+        agent: "codex",
+      });
+      localStorage.setItem("session-filters", saved);
+      const store = createSessionsStore();
+      store.resetFiltersForRoot({ preserveActiveSession: true });
+
+      store.applyPanelDateFilters({ date_from: "2026-06-01", date_to: "2026-06-30" }, null, {
+        preservePersistenceHold: true,
+      });
+
+      expect(store.filters.dateFrom).toBe("2026-06-01");
+      expect(store.filters.dateTo).toBe("2026-06-30");
+      expect(store.filterPersistenceHeld).toBe(true);
+      expect(localStorage.getItem("session-filters")).toBe(saved);
+
+      // Re-applying identical date filters or reloading keeps the hold intact.
+      store.applyPanelDateFilters({ date_from: "2026-06-01", date_to: "2026-06-30" }, null);
+      await store.load();
+      expect(store.filterPersistenceHeld).toBe(true);
+      expect(localStorage.getItem("session-filters")).toBe(saved);
+
+      // Diverging any filter releases the hold and persists the updated selection.
+      store.filters.project = "chosen-project";
+      expect(store.filterPersistenceHeld).toBe(false);
+      await store.load();
+      expect(JSON.parse(localStorage.getItem("session-filters") ?? "{}")).toMatchObject({
+        project: "chosen-project",
+        dateFrom: "2026-06-01",
+        dateTo: "2026-06-30",
+        version: 2,
+      });
+    });
+
+    it("can preserve the active session when applying URL filter params", () => {
+      const store = createSessionsStore();
+      store.selectSession("session-a");
+
+      store.initFromParams({ project: "chosen-project" }, { preserveActiveSession: true });
+
+      expect(store.filters.project).toBe("chosen-project");
+      expect(store.activeSessionId).toBe("session-a");
+      expect(store.filterPersistenceHeld).toBe(false);
     });
 
     it("should fall back to defaults on corrupted localStorage", () => {

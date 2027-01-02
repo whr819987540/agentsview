@@ -96,6 +96,7 @@ export class RouterStore {
   params: Record<string, string> = $state({});
   sessionId: string | null = $state(null);
   isRootPath: boolean = $state(false);
+  popstateSeq: number = $state(0);
   #onPopState: () => void;
   #stickyParams: Record<string, string>;
 
@@ -120,6 +121,7 @@ export class RouterStore {
       this.sessionId = parsed.sessionId;
       this.isRootPath = parsed.isRootPath;
       this.#replaceSticky(parsed.params);
+      this.popstateSeq += 1;
     };
     window.addEventListener("popstate", this.#onPopState);
   }
@@ -252,7 +254,7 @@ export class RouterStore {
   }
 
   /** Update query params without creating a history entry. */
-  replaceParams(params: Record<string, string>) {
+  replaceParams(params: Record<string, string>, options?: { historyState?: unknown }) {
     const path = this.sessionId
       ? window.location.pathname.slice(getBasePath().length)
       : `/${this.route}`;
@@ -260,7 +262,8 @@ export class RouterStore {
     this.#updateSticky(params);
     this.params = { ...this.#stickyParams, ...params };
     this.isRootPath = false;
-    window.history.replaceState(null, "", url);
+    const nextState = options && "historyState" in options ? options.historyState : null;
+    window.history.replaceState(nextState, "", url);
   }
 }
 

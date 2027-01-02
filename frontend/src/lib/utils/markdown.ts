@@ -548,6 +548,11 @@ function nextScannerToken(
         };
       }
     }
+    let tildeEnd = offset + 1;
+    while (tildeEnd < end && src[tildeEnd] === "~") {
+      tildeEnd += 1;
+    }
+    return { kind: "ignored", start: offset, end: tildeEnd };
   }
 
   if (src[offset] === "<") {

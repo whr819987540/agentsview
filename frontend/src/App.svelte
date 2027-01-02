@@ -379,15 +379,50 @@
     return params;
   }
 
+  const SESSION_FILTER_ORIGIN_STATE_KEY = "agentsviewSessionFilterOrigin";
+  type SessionFilterOrigin = "bare" | "saved";
+
+  function readSessionFilterOrigin(state: unknown): SessionFilterOrigin | null {
+    if (!state || typeof state !== "object") return null;
+    const value = (state as Record<string, unknown>)[
+      SESSION_FILTER_ORIGIN_STATE_KEY
+    ];
+    return value === "bare" || value === "saved" ? value : null;
+  }
+
+  function withSessionFilterOrigin(
+    state: unknown,
+    origin: SessionFilterOrigin,
+  ): Record<string, unknown> {
+    const base =
+      state && typeof state === "object" && !Array.isArray(state)
+        ? { ...(state as Record<string, unknown>) }
+        : {};
+    base[SESSION_FILTER_ORIGIN_STATE_KEY] = origin;
+    return base;
+  }
+
+  function stampSessionFilterOrigin(origin: SessionFilterOrigin): void {
+    const currentUrl =
+      window.location.pathname + window.location.search + window.location.hash;
+    window.history.replaceState(
+      withSessionFilterOrigin(window.history.state, origin),
+      "",
+      currentUrl,
+    );
+  }
+
   function applySessionDateState(
     state: PanelDateState,
     routeParams: Record<string, string>,
+    options: { preservePersistenceHold?: boolean } = {},
   ): Record<string, string> | null {
     const dateParams = panelDateToSessionFilterParams(state);
     if (Object.keys(dateParams).length === 0) return null;
     sessions.applyPanelDateFilters(
       dateParams,
       state.mode === "rolling" ? state.windowDays ?? null : null,
+      options,
     );
     const params = { ...routeParams };
     for (const key of [
@@ -424,6 +459,24 @@
     return state ? applySessionDateState(state, routeParams) : null;
   }
 
+  function bareSessionEntryDateParams(
+    routeParams: Record<string, string>,
+  ): Record<string, string> | null {
+    const explicitState = sessionParamsToPanelDate(routeParams);
+    if (explicitState) {
+      return applySessionDateState(explicitState, routeParams, {
+        preservePersistenceHold: true,
+      });
+    }
+    const shared = yokedDates.seedForPanel();
+    const state = shared ? rangeToPanelDate(shared) : null;
+    return state
+      ? applySessionDateState(state, routeParams, {
+          preservePersistenceHold: true,
+        })
+      : null;
+  }
+
   let lastDetailFilterParamsSignature: string | null = $state(null);
   let previousDateRestoreRoute: string | null = null;
   let previousRootLanding = false;
@@ -433,6 +486,8 @@
   let rootDetailExitDateRestorePending = $state(false);
   let previousSessionId: string | null = null;
   let previousActiveSessionId: string | null = null;
+  let lastPopstateSeq = router.popstateSeq;
+  let bareDeepLinkSeededParams: Record<string, string> | null = null;
 
   function clearRootDetailDateRestoreSuppressed(): void {
     rootDetailDateRestoreSuppressed = false;
@@ -442,6 +497,7 @@
   function clearRootFilterProvenance(): void {
     rootResetPending = false;
     rootDetailOpened = false;
+    bareDeepLinkSeededParams = null;
     clearRootDetailDateRestoreSuppressed();
   }
 
@@ -449,18 +505,19 @@
   // Only apply URL deep-link params (initFromParams) when the URL
   // actually contains filter keys — a bare /sessions preserves the
   // current store state (restored from localStorage), while the bare
-  // root landing (/) and an initial bare session deep-link
+  // root landing (/) and an initial or popped bare session deep-link
   // (/sessions/<id>) start unfiltered without overwriting saved
   // filters.
-  // Only track route and params — NOT sessionId.
+  // Track route, params, and popstateSeq — NOT sessionId.
   $effect.pre(() => {
     const route = router.route;
     const params = router.params;
+    const popstateSeq = router.popstateSeq;
     const hasSessionFilterParams =
       route === "sessions" && hasFilterParams(params);
     const rootLanding = router.isRootPath && !hasSessionFilterParams;
     const sessionFiltersDiverged = route !== "sessions" &&
-      Object.keys(sessionFilterRouteParams()).length > 0;
+      !sessions.filterPersistenceHeld;
     const enteringRootLanding = rootLanding && !previousRootLanding;
     const leavingRootLanding =
       previousRootLanding &&
@@ -476,42 +533,65 @@
     untrack(() => {
       let effectiveParams = params;
       const isInitialRoute = previousDateRestoreRoute === null;
+      const isPopState = popstateSeq !== lastPopstateSeq;
+      lastPopstateSeq = popstateSeq;
       previousDateRestoreRoute = route;
       previousRootLanding = rootLanding;
       const sid = router.sessionId;
+      const historyOrigin = readSessionFilterOrigin(window.history.state);
       const directRootToList = leavingRootLanding && sid === null;
       const enteringSessions = enteringSessionsRoute || directRootToList;
-      const enteringBareSessionDeepLink =
-        isInitialRoute &&
+      const returningToBareSessionDeepLink =
+        isPopState &&
         route === "sessions" &&
         sid !== null &&
-        !hasSessionFilterParams;
+        (historyOrigin === "bare" ||
+          (historyOrigin === null && !hasSessionFilterParams));
+      const enteringBareSessionDeepLink =
+        (isInitialRoute &&
+          route === "sessions" &&
+          sid !== null &&
+          !hasSessionFilterParams) ||
+        returningToBareSessionDeepLink;
+      const matchesBareSeededParams =
+        !isPopState &&
+        rootResetPending &&
+        bareDeepLinkSeededParams !== null &&
+        route === "sessions" &&
+        filterParamsEqual(params, bareDeepLinkSeededParams);
       const closingRootDetail =
         rootDetailOpened && previousSessionId !== null && sid === null &&
         route === "sessions";
       const openingRootDerivedDetail =
         rootResetPending && sid !== null && route === "sessions" &&
-        !hasSessionFilterParams &&
+        (!hasSessionFilterParams || matchesBareSeededParams) &&
         (wasRootLanding ||
           (wasSessionsRoute && previousSessionId === null));
       const enteringUnfilteredSessionDetail =
         rootResetPending && !wasRootLanding && enteringSessionsRoute &&
-        route === "sessions" && sid !== null && !hasSessionFilterParams;
+        route === "sessions" && sid !== null && !hasSessionFilterParams &&
+        !enteringBareSessionDeepLink;
       if (enteringRootLanding) {
         sessions.resetFiltersForRoot();
         rootResetPending = true;
         rootDetailOpened = false;
+        bareDeepLinkSeededParams = null;
         rootDetailDateRestoreSuppressed = false;
         rootDetailExitDateRestorePending = false;
       } else if (enteringBareSessionDeepLink) {
         sessions.resetFiltersForRoot({ preserveActiveSession: true });
         rootResetPending = true;
         rootDetailOpened = true;
+        bareDeepLinkSeededParams = null;
         rootDetailDateRestoreSuppressed = true;
         rootDetailExitDateRestorePending = false;
+        if (historyOrigin !== "bare") {
+          stampSessionFilterOrigin("bare");
+        }
       } else if (enteringUnfilteredSessionDetail) {
         sessions.restoreSavedFilters();
         clearRootFilterProvenance();
+        stampSessionFilterOrigin("saved");
       } else if (
         !rootLanding &&
         !hasSessionFilterParams &&
@@ -524,18 +604,38 @@
         sessions.restoreSavedFilters();
         clearRootFilterProvenance();
       } else if (hasSessionFilterParams) {
-        if (rootResetPending) {
-          effectiveParams = sessionEntryDateParams(params) ?? params;
-          if (!filterParamsEqual(params, effectiveParams)) {
-            router.replaceParams(effectiveParams);
+        if (!matchesBareSeededParams) {
+          if (rootResetPending) {
+            effectiveParams = sessionEntryDateParams(params) ?? params;
+            if (!filterParamsEqual(params, effectiveParams)) {
+              router.replaceParams(effectiveParams);
+            }
           }
+          clearRootFilterProvenance();
         }
+      } else if (
+        rootResetPending &&
+        bareDeepLinkSeededParams !== null &&
+        route === "sessions"
+      ) {
         clearRootFilterProvenance();
       } else if (rootResetPending && sessionFiltersDiverged) {
         clearRootFilterProvenance();
       }
+      if (
+        !enteringBareSessionDeepLink &&
+        !isPopState &&
+        enteringSessionsRoute &&
+        !wasRootLanding &&
+        route === "sessions" &&
+        sid !== null &&
+        !hasSessionFilterParams
+      ) {
+        stampSessionFilterOrigin("saved");
+      }
       if (leavingSessionsRoute) {
         rootDetailOpened = false;
+        bareDeepLinkSeededParams = null;
         rootDetailDateRestoreSuppressed = false;
         rootDetailExitDateRestorePending = false;
       } else if (openingRootDerivedDetail) {
@@ -545,7 +645,7 @@
       } else if (
         closingRootDetail &&
         !rootLanding &&
-        !hasSessionFilterParams
+        (!hasSessionFilterParams || matchesBareSeededParams)
       ) {
         rootDetailOpened = false;
         rootDetailDateRestoreSuppressed = true;
@@ -555,11 +655,25 @@
       if (
         route === "sessions" &&
         hasFilterParams(effectiveParams) &&
-        (!sid || enteringSessions)
+        !enteringBareSessionDeepLink &&
+        !matchesBareSeededParams &&
+        (!sid || enteringSessions || isPopState)
       ) {
-        sessions.initFromParams(effectiveParams);
+        sessions.initFromParams(effectiveParams, {
+          preserveActiveSession: isPopState && sid !== null,
+        });
       }
-      if (enteringSessions && !rootLanding) {
+      if (enteringBareSessionDeepLink) {
+        const entryParams = bareSessionEntryDateParams(effectiveParams);
+        if (entryParams) {
+          bareDeepLinkSeededParams = entryParams;
+          if (!filterParamsEqual(effectiveParams, entryParams)) {
+            router.replaceParams(entryParams, {
+              historyState: withSessionFilterOrigin(window.history.state, "bare"),
+            });
+          }
+        }
+      } else if (enteringSessions && !rootLanding) {
         const explicitState = sessionParamsToPanelDate(effectiveParams);
         if (explicitState) yokedDates.updateFromPanel(explicitState);
         const entryParams =
