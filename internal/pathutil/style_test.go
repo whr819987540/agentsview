@@ -17,11 +17,11 @@ func TestCleanPreservingStyle(t *testing.T) {
 		{"s3 multiple slashes", "S3://Bucket/Prefix///", "S3://Bucket/Prefix"},
 		{"s3 scheme only", "s3://", "s3://"},
 		{"posix clean", "/profiles/work/.codex-work/", "/profiles/work/.codex-work"},
-		{"posix dotdot", "/profiles/work/../other/sessions/", "/profiles/other/sessions"},
+		{"posix dotdot", "/profiles/work/../alt/sessions/", "/profiles/alt/sessions"},
 		{"posix root", "/", "/"},
 		{"windows drive", `C:\profiles\work\.codex-work\`, `C:\profiles\work\.codex-work`},
 		{"windows drive forward slash", `C:/profiles/work/.codex-work/`, `C:\profiles\work\.codex-work`},
-		{"windows drive dotdot", `C:\profiles\work\..\other\sessions\`, `C:\profiles\other\sessions`},
+		{"windows drive dotdot", `C:\profiles\work\..\alt\sessions\`, `C:\profiles\alt\sessions`},
 		{"windows drive root", `C:\`, `C:\`},
 		{"windows drive root slash", `C:/`, `C:\`},
 		{"windows unc", `\\fileserver\share\codex\`, `\\fileserver\share\codex`},
@@ -32,6 +32,7 @@ func TestCleanPreservingStyle(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			assert.Equal(t, tt.want, CleanPreservingStyle(tt.in))
 		})
 	}
@@ -114,6 +115,7 @@ func TestJoinDirBasePreservingStyle(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			joined := JoinPreservingStyle(tt.root, tt.elem)
 			assert.Equal(t, tt.wantJoin, joined)
 			assert.Equal(t, tt.wantDir, DirPreservingStyle(joined))

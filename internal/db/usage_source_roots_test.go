@@ -332,9 +332,10 @@ func TestUsageSourceRootsVirtualDBContainersAndCrossOS(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := base
 			f.SourceRoots = tc.roots
-			got, err := database.GetDailyUsage(ctx, f)
+			got, err := database.GetDailyUsage(t.Context(), f)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got.Totals.InputTokens)
 			assert.Equal(t, 1, got.SessionCounts.Total)

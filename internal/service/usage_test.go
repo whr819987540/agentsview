@@ -1566,10 +1566,11 @@ func TestUsageSummaryUnsupportedBySourceDirs(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			req := base
 			req.Agent = tc.agent
 			req.SourceDirs = tc.sourceDirs
-			got, err := be.UsageSummary(ctx, req)
+			got, err := be.UsageSummary(t.Context(), req)
 			require.NoError(t, err)
 			if tc.wantKind == "" {
 				assert.Nil(t, got.UnsupportedUsage)
