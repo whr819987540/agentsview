@@ -2837,6 +2837,47 @@ func (c *Config) SavedAgentDirs(agent parser.AgentType) []string {
 	return slices.Clone(c.fileAgentDirs[agent])
 }
 
+// ResolvedScanDirs maps each entry in scanDirs (by index) to its matching
+// canonical runtime directory in AgentDirs[agent], or "" when no active root
+// matches. Resolution uses the same normalizeRuntimeSessionRoot rules as
+// session discovery so ~/, trailing slashes, and symlinks resolve accurately on
+// every platform.
+func (c *Config) ResolvedScanDirs(agent parser.AgentType, scanDirs []string) []string {
+	if len(scanDirs) == 0 {
+		return []string{}
+	}
+	active := c.AgentDirs[agent]
+	byKey := make(map[string]string, len(active)*2)
+	for _, dir := range active {
+		byKey[dir] = dir
+		if k, err := sessionSourceComparisonKey(dir); err == nil {
+			if _, exists := byKey[k]; !exists {
+				byKey[k] = dir
+			}
+		}
+	}
+	resolved := make([]string, len(scanDirs))
+	for i, raw := range scanDirs {
+		if dir, ok := byKey[raw]; ok {
+			resolved[i] = dir
+			continue
+		}
+		if normalized, _, err := normalizeRuntimeSessionRoot(c.env, agent, raw); err == nil {
+			if dir, ok := byKey[normalized]; ok {
+				resolved[i] = dir
+				continue
+			}
+			if k, err := sessionSourceComparisonKey(normalized); err == nil {
+				if dir, ok := byKey[k]; ok {
+					resolved[i] = dir
+					continue
+				}
+			}
+		}
+	}
+	return resolved
+}
+
 // NormalizeAgentDirs validates editable roots while retaining their spelling,
 // except that an S3 scheme is lowercased to the form discovery recognizes.
 func (c *Config) NormalizeAgentDirs(values map[string][]string) (map[parser.AgentType][]string, error) {

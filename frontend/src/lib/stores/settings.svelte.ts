@@ -83,10 +83,15 @@ interface AppSettings extends Omit<
   recall_extract?: RecallExtractSave;
 }
 
-export interface SessionProvider extends Omit<SessionProviderResponse, "dirs" | "hidden_dirs"> {
+export interface SessionProvider extends Omit<
+  SessionProviderResponse,
+  "dirs" | "hidden_dirs" | "resolved_scan_dirs"
+> {
   dirs: string[];
   /** Absent from servers that predate hidden session directories. */
   hidden_dirs?: string[];
+  /** Canonical runtime directory for each scan_dirs entry, aligned by index. */
+  resolved_scan_dirs?: string[];
 }
 
 /** Build an actionable message for a 403 from the settings API. A

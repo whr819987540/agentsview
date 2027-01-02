@@ -433,8 +433,7 @@ func (s *Store) GetBranches(ctx context.Context, excludeOneShot, excludeAutomate
 	return out, rows.Err()
 }
 
-// SearchBranchNames mirrors db.DB.SearchBranchNames for ClickHouse.
-func (s *Store) SearchBranchNames(ctx context.Context, query db.BranchQuery) (db.BranchResult, error) {
+func clickhouseSearchBranchNamesSQL(query db.BranchQuery) (string, []any) {
 	query = db.NormalizeBranchQuery(query)
 	q := `SELECT git_branch FROM sessions
 		WHERE message_count > 0
@@ -467,10 +466,24 @@ func (s *Store) SearchBranchNames(ctx context.Context, query db.BranchQuery) (db
 		q += " AND git_branch ILIKE ?"
 		args = append(args, "%"+db.EscapeLikePattern(query.Search)+"%")
 	}
+	if len(query.HiddenSources) > 0 {
+		b := db.NewQueryBuilder(db.ClickHouseQueryDialect(), 0)
+		if pred := b.HiddenSourcesPredicate(query.HiddenSources, func(col string) string { return col }); pred != "" {
+			q += " AND " + pred
+			args = append(args, b.Args()...)
+		}
+	}
 	q += ` GROUP BY git_branch
 		ORDER BY MAX(` + sessionActivityExpr + `) DESC NULLS LAST, git_branch
 		LIMIT ?`
 	args = append(args, query.Limit+1)
+	return q, args
+}
+
+// SearchBranchNames mirrors db.DB.SearchBranchNames for ClickHouse.
+func (s *Store) SearchBranchNames(ctx context.Context, query db.BranchQuery) (db.BranchResult, error) {
+	query = db.NormalizeBranchQuery(query)
+	q, args := clickhouseSearchBranchNamesSQL(query)
 	// The picker is an interactive page read, so it uses the page pool and
 	// does not wait behind usage or dashboard scans.
 	rows, err := s.pageQueryContext(ctx, q, args...)

@@ -1349,15 +1349,12 @@ func (s *Store) GetMatchingMachineIDs(ctx context.Context, candidates []string) 
 	return db.MatchingMachineIDs(ctx, s.pg, db.PostgresQueryDialect(), candidates)
 }
 
-// SearchBranchNames mirrors db.DB.SearchBranchNames for PostgreSQL.
-func (s *Store) SearchBranchNames(
-	ctx context.Context, query db.BranchQuery,
-) (db.BranchResult, error) {
+func pgSearchBranchNamesSQL(query db.BranchQuery) (string, []any) {
 	query = db.NormalizeBranchQuery(query)
 	q := `SELECT git_branch FROM sessions
 		WHERE message_count > 0
 		  AND deleted_at IS NULL`
-	pb := &paramBuilder{}
+	b := db.NewQueryBuilder(db.PostgresQueryDialect(), 0)
 	if query.Scope == db.BranchScopeRoots {
 		q += " AND relationship_type NOT IN ('subagent', 'fork')"
 	}
@@ -1372,20 +1369,40 @@ func (s *Store) SearchBranchNames(
 		q += " AND is_automated = FALSE"
 	}
 	if len(query.Projects) > 0 {
-		q += " AND project IN " + pgInPlaceholders(query.Projects, pb)
+		placeholders := make([]string, len(query.Projects))
+		for i, p := range query.Projects {
+			placeholders[i] = b.Add(p)
+		}
+		q += " AND project IN (" + strings.Join(placeholders, ",") + ")"
 	}
 	if len(query.ExcludeProjects) > 0 {
-		q += " AND project NOT IN " + pgInPlaceholders(query.ExcludeProjects, pb)
+		placeholders := make([]string, len(query.ExcludeProjects))
+		for i, p := range query.ExcludeProjects {
+			placeholders[i] = b.Add(p)
+		}
+		q += " AND project NOT IN (" + strings.Join(placeholders, ",") + ")"
 	}
 	if query.Search != "" {
-		q += ` AND git_branch ILIKE ` + pb.add(
+		q += ` AND git_branch ILIKE ` + b.Add(
 			"%"+db.EscapeLikePattern(query.Search)+"%") + ` ESCAPE '\'`
 	}
-	limitPlaceholder := pb.add(query.Limit + 1)
+	if pred := b.HiddenSourcesPredicate(query.HiddenSources, func(col string) string { return col }); pred != "" {
+		q += " AND " + pred
+	}
+	limitPlaceholder := b.Add(query.Limit + 1)
 	q += ` GROUP BY git_branch
 		ORDER BY MAX(COALESCE(ended_at, started_at, created_at)) DESC NULLS LAST, git_branch
 		LIMIT ` + limitPlaceholder
-	rows, err := s.pg.QueryContext(ctx, q, pb.args...)
+	return q, b.Args()
+}
+
+// SearchBranchNames mirrors db.DB.SearchBranchNames for PostgreSQL.
+func (s *Store) SearchBranchNames(
+	ctx context.Context, query db.BranchQuery,
+) (db.BranchResult, error) {
+	query = db.NormalizeBranchQuery(query)
+	q, args := pgSearchBranchNamesSQL(query)
+	rows, err := s.pg.QueryContext(ctx, q, args...)
 	if err != nil {
 		return db.BranchResult{}, fmt.Errorf("querying branches: %w", err)
 	}

@@ -372,4 +372,25 @@ describe("SessionFilterControl source directory section", () => {
     await fireEvent.click(screen.getByRole("button", { name: "Filters" }));
     expect(screen.queryByText("Directory")).toBeNull();
   });
+
+  it("passes apply_hidden_dirs=true when searching sidebar branches", async () => {
+    vi.spyOn(sessions, "loadAgents").mockResolvedValue();
+    vi.spyOn(sessions, "loadMachines").mockResolvedValue();
+    const branchSpy = vi
+      .spyOn(MetadataService, "getApiV1BranchNames")
+      .mockResolvedValue({ branches: [{ branch: "main" }], has_more: false });
+
+    component = mount(SessionFilterControl, { target: document.body });
+    await fireEvent.click(screen.getByRole("button", { name: "Filters" }));
+    const trigger = document.querySelector<HTMLButtonElement>(".branch-picker-trigger")!;
+    await fireEvent.click(trigger);
+
+    await vi.waitFor(() => expect(branchSpy).toHaveBeenCalled());
+    expect(branchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: "roots",
+        apply_hidden_dirs: true,
+      }),
+    );
+  });
 });

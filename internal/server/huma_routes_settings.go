@@ -110,6 +110,7 @@ func (s *Server) humaGetSettings(
 		if scanDirs == nil {
 			scanDirs = []string{}
 		}
+		resolvedScanDirs := s.cfg.ResolvedScanDirs(def.Type, scanDirs)
 		hidden := s.cfg.HiddenSessionDirs(def.Type)
 		if hidden == nil {
 			hidden = []string{}
@@ -121,7 +122,7 @@ func (s *Server) humaGetSettings(
 			}
 		}
 		providers = append(providers, sessionProviderResponse{
-			ScanDirs: scanDirs, ScanDirsState: scanState,
+			ScanDirs: scanDirs, ResolvedScanDirs: resolvedScanDirs, ScanDirsState: scanState,
 			SessionSources:     sources,
 			ID:                 def.Type,
 			DisplayName:        def.DisplayName,

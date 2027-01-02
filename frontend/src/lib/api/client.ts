@@ -49,6 +49,7 @@ export interface BranchSearchParams {
   includeOneShot?: boolean;
   includeAutomated?: boolean;
   scope?: "roots" | "all";
+  applyHiddenDirs?: boolean;
 }
 
 export interface BranchSearchResponse {
@@ -67,6 +68,7 @@ export async function searchBranches(params: BranchSearchParams): Promise<Branch
     include_one_shot: params.includeOneShot,
     include_automated: params.includeAutomated,
     scope: params.scope,
+    apply_hidden_dirs: params.applyHiddenDirs || undefined,
   });
   return {
     branches: (response.branches ?? []) as Array<{ branch: string }>,
