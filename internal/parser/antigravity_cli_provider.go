@@ -1081,6 +1081,21 @@ func antigravityCLISessionIDForPath(root, path string) (string, bool) {
 	return id, true
 }
 
+// IsAntigravityCLISharedMetadataFile reports whether path names one of the
+// root-level Antigravity CLI shared metadata files (history.jsonl or
+// cache/last_conversations.json) whose change fans out to every session under
+// the root while each session's composite fingerprint hashes only the rows and
+// workspace affecting that session.
+func IsAntigravityCLISharedMetadataFile(path string) bool {
+	clean := filepath.Clean(path)
+	base := filepath.Base(clean)
+	if base == "history.jsonl" {
+		return true
+	}
+	return base == "last_conversations.json" &&
+		filepath.Base(filepath.Dir(clean)) == "cache"
+}
+
 func antigravityCLIWatchRootMatches(root, watchRoot string) bool {
 	watchRoot = filepath.Clean(watchRoot)
 	for _, subdir := range []string{"annotations", "brain", "cache", "conversations", "implicit"} {

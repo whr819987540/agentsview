@@ -1752,12 +1752,11 @@ func (e *Engine) prepareChangedPathSync(
 	prepared.missingPaths = slices.DeleteFunc(prepared.missingPaths, func(path string) bool {
 		path = filepath.Clean(path)
 		// Closing a SQLite writer can remove its WAL/SHM files while the
-		// container and every session remain. The pre-discovery capture
-		// proves this is a known, existing container. Classify its contents
-		// normally, but do not infer source loss from a vanished sidecar.
+		// database and every session remain. Do not infer source loss from a
+		// vanished sidecar when the backing database still exists.
 		for _, suffix := range []string{"-wal", "-shm"} {
 			if container, ok := strings.CutSuffix(path, suffix); ok {
-				if _, exists := prepared.preContainerStates[container]; exists {
+				if _, exists := prepared.preContainerStates[container]; exists || e.sqliteSidecarBaseExists(container) {
 					return true
 				}
 			}
@@ -2639,6 +2638,19 @@ func providerChangedPathForceParse(
 		if eventKind != "remove" &&
 			agent == parser.AgentGemini &&
 			parser.IsGeminiProjectMetadataFile(eventPath) {
+			return false
+		}
+		// Antigravity CLI shared metadata files (history.jsonl and
+		// cache/last_conversations.json) fan out to every session under
+		// the root. Each session's composite fingerprint hashes its own
+		// history rows, untagged fallback rows, and resolved workspace,
+		// so the hash-aware freshness check re-parses only sessions whose
+		// resolved inputs changed; a forced parse would rewrite every CLI
+		// session on every prompt. Remove events keep the force so
+		// deletion still re-emits.
+		if eventKind != "remove" &&
+			agent == parser.AgentAntigravityCLI &&
+			parser.IsAntigravityCLISharedMetadataFile(eventPath) {
 			return false
 		}
 		// A Hermes/Augure Desktop state.db event's orphan-transcript
@@ -8632,7 +8644,7 @@ func (e *Engine) providerDBBackedSourceFresh(ctx context.Context,
 	}
 	statsMatch := storedMtime == fingerprint.MTimeNS
 	if !statsMatch &&
-		(fingerprint.Hash == "" || !providerFingerprintHashEstablishesFreshness(agent)) {
+		(storedMtime == 0 || fingerprint.Hash == "" || !providerFingerprintHashEstablishesFreshness(agent)) {
 		return false
 	}
 	required := !statsMatch
@@ -10943,7 +10955,7 @@ func (e *Engine) providerSourceUnchangedInDB(
 		return false
 	}
 	statsMatch := storedSize == fingerprint.Size && storedMtime == fingerprint.MTimeNS
-	if !statsMatch && (fingerprint.Hash == "" ||
+	if !statsMatch && (storedMtime == 0 || fingerprint.Hash == "" ||
 		(!providerFingerprintHashEstablishesFreshness(agent) && !parser.HasOpenCodeStorageFingerprint(fingerprint.Hash))) {
 		return false
 	}
@@ -11037,7 +11049,8 @@ func providerSourceMetadataFresh(stored db.VirtualContainerMemberFreshness) bool
 
 func providerFingerprintMatchesStored(agent parser.AgentType, fingerprint parser.SourceFingerprint, size, mtime int64, hash string, required bool) bool {
 	if size != fingerprint.Size || mtime != fingerprint.MTimeNS {
-		return fingerprint.Hash != "" &&
+		return mtime != 0 &&
+			fingerprint.Hash != "" &&
 			(providerFingerprintHashEstablishesFreshness(agent) || parser.HasOpenCodeStorageFingerprint(fingerprint.Hash)) &&
 			hash == fingerprint.Hash
 	}
@@ -11089,16 +11102,30 @@ func (e *Engine) providerFingerprintHashMatchesDB(ctx context.Context,
 // providerFingerprintHashEstablishesFreshness reports whether a matching
 // stored fingerprint hash alone proves a source unchanged when its stored
 // size/mtime no longer match. Hermes state members inherit their shared
-// container's stat (state.db size and mtime), so any single-member change
-// invalidates every member's stat identity; the per-member hash covers the
-// member's full parse input (session row, messages, selected transcript), so
-// a matching stored hash bounds re-parse and rewrite work to the changed
-// members instead of the whole archive. Providers whose fingerprint stat is
+// container's stat (state.db size and mtime), and Antigravity CLI sessions
+// fold shared history.jsonl and cache/last_conversations.json stats into
+// AntigravityCLIFileInfo, so any single-session update invalidates every
+// sibling's stat identity; each session's hash covers its full parse inputs,
+// so a matching stored hash bounds re-parse and rewrite work to the changed
+// sessions instead of the whole archive. Providers whose fingerprint stat is
 // per-source stay stat-gated: a stat mismatch there means real change.
 func providerFingerprintHashEstablishesFreshness(agent parser.AgentType) bool {
 	return agent == parser.AgentHermes ||
 		agent == parser.AgentAugureDesktop ||
-		agent == parser.AgentFreebuffDesktop
+		agent == parser.AgentFreebuffDesktop ||
+		agent == parser.AgentAntigravityCLI
+}
+
+func (e *Engine) sqliteSidecarBaseExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	if e.lstat != nil {
+		info, err := e.lstat(path)
+		return err == nil && info != nil && info.Mode().IsRegular()
+	}
+	info, err := os.Stat(path)
+	return err == nil && info != nil && info.Mode().IsRegular()
 }
 
 // shouldSkipByPath checks file size and mtime against what is
