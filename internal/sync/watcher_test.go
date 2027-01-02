@@ -3028,6 +3028,17 @@ func TestWatcherIgnoresSQLiteSHMAndFramelessWALEvents(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, []string{walPath}, batch.Paths)
 
+		// Symlinked DB base still suppresses -shm and frameless -wal sidecars.
+		targetDB := filepath.Join(dir, "target.db")
+		linkDB := filepath.Join(dir, "link.db")
+		require.NoError(t, os.WriteFile(targetDB, []byte("db"), 0o600))
+		require.NoError(t, os.Symlink(targetDB, linkDB))
+		require.NoError(t, os.WriteFile(linkDB+"-shm", make([]byte, 32*1024), 0o600))
+		require.NoError(t, os.WriteFile(linkDB+"-wal", nil, 0o600))
+		sink.Add(backendEvent{Path: linkDB + "-shm", Root: dir, Op: backendOpWrite, ItemType: backendItemFile})
+		sink.Add(backendEvent{Path: linkDB + "-wal", Root: dir, Op: backendOpWrite, ItemType: backendItemFile})
+		assert.True(t, sink.Empty(), "sidecars beside a symlinked DB must be ignored")
+
 		// Main DB event IS delivered.
 		sink.Add(backendEvent{Path: dbPath, Root: dir, Op: backendOpWrite, ItemType: backendItemFile})
 		batch, ok = sink.TakePending(nil)

@@ -836,7 +836,7 @@ func shouldIgnoreSQLiteWatchEvent(event backendEvent) bool {
 func shouldIgnoreSQLiteWatchPath(path string) bool {
 	clean := filepath.Clean(path)
 	if base, ok := strings.CutSuffix(clean, "-shm"); ok {
-		if base == "" || !parser.IsRegularFile(base) {
+		if !sqliteWatchBaseFileExists(base) {
 			return false
 		}
 		info, err := os.Stat(clean)
@@ -846,7 +846,7 @@ func shouldIgnoreSQLiteWatchPath(path string) bool {
 		return !info.IsDir()
 	}
 	if base, ok := strings.CutSuffix(clean, "-wal"); ok {
-		if base == "" || !parser.IsRegularFile(base) {
+		if !sqliteWatchBaseFileExists(base) {
 			return false
 		}
 		info, err := os.Stat(clean)
@@ -862,6 +862,14 @@ func shouldIgnoreSQLiteWatchPath(path string) bool {
 		return !parser.SQLiteWALInfoHasFrames(info)
 	}
 	return false
+}
+
+func sqliteWatchBaseFileExists(path string) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info != nil && info.Mode().IsRegular()
 }
 
 // RetainAuthoritative records a lifecycle-bearing full reconciliation through

@@ -1653,3 +1653,91 @@ func TestSyncEngineAntigravityCLIClosedWALDoesNotTriggerWatcherLoop(t *testing.T
 	require.NoError(t, env.engine.SyncPathsContext(t.Context(), []string{walPath}))
 	assertSessionMessageCount(t, env.db, "antigravity-cli:"+cleanID2, 2)
 }
+
+func TestSyncPathsAntigravityCLIHistoryWriteOnlyReparsesAffectedSession(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	convDir := filepath.Join(root, "conversations")
+	require.NoError(t, os.MkdirAll(convDir, 0o755))
+
+	ids := []string{
+		"22222222-1111-4111-8111-000000000001",
+		"22222222-1111-4111-8111-000000000002",
+		"22222222-1111-4111-8111-000000000003",
+		"22222222-1111-4111-8111-000000000004",
+		"22222222-1111-4111-8111-000000000005",
+	}
+	base := time.UnixMilli(1716244800000)
+	var initialHistory string
+	for i, id := range ids {
+		dbPath := filepath.Join(convDir, id+".db")
+		createAntigravityCLIDisplayStepDB(t, dbPath, fmt.Sprintf("Prompt for session %d", i+1))
+		require.NoError(t, os.Chtimes(dbPath, base, base))
+		initialHistory += fmt.Sprintf(
+			`{"conversationId": %q, "workspace": "/tmp/proj-%d", "timestamp": %d, "display": "Prompt for session %d"}`+"\n",
+			id, i+1, base.UnixMilli(), i+1,
+		)
+	}
+	historyPath := filepath.Join(root, "history.jsonl")
+	require.NoError(t, os.WriteFile(historyPath, []byte(initialHistory), 0o600))
+	require.NoError(t, os.Chtimes(historyPath, base, base))
+
+	database, err := db.OpenIsolated(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, database.Close()) })
+
+	baseFactory, ok := parser.ProviderFactoryByType(parser.AgentAntigravityCLI)
+	require.True(t, ok)
+	counting := &parseCountingProvider{
+		Provider: baseFactory.NewProvider(parser.ProviderConfig{
+			Roots:   []string{root},
+			Machine: "local",
+		}),
+	}
+	engine := sync.NewEngine(t.Context(), database, sync.EngineConfig{
+		AgentDirs: map[parser.AgentType][]string{parser.AgentAntigravityCLI: {root}},
+		Machine:   "local",
+		ProviderFactories: []parser.ProviderFactory{
+			parseCountingFactory{provider: counting},
+		},
+	})
+	t.Cleanup(engine.Close)
+
+	stats := engine.SyncAll(t.Context(), nil)
+	require.Equal(t, 5, stats.Synced)
+	require.Equal(t, int64(5), counting.parseCalls.Load())
+
+	// Appending a tagged prompt line for session #5 must only reparse session #5.
+	later := base.Add(time.Minute)
+	updatedHistory := initialHistory + fmt.Sprintf(
+		`{"conversationId": %q, "workspace": "/tmp/proj-5-updated", "timestamp": %d, "display": "Follow-up prompt"}`+"\n",
+		ids[4], later.UnixMilli(),
+	)
+	require.NoError(t, os.WriteFile(historyPath, []byte(updatedHistory), 0o600))
+	require.NoError(t, os.Chtimes(historyPath, later, later))
+
+	require.NoError(t, engine.SyncPathsContext(t.Context(), []string{historyPath}))
+	assert.Equal(t, int64(6), counting.parseCalls.Load(),
+		"appending a tagged line to history.jsonl must reparse only the affected session")
+	assertSessionProjectAndCwd(t, database, "antigravity-cli:"+ids[4], "proj_5_updated", "/tmp/proj-5-updated")
+	assertSessionProjectAndCwd(t, database, "antigravity-cli:"+ids[0], "proj_1", "/tmp/proj-1")
+
+	// A subsequent SyncAll must also skip all 5 unchanged sessions via hash freshness.
+	repeat := engine.SyncAll(t.Context(), nil)
+	assert.Zero(t, repeat.Synced)
+	assert.Equal(t, int64(6), counting.parseCalls.Load(),
+		"SyncAll after a single-session history update must not reparse unchanged sessions")
+
+	// Updating cache/last_conversations.json for session #2 must only reparse session #2.
+	cacheDir := filepath.Join(root, "cache")
+	require.NoError(t, os.MkdirAll(cacheDir, 0o755))
+	lastConvPath := filepath.Join(cacheDir, "last_conversations.json")
+	evenLater := later.Add(time.Minute)
+	require.NoError(t, os.WriteFile(lastConvPath, []byte(fmt.Sprintf(`{"/tmp/proj-2-cache": %q}`, ids[1])), 0o600))
+	require.NoError(t, os.Chtimes(lastConvPath, evenLater, evenLater))
+
+	require.NoError(t, engine.SyncPathsContext(t.Context(), []string{lastConvPath}))
+	assert.Equal(t, int64(7), counting.parseCalls.Load(),
+		"updating last_conversations.json for one session must reparse only that session")
+	assertSessionProjectAndCwd(t, database, "antigravity-cli:"+ids[1], "proj_2_cache", "/tmp/proj-2-cache")
+}
