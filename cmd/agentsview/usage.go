@@ -632,7 +632,7 @@ func bufferedUsageSummaryQuery(q apiclient.GetAPIV1UsageSummaryStreamQuery) apic
 		IncludeOneShot: q.IncludeOneShot, IncludeAutomated: q.IncludeAutomated,
 		Timezone: q.Timezone, Agent: q.Agent, Project: q.Project, ProjectKey: q.ProjectKey, Machine: q.Machine, GitBranch: q.GitBranch,
 		ExcludeProject: q.ExcludeProject, ExcludeProjectKey: q.ExcludeProjectKey, ExcludeAgent: q.ExcludeAgent, ExcludeModel: q.ExcludeModel,
-		Model: q.Model, Termination: q.Termination, From: q.From, To: q.To,
+		Model: q.Model, Termination: q.Termination, SourceDir: q.SourceDir, From: q.From, To: q.To,
 		ActiveSince: q.ActiveSince, MinUserMessages: q.MinUserMessages,
 	}
 }

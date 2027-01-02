@@ -7395,7 +7395,29 @@ type AgentInfo struct {
 	SessionCount int    `json:"session_count"`
 }
 
-const sourceGroupCountChunkSize = 32
+const (
+	sourceGroupCountChunkSize    = 32
+	sourceRootSQLiteBindVarCount = 6
+)
+
+func sourceGroupCountChunkEnd(groups []SourceRootGroup, start int) int {
+	end := start
+	vars := 0
+	for end < len(groups) && end-start < sourceGroupCountChunkSize {
+		groupVars := 1 // agent value in WHERE s.agent IN (...)
+		for _, dir := range groups[end].Dirs {
+			if dir != "" {
+				groupVars += sourceRootSQLiteBindVarCount
+			}
+		}
+		if end > start && vars+groupVars > maxSQLVars {
+			break
+		}
+		vars += groupVars
+		end++
+	}
+	return end
+}
 
 // CountSessionsBySourceGroups returns session counts for each SourceRootGroup
 // in the order given, matching GetAgents visibility semantics.
@@ -7408,9 +7430,10 @@ func (db *DB) CountSessionsBySourceGroups(
 		return nil, nil
 	}
 	out := make([]SourceRootCount, 0, len(groups))
-	for start := 0; start < len(groups); start += sourceGroupCountChunkSize {
-		end := min(start+sourceGroupCountChunkSize, len(groups))
+	for start := 0; start < len(groups); {
+		end := sourceGroupCountChunkEnd(groups, start)
 		chunk := groups[start:end]
+		start = end
 		b := NewQueryBuilder(SQLiteQueryDialect(), 0)
 		query := BuildSourceGroupCountQuery(b, chunk, excludeOneShot, excludeAutomated)
 		counts := make([]int, len(chunk))

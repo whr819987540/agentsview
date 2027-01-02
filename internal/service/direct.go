@@ -1597,8 +1597,9 @@ func (b *directBackend) UsageSummary(
 	if req.GroupModels {
 		summary.ModelAliases = b.modelGroups.Aliases()
 	}
+	effectiveAgent := effectiveUsageAgentFilter(f.Agent, f.SourceRoots)
 	if !result.CatchingUp &&
-		parser.AgentFilterLacksPerMessageTokenData(f.Agent) &&
+		parser.AgentFilterLacksPerMessageTokenData(effectiveAgent) &&
 		db.NoTokenData(result.Totals) {
 		matchingSessions, err := b.db.GetUsageMatchingSessionCount(ctx, f)
 		if err != nil {
@@ -1606,7 +1607,7 @@ func (b *directBackend) UsageSummary(
 		}
 		if matchingSessions > 0 {
 			summary.UnsupportedUsage = &UnsupportedUsage{
-				Kind: UnsupportedUsageKindForAgentFilter(f.Agent),
+				Kind: UnsupportedUsageKindForAgentFilter(effectiveAgent),
 			}
 		}
 	}

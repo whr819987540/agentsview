@@ -7,6 +7,7 @@ import (
 	"log"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -158,24 +159,23 @@ func agentDefaultDirHomeSuffixes(def parser.AgentDef) []string {
 	if !def.HomesSupported || len(def.DefaultDirs) == 0 {
 		return nil
 	}
-	sep := string(filepath.Separator)
 	cleanDefault := ""
 	if def.DefaultRootDir != "" {
-		cleanDefault = filepath.Clean(def.DefaultRootDir)
+		cleanDefault = path.Clean(strings.ReplaceAll(def.DefaultRootDir, `\`, "/"))
 	}
 	seen := make(map[string]struct{}, len(def.DefaultDirs))
 	var suffixes []string
 	for _, rel := range def.DefaultDirs {
-		cleanRel := filepath.Clean(rel)
+		cleanRel := path.Clean(strings.ReplaceAll(rel, `\`, "/"))
 		var suffix string
 		if cleanDefault != "" {
 			if cleanRel == cleanDefault {
 				continue
 			}
-			if tail, ok := strings.CutPrefix(cleanRel, cleanDefault+sep); ok {
+			if tail, ok := strings.CutPrefix(cleanRel, cleanDefault+"/"); ok {
 				suffix = tail
 			}
-		} else if _, tail, ok := strings.Cut(cleanRel, sep); ok && tail != "" {
+		} else if _, tail, ok := strings.Cut(cleanRel, "/"); ok && tail != "" {
 			suffix = tail
 		}
 		if suffix == "" {
@@ -196,37 +196,104 @@ func agentDefaultDirHomeSuffixes(def parser.AgentDef) []string {
 	return suffixes
 }
 
-func hasPathSuffix(clean, suffix string) bool {
+func hasPathSuffix(clean, suffix string, foldCase bool) bool {
 	if len(clean) <= len(suffix) {
 		return false
 	}
 	tail := clean[len(clean)-len(suffix):]
-	if runtime.GOOS == "windows" {
+	if foldCase {
 		return strings.EqualFold(tail, suffix)
 	}
 	return tail == suffix
+}
+
+// AgentHomeDirsPreservingStyle derives the native session roots that def keeps
+// under home while preserving home's own path separator style across platforms.
+func AgentHomeDirsPreservingStyle(def parser.AgentDef, home string) []string {
+	if len(def.DefaultDirs) == 0 {
+		return nil
+	}
+	cleanHome := pathutil.CleanPreservingStyle(home)
+	cleanDefault := ""
+	if def.DefaultRootDir != "" {
+		cleanDefault = path.Clean(strings.ReplaceAll(def.DefaultRootDir, `\`, "/"))
+	}
+	dirs := make([]string, 0, len(def.DefaultDirs))
+	for _, rel := range def.DefaultDirs {
+		cleanRel := path.Clean(strings.ReplaceAll(rel, `\`, "/"))
+		if cleanDefault != "" {
+			if cleanRel == cleanDefault {
+				dirs = append(dirs, cleanHome)
+				continue
+			}
+			if tail, ok := strings.CutPrefix(cleanRel, cleanDefault+"/"); ok {
+				dirs = append(dirs, pathutil.JoinPreservingStyle(cleanHome, tail))
+				continue
+			}
+			dirs = append(dirs, pathutil.JoinPreservingStyle(cleanHome, cleanRel))
+			continue
+		}
+		if _, tail, ok := strings.Cut(cleanRel, "/"); ok && tail != "" {
+			dirs = append(dirs, pathutil.JoinPreservingStyle(cleanHome, tail))
+			continue
+		}
+		dirs = append(dirs, cleanHome)
+	}
+	return dirs
+}
+
+// ExpandAgentSourceRootDirs returns the stored file_path roots that belong to
+// one configured session root for agent. For Hermes, a root ending in
+// "sessions" also covers its sibling state.db container (<home>/state.db#<id>).
+func ExpandAgentSourceRootDirs(agent parser.AgentType, dir string) []string {
+	if agent != parser.AgentHermes || pathutil.IsS3Path(dir) {
+		return []string{dir}
+	}
+	clean := pathutil.CleanPreservingStyle(dir)
+	base := pathutil.BasePreservingStyle(clean)
+	matchesSessions := base == "sessions"
+	if !matchesSessions && pathutil.IsWindowsPath(clean) {
+		matchesSessions = strings.EqualFold(base, "sessions")
+	}
+	if !matchesSessions {
+		return []string{dir}
+	}
+	parent := pathutil.DirPreservingStyle(clean)
+	stateDB := pathutil.JoinPreservingStyle(parent, "state.db")
+	if stateDB == "" || stateDB == clean {
+		return []string{clean}
+	}
+	return []string{clean, stateDB}
 }
 
 // SessionSourceGroupHome returns the logical home directory for one configured
 // session root of def. Providers with HomesSupported strip their known
 // home-relative session subdirectory suffix (such as "projects" for Claude or
 // "sessions"/"archived_sessions" for Codex); other providers keep dir intact.
+// Path separators follow dir's own style so remote/cross-OS roots normalize
+// consistently on every host OS.
 func SessionSourceGroupHome(def parser.AgentDef, dir string) string {
-	if strings.HasPrefix(strings.ToLower(dir), "s3://") {
-		return strings.TrimRight(dir, "/")
+	clean := pathutil.CleanPreservingStyle(dir)
+	if pathutil.IsS3Path(clean) {
+		return clean
 	}
-	clean := filepath.Clean(dir)
-	sep := string(filepath.Separator)
+	sep := pathutil.SeparatorForPath(clean)
+	foldCase := pathutil.IsWindowsPath(clean) || (runtime.GOOS == "windows" && !strings.HasPrefix(clean, "/"))
+	vol := pathutil.VolumeNamePreservingStyle(clean)
 	for _, suffix := range agentDefaultDirHomeSuffixes(def) {
-		tail := sep + suffix
-		if !hasPathSuffix(clean, tail) {
+		styledSuffix := suffix
+		if sep != "/" {
+			styledSuffix = strings.ReplaceAll(suffix, "/", sep)
+		}
+		tail := sep + styledSuffix
+		if !hasPathSuffix(clean, tail, foldCase) {
 			continue
 		}
 		candidate := clean[:len(clean)-len(tail)]
-		if candidate == "" || candidate == filepath.VolumeName(clean) {
+		if candidate == "" || (vol != "" && candidate == vol) {
 			continue
 		}
-		return filepath.Clean(candidate)
+		return pathutil.CleanPreservingStyle(candidate)
 	}
 	return clean
 }
@@ -246,13 +313,18 @@ func (c Config) AgentSourceGroups(agent parser.AgentType) []SessionSourceGroup {
 	groups := make([]SessionSourceGroup, 0, len(dirs))
 	for _, dir := range dirs {
 		home := SessionSourceGroupHome(def, dir)
-		key, err := sessionSourceComparisonKey(home)
-		if err != nil {
-			key = home
+		key := home
+		if !pathutil.IsForeignPath(home) {
+			if k, err := sessionSourceComparisonKey(home); err == nil {
+				key = k
+			}
 		}
+		expandedDirs := ExpandAgentSourceRootDirs(agent, dir)
 		if idx, exists := indexByKey[key]; exists {
-			if !slices.Contains(groups[idx].Dirs, dir) {
-				groups[idx].Dirs = append(groups[idx].Dirs, dir)
+			for _, expanded := range expandedDirs {
+				if !slices.Contains(groups[idx].Dirs, expanded) {
+					groups[idx].Dirs = append(groups[idx].Dirs, expanded)
+				}
 			}
 			continue
 		}
@@ -260,7 +332,7 @@ func (c Config) AgentSourceGroups(agent parser.AgentType) []SessionSourceGroup {
 		groups = append(groups, SessionSourceGroup{
 			Agent: agent,
 			Home:  home,
-			Dirs:  []string{dir},
+			Dirs:  expandedDirs,
 		})
 	}
 	return groups
@@ -270,8 +342,8 @@ func (c Config) AgentSourceGroups(agent parser.AgentType) []SessionSourceGroup {
 // underlying session root paths to match against sessions.file_path. When
 // rawPath names a configured home group (such as a Codex home), every session
 // directory under that home is returned. Unconfigured paths still expand via
-// AgentHomeDirs for home-supporting providers so remote/replica servers and
-// bookmarked URLs keep working.
+// AgentHomeDirsPreservingStyle for home-supporting providers so remote/replica
+// servers and bookmarked URLs keep working across operating systems.
 func (c Config) ResolveUsageSourceDir(agent parser.AgentType, rawPath string) []string {
 	def, ok := parser.AgentByType(agent)
 	if !ok {
@@ -281,25 +353,25 @@ func (c Config) ResolveUsageSourceDir(agent parser.AgentType, rawPath string) []
 	if trimmed == "" {
 		return nil
 	}
+	foreign := pathutil.IsForeignPath(trimmed)
 	keys := make(map[string]struct{}, 4)
 	addKey := func(p string) {
 		if p == "" {
 			return
 		}
 		keys[p] = struct{}{}
-		if strings.HasPrefix(strings.ToLower(p), "s3://") {
-			keys[strings.TrimRight(p, "/")] = struct{}{}
+		clean := pathutil.CleanPreservingStyle(p)
+		keys[clean] = struct{}{}
+		if pathutil.IsS3Path(clean) || pathutil.IsForeignPath(clean) {
 			return
 		}
-		clean := filepath.Clean(p)
-		keys[clean] = struct{}{}
 		if k, err := sessionSourceComparisonKey(clean); err == nil {
 			keys[k] = struct{}{}
 		}
 	}
 	addKey(trimmed)
 	expanded := trimmed
-	if !strings.HasPrefix(strings.ToLower(trimmed), "s3://") {
+	if !pathutil.IsS3Path(trimmed) && !foreign {
 		if exp, err := pathutil.ExpandHomeIn(c.env, trimmed); err == nil {
 			expanded = exp
 			addKey(exp)
@@ -313,41 +385,48 @@ func (c Config) ResolveUsageSourceDir(agent parser.AgentType, rawPath string) []
 		if _, ok := keys[group.Home]; ok {
 			return slices.Clone(group.Dirs)
 		}
-		if k, err := sessionSourceComparisonKey(group.Home); err == nil {
-			if _, ok := keys[k]; ok {
-				return slices.Clone(group.Dirs)
+		if !pathutil.IsForeignPath(group.Home) {
+			if k, err := sessionSourceComparisonKey(group.Home); err == nil {
+				if _, ok := keys[k]; ok {
+					return slices.Clone(group.Dirs)
+				}
 			}
 		}
 	}
 	for _, dir := range c.AgentDirs[agent] {
 		if _, ok := keys[dir]; ok {
-			return []string{dir}
+			return ExpandAgentSourceRootDirs(agent, dir)
 		}
-		if k, err := sessionSourceComparisonKey(dir); err == nil {
-			if _, ok := keys[k]; ok {
-				return []string{dir}
+		if !pathutil.IsForeignPath(dir) {
+			if k, err := sessionSourceComparisonKey(dir); err == nil {
+				if _, ok := keys[k]; ok {
+					return ExpandAgentSourceRootDirs(agent, dir)
+				}
 			}
 		}
 	}
-	if strings.HasPrefix(strings.ToLower(expanded), "s3://") {
-		return []string{strings.TrimRight(expanded, "/")}
+	clean := pathutil.CleanPreservingStyle(expanded)
+	if pathutil.IsS3Path(clean) {
+		return []string{clean}
 	}
-	clean := filepath.Clean(expanded)
 	if def.HomesSupported && SessionSourceGroupHome(def, clean) == clean {
-		if derived := AgentHomeDirs(def, clean); len(derived) > 0 {
+		if derived := AgentHomeDirsPreservingStyle(def, clean); len(derived) > 0 {
 			return derived
 		}
 	}
-	return []string{clean}
+	return ExpandAgentSourceRootDirs(agent, clean)
 }
 
 // DisplaySessionPath shortens a local path under the current user's home
 // directory to start with "~" for compact UI display.
-func (c Config) DisplaySessionPath(path string) string {
-	if strings.HasPrefix(strings.ToLower(path), "s3://") {
-		return path
+func (c Config) DisplaySessionPath(p string) string {
+	if pathutil.IsS3Path(p) {
+		return p
 	}
-	clean := filepath.Clean(path)
+	clean := pathutil.CleanPreservingStyle(p)
+	if pathutil.IsForeignPath(clean) {
+		return clean
+	}
 	home, err := c.env.HomeDir()
 	if err != nil || home == "" {
 		return clean

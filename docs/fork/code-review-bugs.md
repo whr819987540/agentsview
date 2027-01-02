@@ -59,7 +59,7 @@
 
 ## Batch A：Usage 热缓存、`source_dir` 路径匹配、版本门控与多后端测试（Channel 1 · 第一批）
 
-### - [ ] `H-01` [Batch A] [Storage · High] SQLite 日志化用量热缓存在激活 `source_dir` 过滤时漏选 `s.git_branch`，导致按分支拆分全部塌缩为 `""`（`(no branch)`）
+### - [x] `H-01` [Batch A] [Storage · High] SQLite 日志化用量热缓存在激活 `source_dir` 过滤时漏选 `s.git_branch`，导致按分支拆分全部塌缩为 `""`（`(no branch)`）（PR #128）
 - **来源 PR**：PR `#125`（`4c357a6e8`，`feat(usage): add source directory filter for multi-home CLIs`）
 - **位置**：
   - `internal/db/usage.go:220-222`（`RequiresArchiveSessionFilter()` 在 `len(f.SourceRoots) > 0` 时返回 `true`）
@@ -77,7 +77,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/db -run 'TestUsageSourceRoots|TestDailyUsage|TestUsageRollup' -count=1`
 
-### - [ ] `M-06` [Batch A] [Storage / Config · Medium] `RootDBFile` / 虚拟容器型 provider（`hermes`、`augure-desktop`、`goose`、`crush`）目录计数与 `source_dir` 过滤失配，含默认 Hermes（`~/.hermes/state.db#<id>`）
+### - [x] `M-06` [Batch A] [Storage / Config · Medium] `RootDBFile` / 虚拟容器型 provider（`hermes`、`augure-desktop`、`goose`、`crush`）目录计数与 `source_dir` 过滤失配，含默认 Hermes（`~/.hermes/state.db#<id>`）（PR #128）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/db/hidden_sources.go:35-46,63-75`（`sessionSourceRootPrefix`、`sourceRootsMatchExpr`）
@@ -95,7 +95,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/db ./internal/config ./internal/server -run 'TestUsage|TestHiddenSources|TestAgentSourceGroups' -count=1`
 
-### - [ ] `M-07` [Batch A] [Config / Service / Storage · Medium] 跨操作系统路径分隔符在远端副本或多系统归档上破坏 `ResolveUsageSourceDir`、`NormalizeSourceRoots` 与 `sessionSourceRootPrefix`
+### - [x] `M-07` [Batch A] [Config / Service / Storage · Medium] 跨操作系统路径分隔符在远端副本或多系统归档上破坏 `ResolveUsageSourceDir`、`NormalizeSourceRoots` 与 `sessionSourceRootPrefix`（PR #128）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/config/agent_directories.go:218-231,335-341`（`SessionSourceGroupHome`、`ResolveUsageSourceDir`）
@@ -110,7 +110,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/config ./internal/service ./internal/db -run 'TestResolveUsageSourceDir|TestNormalizeSourceRoots|TestUsageSourceRoots' -count=1`
 
-### - [ ] `M-08` [Batch A] [Client / HTTP · Medium] `servicehttp`（`httpBackend`）向旧版守护进程发送 `SourceDirs` 时缺少 `requireAPIVersion` 门控，且 `bufferedUsageSummaryQuery` 丢失 `SourceDir`
+### - [x] `M-08` [Batch A] [Client / HTTP · Medium] `servicehttp`（`httpBackend`）向旧版守护进程发送 `SourceDirs` 时缺少 `requireAPIVersion` 门控，且 `bufferedUsageSummaryQuery` 丢失 `SourceDir`（PR #128）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/servicehttp/http.go:1200-1225,1321-1343,1458-1527`（`UsageSummary`、`UsageHourly`、`UsagePairwiseComparison`、`bufferedUsageSummaryQuery`）
@@ -125,7 +125,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/servicehttp ./cmd/agentsview -run 'TestUsage' -count=1`
 
-### - [ ] `L-04` [Batch A] [Service · Low] `service.BuildUsageFilter`（`expandUsageSourceDirs`）缺少 `~` 家目录展开，与 `Config.ResolveUsageSourceDir` 不一致
+### - [x] `L-04` [Batch A] [Service · Low] `service.BuildUsageFilter`（`expandUsageSourceDirs`）缺少 `~` 家目录展开，与 `Config.ResolveUsageSourceDir` 不一致（PR #128）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/service/usage.go:264-292`（对比 `internal/config/agent_directories.go:303`）
@@ -136,7 +136,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/service -run 'TestBuildUsageFilter|TestExpandUsageSourceDirs' -count=1`
 
-### - [ ] `L-05` [Batch A] [Storage · Low] `loadUsageQuerySessionRecords` 使用固定 `batchSize = 900` 未扣除 `len(filterArgs)`，多 `SourceRoots` 下存在超出 SQLite 999 绑定变量上限风险
+### - [x] `L-05` [Batch A] [Storage · Low] `loadUsageQuerySessionRecords` 使用固定 `batchSize = 900` 未扣除 `len(filterArgs)`，多 `SourceRoots` 下存在超出 SQLite 999 绑定变量上限风险（PR #128）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/db/usage_cache_candidates.go:430,470-483`（对比 `internal/db/usage_rollup_query.go:292` 的 `verifyForwardUsageRollupSessions`）
@@ -147,7 +147,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/db -run 'TestUsageSourceRoots|TestLoadUsageQuerySessionRecords' -count=1`
 
-### - [ ] `L-06` [Batch A] [Service · Low] `directBackend.UsageSummary` 在仅按无逐消息 token 数据的 provider 的 `source_dir` 筛选而未传 `agent` 时，遗漏 `UnsupportedUsage` 提示横幅
+### - [x] `L-06` [Batch A] [Service · Low] `directBackend.UsageSummary` 在仅按无逐消息 token 数据的 provider 的 `source_dir` 筛选而未传 `agent` 时，遗漏 `UnsupportedUsage` 提示横幅（PR #128）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/service/direct.go:1599-1611`
@@ -158,7 +158,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/service -run 'TestUsageSummaryUnsupported' -count=1`
 
-### - [ ] `L-07` [Batch A] [Testing · Low] `TestFilterMatrixUsage` 存在镜像断言、`TestUsageSourceRootsFiltering` 未真正预热日志缓存，且缺少 PostgreSQL / ClickHouse 的 `source_dir` 集成对等测试
+### - [x] `L-07` [Batch A] [Testing · Low] `TestFilterMatrixUsage` 存在镜像断言、`TestUsageSourceRootsFiltering` 未真正预热日志缓存，且缺少 PostgreSQL / ClickHouse 的 `source_dir` 集成对等测试（PR #128）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/db/filter_matrix_test.go:144`

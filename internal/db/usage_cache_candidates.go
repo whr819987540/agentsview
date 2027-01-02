@@ -412,9 +412,9 @@ func loadUsageQuerySessionRecords(
 	if len(candidateIDs) == 0 {
 		return nil, nil
 	}
-	const batchSize = 900
 	records := make([]usageQuerySessionRecord, 0, len(candidateIDs))
 	filterWhere, filterArgs := filter.appendUsageSessionFilterClauses("1=1", nil)
+	batchSize := max(1, maxSQLVars-len(filterArgs))
 	var record usageQuerySessionRecord
 	var passes, automated, hasTotalOutput, hasPeakContext int
 	// Keep each expression beside its scan target. Window reads select only
@@ -430,7 +430,7 @@ func loadUsageQuerySessionRecords(
 		{"COALESCE(s.session_name, '')", &record.session.SessionName, true},
 		{"s.machine", &record.session.Machine, true},
 		{"s.agent", &record.session.Agent, true},
-		{"s.git_branch", &record.session.GitBranch, false},
+		{"s.git_branch", &record.session.GitBranch, true},
 		{"s.created_at", &record.session.CreatedAt, false},
 		{"COALESCE(s.started_at, '')", &record.session.StartedAt, true},
 		{"COALESCE(s.ended_at, '')", &record.session.EndedAt, false},

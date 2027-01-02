@@ -2,7 +2,6 @@ package db
 
 import (
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -139,12 +138,6 @@ func TestFilterMatrixUsage(t *testing.T) {
 			assert.Equal(t, "(s.user_message_count > 1 OR "+automated+" = "+d.trueSQL+") AND "+automated+" = "+d.trueSQL, strings.Join(preds, " AND "))
 
 			t.Run("source roots", func(t *testing.T) {
-				b := NewQueryBuilder(d.dialect, 0)
-				root := filepath.FromSlash("/homes/agy-acc1")
-				exact, prefix := sessionSourceRootPrefix(root)
-				preds := BuildUsageSessionFilter(UsageFilter{
-					SourceRoots: []SessionSourceRoot{{Agent: "antigravity-cli", Path: root}},
-				}, b, "")
 				var prefixExpr string
 				switch d.name {
 				case "clickhouse":
@@ -154,12 +147,52 @@ func TestFilterMatrixUsage(t *testing.T) {
 				default:
 					prefixExpr = "substr(COALESCE(s.file_path, ''), 1, length(?)) = ?"
 				}
-				want := "((s.agent = ? AND (COALESCE(s.file_path, '') = ? OR " + prefixExpr + ")))"
-				assert.Equal(t, []string{matrixSQL(d, want, 0)}, preds)
-				if d.name == "clickhouse" {
-					assert.Equal(t, []any{"antigravity-cli", exact, prefix}, b.Args())
-				} else {
-					assert.Equal(t, []any{"antigravity-cli", exact, prefix, prefix}, b.Args())
+				want := "((s.agent = ? AND (COALESCE(s.file_path, '') = ? OR " + prefixExpr + " OR " + prefixExpr + ")))"
+				for _, tc := range []struct {
+					name          string
+					agent         string
+					root          string
+					exact         string
+					childPrefix   string
+					virtualPrefix string
+				}{
+					{
+						name:          "posix",
+						agent:         "antigravity-cli",
+						root:          "/homes/agy-acc1",
+						exact:         "/homes/agy-acc1",
+						childPrefix:   "/homes/agy-acc1/",
+						virtualPrefix: "/homes/agy-acc1#",
+					},
+					{
+						name:          "windows drive",
+						agent:         "codex",
+						root:          `C:\profiles\work\.codex-work\`,
+						exact:         `C:\profiles\work\.codex-work`,
+						childPrefix:   `C:\profiles\work\.codex-work\`,
+						virtualPrefix: `C:\profiles\work\.codex-work#`,
+					},
+					{
+						name:          "s3",
+						agent:         "claude",
+						root:          "s3://bucket/claude/",
+						exact:         "s3://bucket/claude",
+						childPrefix:   "s3://bucket/claude/",
+						virtualPrefix: "s3://bucket/claude#",
+					},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						b := NewQueryBuilder(d.dialect, 0)
+						preds := BuildUsageSessionFilter(UsageFilter{
+							SourceRoots: []SessionSourceRoot{{Agent: tc.agent, Path: tc.root}},
+						}, b, "")
+						assert.Equal(t, []string{matrixSQL(d, want, 0)}, preds)
+						if d.name == "clickhouse" {
+							assert.Equal(t, []any{tc.agent, tc.exact, tc.childPrefix, tc.virtualPrefix}, b.Args())
+						} else {
+							assert.Equal(t, []any{tc.agent, tc.exact, tc.childPrefix, tc.childPrefix, tc.virtualPrefix, tc.virtualPrefix}, b.Args())
+						}
+					})
 				}
 			})
 		})

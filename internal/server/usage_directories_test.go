@@ -25,6 +25,9 @@ func TestUsageDirectoriesAndSourceDirFilter(t *testing.T) {
 	agyUnused := filepath.FromSlash("/roots/agy-profiles/unused")
 	codexHomeA := filepath.FromSlash("/roots/codex-a")
 	codexHomeB := filepath.FromSlash("/roots/codex-b")
+	hermesHome := filepath.FromSlash("/roots/hermes-home")
+	hermesSessions := filepath.Join(hermesHome, "sessions")
+	augureDB := filepath.FromSlash("/roots/augure-work/state.db")
 
 	te := setup(t, func(cfg *config.Config) {
 		cfg.AgentDirs = map[parser.AgentType][]string{
@@ -35,6 +38,8 @@ func TestUsageDirectoriesAndSourceDirFilter(t *testing.T) {
 				filepath.Join(codexHomeB, "sessions"),
 				filepath.Join(codexHomeB, "archived_sessions"),
 			},
+			parser.AgentHermes:        {hermesSessions},
+			parser.AgentAugureDesktop: {augureDB},
 		}
 	})
 
@@ -70,8 +75,11 @@ func TestUsageDirectoriesAndSourceDirFilter(t *testing.T) {
 	seedUsageSession("codex-a-live", "codex", filepath.Join(codexHomeA, "sessions", "2024", "s1.jsonl"), "2024-06-10T12:00:00Z", 200, 2, false)
 	seedUsageSession("codex-a-arch", "codex", filepath.Join(codexHomeA, "archived_sessions", "s2.jsonl"), "2024-06-10T13:00:00Z", 400, 2, false)
 	seedUsageSession("codex-b-live", "codex", filepath.Join(codexHomeB, "sessions", "2024", "s3.jsonl"), "2024-06-10T14:00:00Z", 500, 2, false)
+	seedUsageSession("hermes-state-1", "hermes", filepath.Join(hermesHome, "state.db")+"#h1", "2024-06-10T15:00:00Z", 60, 2, false)
+	seedUsageSession("augure-state-1", "augure-desktop", augureDB+"#a1", "2024-06-10T16:00:00Z", 70, 2, false)
 
-	// 1. Directory listing merges Codex sessions + archived_sessions under one home
+	// 1. Directory listing merges Codex sessions + archived_sessions under one home,
+	//    matches Hermes sibling state.db#<id> and RootDBFile virtual containers,
 	//    and omits configured directories with zero sessions.
 	w := te.get(t, "/api/v1/usage/directories")
 	assertStatus(t, w, http.StatusOK)
@@ -80,7 +88,9 @@ func TestUsageDirectoriesAndSourceDirFilter(t *testing.T) {
 		{Agent: "antigravity-cli", Path: agyAcc1, DisplayPath: agyAcc1, SessionCount: 2},
 		{Agent: "codex", Path: codexHomeA, DisplayPath: codexHomeA, SessionCount: 2},
 		{Agent: "antigravity-cli", Path: agyAcc2, DisplayPath: agyAcc2, SessionCount: 1},
+		{Agent: "augure-desktop", Path: augureDB, DisplayPath: augureDB, SessionCount: 1},
 		{Agent: "codex", Path: codexHomeB, DisplayPath: codexHomeB, SessionCount: 1},
+		{Agent: "hermes", Path: hermesSessions, DisplayPath: hermesSessions, SessionCount: 1},
 	}, dirResp.Directories)
 
 	// include_one_shot=false hides agy-acc2 (userMsgs=1); include_automated=true adds agy-acc1-auto.
@@ -90,7 +100,9 @@ func TestUsageDirectoriesAndSourceDirFilter(t *testing.T) {
 	assert.Equal(t, []server.UsageDirectoryEntry{
 		{Agent: "antigravity-cli", Path: agyAcc1, DisplayPath: agyAcc1, SessionCount: 3},
 		{Agent: "codex", Path: codexHomeA, DisplayPath: codexHomeA, SessionCount: 2},
+		{Agent: "augure-desktop", Path: augureDB, DisplayPath: augureDB, SessionCount: 1},
 		{Agent: "codex", Path: codexHomeB, DisplayPath: codexHomeB, SessionCount: 1},
+		{Agent: "hermes", Path: hermesSessions, DisplayPath: hermesSessions, SessionCount: 1},
 	}, dirFiltered.Directories)
 
 	// 2. Summary filtered to one Antigravity CLI account directory.
@@ -118,6 +130,32 @@ func TestUsageDirectoriesAndSourceDirFilter(t *testing.T) {
 	codexASummary := decode[service.UsageSummaryResult](t, w)
 	assert.Equal(t, 600, codexASummary.Totals.InputTokens)
 	assert.Equal(t, 2, codexASummary.SessionCounts.Total)
+
+	// 3b. Summary filtered to default Hermes sessions dir matches sibling state.db#<id>,
+	//     and RootDBFile augure-desktop matches state.db#<id>.
+	qHermes := url.Values{
+		"from":       {"2024-06-10"},
+		"to":         {"2024-06-10"},
+		"timezone":   {"UTC"},
+		"source_dir": {"hermes:" + hermesSessions},
+	}
+	w = te.get(t, "/api/v1/usage/summary?"+qHermes.Encode())
+	assertStatus(t, w, http.StatusOK)
+	hermesSummary := decode[service.UsageSummaryResult](t, w)
+	assert.Equal(t, 60, hermesSummary.Totals.InputTokens)
+	assert.Equal(t, 1, hermesSummary.SessionCounts.Total)
+
+	qAugure := url.Values{
+		"from":       {"2024-06-10"},
+		"to":         {"2024-06-10"},
+		"timezone":   {"UTC"},
+		"source_dir": {"augure-desktop:" + augureDB},
+	}
+	w = te.get(t, "/api/v1/usage/summary?"+qAugure.Encode())
+	assertStatus(t, w, http.StatusOK)
+	augureSummary := decode[service.UsageSummaryResult](t, w)
+	assert.Equal(t, 70, augureSummary.Totals.InputTokens)
+	assert.Equal(t, 1, augureSummary.SessionCounts.Total)
 
 	// 4. Repeatable source_dir combines multiple accounts across agents.
 	qMulti := url.Values{

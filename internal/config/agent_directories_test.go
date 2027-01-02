@@ -350,6 +350,9 @@ func TestAgentSourceGroupsAndResolveUsageSourceDir(t *testing.T) {
 				filepath.Join(home, ".junie", "sessions"),
 				filepath.Join(home, "junie-work", "sessions"),
 			},
+			parser.AgentHermes: {
+				filepath.Join(home, ".hermes", "sessions"),
+			},
 		},
 	}
 
@@ -465,6 +468,56 @@ func TestAgentSourceGroupsAndResolveUsageSourceDir(t *testing.T) {
 	assert.Equal(t, []string{
 		filepath.Join(home, ".codex-work", "sessions"),
 	}, cfg.ResolveUsageSourceDir(parser.AgentCodex, filepath.Join(home, ".codex-work", "sessions")))
+
+	assert.Equal(t, []SessionSourceGroup{
+		{
+			Agent: parser.AgentHermes,
+			Home:  filepath.Join(home, ".hermes", "sessions"),
+			Dirs: []string{
+				filepath.Join(home, ".hermes", "sessions"),
+				filepath.Join(home, ".hermes", "state.db"),
+			},
+		},
+	}, cfg.AgentSourceGroups(parser.AgentHermes))
+
+	// Hermes default sessions root resolves to both sessions and sibling state.db.
+	assert.Equal(t, []string{
+		filepath.Join(home, ".hermes", "sessions"),
+		filepath.Join(home, ".hermes", "state.db"),
+	}, cfg.ResolveUsageSourceDir(parser.AgentHermes, "~/.hermes/sessions"))
+	assert.Equal(t, []string{
+		"/remote/.hermes/sessions",
+		"/remote/.hermes/state.db",
+	}, cfg.ResolveUsageSourceDir(parser.AgentHermes, "/remote/.hermes/sessions"))
+	assert.Equal(t, []string{
+		`C:\profiles\work\.hermes\sessions`,
+		`C:\profiles\work\.hermes\state.db`,
+	}, cfg.ResolveUsageSourceDir(parser.AgentHermes, `C:\profiles\work\.hermes\sessions`))
+
+	// Cross-OS paths keep their own separator style in SessionSourceGroupHome
+	// and ResolveUsageSourceDir regardless of host OS.
+	codexDef, ok := parser.AgentByType(parser.AgentCodex)
+	require.True(t, ok)
+	assert.Equal(t, `C:\profiles\work\.codex-work`,
+		SessionSourceGroupHome(codexDef, `C:\profiles\work\.codex-work\sessions`))
+	assert.Equal(t, `/profiles/work/.codex-work`,
+		SessionSourceGroupHome(codexDef, `/profiles/work/.codex-work/sessions`))
+	assert.Equal(t, []string{
+		`C:\profiles\work\.codex-work\sessions`,
+		`C:\profiles\work\.codex-work\archived_sessions`,
+	}, cfg.ResolveUsageSourceDir(parser.AgentCodex, `C:\profiles\work\.codex-work`))
+	assert.Equal(t, []string{
+		`C:\profiles\work\.codex-work\sessions`,
+		`C:\profiles\work\.codex-work\archived_sessions`,
+	}, cfg.ResolveUsageSourceDir(parser.AgentCodex, `C:/profiles/work/.codex-work/`))
+	assert.Equal(t, []string{
+		`\\fileserver\share\.codex-work\sessions`,
+		`\\fileserver\share\.codex-work\archived_sessions`,
+	}, cfg.ResolveUsageSourceDir(parser.AgentCodex, `\\fileserver\share\.codex-work`))
+	assert.Equal(t, []string{
+		`/profiles/work/.codex-work/sessions`,
+		`/profiles/work/.codex-work/archived_sessions`,
+	}, cfg.ResolveUsageSourceDir(parser.AgentCodex, `/profiles/work/.codex-work`))
 
 	// S3 roots preserve their double slash.
 	assert.Equal(t, []string{"s3://bucket/claude"}, cfg.ResolveUsageSourceDir(parser.AgentClaude, "s3://bucket/claude/"))
