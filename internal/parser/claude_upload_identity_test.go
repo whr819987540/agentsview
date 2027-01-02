@@ -239,4 +239,21 @@ func TestClaudeUploadedRecordedForkLinksParent(t *testing.T) {
 		assert.Empty(t, uploaded[0].Session.ParentSessionID)
 		assert.Equal(t, RelNone, uploaded[0].Session.RelationshipType)
 	})
+
+	t.Run("later derived-from clear record clears earlier fork parent on upload", func(t *testing.T) {
+		t.Parallel()
+		content := strings.Join([]string{
+			`{"type":"derived-from","v":1,"sessions":[{"id":"orig-1111","via":"fork"}]}`,
+			`{"type":"derived-from","v":1,"sessions":[{"id":"actual-fork","via":"clear"}]}`,
+			`{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"actual-fork","isSidechain":false,"timestamp":"2026-01-01T10:00:00Z","message":{"content":"own prompt"}}`,
+		}, "\n") + "\n"
+		path := filepath.Join(t.TempDir(), "transport.jsonl")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		uploaded, err := uploader.ParseUploadedTranscript(t.Context(), path, "chosen-project", "remote")
+		require.NoError(t, err)
+		require.Len(t, uploaded, 1)
+		assert.Equal(t, "actual-fork", uploaded[0].Session.ID)
+		assert.Empty(t, uploaded[0].Session.ParentSessionID)
+		assert.Equal(t, RelNone, uploaded[0].Session.RelationshipType)
+	})
 }

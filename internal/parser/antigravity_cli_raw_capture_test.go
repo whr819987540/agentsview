@@ -283,6 +283,43 @@ func TestAntigravityCLIRawCaptureIncludesForkAncestors(t *testing.T) {
 		assert.Equal(t, []RawCaptureEntry{{Path: "conversations/" + leafID + ".db", LocalPath: leafPath}}, plan.Entries)
 	})
 
+	t.Run("escaping WAL symlink on source or ancestor is not read or included", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		outsideRoot := t.TempDir()
+		// Build a WAL-only parent_references link outside root, then symlink it
+		// onto a local DB inside root.
+		outsideDBPath := writeAgyForkTestDB(t, outsideRoot, leafID, agyForkParentSteps(), nil, nil)
+		walDB, err := sql.Open("sqlite3", outsideDBPath)
+		require.NoError(t, err)
+		_, err = walDB.ExecContext(t.Context(), `PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE parent_references(idx INTEGER PRIMARY KEY, data BLOB); INSERT INTO parent_references(idx, data) VALUES (0, ?)`,
+			agyForkReference(midCID, 1, agTrajectoryReferenceTypeFork))
+		require.NoError(t, err)
+		t.Cleanup(func() { walDB.Close() })
+
+		writeAgyForkTestDB(t, root, midCID, agyForkParentSteps(),
+			[][]byte{agyForkReference(rootID, 1, agTrajectoryReferenceTypeFork)}, nil)
+		leafPath := filepath.Join(root, "conversations", leafID+".db")
+		require.NoError(t, os.MkdirAll(filepath.Dir(leafPath), 0o700))
+		rawBytes, err := os.ReadFile(outsideDBPath)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(leafPath, rawBytes, 0o600))
+		require.NoError(t, os.Symlink(outsideDBPath+"-wal", leafPath+"-wal"))
+
+		provider, ok := NewProvider(AgentAntigravityCLI, ProviderConfig{Roots: []string{root}})
+		require.True(t, ok)
+		source := provider.(*antigravityCLIProvider).antigravityRawSource(SourceRef{
+			Provider:       AgentAntigravityCLI,
+			Key:            leafPath,
+			DisplayPath:    leafPath,
+			ConfiguredRoot: root,
+			Opaque:         antigravityCLISource{Root: root, Path: leafPath, ID: leafID},
+		})
+		_, err = provider.(*antigravityCLIProvider).planRawCapture(t.Context(), source, RawCaptureMaxEntries)
+		require.Error(t, err)
+		assert.True(t, OnlyRawCaptureOmissions(err))
+	})
+
 	t.Run("maxEntries quota enforces ancestor limit", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()

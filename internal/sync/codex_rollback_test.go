@@ -387,3 +387,85 @@ func TestCodexForkRollbackRetainsUsageEventsOnHiddenRow(t *testing.T) {
 	require.NotNil(t, events[0].MessageOrdinal)
 	assert.Zero(t, *events[0].MessageOrdinal)
 }
+
+// When a resolved fork has a rolled-back idless child turn whose hidden
+// usage-only row already confirmed its usage, deleting the parent file and
+// resyncing must keep that hidden row's confirmed usage and attached usage
+// events instead of dropping it as rolled back.
+func TestCodexForkRollbackIdlessTurnPreservesConfirmedUsageWhenParentRemoved(t *testing.T) {
+	t.Parallel()
+	env := setupTestEnv(t)
+	const (
+		parentTurn = "019f3289-1116-71e3-8642-dd342794a025"
+		keptTurn   = "019f329e-1116-71e3-8642-dd342794a025"
+		laterTurn  = "019f329f-1116-71e3-8642-dd342794a025"
+	)
+	turn := func(id, text string, output int) []string {
+		var ctxLine string
+		if id == "" {
+			ctxLine = `{"timestamp":"` + rollbackTime + `","type":"turn_context","payload":{"model":"gpt-5.4"}}`
+		} else {
+			ctxLine = testjsonl.CodexTurnContextWithIDJSON("gpt-5.4", id, rollbackTime)
+		}
+		return []string{
+			ctxLine,
+			testjsonl.CodexMsgJSON("user", text+" question", rollbackTime),
+			testjsonl.CodexMsgJSON("assistant", text+" answer", rollbackTime),
+			testjsonl.CodexTokenCountJSON(rollbackTime, 100, output, 0),
+		}
+	}
+	parent := append(
+		[]string{testjsonl.CodexSessionMetaJSON(rollbackParent, "/tmp", "user", rollbackTime)},
+		turn(parentTurn, "copied", 1)...,
+	)
+	parentPath := env.writeCodexSession(t, "2026/07/05", "rollout-2026-07-05T13-49-32-"+rollbackParent+".jsonl", testjsonl.JoinJSONL(parent...))
+
+	lines := append([]string{testjsonl.CodexForkedSessionMetaJSON(rollbackThread, rollbackParent, "/tmp", "user", rollbackTime)}, parent...)
+	lines = append(lines, turn("", "idless-wrong", 4)...)
+	lines = append(lines, testjsonl.CodexThreadRolledBackJSON(rollbackTime, 1))
+	lines = append(lines, turn(keptTurn, "right", 8)...)
+	path := env.writeCodexSession(t, "2026/07/05", rollbackFile, testjsonl.JoinJSONL(lines...))
+
+	env.engine.SyncAll(t.Context(), nil)
+	id := "codex:" + rollbackThread
+	initial := fetchMessages(t, env.db, id)
+	require.Len(t, initial, 3)
+	require.True(t, initial[0].IsSystem)
+	require.Equal(t, 4, initial[0].OutputTokens)
+
+	require.NoError(t, env.db.ReplaceSessionUsageEvents(t.Context(), id, []db.UsageEvent{{
+		SessionID:      id,
+		MessageOrdinal: new(0),
+		Source:         "turn",
+		Model:          "gpt-5.4",
+		InputTokens:    50,
+		OutputTokens:   5,
+		OccurredAt:     rollbackTime,
+		DedupKey:       "imported-idless-rolled-back-usage",
+	}}))
+
+	// Remove the parent file so the next parse runs unresolved
+	// (retainMessages == true) and reconciles the archived idless hidden row.
+	require.NoError(t, os.Remove(parentPath))
+	rollbackAppend(t, path, turn(laterTurn, "later", 6)...)
+	env.engine.SyncPaths([]string{path})
+
+	msgs := fetchMessages(t, env.db, id)
+	require.Len(t, msgs, 5)
+	assert.True(t, msgs[0].IsSystem)
+	assert.Empty(t, msgs[0].Content)
+	assert.Equal(t, 4, msgs[0].OutputTokens)
+	assert.NotEmpty(t, msgs[0].TokenUsage)
+	sess, err := env.db.GetSessionFull(t.Context(), id)
+	require.NoError(t, err)
+	require.NotNil(t, sess)
+	// 4 (rolled-back hidden row) + 8 (kept) + 6 (later) + 5 (retained usage event).
+	assert.Equal(t, 23, sess.TotalOutputTokens)
+
+	events, err := env.db.GetUsageEvents(t.Context(), id)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	assert.Equal(t, "imported-idless-rolled-back-usage", events[0].DedupKey)
+	require.NotNil(t, events[0].MessageOrdinal)
+	assert.Zero(t, *events[0].MessageOrdinal)
+}

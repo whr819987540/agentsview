@@ -201,16 +201,37 @@ func (m Materializer) materializeValidated(ctx context.Context, identity rawsync
 	}
 	// SQLite needs a shared-memory file to open a WAL in a read-only
 	// directory. An empty read-only file makes it rebuild the index in memory.
+	ensureReadOnlyEmpty := func(path string) error {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o400)
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return file.Close()
+	}
 	if db, ok := result.entries[parser.AntigravitySummariesDBName]; ok {
 		for _, suffix := range []string{"-wal", "-shm"} {
 			if _, present := result.entries[parser.AntigravitySummariesDBName+suffix]; !present {
-				file, err := os.OpenFile(db+suffix, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o400)
-				if err != nil {
+				if err := ensureReadOnlyEmpty(db + suffix); err != nil {
 					return nil, err
 				}
-				if err := file.Close(); err != nil {
-					return nil, err
-				}
+			}
+		}
+	}
+	for entryPath := range result.entries {
+		base, ok := strings.CutSuffix(entryPath, "-wal")
+		if !ok {
+			continue
+		}
+		db, hasDB := result.entries[base]
+		if !hasDB {
+			continue
+		}
+		if _, hasSHM := result.entries[base+"-shm"]; !hasSHM {
+			if err := ensureReadOnlyEmpty(db + "-shm"); err != nil {
+				return nil, err
 			}
 		}
 	}

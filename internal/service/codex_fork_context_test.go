@@ -474,3 +474,124 @@ func TestCodexFormatAgentsForkContextAndHistoryBase(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexCopiedForkContextWithTrailingUnpairedSubagentNotification(t *testing.T) {
+	t.Parallel()
+	r := newCodexForkRollouts(t)
+	notification := `<subagent_notification>{"agent_id":"019c9c96-6ee7-77c0-ba4c-380f844289d5","status":{"completed":"trailing finished"}}</subagent_notification>`
+	copiedPrefix := func(ts string) []string {
+		return joinLines(
+			[]string{testjsonl.CodexSessionMetaJSON(codexForkRootID, "/tmp", "user", ts)},
+			codexTurn("019f3278-b7c0-7000-8000-0000000000a1", ts, "first"),
+			[]string{testjsonl.CodexMsgJSON("user", notification, ts)},
+		)
+	}
+	r.write(t, codexForkRootID, joinLines(
+		copiedPrefix("2026-07-05T13:30:00Z"),
+		codexTurn("019f3281-df80-7000-8000-0000000000a3", "2026-07-05T13:40:00Z", "after"),
+	)...)
+	r.write(t, codexForkChildID, joinLines(
+		[]string{testjsonl.CodexForkedSessionMetaJSON(codexForkChildID, codexForkRootID, "/tmp", "user", "2026-07-05T14:12:53Z")},
+		copiedPrefix("2026-07-05T14:12:53Z"),
+		codexChildTurn(),
+	)...)
+
+	assert.Equal(t, []string{
+		"first question", "first answer", "trailing finished",
+		"codex:" + codexForkRootID,
+		"child question", "child answer",
+	}, r.context(t, codexForkChildID))
+}
+
+func TestCodexFormatAgentsRemoteHostPrefixedHistoryBase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		agent  parser.AgentType
+		prefix string
+	}{
+		{parser.AgentTraeX, "traex:"},
+		{parser.AgentAugureCode, "augure-code:"},
+		{parser.AgentInterpreter, "open-interpreter:"},
+	} {
+		t.Run(string(tc.agent), func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			database := dbtest.OpenTestDB(t)
+			svc := service.NewDirectBackend(database, nil)
+			writeRollout := func(key string, lines ...string) string {
+				dir := filepath.Join(root, "2026", "07", "05")
+				require.NoError(t, os.MkdirAll(dir, 0o755))
+				path := filepath.Join(dir, "rollout-2026-07-05T13-00-00-"+key+".jsonl")
+				require.NoError(t, os.WriteFile(path, []byte(testjsonl.JoinJSONL(lines...)), 0o600))
+				return path
+			}
+
+			rootPath := writeRollout(codexForkRootID, codexPagedRoot()...)
+			pagePath := writeRollout(codexForkRootID+"_"+codexForkPageID, codexPagedLines(4, joinLines(
+				[]string{codexPagedMeta(codexForkRootID, "2026-07-05T13:42:00Z", map[string]any{
+					"history_base": codexHistoryBase(codexForkRootID, 4),
+				})},
+				codexTurn("019f3284-9ea0-7000-8000-0000000000a6", "2026-07-05T13:43:00Z", "redo"),
+				codexTurn("019f3286-7360-7000-8000-0000000000a7", "2026-07-05T13:45:00Z", "after"),
+			)...)...)
+			childPath := writeRollout(codexForkChildID, codexPagedLines(8, joinLines(
+				[]string{codexPagedMeta(codexForkChildID, "2026-07-05T14:12:53Z", map[string]any{
+					"forked_from_id": codexForkRootID, "history_base": codexHistoryBase(codexForkPageID, 8),
+				})},
+				codexChildTurn(),
+			)...)...)
+
+			const host = "remote~"
+			rootID := host + tc.prefix + codexForkRootID
+			pageID := host + tc.prefix + codexForkRootID + "_" + codexForkPageID
+			childID := host + tc.prefix + codexForkChildID
+
+			seedSession := func(id, parent, rel, filePath, startedAt string, msgs []db.Message) {
+				var parentPtr *string
+				if parent != "" {
+					parentPtr = new(parent)
+				}
+				require.NoError(t, database.UpsertSession(t.Context(), db.Session{
+					ID:               id,
+					Project:          "demo",
+					Machine:          "remote",
+					Agent:            string(tc.agent),
+					ParentSessionID:  parentPtr,
+					RelationshipType: rel,
+					FilePath:         new(filePath),
+					StartedAt:        new(startedAt),
+					EndedAt:          new(startedAt),
+					MessageCount:     len(msgs),
+				}))
+				require.NoError(t, database.InsertMessages(t.Context(), msgs))
+			}
+
+			seedSession(rootID, "", "", rootPath, "2026-07-05T13:30:00Z", []db.Message{
+				{SessionID: rootID, Ordinal: 0, Role: "user", Content: "first question", ContentLength: 14, Timestamp: "2026-07-05T13:30:00Z"},
+				{SessionID: rootID, Ordinal: 1, Role: "assistant", Content: "first answer", ContentLength: 12, Timestamp: "2026-07-05T13:30:00Z"},
+				{SessionID: rootID, Ordinal: 2, Role: "user", Content: "second question", ContentLength: 15, Timestamp: "2026-07-05T13:35:00Z"},
+				{SessionID: rootID, Ordinal: 3, Role: "assistant", Content: "second answer", ContentLength: 13, Timestamp: "2026-07-05T13:35:00Z"},
+			})
+			seedSession(pageID, rootID, "continuation", pagePath, "2026-07-05T13:42:00Z", []db.Message{
+				{SessionID: pageID, Ordinal: 0, Role: "user", Content: "redo question", ContentLength: 13, Timestamp: "2026-07-05T13:43:00Z"},
+				{SessionID: pageID, Ordinal: 1, Role: "assistant", Content: "redo answer", ContentLength: 11, Timestamp: "2026-07-05T13:43:00Z"},
+				{SessionID: pageID, Ordinal: 2, Role: "user", Content: "after question", ContentLength: 14, Timestamp: "2026-07-05T13:45:00Z"},
+				{SessionID: pageID, Ordinal: 3, Role: "assistant", Content: "after answer", ContentLength: 12, Timestamp: "2026-07-05T13:45:00Z"},
+			})
+			seedSession(childID, rootID, "fork", childPath, "2026-07-05T15:30:00Z", []db.Message{
+				{SessionID: childID, Ordinal: 0, Role: "user", Content: "child question", ContentLength: 14, Timestamp: "2026-07-05T15:30:00Z"},
+				{SessionID: childID, Ordinal: 1, Role: "assistant", Content: "child answer", ContentLength: 12, Timestamp: "2026-07-05T15:30:00Z"},
+			})
+
+			list, err := svc.Messages(t.Context(), childID, service.MessageFilter{
+				IncludeForkContext: true, Limit: 50,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, []string{
+				"first question", "first answer", "redo question", "redo answer",
+				rootID,
+				"child question", "child answer",
+			}, messageContents(list.Messages))
+		})
+	}
+}
