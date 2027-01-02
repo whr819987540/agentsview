@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"errors"
 	"io"
 	"maps"
 	"os"
@@ -411,13 +410,8 @@ var claudeDerivedFromMarker = []byte(`"derived-from"`)
 // later record cleared it, or it names the transcript itself.
 func claudeFileRecordedForkParent(ctx context.Context, path string) (string, error) {
 	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
 	if err != nil {
-		return "", invalidRawCapturePlan(
-			"read Claude lineage transcript: %s", rawCaptureFilesystemError(err),
-		)
+		return "", nil //nolint:nilerr // Unavailable optional lineage metadata yields no lineage hint.
 	}
 	defer f.Close()
 	lr := newLineReaderContext(ctx, f, maxLineSize)
