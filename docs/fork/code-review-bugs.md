@@ -77,7 +77,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/db -run 'TestUsageSourceRoots|TestDailyUsage|TestUsageRollup' -count=1`
 
-### - [x] `M-06` [Batch A] [Storage / Config · Medium] `RootDBFile` / 虚拟容器型 provider（`hermes`、`augure-desktop`、`goose`、`crush`）目录计数与 `source_dir` 过滤失配，含默认 Hermes（`~/.hermes/state.db#<id>`）（PR #128）
+### - [x] `M-06` [Batch A] [Storage / Config · Medium] `RootDBFile` / 虚拟容器型 provider（`hermes`、`augure-desktop`、`goose`、`crush`）目录计数与 `source_dir` 过滤失配，含默认 Hermes（`~/.hermes/state.db#<id>`）（PR #128、#130）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/db/hidden_sources.go:35-46,63-75`（`sessionSourceRootPrefix`、`sourceRootsMatchExpr`）
@@ -95,7 +95,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/db ./internal/config ./internal/server -run 'TestUsage|TestHiddenSources|TestAgentSourceGroups' -count=1`
 
-### - [x] `M-07` [Batch A] [Config / Service / Storage · Medium] 跨操作系统路径分隔符在远端副本或多系统归档上破坏 `ResolveUsageSourceDir`、`NormalizeSourceRoots` 与 `sessionSourceRootPrefix`（PR #128）
+### - [x] `M-07` [Batch A] [Config / Service / Storage · Medium] 跨操作系统路径分隔符在远端副本或多系统归档上破坏 `ResolveUsageSourceDir`、`NormalizeSourceRoots` 与 `sessionSourceRootPrefix`（PR #128、#130）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/config/agent_directories.go:218-231,335-341`（`SessionSourceGroupHome`、`ResolveUsageSourceDir`）
@@ -136,7 +136,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/service -run 'TestBuildUsageFilter|TestExpandUsageSourceDirs' -count=1`
 
-### - [x] `L-05` [Batch A] [Storage · Low] `loadUsageQuerySessionRecords` 使用固定 `batchSize = 900` 未扣除 `len(filterArgs)`，多 `SourceRoots` 下存在超出 SQLite 999 绑定变量上限风险（PR #128）
+### - [x] `L-05` [Batch A] [Storage · Low] `loadUsageQuerySessionRecords` 使用固定 `batchSize = 900` 未扣除 `len(filterArgs)`，多 `SourceRoots` 下存在超出 SQLite 999 绑定变量上限风险（PR #128、#130）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/db/usage_cache_candidates.go:430,470-483`（对比 `internal/db/usage_rollup_query.go:292` 的 `verifyForwardUsageRollupSessions`）
@@ -147,7 +147,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/db -run 'TestUsageSourceRoots|TestLoadUsageQuerySessionRecords' -count=1`
 
-### - [x] `L-06` [Batch A] [Service · Low] `directBackend.UsageSummary` 在仅按无逐消息 token 数据的 provider 的 `source_dir` 筛选而未传 `agent` 时，遗漏 `UnsupportedUsage` 提示横幅（PR #128）
+### - [x] `L-06` [Batch A] [Service · Low] `directBackend.UsageSummary` 在仅按无逐消息 token 数据的 provider 的 `source_dir` 筛选而未传 `agent` 时，遗漏 `UnsupportedUsage` 提示横幅（PR #128、#130）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/service/direct.go:1599-1611`
@@ -158,7 +158,7 @@
 - **验证命令**：
   - `go test -tags fts5 ./internal/service -run 'TestUsageSummaryUnsupported' -count=1`
 
-### - [x] `L-07` [Batch A] [Testing · Low] `TestFilterMatrixUsage` 存在镜像断言、`TestUsageSourceRootsFiltering` 未真正预热日志缓存，且缺少 PostgreSQL / ClickHouse 的 `source_dir` 集成对等测试（PR #128）
+### - [x] `L-07` [Batch A] [Testing · Low] `TestFilterMatrixUsage` 存在镜像断言、`TestUsageSourceRootsFiltering` 未真正预热日志缓存，且缺少 PostgreSQL / ClickHouse 的 `source_dir` 集成对等测试（PR #128、#130）
 - **来源 PR**：PR `#125`（`4c357a6e8`）
 - **位置**：
   - `internal/db/filter_matrix_test.go:144`
@@ -180,7 +180,7 @@
 
 ## Batch B：侧栏分支隐藏目录过滤、设置页规范化路径与 OpenAPI 统一升级（Channel 1 · 第二批，串行依赖 Batch A）
 
-### - [x] `M-01` [Batch B] [Storage / API / Frontend · Medium] 侧栏 Git 分支选择器（`GET /api/v1/branch-names` / `SearchBranchNames`）在所有存储后端泄漏隐藏会话目录（`hidden_dirs`）中的分支名（PR #129）
+### - [x] `M-01` [Batch B] [Storage / API / Frontend · Medium] 侧栏 Git 分支选择器（`GET /api/v1/branch-names` / `SearchBranchNames`）在所有存储后端泄漏隐藏会话目录（`hidden_dirs`）中的分支名（PR #129、#130）
 - **来源 PR**：PR `#105`（`92fea637d`）
 - **位置**：
   - `internal/server/huma_routes_metadata.go:219-230,241-276`（`branchNamesInput`、`humaSearchBranchNames`）
@@ -201,7 +201,7 @@
   - `API_VERSION_BASE=<fork-remote>/main make test-api-version`（当远端名为 `origin` 时可直接运行 `make test-api-version`）
   - `cd frontend && npm run check && npx vitest run src/lib/components/filters`
 
-### - [x] `L-01` [Batch B] [Config / API / Frontend · Low] `AgentDirSettings` 对 Windows `~/` 路径、末尾斜杠路径及符号链接扫描目录丢失行内隐藏按钮，并在“其他已同步目录”重复列出（PR #129）
+### - [x] `L-01` [Batch B] [Config / API / Frontend · Low] `AgentDirSettings` 对 Windows `~/` 路径、末尾斜杠路径及符号链接扫描目录丢失行内隐藏按钮，并在“其他已同步目录”重复列出（PR #129、#130）
 - **来源 PR**：PR `#105`（`92fea637d`）
 - **位置**：
   - `frontend/src/lib/components/settings/AgentDirSettings.svelte:88-103,344,363-364,473-482`（`scanRoot`、`otherDirs`、行内 `hideControl` 门控与底部兜底列表）

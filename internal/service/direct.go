@@ -1597,7 +1597,7 @@ func (b *directBackend) UsageSummary(
 	if req.GroupModels {
 		summary.ModelAliases = b.modelGroups.Aliases()
 	}
-	effectiveAgent := effectiveUsageAgentFilter(f.Agent, f.SourceRoots)
+	effectiveAgent := effectiveUsageAgentFilter(f.Agent, f.ExcludeAgent, f.SourceRoots)
 	if !result.CatchingUp &&
 		parser.AgentFilterLacksPerMessageTokenData(effectiveAgent) &&
 		db.NoTokenData(result.Totals) {

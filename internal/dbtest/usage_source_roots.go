@@ -47,6 +47,7 @@ func UsageSourceRootsFixtures() []UsageSourceRootsFixtureSession {
 			Agent:            agent,
 			GitBranch:        branch,
 			FilePath:         new(path),
+			CreatedAt:        ts,
 			StartedAt:        new(ts),
 			EndedAt:          new(ts),
 			MessageCount:     2,

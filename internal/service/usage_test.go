@@ -1533,10 +1533,11 @@ func TestUsageSummaryUnsupportedBySourceDirs(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name       string
-		agent      string
-		sourceDirs []string
-		wantKind   string
+		name         string
+		agent        string
+		excludeAgent string
+		sourceDirs   []string
+		wantKind     string
 	}{
 		{
 			name:       "copilot source dir without agent",
@@ -1559,16 +1560,29 @@ func TestUsageSummaryUnsupportedBySourceDirs(t *testing.T) {
 			wantKind:   "",
 		},
 		{
+			name:         "copilot and claude source dirs excluding claude",
+			excludeAgent: "claude",
+			sourceDirs:   []string{"copilot:/profiles/copilot", "claude:/profiles/claude"},
+			wantKind:     service.UnsupportedUsageKindCopilotNoTokenData,
+		},
+		{
 			name:       "agent list intersected with copilot source dir",
 			agent:      "claude,copilot",
 			sourceDirs: []string{"copilot:/profiles/copilot"},
 			wantKind:   service.UnsupportedUsageKindCopilotNoTokenData,
+		},
+		{
+			name:         "agent list excluding claude leaves copilot",
+			agent:        "claude,copilot",
+			excludeAgent: "claude",
+			wantKind:     service.UnsupportedUsageKindCopilotNoTokenData,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			req := base
 			req.Agent = tc.agent
+			req.ExcludeAgent = tc.excludeAgent
 			req.SourceDirs = tc.sourceDirs
 			got, err := be.UsageSummary(t.Context(), req)
 			require.NoError(t, err)

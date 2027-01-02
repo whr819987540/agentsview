@@ -567,6 +567,34 @@ describe("AgentDirSettings", () => {
     await unmount(component);
   });
 
+  it("handles multiple scan_dirs resolving to the same canonical root without duplicating in other dirs", async () => {
+    settings.sessionProviders = [
+      {
+        id: "claude",
+        display_name: "Claude Code",
+        dirs: ["/real/target/claude"],
+        found_dirs: [],
+        scan_dirs: ["/real/target/claude", "/links/claude"],
+        resolved_scan_dirs: ["/real/target/claude", "/real/target/claude"],
+        scan_dirs_state: "saved",
+        hidden_dirs: ["/real/target/claude"],
+        homes_supported: true,
+        homes: [],
+      },
+    ];
+    const component = mount(AgentDirSettings, { target: document.body });
+    await tick();
+
+    const hideButtons = [...document.body.querySelectorAll("button[aria-pressed]")];
+    expect(hideButtons).toHaveLength(2);
+    expect(hideButtons.map((button) => button.getAttribute("aria-pressed"))).toEqual([
+      "true",
+      "true",
+    ]);
+    expect(document.body.textContent).not.toContain("Other session directories");
+    await unmount(component);
+  });
+
   it("removes an alternate home", async () => {
     const save = vi.spyOn(settings, "save").mockImplementation(async (patch) => {
       const homes = patch.agent_homes?.claude ?? [];

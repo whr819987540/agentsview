@@ -14,8 +14,9 @@ func TestCleanPreservingStyle(t *testing.T) {
 		want string
 	}{
 		{"s3 trailing slash", "s3://bucket/prefix/", "s3://bucket/prefix"},
-		{"s3 multiple slashes", "S3://Bucket/Prefix///", "S3://Bucket/Prefix"},
+		{"s3 multiple slashes and uppercase scheme", "S3://Bucket/Prefix///", "s3://Bucket/Prefix"},
 		{"s3 scheme only", "s3://", "s3://"},
+		{"s3 uppercase scheme only", "S3://", "s3://"},
 		{"posix clean", "/profiles/work/.codex-work/", "/profiles/work/.codex-work"},
 		{"posix dotdot", "/profiles/work/../alt/sessions/", "/profiles/alt/sessions"},
 		{"posix root", "/", "/"},

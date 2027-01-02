@@ -480,7 +480,9 @@ func TestAgentSourceGroupsAndResolveUsageSourceDir(t *testing.T) {
 		},
 	}, cfg.AgentSourceGroups(parser.AgentHermes))
 
-	// Hermes default sessions root resolves to both sessions and sibling state.db.
+	// Hermes default sessions root resolves to both sessions and sibling state.db,
+	// and direct state.db roots cover sibling sessions transcripts (for both Hermes
+	// and Augure Desktop, which share the same state.db + sessions archive layout).
 	assert.Equal(t, []string{
 		filepath.Join(home, ".hermes", "sessions"),
 		filepath.Join(home, ".hermes", "state.db"),
@@ -493,6 +495,18 @@ func TestAgentSourceGroupsAndResolveUsageSourceDir(t *testing.T) {
 		`C:\profiles\work\.hermes\sessions`,
 		`C:\profiles\work\.hermes\state.db`,
 	}, cfg.ResolveUsageSourceDir(parser.AgentHermes, `C:\profiles\work\.hermes\sessions`))
+	assert.Equal(t, []string{
+		"/remote/.hermes/state.db",
+		"/remote/.hermes/sessions",
+	}, cfg.ResolveUsageSourceDir(parser.AgentHermes, "/remote/.hermes/state.db"))
+	assert.Equal(t, []string{
+		"/remote/.augure-desktop/sessions",
+		"/remote/.augure-desktop/state.db",
+	}, cfg.ResolveUsageSourceDir(parser.AgentAugureDesktop, "/remote/.augure-desktop/sessions"))
+	assert.Equal(t, []string{
+		"/remote/.augure-desktop/state.db",
+		"/remote/.augure-desktop/sessions",
+	}, cfg.ResolveUsageSourceDir(parser.AgentAugureDesktop, "/remote/.augure-desktop/state.db"))
 
 	// Cross-OS paths keep their own separator style in SessionSourceGroupHome
 	// and ResolveUsageSourceDir regardless of host OS.
@@ -519,8 +533,42 @@ func TestAgentSourceGroupsAndResolveUsageSourceDir(t *testing.T) {
 		`/profiles/work/.codex-work/archived_sessions`,
 	}, cfg.ResolveUsageSourceDir(parser.AgentCodex, `/profiles/work/.codex-work`))
 
-	// S3 roots preserve their double slash.
+	// Foreign Windows roots group and resolve case-insensitively while preserving
+	// the configured canonical casing for byte-exact SQL prefix matching.
+	foreignWinCfg := Config{
+		AgentDirs: map[parser.AgentType][]string{
+			parser.AgentCodex: {
+				`C:\Profiles\Work\.codex-win\sessions`,
+				`c:\profiles\work\.codex-win\archived_sessions`,
+			},
+			parser.AgentClaude: {
+				"s3://bucket/claude",
+			},
+		},
+	}
+	assert.Equal(t, []SessionSourceGroup{
+		{
+			Agent: parser.AgentCodex,
+			Home:  `C:\Profiles\Work\.codex-win`,
+			Dirs: []string{
+				`C:\Profiles\Work\.codex-win\sessions`,
+				`c:\profiles\work\.codex-win\archived_sessions`,
+			},
+		},
+	}, foreignWinCfg.AgentSourceGroups(parser.AgentCodex))
+	assert.Equal(t, []string{
+		`C:\Profiles\Work\.codex-win\sessions`,
+		`c:\profiles\work\.codex-win\archived_sessions`,
+	}, foreignWinCfg.ResolveUsageSourceDir(parser.AgentCodex, `c:/profiles/work/.codex-win/`))
+	assert.Equal(t, []string{
+		`C:\Profiles\Work\.codex-win\sessions`,
+	}, foreignWinCfg.ResolveUsageSourceDir(parser.AgentCodex, `c:\profiles\work\.codex-win\sessions`))
+	assert.Equal(t, []string{"s3://bucket/claude"},
+		foreignWinCfg.ResolveUsageSourceDir(parser.AgentClaude, "S3://bucket/claude/"))
+
+	// S3 roots preserve their double slash and canonicalize the scheme.
 	assert.Equal(t, []string{"s3://bucket/claude"}, cfg.ResolveUsageSourceDir(parser.AgentClaude, "s3://bucket/claude/"))
+	assert.Equal(t, []string{"s3://bucket/claude"}, cfg.ResolveUsageSourceDir(parser.AgentClaude, "S3://bucket/claude/"))
 
 	// DisplaySessionPath shortens paths under $HOME.
 	assert.Equal(t, filepath.Join("~", ".local", "share", "agy-profiles", "acc2"),
@@ -536,10 +584,13 @@ func TestResolvedScanDirs(t *testing.T) {
 	trailingTarget := filepath.Join(home, "trailing-claude")
 	realTarget := filepath.Join(home, "real-claude")
 	linkDir := filepath.Join(home, "link-claude")
+	brokenTarget := filepath.Join(home, "future-claude")
+	brokenLink := filepath.Join(home, "broken-claude")
 	for _, dir := range []string{tildeTarget, trailingTarget, realTarget} {
 		require.NoError(t, os.MkdirAll(dir, 0o755))
 	}
 	require.NoError(t, os.Symlink(realTarget, linkDir))
+	require.NoError(t, os.Symlink(brokenTarget, brokenLink))
 
 	cfg := Config{
 		AgentDirs: map[parser.AgentType][]string{
@@ -547,6 +598,7 @@ func TestResolvedScanDirs(t *testing.T) {
 				tildeTarget,
 				trailingTarget,
 				realTarget,
+				brokenTarget,
 				"s3://bucket/claude",
 			},
 		},
@@ -555,6 +607,8 @@ func TestResolvedScanDirs(t *testing.T) {
 		"~/custom-claude",
 		trailingTarget + string(filepath.Separator),
 		linkDir,
+		realTarget,
+		brokenLink,
 		"s3://bucket/claude",
 		filepath.Join(home, "unconfigured"),
 	})
@@ -562,6 +616,8 @@ func TestResolvedScanDirs(t *testing.T) {
 		tildeTarget,
 		trailingTarget,
 		realTarget,
+		realTarget,
+		brokenTarget,
 		"s3://bucket/claude",
 		"",
 	}, got)

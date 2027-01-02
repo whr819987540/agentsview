@@ -409,7 +409,9 @@ func (s *Server) hiddenSessionSources() []db.SessionSourceRoot {
 	var roots []db.SessionSourceRoot
 	for _, def := range parser.Registry {
 		for _, dir := range s.cfg.HiddenSessionDirs(def.Type) {
-			roots = append(roots, db.SessionSourceRoot{Agent: string(def.Type), Path: dir})
+			for _, expanded := range config.ExpandAgentSourceRootDirs(def.Type, dir) {
+				roots = append(roots, db.SessionSourceRoot{Agent: string(def.Type), Path: expanded})
+			}
 		}
 	}
 	return roots
