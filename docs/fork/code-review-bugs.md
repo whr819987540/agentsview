@@ -341,7 +341,7 @@
 
 ## Batch E：Fork CI 与 Rolling Release Workflow 重试加固（Channel 4）
 
-### - [x] `L-03` [Batch E] [CI Workflows · Low] `fork-cjk-fts.yml` 与 `rolling-release.yml` 遗漏下载重试包装及 Windows MinGW `release: false` 预装回退（PR #137）
+### - [x] `L-03` [Batch E] [CI Workflows · Low] `fork-cjk-fts.yml` 与 `rolling-release.yml` 遗漏下载重试包装及 Windows MinGW `release: false` 预装回退（PR #137、#138）
 - **来源 PR**：PR `#105`（`92fea637d`）
 - **位置**：
   - `.github/workflows/fork-cjk-fts.yml:45-64,77`
