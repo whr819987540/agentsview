@@ -1434,6 +1434,114 @@ describe("renderMarkdown", () => {
         "<policy>\n~100\n</policy>\n",
       );
     });
+
+    it("skips rejected multi-tilde runs atomically when scanning preformatted XML blocks", () => {
+      for (const singleTildeStrikethrough of [false, true]) {
+        const insideTriple = "<policy>\nTarget: ~~~100\n# heading\n</policy>\n200~~";
+        const insideTripleDom = parseHTML(
+          renderMarkdown(insideTriple, {
+            renderUnknownXmlBlocksAsPreformatted: true,
+            singleTildeStrikethrough,
+          }),
+        );
+        expect(insideTripleDom.querySelector("pre.unknown-xml-block > code")?.textContent).toBe(
+          "<policy>\nTarget: ~~~100\n# heading\n</policy>\n",
+        );
+        expect(insideTripleDom.querySelector("h1")).toBeNull();
+        expect(insideTripleDom.querySelector("del")).toBeNull();
+
+        for (const beforeBlock of [
+          "Target: ~~~100\n<policy>\nbody\n</policy>\n200~~",
+          "Target: ~~~~100\n<policy>\nbody\n</policy>\n200~~",
+        ]) {
+          const dom = parseHTML(
+            renderMarkdown(beforeBlock, {
+              renderUnknownXmlBlocksAsPreformatted: true,
+              singleTildeStrikethrough,
+            }),
+          );
+          expect(dom.querySelector("pre.unknown-xml-block > code")?.textContent).toBe(
+            "<policy>\nbody\n</policy>\n",
+          );
+          expect(dom.querySelector("del")).toBeNull();
+        }
+
+        const insideDouble = "<policy>\nTarget: ~~100\n# heading\n</policy>\nRange: 200~300";
+        const insideDoubleDom = parseHTML(
+          renderMarkdown(insideDouble, {
+            renderUnknownXmlBlocksAsPreformatted: true,
+            singleTildeStrikethrough,
+          }),
+        );
+        expect(insideDoubleDom.querySelector("pre.unknown-xml-block > code")?.textContent).toBe(
+          "<policy>\nTarget: ~~100\n# heading\n</policy>\n",
+        );
+        expect(insideDoubleDom.querySelector("h1")).toBeNull();
+        expect(insideDoubleDom.querySelector("del")).toBeNull();
+
+        const beforeDouble = "Target: ~~100\n<policy>\nbody\n</policy>\nRange: 200~300";
+        const beforeDoubleDom = parseHTML(
+          renderMarkdown(beforeDouble, {
+            renderUnknownXmlBlocksAsPreformatted: true,
+            singleTildeStrikethrough,
+          }),
+        );
+        expect(beforeDoubleDom.querySelector("pre.unknown-xml-block > code")?.textContent).toBe(
+          "<policy>\nbody\n</policy>\n",
+        );
+        expect(beforeDoubleDom.querySelector("del")).toBeNull();
+
+        // An escaped leading tilde leaves a real double-tilde strikethrough.
+        const escapedTriple = "Target: \\~~~100\n<policy>\nbody\n</policy>\n200~~";
+        const escapedTripleBase = renderMarkdown(escapedTriple, {
+          singleTildeStrikethrough,
+        });
+        const escapedTriplePre = renderMarkdown(escapedTriple, {
+          renderUnknownXmlBlocksAsPreformatted: true,
+          singleTildeStrikethrough,
+        });
+        expect(escapedTriplePre).toBe(escapedTripleBase);
+        expect(parseHTML(escapedTriplePre).querySelector("pre.unknown-xml-block")).toBeNull();
+        expect(parseHTML(escapedTriplePre).querySelector("del")).not.toBeNull();
+
+        // A rejected triple-tilde before a valid double-tilde strikethrough still matches Marked.
+        const rejectedThenValid = "a~~~b~~c\n<policy>\nbody\n</policy>\nd~~";
+        const rejectedThenValidBase = renderMarkdown(rejectedThenValid, {
+          singleTildeStrikethrough,
+        });
+        const rejectedThenValidPre = renderMarkdown(rejectedThenValid, {
+          renderUnknownXmlBlocksAsPreformatted: true,
+          singleTildeStrikethrough,
+        });
+        expect(rejectedThenValidPre).toBe(rejectedThenValidBase);
+        expect(parseHTML(rejectedThenValidPre).querySelector("pre.unknown-xml-block")).toBeNull();
+        expect(parseHTML(rejectedThenValidPre).querySelector("del")).not.toBeNull();
+      }
+
+      // Escaping one tilde of ~~ leaves a single tilde, which strikes only when opted in.
+      const escapedDouble = "Target: \\~~100\n<policy>\nbody\n</policy>\n200~300";
+      const defaultEscapedDouble = parseHTML(
+        renderMarkdown(escapedDouble, {
+          renderUnknownXmlBlocksAsPreformatted: true,
+          singleTildeStrikethrough: false,
+        }),
+      );
+      expect(defaultEscapedDouble.querySelector("pre.unknown-xml-block > code")?.textContent).toBe(
+        "<policy>\nbody\n</policy>\n",
+      );
+      expect(defaultEscapedDouble.querySelector("del")).toBeNull();
+
+      const optedInEscapedDoubleBase = renderMarkdown(escapedDouble, {
+        singleTildeStrikethrough: true,
+      });
+      const optedInEscapedDoublePre = renderMarkdown(escapedDouble, {
+        renderUnknownXmlBlocksAsPreformatted: true,
+        singleTildeStrikethrough: true,
+      });
+      expect(optedInEscapedDoublePre).toBe(optedInEscapedDoubleBase);
+      expect(parseHTML(optedInEscapedDoublePre).querySelector("pre.unknown-xml-block")).toBeNull();
+      expect(parseHTML(optedInEscapedDoublePre).querySelector("del")).not.toBeNull();
+    });
   });
 
   describe("edge cases", () => {

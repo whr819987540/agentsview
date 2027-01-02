@@ -289,7 +289,7 @@
 
 ## Batch D：前端裸深链过滤状态机与 Markdown 扫描器（Channel 3）
 
-### - [ ] `H-02` [Batch D] [Frontend · High] 开启跨页联动日期（`yokedDates`）或保留日期意图时打开裸 `/sessions/<id>` 深链，永久将 `localStorage["session-filters"]` 覆写为空白非日期筛选
+### - [x] `H-02` [Batch D] [Frontend · High] 开启跨页联动日期（`yokedDates`）或保留日期意图时打开裸 `/sessions/<id>` 深链，永久将 `localStorage["session-filters"]` 覆写为空白非日期筛选（PR #135）
 - **来源 PR**：PR `#124`（`0d219c498`，回归引入提交 `cc8273277`）
 - **位置**：
   - `frontend/src/App.svelte:384-414,484-488,506-511,526-533,562-570`（`applySessionDateState`、`enteringBareSessionDeepLink`、`clearRootFilterProvenance`、`sessionEntryDateParams` 调用点）
@@ -309,7 +309,7 @@
 - **验证命令**：
   - `cd frontend && npm run check && npx vitest run src/App.test.ts src/lib/stores/sessions.test.ts`
 
-### - [ ] `M-05` [Batch D] [Frontend · Medium] 浏览器后退（`popstate`）返回初始裸 `/sessions/<id>` 深链时将已保存或当前筛选恢复到裸 URL 上，破坏无过滤状态与 URL 一致性
+### - [x] `M-05` [Batch D] [Frontend · Medium] 浏览器后退（`popstate`）返回初始裸 `/sessions/<id>` 深链时将已保存或当前筛选恢复到裸 URL 上，破坏无过滤状态与 URL 一致性（PR #135）
 - **来源 PR**：PR `#124`（`0d219c498`）
 - **位置**：
   - `frontend/src/App.svelte:478,484-488,498-500,512-515,555-561,767-786`
@@ -323,7 +323,7 @@
 - **验证命令**：
   - `cd frontend && npm run check && npx vitest run src/App.test.ts`
 
-### - [ ] `M-09` [Batch D] [Frontend / Markdown · Medium] `nextScannerToken` 步入未闭合/被拒绝的多波浪号串（`~~` / `~~~`）内部，导致未知 XML 块预格式化扫描与 Marked 分词失步
+### - [x] `M-09` [Batch D] [Frontend / Markdown · Medium] `nextScannerToken` 步入未闭合/被拒绝的多波浪号串（`~~` / `~~~`）内部，导致未知 XML 块预格式化扫描与 Marked 分词失步（PR #135）
 - **来源 PR**：PR `#126`（`85e4866d2` / `99a7f0cae`，`feat(markdown): make single-tilde strikethrough opt-in`）
 - **位置**：
   - `frontend/src/lib/utils/markdown.ts:539-551`（`nextScannerToken`）

@@ -141,7 +141,7 @@ class SessionsStore {
   // The failure came from a later page, so Retry repeats that page.
   private sidebarPageFailed = false;
   #savedFilters = loadSavedFilters();
-  private filterPersistenceHeld = false;
+  private heldFilterBaseline: string | null = null;
   filters: Filters = $state(this.#savedFilters.filters);
   /** Rolling window (in days) behind the current date bounds, or null when
    *  the bounds were chosen explicitly. Persisted as intent and
@@ -346,19 +346,29 @@ class SessionsStore {
     };
   }
 
-  private hasDefaultSessionFilters(): boolean {
+  private sessionFilterStateSignature(): string {
+    return JSON.stringify({
+      params: filtersToParams(this.filters),
+      windowDays: this.dateFiltersWindowDays,
+      starred: starred.filterOnly,
+    });
+  }
+
+  get filterPersistenceHeld(): boolean {
     return (
-      Object.keys(filtersToParams(this.filters)).length === 0 &&
-      this.dateFiltersWindowDays === null &&
-      !starred.filterOnly
+      this.heldFilterBaseline !== null &&
+      this.sessionFilterStateSignature() === this.heldFilterBaseline
     );
   }
 
   private persistFiltersIfAllowed(): void {
-    if (this.filterPersistenceHeld && !this.hasDefaultSessionFilters()) {
-      this.filterPersistenceHeld = false;
+    if (
+      this.heldFilterBaseline !== null &&
+      this.sessionFilterStateSignature() !== this.heldFilterBaseline
+    ) {
+      this.heldFilterBaseline = null;
     }
-    if (!this.filterPersistenceHeld) {
+    if (this.heldFilterBaseline === null) {
       saveFilters(this.filters, this.dateFiltersWindowDays);
     }
   }
@@ -369,7 +379,7 @@ class SessionsStore {
     this.filters = defaultFilters();
     this.dateFiltersWindowDays = null;
     starred.filterOnly = false;
-    this.filterPersistenceHeld = true;
+    this.heldFilterBaseline = this.sessionFilterStateSignature();
     if (
       previous.includeOneShot !== this.filters.includeOneShot ||
       previous.includeAutomated !== this.filters.includeAutomated ||
@@ -387,7 +397,7 @@ class SessionsStore {
     this.#savedFilters = loadSavedFilters();
     this.replaceFilters(this.#savedFilters.filters);
     this.dateFiltersWindowDays = this.#savedFilters.windowDays;
-    this.filterPersistenceHeld = false;
+    this.heldFilterBaseline = null;
     if (
       previous.includeOneShot !== this.filters.includeOneShot ||
       previous.includeAutomated !== this.filters.includeAutomated ||
@@ -402,18 +412,29 @@ class SessionsStore {
   /** Set date filters materialized from a panel date state. `windowDays`
    *  carries the rolling intent behind the bounds (null for explicitly
    *  chosen fixed ranges). */
-  applyPanelDateFilters(dateParams: Record<string, string>, windowDays: number | null): void {
+  applyPanelDateFilters(
+    dateParams: Record<string, string>,
+    windowDays: number | null,
+    options: { preservePersistenceHold?: boolean } = {},
+  ): void {
     this.filters.date = dateParams["date"] ?? "";
     this.filters.dateFrom = dateParams["date_from"] ?? "";
     this.filters.dateTo = dateParams["date_to"] ?? "";
     this.dateFiltersWindowDays = windowDays;
+    if (options.preservePersistenceHold && this.heldFilterBaseline !== null) {
+      this.heldFilterBaseline = this.sessionFilterStateSignature();
+      return;
+    }
     // Persist immediately: a provenance flip with identical bounds does
     // not register as a filter change, so callers that diff serialized
     // filters may never trigger a load() and its save.
     this.persistFiltersIfAllowed();
   }
 
-  initFromParams(params: Record<string, string>) {
+  initFromParams(
+    params: Record<string, string>,
+    options: { preserveActiveSession?: boolean } = {},
+  ) {
     const prevOneShot = this.filters.includeOneShot;
     const prevAutomated = this.filters.includeAutomated;
     const prevAutomatedSet = this.filters.automatedFilterSet;
@@ -421,7 +442,7 @@ class SessionsStore {
     this.replaceFilters(next);
     this.dateFiltersWindowDays = parseWindowDaysParam(params[SESSION_ANALYTICS_WINDOW_PARAM]);
     starred.filterOnly = params["starred"] === "true";
-    this.filterPersistenceHeld = false;
+    this.heldFilterBaseline = null;
     if (
       prevOneShot !== next.includeOneShot ||
       prevAutomated !== next.includeAutomated ||
@@ -430,7 +451,9 @@ class SessionsStore {
       this.invalidateFilterCaches();
     }
     void this.loadMachines();
-    this.setActiveSession(null);
+    if (!options.preserveActiveSession) {
+      this.setActiveSession(null);
+    }
   }
 
   /** Read the sidebar index again, down to the last page loaded under the

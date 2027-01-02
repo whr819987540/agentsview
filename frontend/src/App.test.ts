@@ -2161,6 +2161,177 @@ describe("App bare session deep-link landing", () => {
     expect(params.get("project")).toBeNull();
     expect(params.get("date_from")).toBe("2026-06-01");
     expect(params.get("date_to")).toBe("2026-06-30");
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+    expect(yokedDates.range).toMatchObject({
+      from: "2026-06-01",
+      to: "2026-06-30",
+      mode: "fixed",
+    });
+
+    await sessions.load({ force: true });
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+
+    sessions.deselectSession();
+    await flushEffects();
+    expect(window.location.pathname).toBe("/sessions");
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+    expect(yokedDates.range).toMatchObject({
+      from: "2026-06-01",
+      to: "2026-06-30",
+      mode: "fixed",
+    });
+
+    router.navigate("usage");
+    await flushEffects();
+    router.navigate("sessions");
+    await flushEffects();
+    expect(sessions.filters.project).toBe("saved-project");
+    expect(sessions.filters.agent).toBe("codex");
+    expect(sessions.filters.dateFrom).toBe("2026-06-01");
+    expect(sessions.filters.dateTo).toBe("2026-06-30");
+  });
+
+  it("ignores retained non-yoked dates on a bare session URL so its family tree stays visible", async () => {
+    stubAppDependencies();
+    const parentRow = makeSidebarRow({
+      id: "parent-session",
+      project: "target-project",
+      agent: "claude",
+      first_message: "Parent plan",
+      started_at: "2026-05-01T09:00:00Z",
+      ended_at: "2026-05-01T09:10:00Z",
+    });
+    const childRow = makeSidebarRow({
+      id: "child-session",
+      project: "target-project",
+      agent: "claude",
+      first_message: "Child stage",
+      parent_session_id: "parent-session",
+      started_at: "2026-05-01T10:00:00Z",
+      ended_at: "2026-05-01T10:15:00Z",
+    });
+    const allRows = [parentRow, childRow];
+    const requestedParams: Array<Record<string, unknown>> = [];
+    vi.spyOn(SessionsService, "getApiV1SessionsSidebarIndex").mockImplementation((params) => {
+      requestedParams.push({ ...params });
+      const matched = allRows.filter((row) => {
+        const day = row.started_at.slice(0, 10);
+        if (params?.date_from && day < params.date_from) return false;
+        if (params?.date_to && day > params.date_to) return false;
+        if (params?.project && row.project !== params.project) return false;
+        if (params?.agent && row.agent !== params.agent) return false;
+        return true;
+      });
+      return Promise.resolve({
+        sessions: matched,
+        total: matched.length,
+        next_cursor: null,
+      }) as never;
+    });
+    vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
+      sessions.activeSessionId = id;
+    });
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    analyticsPageDates.retain(
+      "sessions",
+      {
+        from: "2026-06-01",
+        to: "2026-06-30",
+        mode: "fixed",
+      },
+      true,
+    );
+    setSessionUrl("child-session");
+
+    component = mount(App, { target: document.body });
+    await vi.waitFor(() => {
+      expect(requestedParams.length).toBeGreaterThan(0);
+    });
+    await flushEffects();
+
+    expect(requestedParams[0]).toMatchObject({
+      project: undefined,
+      agent: undefined,
+      date_from: undefined,
+      date_to: undefined,
+    });
+    const targetGroup = sessions.groupedSessions.find((group) =>
+      group.sessions.some((s) => s.id === "child-session"),
+    );
+    expect(targetGroup?.sessions.map((s) => s.id)).toEqual(["parent-session", "child-session"]);
+    expect(window.location.pathname).toBe("/sessions/child-session");
+    expect(window.location.search).toBe("");
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+  });
+
+  it("keeps saved filters intact for rolling linked dates on a bare session URL until a filter changes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-07-10T12:00:00"));
+    stubAppDependencies();
+    const requestedParams: Array<Record<string, unknown>> = [];
+    vi.spyOn(SessionsService, "getApiV1SessionsSidebarIndex").mockImplementation((params) => {
+      requestedParams.push({ ...params });
+      return Promise.resolve({
+        sessions: [],
+        total: 0,
+        next_cursor: null,
+      }) as never;
+    });
+    vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
+      sessions.activeSessionId = id;
+    });
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    yokedDates.setEnabled(true);
+    yokedDates.updateFromPanel({
+      from: "2026-06-11",
+      to: "2026-07-10",
+      mode: "rolling",
+      windowDays: 30,
+    });
+    setSessionUrl("child-session");
+
+    component = mount(App, { target: document.body });
+    await vi.waitFor(() => {
+      expect(requestedParams.length).toBeGreaterThan(0);
+    });
+    await flushEffects();
+
+    expect(requestedParams[0]).toMatchObject({
+      project: undefined,
+      agent: undefined,
+      date_from: "2026-06-11",
+      date_to: "2026-07-10",
+    });
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("window_days")).toBe("30");
+    expect(params.get("date_from")).toBe("2026-06-11");
+    expect(params.get("date_to")).toBe("2026-07-10");
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+
+    sessions.deselectSession();
+    await flushEffects();
+    expect(window.location.pathname).toBe("/sessions");
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+
+    sessions.filters.project = "chosen-project";
+    await flushEffects();
+    expect(JSON.parse(localStorage.getItem("session-filters") ?? "{}")).toMatchObject({
+      project: "chosen-project",
+      windowDays: 30,
+      version: 2,
+    });
   });
 
   it("resets saved filters for a session URL with only non-filter parameters", async () => {
@@ -2281,6 +2452,357 @@ describe("App bare session deep-link landing", () => {
     expect(params.get("project")).toBe("chosen-project");
     expect(JSON.parse(localStorage.getItem("session-filters") ?? "{}")).toMatchObject({
       project: "chosen-project",
+      version: 2,
+    });
+  });
+
+  it("keeps a bare session deep link unfiltered on popstate back from another route", async () => {
+    stubAppDependencies();
+    const savedRow = makeSidebarRow({
+      id: "saved-session",
+      project: "saved-project",
+      agent: "codex",
+      first_message: "Saved project work",
+      started_at: "2026-06-10T09:00:00Z",
+      ended_at: "2026-06-10T09:10:00Z",
+    });
+    const parentRow = makeSidebarRow({
+      id: "parent-session",
+      project: "target-project",
+      agent: "claude",
+      first_message: "Parent plan",
+      started_at: "2026-06-11T09:00:00Z",
+      ended_at: "2026-06-11T09:10:00Z",
+    });
+    const childRow = makeSidebarRow({
+      id: "child-session",
+      project: "target-project",
+      agent: "claude",
+      first_message: "Stage 1",
+      parent_session_id: "parent-session",
+      started_at: "2026-06-11T10:00:00Z",
+      ended_at: "2026-06-11T10:15:00Z",
+    });
+    const allRows = [savedRow, parentRow, childRow];
+    const requestedParams: Array<Record<string, unknown>> = [];
+    vi.spyOn(SessionsService, "getApiV1SessionsSidebarIndex").mockImplementation((params) => {
+      requestedParams.push({ ...params });
+      const matched = allRows.filter(
+        (row) =>
+          (!params?.project || row.project === params.project) &&
+          (!params?.agent || row.agent === params.agent),
+      );
+      return Promise.resolve({
+        sessions: matched,
+        total: matched.length,
+        next_cursor: null,
+      }) as never;
+    });
+    vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
+      sessions.activeSessionId = id;
+    });
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    setSessionUrl("child-session");
+
+    component = mount(App, { target: document.body });
+    await vi.waitFor(() => {
+      expect(requestedParams.length).toBeGreaterThan(0);
+    });
+    await flushEffects();
+    expect(sessions.filters.project).toBe("");
+
+    router.navigate("usage");
+    await flushEffects();
+    requestedParams.length = 0;
+
+    window.history.back();
+    await vi.waitFor(() => {
+      expect(router.route).toBe("sessions");
+      expect(router.sessionId).toBe("child-session");
+      expect(requestedParams.length).toBeGreaterThan(0);
+    });
+    await flushEffects();
+
+    expect(sessions.filters.project).toBe("");
+    expect(sessions.filters.agent).toBe("");
+    expect(requestedParams.at(-1)).toMatchObject({
+      project: undefined,
+      agent: undefined,
+    });
+    const targetGroup = sessions.groupedSessions.find((group) =>
+      group.sessions.some((s) => s.id === "child-session"),
+    );
+    expect(targetGroup?.sessions.map((s) => s.id)).toEqual(["parent-session", "child-session"]);
+    expect(window.location.pathname).toBe("/sessions/child-session");
+    expect(window.location.search).toBe("");
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+
+    router.navigate("usage");
+    await flushEffects();
+    router.navigate("sessions");
+    await flushEffects();
+    expect(sessions.filters.project).toBe("saved-project");
+    expect(sessions.filters.agent).toBe("codex");
+    const persistedOnSessions = localStorage.getItem("session-filters");
+    expect(JSON.parse(persistedOnSessions ?? "{}")).toMatchObject({
+      project: "saved-project",
+      agent: "codex",
+      version: 2,
+    });
+
+    window.history.back();
+    await vi.waitFor(() => {
+      expect(router.route).toBe("usage");
+    });
+    await flushEffects();
+
+    window.history.back();
+    await vi.waitFor(() => {
+      expect(router.route).toBe("sessions");
+      expect(router.sessionId).toBe("child-session");
+    });
+    await flushEffects();
+
+    expect(sessions.filters.project).toBe("");
+    expect(sessions.filters.agent).toBe("");
+    expect(window.location.pathname).toBe("/sessions/child-session");
+    expect(window.location.search).toBe("");
+    expect(localStorage.getItem("session-filters")).toBe(persistedOnSessions);
+
+    // Also verify synthetic popstate with null history.state (e.g. external history restore).
+    router.navigate("usage");
+    await flushEffects();
+    window.history.replaceState(null, "", "/sessions/child-session");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    await flushEffects();
+    expect(sessions.filters.project).toBe("");
+    expect(sessions.filters.agent).toBe("");
+    expect(window.location.pathname).toBe("/sessions/child-session");
+    expect(window.location.search).toBe("");
+    expect(localStorage.getItem("session-filters")).toBe(persistedOnSessions);
+  });
+
+  it("resets pushed session filters on popstate back to a bare session deep link", async () => {
+    stubAppDependencies();
+    const parentRow = makeSidebarRow({
+      id: "parent-session",
+      project: "target-project",
+      agent: "claude",
+      first_message: "Parent plan",
+      started_at: "2026-06-11T09:00:00Z",
+      ended_at: "2026-06-11T09:10:00Z",
+    });
+    const childRow = makeSidebarRow({
+      id: "child-session",
+      project: "target-project",
+      agent: "claude",
+      first_message: "Stage 1",
+      parent_session_id: "parent-session",
+      started_at: "2026-06-11T10:00:00Z",
+      ended_at: "2026-06-11T10:15:00Z",
+    });
+    const allRows = [parentRow, childRow];
+    vi.spyOn(SessionsService, "getApiV1SessionsSidebarIndex").mockImplementation((params) => {
+      const matched = allRows.filter(
+        (row) =>
+          (!params?.project || row.project === params.project) &&
+          (!params?.agent || row.agent === params.agent),
+      );
+      return Promise.resolve({
+        sessions: matched,
+        total: matched.length,
+        next_cursor: null,
+      }) as never;
+    });
+    vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
+      sessions.activeSessionId = id;
+    });
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    setSessionUrl("child-session");
+
+    component = mount(App, { target: document.body });
+    await flushEffects();
+    expect(sessions.filters.project).toBe("");
+
+    sessions.deselectSession();
+    await flushEffects();
+    sessions.filters.project = "chosen-project";
+    await flushEffects();
+    expect(window.location.pathname).toBe("/sessions");
+    expect(window.location.search).toBe("?project=chosen-project");
+    const persistedAfterEdit = localStorage.getItem("session-filters");
+    expect(JSON.parse(persistedAfterEdit ?? "{}")).toMatchObject({
+      project: "chosen-project",
+      version: 2,
+    });
+
+    window.history.back();
+    await vi.waitFor(() => {
+      expect(router.route).toBe("sessions");
+      expect(router.sessionId).toBe("child-session");
+    });
+    await flushEffects();
+
+    expect(sessions.filters.project).toBe("");
+    expect(window.location.pathname).toBe("/sessions/child-session");
+    expect(window.location.search).toBe("");
+    const targetGroup = sessions.groupedSessions.find((group) =>
+      group.sessions.some((s) => s.id === "child-session"),
+    );
+    expect(targetGroup?.sessions.map((s) => s.id)).toEqual(["parent-session", "child-session"]);
+    expect(localStorage.getItem("session-filters")).toBe(persistedAfterEdit);
+
+    router.navigateToSession("other-session");
+    await flushEffects();
+    sessions.filters.project = "other-project";
+    await flushEffects();
+    const persistedAfterOtherEdit = localStorage.getItem("session-filters");
+
+    window.history.back();
+    await vi.waitFor(() => {
+      expect(router.sessionId).toBe("child-session");
+    });
+    await flushEffects();
+
+    expect(sessions.filters.project).toBe("");
+    expect(window.location.pathname).toBe("/sessions/child-session");
+    expect(window.location.search).toBe("");
+    expect(localStorage.getItem("session-filters")).toBe(persistedAfterOtherEdit);
+  });
+
+  it("keeps linked dates without overwriting saved filters on popstate back to a bare session deep link", async () => {
+    stubAppDependencies();
+    vi.spyOn(SessionsService, "getApiV1SessionsSidebarIndex").mockResolvedValue({
+      sessions: [],
+      total: 0,
+      next_cursor: null,
+    } as never);
+    vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
+      sessions.activeSessionId = id;
+    });
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    yokedDates.setEnabled(true);
+    yokedDates.updateFromPanel({
+      from: "2026-06-01",
+      to: "2026-06-30",
+      mode: "fixed",
+    });
+    setSessionUrl("child-session");
+
+    component = mount(App, { target: document.body });
+    await flushEffects();
+    expect(localStorage.getItem("session-filters")).toBe(saved);
+
+    router.navigate("usage");
+    await flushEffects();
+    router.navigate("sessions");
+    await flushEffects();
+    expect(sessions.filters.project).toBe("saved-project");
+    const persistedOnSessions = localStorage.getItem("session-filters");
+    expect(JSON.parse(persistedOnSessions ?? "{}")).toMatchObject({
+      project: "saved-project",
+      agent: "codex",
+      dateFrom: "2026-06-01",
+      dateTo: "2026-06-30",
+      version: 2,
+    });
+
+    window.history.back();
+    await vi.waitFor(() => {
+      expect(router.route).toBe("usage");
+    });
+    await flushEffects();
+
+    window.history.back();
+    await vi.waitFor(() => {
+      expect(router.route).toBe("sessions");
+      expect(router.sessionId).toBe("child-session");
+    });
+    await flushEffects();
+
+    expect(sessions.filters.project).toBe("");
+    expect(sessions.filters.agent).toBe("");
+    expect(sessions.filters.dateFrom).toBe("2026-06-01");
+    expect(sessions.filters.dateTo).toBe("2026-06-30");
+    expect(localStorage.getItem("session-filters")).toBe(persistedOnSessions);
+
+    // Explicitly clearing the seeded linked dates releases the hold and clears the yoke.
+    sessions.filters.dateFrom = "";
+    sessions.filters.dateTo = "";
+    await flushEffects();
+    expect(window.location.search).toBe("");
+    expect(yokedDates.range).toBeNull();
+    expect(JSON.parse(localStorage.getItem("session-filters") ?? "{}")).toMatchObject({
+      project: "",
+      dateFrom: "",
+      dateTo: "",
+      version: 2,
+    });
+  });
+
+  it("keeps saved filters on popstate back to a session opened in-app from another route", async () => {
+    stubAppDependencies();
+    vi.spyOn(SessionsService, "getApiV1SessionsSidebarIndex").mockResolvedValue({
+      sessions: [],
+      total: 0,
+      next_cursor: null,
+    } as never);
+    vi.spyOn(sessions, "navigateToSession").mockImplementation(async (id) => {
+      sessions.activeSessionId = id;
+    });
+    const saved = JSON.stringify({
+      version: 2,
+      project: "saved-project",
+      agent: "codex",
+    });
+    localStorage.setItem("session-filters", saved);
+    sessions.initFromParams({ project: "saved-project", agent: "codex" });
+    window.history.replaceState(null, "", "/usage");
+    router.route = "usage";
+    router.params = {};
+    router.sessionId = null;
+    router.isRootPath = false;
+
+    component = mount(App, { target: document.body });
+    await flushEffects();
+
+    router.navigateToSession("child-session");
+    await flushEffects();
+    expect(sessions.filters.project).toBe("saved-project");
+
+    router.navigate("activity");
+    await flushEffects();
+
+    window.history.back();
+    await vi.waitFor(() => {
+      expect(router.route).toBe("sessions");
+      expect(router.sessionId).toBe("child-session");
+    });
+    await flushEffects();
+
+    expect(sessions.filters.project).toBe("saved-project");
+    expect(sessions.filters.agent).toBe("codex");
+    expect(JSON.parse(localStorage.getItem("session-filters") ?? "{}")).toMatchObject({
+      project: "saved-project",
+      agent: "codex",
       version: 2,
     });
   });
