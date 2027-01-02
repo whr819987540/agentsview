@@ -178,8 +178,8 @@ func AssertHiddenSources(t *testing.T, store db.Store) {
 				require.NoError(t, err)
 				got := make([]string, 0, len(res.Branches))
 				for _, b := range res.Branches {
-					if strings.HasPrefix(b.Branch, "hs-branch-") {
-						got = append(got, "hs-"+strings.TrimPrefix(b.Branch, "hs-branch-"))
+					if suffix, ok := strings.CutPrefix(b.Branch, "hs-branch-"); ok {
+						got = append(got, "hs-"+suffix)
 					}
 				}
 				slices.Sort(got)
