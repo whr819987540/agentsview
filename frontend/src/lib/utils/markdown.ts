@@ -436,6 +436,27 @@ function rawHtmlEnd(src: string, start: number, raw: string): number | undefined
   return match ? match.index + match[0].length : src.length;
 }
 
+function nextBlankLineOffset(src: string, offset: number, end: number): number {
+  let i = offset;
+  while (i < end) {
+    const nl = src.indexOf("\n", i);
+    if (nl < 0 || nl >= end) return end;
+    let lineEnd = nl;
+    if (lineEnd > offset && src[lineEnd - 1] === "\r") {
+      lineEnd -= 1;
+    }
+    let j = nl + 1;
+    while (j < end && (src[j] === " " || src[j] === "\t")) {
+      j += 1;
+    }
+    if (j >= end || src[j] === "\n" || (j + 1 < end && src[j] === "\r" && src[j + 1] === "\n")) {
+      return lineEnd;
+    }
+    i = j;
+  }
+  return end;
+}
+
 function nextScannerToken(
   src: string,
   offset: number,
@@ -537,8 +558,14 @@ function nextScannerToken(
   }
 
   if (src[offset] === "~") {
-    const rest = src.slice(offset, end);
-    if (scanner.singleTildeStrikethrough || rest.startsWith("~~")) {
+    let tildeEnd = offset + 1;
+    while (tildeEnd < end && src[tildeEnd] === "~") {
+      tildeEnd += 1;
+    }
+    const tildeCount = tildeEnd - offset;
+    if (tildeCount === 2 || (tildeCount === 1 && scanner.singleTildeStrikethrough)) {
+      const inlineEnd = nextBlankLineOffset(src, offset, end);
+      const rest = src.slice(offset, inlineEnd);
       const strikethrough = scanner.tokenizer.del(rest, rest, offset > 0 ? src[offset - 1] : "");
       if (strikethrough) {
         return {
@@ -547,10 +574,6 @@ function nextScannerToken(
           end: offset + strikethrough.raw.length,
         };
       }
-    }
-    let tildeEnd = offset + 1;
-    while (tildeEnd < end && src[tildeEnd] === "~") {
-      tildeEnd += 1;
     }
     return { kind: "ignored", start: offset, end: tildeEnd };
   }

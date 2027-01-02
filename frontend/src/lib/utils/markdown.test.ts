@@ -1542,6 +1542,84 @@ describe("renderMarkdown", () => {
       expect(parseHTML(optedInEscapedDoublePre).querySelector("pre.unknown-xml-block")).toBeNull();
       expect(parseHTML(optedInEscapedDoublePre).querySelector("del")).not.toBeNull();
     });
+
+    it("does not bridge strikethrough across blank lines when scanning preformatted XML blocks", () => {
+      for (const singleTildeStrikethrough of [false, true]) {
+        for (const source of [
+          "<policy>\nTarget: ~~100\n# heading\n</policy>\n\nLater 200~~",
+          "<policy>\nTarget: ~~100\n\n# heading\n</policy>\n\nLater 200~~",
+          "<policy>\r\nTarget: ~~100\r\n# heading\r\n</policy>\r\n  \r\nLater 200~~",
+        ]) {
+          const dom = parseHTML(
+            renderMarkdown(source, {
+              renderUnknownXmlBlocksAsPreformatted: true,
+              singleTildeStrikethrough,
+            }),
+          );
+          const expectedBlock = source.split(/\r?\n[ \t]*\r?\nLater/)[0]!.replace(/\r\n/g, "\n");
+          expect(dom.querySelector("pre.unknown-xml-block > code")?.textContent).toBe(
+            `${expectedBlock}\n`,
+          );
+          expect(dom.querySelector("h1")).toBeNull();
+          expect(dom.querySelector("del")).toBeNull();
+        }
+      }
+
+      const singleAcrossBlank = "<policy>\nTarget: ~100\n# heading\n</policy>\n\nLater ~200";
+      const singleDom = parseHTML(
+        renderMarkdown(singleAcrossBlank, {
+          renderUnknownXmlBlocksAsPreformatted: true,
+          singleTildeStrikethrough: true,
+        }),
+      );
+      expect(singleDom.querySelector("pre.unknown-xml-block > code")?.textContent).toBe(
+        "<policy>\nTarget: ~100\n# heading\n</policy>\n",
+      );
+      expect(singleDom.querySelector("h1")).toBeNull();
+      expect(singleDom.querySelector("del")).toBeNull();
+
+      // A genuine same-paragraph strikethrough wrapping a literal closing tag inside the XML
+      // block still remains protected so the outer closing tag ends the block.
+      const protectedCloser = "<policy>\n~~</policy>~~\n# heading\n</policy>";
+      const protectedDom = parseHTML(
+        renderMarkdown(protectedCloser, {
+          renderUnknownXmlBlocksAsPreformatted: true,
+        }),
+      );
+      expect(protectedDom.querySelector("pre.unknown-xml-block > code")?.textContent).toBe(
+        `${protectedCloser}\n`,
+      );
+      expect(protectedDom.querySelector("h1")).toBeNull();
+
+      // Blockquote and list contexts with rejected multi-tilde runs before unknown XML blocks.
+      for (const singleTildeStrikethrough of [false, true]) {
+        const quoted = "> Target: ~~~100\n> <policy>\n> # heading\n> </policy>\n> 200~~";
+        const quotedDom = parseHTML(
+          renderMarkdown(quoted, {
+            renderUnknownXmlBlocksAsPreformatted: true,
+            singleTildeStrikethrough,
+          }),
+        );
+        expect(
+          quotedDom.querySelector("blockquote pre.unknown-xml-block > code")?.textContent,
+        ).toBe("<policy>\n# heading\n</policy>\n");
+        expect(quotedDom.querySelector("h1")).toBeNull();
+        expect(quotedDom.querySelector("del")).toBeNull();
+
+        const listed = "- Target: ~~~100\n  <policy>\n  # heading\n  </policy>\n  200~~";
+        const listedDom = parseHTML(
+          renderMarkdown(listed, {
+            renderUnknownXmlBlocksAsPreformatted: true,
+            singleTildeStrikethrough,
+          }),
+        );
+        expect(listedDom.querySelector("li pre.unknown-xml-block > code")?.textContent).toBe(
+          "<policy>\n# heading\n</policy>\n",
+        );
+        expect(listedDom.querySelector("h1")).toBeNull();
+        expect(listedDom.querySelector("del")).toBeNull();
+      }
+    });
   });
 
   describe("edge cases", () => {

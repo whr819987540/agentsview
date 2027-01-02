@@ -141,7 +141,7 @@ class SessionsStore {
   // The failure came from a later page, so Retry repeats that page.
   private sidebarPageFailed = false;
   #savedFilters = loadSavedFilters();
-  private heldFilterBaseline: string | null = null;
+  private heldFilterBaseline: string | null = $state(null);
   filters: Filters = $state(this.#savedFilters.filters);
   /** Rolling window (in days) behind the current date bounds, or null when
    *  the bounds were chosen explicitly. Persisted as intent and
@@ -392,7 +392,7 @@ class SessionsStore {
     }
   }
 
-  restoreSavedFilters(): void {
+  restoreSavedFilters(options: { preserveActiveSession?: boolean } = {}): void {
     const previous = this.filters;
     this.#savedFilters = loadSavedFilters();
     this.replaceFilters(this.#savedFilters.filters);
@@ -406,7 +406,9 @@ class SessionsStore {
       this.invalidateFilterCaches();
     }
     void this.loadMachines();
-    this.setActiveSession(null);
+    if (!options.preserveActiveSession) {
+      this.setActiveSession(null);
+    }
   }
 
   /** Set date filters materialized from a panel date state. `windowDays`
