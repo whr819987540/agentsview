@@ -1,5 +1,9 @@
 name: Rolling Release
 
+env:
+  # "|" falls back to direct on any proxy error (e.g. HTTP/2 INTERNAL_ERROR), not just 404/410.
+  GOPROXY: "https://proxy.golang.org|direct"
+
 # Build directly-usable Linux and Windows binaries on every push to main
 # that changes more than Markdown files the binaries leave out. A push that
 # changes only such Markdown would build the same binaries as the build
@@ -154,6 +158,8 @@ jobs:
     # manylinux_2_28 keeps the glibc requirement low so the binary runs on
     # older distributions, matching the tagged release builds.
     container: quay.io/pypa/manylinux_2_28_x86_64@sha256:853663dc8253b62be437bb52a5caecffd020792af4442f55d927d22e0ea795ae
+    env:
+      DOWNLOAD_RETRY: kit-retry 3 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -170,6 +176,33 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - uses: kenn-io/kit/.github/actions/kit-retry@500523f70281e9728953af921b9f71517464a689  # v0.71.0
+
+      # In a container job, github.action_path in kit-retry's composite action
+      # can resolve to the runner host path instead of the in-container mount
+      # (/__w/_actions/...). Translate the host path onto the container mount
+      # when kit-retry is not yet reachable.
+      - name: Ensure kit-retry is on container PATH
+        shell: bash
+        run: |
+          if ! command -v kit-retry >/dev/null 2>&1; then
+            work_root="$(dirname "$(dirname "$GITHUB_WORKSPACE")")"
+            IFS=':' read -r -a path_entries <<< "$PATH"
+            for entry in "${path_entries[@]}"; do
+              case "$entry" in
+                */_actions/*)
+                  candidate="$work_root/_actions/${entry#*/_actions/}"
+                  if [ -x "$candidate/kit-retry" ]; then
+                    echo "$candidate" >> "$GITHUB_PATH"
+                    exit 0
+                  fi
+                  ;;
+              esac
+            done
+            echo "ERROR: kit-retry not found on PATH ($PATH) or under $work_root/_actions" >&2
+            exit 1
+          fi
+
       - name: Clear the embed directory
         shell: bash
         run: rm -rf internal/web/dist
@@ -184,7 +217,12 @@ jobs:
       # header that the sqlite-vec cgo bindings include, which a bare
       # `go build` cannot find.
       - name: Restore pricing snapshot and stage the sqlite header
+        shell: bash
         run: make pricing-snapshot
+
+      - name: Download Go modules
+        shell: bash
+        run: kit-retry 3 5 go mod download
 
       - name: Build
         shell: bash
@@ -237,7 +275,7 @@ jobs:
       - name: Package the CJK search sidecar
         id: sidecar
         shell: bash
-        run: bash scripts/rolling-sidecar.sh "$GITHUB_REPOSITORY" dist/agentsview-simple-linux-amd64.tar.gz
+        run: kit-retry 3 5 bash scripts/rolling-sidecar.sh "$GITHUB_REPOSITORY" dist/agentsview-simple-linux-amd64.tar.gz
 
       # A freshly built sidecar must load before it is published. The CJK
       # tests skip when no sidecar loads, so a skip fails this step.
@@ -269,6 +307,8 @@ jobs:
   build-windows:
     needs: [metadata, frontend]
     runs-on: windows-latest
+    env:
+      DOWNLOAD_RETRY: kit-retry 3 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -284,6 +324,8 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - uses: kenn-io/kit/.github/actions/kit-retry@500523f70281e9728953af921b9f71517464a689  # v0.71.0
+
       - name: Clear the embed directory
         shell: bash
         run: rm -rf internal/web/dist
@@ -294,11 +336,26 @@ jobs:
           name: frontend-dist
           path: internal/web/dist
 
-      # `make pricing-snapshot` also stages the go-sqlite3 amalgamation
-      # header that the sqlite-vec cgo bindings include, which a bare
-      # `go build` cannot find.
-      - name: Restore pricing snapshot and stage the sqlite header
-        run: make pricing-snapshot
+      # Download modules and stage the go-sqlite3 amalgamation header that the
+      # sqlite-vec cgo bindings include, which a bare `go build` cannot find.
+      # Run these directly in bash instead of `make pricing-snapshot` because
+      # native GNU Make on Windows invokes `kit-retry` via CreateProcess rather
+      # than bash when a recipe line has no shell syntax.
+      - name: Download Go modules
+        shell: bash
+        run: kit-retry 3 5 go mod download
+
+      - name: Prepare SQLite header
+        shell: bash
+        run: |
+          mkdir -p .sqlite-include
+          install -m 0644 \
+            "$(go list -m -f '{{.Dir}}' github.com/mattn/go-sqlite3)/sqlite3-binding.h" \
+            .sqlite-include/sqlite3.h
+
+      - name: Restore pricing snapshot
+        shell: bash
+        run: kit-retry 3 5 go run ./internal/pricing/cmd/litellm-snapshot -restore
 
       # MSYS2 mirrors sometimes stall mid-download. Retry once, as ci.yml
       # does, so a slow mirror does not fail the whole release.
@@ -316,6 +373,7 @@ jobs:
         if: steps.setup_mingw.outcome == 'failure'
         uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e  # v2.33.0
         with:
+          release: false
           msystem: MINGW64
           update: false
           install: mingw-w64-x86_64-gcc
