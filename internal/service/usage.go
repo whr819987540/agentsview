@@ -5,7 +5,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"go.kenn.io/agentsview/internal/export"
 	"go.kenn.io/agentsview/internal/money"
 	"go.kenn.io/agentsview/internal/parser"
+	"go.kenn.io/agentsview/internal/pathutil"
 	"go.kenn.io/agentsview/internal/timeutil"
 )
 
@@ -242,11 +242,7 @@ func NormalizeSourceRoots(roots []db.SessionSourceRoot) []db.SessionSourceRoot {
 		if agent == "" || path == "" {
 			continue
 		}
-		if strings.HasPrefix(strings.ToLower(path), "s3://") {
-			path = strings.TrimRight(path, "/")
-		} else {
-			path = filepath.Clean(path)
-		}
+		path = pathutil.CleanPreservingStyle(path)
 		out = append(out, db.SessionSourceRoot{Agent: agent, Path: path})
 	}
 	if len(out) == 0 {
@@ -267,30 +263,85 @@ func expandUsageSourceDirs(rawDirs []string) ([]db.SessionSourceRoot, error) {
 	}
 	var roots []db.SessionSourceRoot
 	for _, raw := range rawDirs {
-		agent, path, err := ParseUsageSourceDir(raw)
+		agent, rawPath, err := ParseUsageSourceDir(raw)
 		if err != nil {
 			return nil, err
 		}
 		def, _ := parser.AgentByType(agent)
-		if strings.HasPrefix(strings.ToLower(path), "s3://") {
+		if pathutil.IsS3Path(rawPath) {
 			roots = append(roots, db.SessionSourceRoot{
 				Agent: string(agent),
-				Path:  strings.TrimRight(path, "/"),
+				Path:  pathutil.CleanPreservingStyle(rawPath),
 			})
 			continue
 		}
-		clean := filepath.Clean(path)
+		expanded := rawPath
+		if !pathutil.IsForeignPath(rawPath) {
+			if exp, err := pathutil.ExpandHome(rawPath); err == nil {
+				expanded = exp
+			}
+		}
+		clean := pathutil.CleanPreservingStyle(expanded)
 		if def.HomesSupported && config.SessionSourceGroupHome(def, clean) == clean {
-			if derived := config.AgentHomeDirs(def, clean); len(derived) > 0 {
+			if derived := config.AgentHomeDirsPreservingStyle(def, clean); len(derived) > 0 {
 				for _, dir := range derived {
 					roots = append(roots, db.SessionSourceRoot{Agent: string(agent), Path: dir})
 				}
 				continue
 			}
 		}
-		roots = append(roots, db.SessionSourceRoot{Agent: string(agent), Path: clean})
+		for _, dir := range config.ExpandAgentSourceRootDirs(agent, clean) {
+			roots = append(roots, db.SessionSourceRoot{Agent: string(agent), Path: dir})
+		}
 	}
 	return NormalizeSourceRoots(roots), nil
+}
+
+// effectiveUsageAgentFilter derives the effective comma-separated agent set
+// selected by agentFilter and sourceRoots (which are ANDed in storage queries).
+func effectiveUsageAgentFilter(agentFilter string, sourceRoots []db.SessionSourceRoot) string {
+	if len(sourceRoots) == 0 {
+		return agentFilter
+	}
+	rootSet := make(map[string]struct{}, len(sourceRoots))
+	rootAgents := make([]string, 0, len(sourceRoots))
+	for _, root := range sourceRoots {
+		agent := strings.TrimSpace(root.Agent)
+		if agent == "" {
+			continue
+		}
+		if _, dup := rootSet[agent]; dup {
+			continue
+		}
+		rootSet[agent] = struct{}{}
+		rootAgents = append(rootAgents, agent)
+	}
+	if len(rootAgents) == 0 {
+		return agentFilter
+	}
+	var explicit []string
+	for part := range strings.SplitSeq(agentFilter, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			explicit = append(explicit, part)
+		}
+	}
+	if len(explicit) == 0 {
+		return strings.Join(rootAgents, ",")
+	}
+	var intersected []string
+	seen := make(map[string]struct{}, len(explicit))
+	for _, agent := range explicit {
+		if _, ok := rootSet[agent]; !ok {
+			continue
+		}
+		if _, dup := seen[agent]; dup {
+			continue
+		}
+		seen[agent] = struct{}{}
+		intersected = append(intersected, agent)
+	}
+	return strings.Join(intersected, ",")
 }
 
 // BuildUsageFilter validates a UsageRequest and maps it to a

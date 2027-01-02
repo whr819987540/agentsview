@@ -1,8 +1,9 @@
 package db
 
 import (
-	"path/filepath"
 	"strings"
+
+	"go.kenn.io/agentsview/internal/pathutil"
 )
 
 // SessionSourceRoot names one provider's session root, as Settings lists it.
@@ -30,20 +31,20 @@ type SourceRootCount struct {
 	SessionCount int
 }
 
-// sessionSourceRootPrefix returns the stored file_path of root and the prefix
-// every path beneath it starts with. S3 roots keep their double slash, which
-// filepath.Clean would collapse.
-func sessionSourceRootPrefix(root string) (exact, prefix string) {
-	if strings.HasPrefix(strings.ToLower(root), "s3://") {
-		exact = strings.TrimRight(root, "/")
-		return exact, exact + "/"
-	}
-	exact = filepath.Clean(root)
+// sessionSourceRootPrefix returns the stored file_path of root, the child-file
+// prefix beneath it, and the virtual-container prefix (<exact>#<id>) used by
+// SQLite-backed providers such as Hermes, Augure Desktop, Goose, and Crush.
+// Path separators follow root's own style so remote/cross-OS archives match
+// regardless of the serving host OS.
+func sessionSourceRootPrefix(root string) (exact, prefix, virtualPrefix string) {
+	exact = pathutil.CleanPreservingStyle(root)
+	sep := pathutil.SeparatorForPath(exact)
 	prefix = exact
-	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-		prefix += string(filepath.Separator)
+	if !strings.HasSuffix(prefix, sep) {
+		prefix += sep
 	}
-	return exact, prefix
+	virtualPrefix = exact + "#"
+	return exact, prefix, virtualPrefix
 }
 
 // startsWithSQL renders a byte-exact prefix test. PostgreSQL range comparisons
@@ -66,10 +67,11 @@ func (b *QueryBuilder) sourceRootsMatchExpr(
 	path := "COALESCE(" + q("file_path") + ", '')"
 	matches := make([]string, 0, len(roots))
 	for _, root := range roots {
-		exact, prefix := sessionSourceRootPrefix(root.Path)
+		exact, prefix, virtualPrefix := sessionSourceRootPrefix(root.Path)
 		matches = append(matches, "("+q("agent")+" = "+b.Add(root.Agent)+
 			" AND ("+path+" = "+b.Add(exact)+" OR "+
-			b.startsWithSQL(path, prefix)+"))")
+			b.startsWithSQL(path, prefix)+" OR "+
+			b.startsWithSQL(path, virtualPrefix)+"))")
 	}
 	return "(" + strings.Join(matches, " OR ") + ")"
 }

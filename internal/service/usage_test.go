@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1460,4 +1462,176 @@ func TestUsageModelGroups(t *testing.T) {
 		require.Len(t, summary.ModelTotals, 1)
 		assert.Equal(t, "group", summary.ModelTotals[0].Model)
 	})
+}
+
+func TestBuildUsageFilterSourceDirsExpansionAndCrossOS(t *testing.T) {
+	t.Parallel()
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+
+	f, err := service.BuildUsageFilter(service.UsageRequest{
+		NoDefaultRange: true,
+		SourceDirs: []string{
+			"codex:~/.codex-work",
+			"hermes:~/.hermes/sessions",
+			`codex:C:\profiles\work\.codex-win`,
+			`codex:\\fileserver\share\.codex-unc`,
+			"codex:/profiles/work/.codex-posix",
+		},
+	}, service.ModelGroups{})
+	require.NoError(t, err)
+
+	want := []db.SessionSourceRoot{
+		{Agent: "codex", Path: filepath.Join(home, ".codex-work", "archived_sessions")},
+		{Agent: "codex", Path: filepath.Join(home, ".codex-work", "sessions")},
+		{Agent: "codex", Path: "/profiles/work/.codex-posix/archived_sessions"},
+		{Agent: "codex", Path: "/profiles/work/.codex-posix/sessions"},
+		{Agent: "codex", Path: `C:\profiles\work\.codex-win\archived_sessions`},
+		{Agent: "codex", Path: `C:\profiles\work\.codex-win\sessions`},
+		{Agent: "codex", Path: `\\fileserver\share\.codex-unc\archived_sessions`},
+		{Agent: "codex", Path: `\\fileserver\share\.codex-unc\sessions`},
+		{Agent: "hermes", Path: filepath.Join(home, ".hermes", "sessions")},
+		{Agent: "hermes", Path: filepath.Join(home, ".hermes", "state.db")},
+	}
+	assert.ElementsMatch(t, want, f.SourceRoots)
+}
+
+func TestUsageSummaryUnsupportedBySourceDirs(t *testing.T) {
+	t.Parallel()
+	d := dbtest.OpenTestDB(t)
+	ctx := t.Context()
+
+	seedNoTokenSession := func(id, agent, path string) {
+		ts := "2026-08-10T10:00:00Z"
+		require.NoError(t, d.UpsertSession(ctx, db.Session{
+			ID:               id,
+			Project:          "demo",
+			Machine:          "local",
+			Agent:            agent,
+			FilePath:         new(path),
+			StartedAt:        new(ts),
+			EndedAt:          new(ts),
+			MessageCount:     2,
+			UserMessageCount: 2,
+		}))
+		require.NoError(t, d.InsertMessages(ctx, []db.Message{
+			{SessionID: id, Ordinal: 0, Role: "user", Content: "hi", Timestamp: ts},
+			{SessionID: id, Ordinal: 1, Role: "assistant", Content: "ok", Timestamp: ts},
+		}))
+	}
+
+	seedNoTokenSession("cop-1", "copilot", "/profiles/copilot/s1.jsonl")
+	seedNoTokenSession("fac-1", "factory", "/profiles/factory/s1.jsonl")
+	seedNoTokenSession("cla-1", "claude", "/profiles/claude/projects/s1.jsonl")
+
+	be := service.NewDirectBackend(d, nil)
+	base := service.UsageRequest{
+		From:           "2026-08-10",
+		To:             "2026-08-10",
+		Timezone:       "UTC",
+		IncludeOneShot: true,
+	}
+
+	for _, tc := range []struct {
+		name       string
+		agent      string
+		sourceDirs []string
+		wantKind   string
+	}{
+		{
+			name:       "copilot source dir without agent",
+			sourceDirs: []string{"copilot:/profiles/copilot"},
+			wantKind:   service.UnsupportedUsageKindCopilotNoTokenData,
+		},
+		{
+			name:       "factory source dir without agent",
+			sourceDirs: []string{"factory:/profiles/factory"},
+			wantKind:   service.UnsupportedUsageKindNoTokenData,
+		},
+		{
+			name:       "copilot and factory source dirs without agent",
+			sourceDirs: []string{"copilot:/profiles/copilot", "factory:/profiles/factory"},
+			wantKind:   service.UnsupportedUsageKindNoTokenData,
+		},
+		{
+			name:       "copilot and claude source dirs without agent",
+			sourceDirs: []string{"copilot:/profiles/copilot", "claude:/profiles/claude"},
+			wantKind:   "",
+		},
+		{
+			name:       "agent list intersected with copilot source dir",
+			agent:      "claude,copilot",
+			sourceDirs: []string{"copilot:/profiles/copilot"},
+			wantKind:   service.UnsupportedUsageKindCopilotNoTokenData,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := base
+			req.Agent = tc.agent
+			req.SourceDirs = tc.sourceDirs
+			got, err := be.UsageSummary(ctx, req)
+			require.NoError(t, err)
+			if tc.wantKind == "" {
+				assert.Nil(t, got.UnsupportedUsage)
+			} else {
+				require.NotNil(t, got.UnsupportedUsage)
+				assert.Equal(t, tc.wantKind, got.UnsupportedUsage.Kind)
+			}
+		})
+	}
+}
+
+func TestHTTPBackend_UsageSourceDirsNeedCurrentServer(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"from":"2024-06-01","to":"2024-06-01"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	older := servicehttp.NewHTTPBackendForServer(srv.URL, "", servicehttp.HTTPServerCapabilities{
+		APIVersion: service.UsageSourceDirAPIVersion - 1,
+	})
+	current := servicehttp.NewHTTPBackendForServer(srv.URL, "", servicehttp.HTTPServerCapabilities{
+		APIVersion: service.UsageSourceDirAPIVersion,
+	})
+
+	req := service.UsageRequest{
+		From:       "2024-06-01",
+		To:         "2024-06-01",
+		SourceDirs: []string{"codex:/profiles/work"},
+	}
+	_, err := older.UsageSummary(t.Context(), req)
+	require.ErrorContains(t, err, "source directory")
+	_, err = older.UsageHourly(t.Context(), req)
+	require.ErrorContains(t, err, "source directory")
+	_, err = older.UsagePairwiseComparison(t.Context(), service.UsagePairwiseComparisonRequest{
+		UsageRequest: req,
+	})
+	require.ErrorContains(t, err, "source directory")
+	assert.Zero(t, requests.Load())
+
+	// Older servers still answer requests without source_dir.
+	unfiltered := service.UsageRequest{From: "2024-06-01", To: "2024-06-01"}
+	_, err = older.UsageSummary(t.Context(), unfiltered)
+	require.NoError(t, err)
+	_, err = older.UsageHourly(t.Context(), unfiltered)
+	require.NoError(t, err)
+	_, err = older.UsagePairwiseComparison(t.Context(), service.UsagePairwiseComparisonRequest{
+		UsageRequest: unfiltered,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(3), requests.Load())
+
+	_, err = current.UsageSummary(t.Context(), req)
+	require.NoError(t, err)
+	_, err = current.UsageHourly(t.Context(), req)
+	require.NoError(t, err)
+	_, err = current.UsagePairwiseComparison(t.Context(), service.UsagePairwiseComparisonRequest{
+		UsageRequest: req,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(6), requests.Load())
 }

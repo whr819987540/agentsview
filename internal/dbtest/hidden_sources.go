@@ -26,8 +26,8 @@ var HiddenSourceRoots = []db.SessionSourceRoot{
 var (
 	hiddenSourcesAll = []string{
 		"hs-hidden-only", "hs-hidden-root", "hs-no-path", "hs-other-agent",
-		"hs-root-file", "hs-shown", "hs-sibling", "hs-underscore-hidden",
-		"hs-underscore-lookalike",
+		"hs-root-db-member", "hs-root-file", "hs-shown", "hs-sibling",
+		"hs-underscore-hidden", "hs-underscore-lookalike",
 	}
 	hiddenSourcesVisible = []string{
 		"hs-no-path", "hs-other-agent", "hs-shown", "hs-sibling",
@@ -55,6 +55,7 @@ func SeedHiddenSources(t *testing.T, d *db.DB) {
 		{"hs-underscore-hidden", "claude", "hs-underscore", "/roots/a_b/p/f.jsonl"},
 		{"hs-underscore-lookalike", "claude", "hs-underscore", "/roots/axb/p/e.jsonl"},
 		{"hs-root-file", "claude", "hs-rootfile", "/roots/store.db"},
+		{"hs-root-db-member", "claude", "hs-rootfile", "/roots/store.db#sess-1"},
 	} {
 		SeedSession(t, d, f.id, f.project, func(s *db.Session) {
 			s.Agent = f.agent

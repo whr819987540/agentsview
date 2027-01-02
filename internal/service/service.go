@@ -512,6 +512,10 @@ const UsageBranchBreakdownsAPIVersion = 68
 // this fork's own daemons before 89, answer the same path with other shapes.
 const UsageHourlyAPIVersion = 89
 
+// UsageSourceDirAPIVersion is the first daemon API that filters usage queries
+// by source_dir; older daemons ignore the parameter and return unfiltered totals.
+const UsageSourceDirAPIVersion = 90
+
 // FileActivityAPIVersion introduces the shared response fields for reads and edits.
 const FileActivityAPIVersion = 77
 

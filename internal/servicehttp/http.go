@@ -1204,6 +1204,11 @@ func (b *httpBackend) UsageSummary(
 			return nil, err
 		}
 	}
+	if len(req.SourceDirs) > 0 {
+		if err := b.requireAPIVersion(ctx, service.UsageSourceDirAPIVersion, "usage source directory filter"); err != nil {
+			return nil, err
+		}
+	}
 	from, to, activeSince, err := parseUsageRequestBounds(req)
 	if err != nil {
 		return nil, err
@@ -1323,6 +1328,11 @@ func (b *httpBackend) UsageHourly(
 ) (*service.UsageHourlyResult, error) {
 	if err := b.requireAPIVersion(ctx, service.UsageHourlyAPIVersion, "hourly usage"); err != nil {
 		return nil, err
+	}
+	if len(req.SourceDirs) > 0 {
+		if err := b.requireAPIVersion(ctx, service.UsageSourceDirAPIVersion, "usage source directory filter"); err != nil {
+			return nil, err
+		}
 	}
 	from, to, activeSince, err := parseUsageRequestBounds(req)
 	if err != nil {
@@ -1457,6 +1467,11 @@ func (b *httpBackend) SessionUsage(
 func (b *httpBackend) UsagePairwiseComparison(
 	ctx context.Context, req service.UsagePairwiseComparisonRequest,
 ) (*service.UsagePairwiseComparisonResponse, error) {
+	if len(req.SourceDirs) > 0 {
+		if err := b.requireAPIVersion(ctx, service.UsageSourceDirAPIVersion, "usage source directory filter"); err != nil {
+			return nil, err
+		}
+	}
 	q := &apiclient.GetAPIV1UsagePairwiseComparisonQuery{}
 	if req.GroupModels {
 		q.GroupModels = new(true)
