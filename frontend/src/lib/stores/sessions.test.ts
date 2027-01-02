@@ -541,13 +541,29 @@ describe("SessionsStore", () => {
       });
     });
 
-    it("can preserve the active session when applying URL filter params", () => {
+    it("can preserve the active session when applying URL filter params or restoring saved filters", () => {
+      const saved = JSON.stringify({
+        version: 2,
+        project: "saved-project",
+        agent: "codex",
+      });
+      localStorage.setItem("session-filters", saved);
       const store = createSessionsStore();
       store.selectSession("session-a");
 
       store.initFromParams({ project: "chosen-project" }, { preserveActiveSession: true });
 
       expect(store.filters.project).toBe("chosen-project");
+      expect(store.activeSessionId).toBe("session-a");
+      expect(store.filterPersistenceHeld).toBe(false);
+
+      store.resetFiltersForRoot({ preserveActiveSession: true });
+      expect(store.filterPersistenceHeld).toBe(true);
+      expect(store.activeSessionId).toBe("session-a");
+
+      store.restoreSavedFilters({ preserveActiveSession: true });
+      expect(store.filters.project).toBe("saved-project");
+      expect(store.filters.agent).toBe("codex");
       expect(store.activeSessionId).toBe("session-a");
       expect(store.filterPersistenceHeld).toBe(false);
     });

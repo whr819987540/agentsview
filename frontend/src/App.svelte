@@ -71,6 +71,7 @@
     hasFilterParams,
     hasSessionDateIntent,
     SESSION_ANALYTICS_WINDOW_PARAM,
+    SESSION_FILTER_KEYS,
     sessionDateIntentCleared,
     sessionRouteParamsForDetailExit,
     sessionRouteParamsForFilters,
@@ -380,14 +381,36 @@
   }
 
   const SESSION_FILTER_ORIGIN_STATE_KEY = "agentsviewSessionFilterOrigin";
-  type SessionFilterOrigin = "bare" | "saved";
+  type SessionFilterOrigin = "bare" | "root" | "saved";
+  const SESSION_DATE_FILTER_KEYS: ReadonlySet<string> = new Set([
+    "date",
+    "date_from",
+    "date_to",
+    SESSION_ANALYTICS_WINDOW_PARAM,
+  ]);
+
+  function hasNonDateFilterParams(params: Record<string, string>): boolean {
+    return Object.keys(params).some(
+      (key) => SESSION_FILTER_KEYS.has(key) && !SESSION_DATE_FILTER_KEYS.has(key),
+    );
+  }
+
+  function stripSessionDateParams(
+    params: Record<string, string>,
+  ): Record<string, string> {
+    const next = { ...params };
+    for (const key of SESSION_DATE_FILTER_KEYS) {
+      delete next[key];
+    }
+    return next;
+  }
 
   function readSessionFilterOrigin(state: unknown): SessionFilterOrigin | null {
     if (!state || typeof state !== "object") return null;
     const value = (state as Record<string, unknown>)[
       SESSION_FILTER_ORIGIN_STATE_KEY
     ];
-    return value === "bare" || value === "saved" ? value : null;
+    return value === "bare" || value === "root" || value === "saved" ? value : null;
   }
 
   function withSessionFilterOrigin(
@@ -462,12 +485,6 @@
   function bareSessionEntryDateParams(
     routeParams: Record<string, string>,
   ): Record<string, string> | null {
-    const explicitState = sessionParamsToPanelDate(routeParams);
-    if (explicitState) {
-      return applySessionDateState(explicitState, routeParams, {
-        preservePersistenceHold: true,
-      });
-    }
     const shared = yokedDates.seedForPanel();
     const state = shared ? rangeToPanelDate(shared) : null;
     return state
@@ -487,6 +504,7 @@
   let previousSessionId: string | null = null;
   let previousActiveSessionId: string | null = null;
   let lastPopstateSeq = router.popstateSeq;
+  let bareDeepLinkProvenance = false;
   let bareDeepLinkSeededParams: Record<string, string> | null = null;
 
   function clearRootDetailDateRestoreSuppressed(): void {
@@ -497,6 +515,7 @@
   function clearRootFilterProvenance(): void {
     rootResetPending = false;
     rootDetailOpened = false;
+    bareDeepLinkProvenance = false;
     bareDeepLinkSeededParams = null;
     clearRootDetailDateRestoreSuppressed();
   }
@@ -515,9 +534,11 @@
     const popstateSeq = router.popstateSeq;
     const hasSessionFilterParams =
       route === "sessions" && hasFilterParams(params);
+    const hasNonDateSessionFilterParams =
+      route === "sessions" && hasNonDateFilterParams(params);
     const rootLanding = router.isRootPath && !hasSessionFilterParams;
-    const sessionFiltersDiverged = route !== "sessions" &&
-      !sessions.filterPersistenceHeld;
+    const sessionFiltersHeld =
+      route !== "sessions" ? sessions.filterPersistenceHeld : null;
     const enteringRootLanding = rootLanding && !previousRootLanding;
     const leavingRootLanding =
       previousRootLanding &&
@@ -538,21 +559,31 @@
       previousDateRestoreRoute = route;
       previousRootLanding = rootLanding;
       const sid = router.sessionId;
-      const historyOrigin = readSessionFilterOrigin(window.history.state);
+      let currentHistoryOrigin = readSessionFilterOrigin(window.history.state);
       const directRootToList = leavingRootLanding && sid === null;
       const enteringSessions = enteringSessionsRoute || directRootToList;
-      const returningToBareSessionDeepLink =
+      const bareEntryOnInitial =
+        isInitialRoute &&
+        route === "sessions" &&
+        !rootLanding &&
+        ((sid !== null && !hasSessionFilterParams) ||
+          (currentHistoryOrigin === "bare" && !hasNonDateSessionFilterParams));
+      const returningToBareSessionEntry =
         isPopState &&
         route === "sessions" &&
-        sid !== null &&
-        (historyOrigin === "bare" ||
-          (historyOrigin === null && !hasSessionFilterParams));
-      const enteringBareSessionDeepLink =
-        (isInitialRoute &&
-          route === "sessions" &&
-          sid !== null &&
-          !hasSessionFilterParams) ||
-        returningToBareSessionDeepLink;
+        !rootLanding &&
+        ((currentHistoryOrigin === "bare" && !hasNonDateSessionFilterParams) ||
+          (sid !== null &&
+            currentHistoryOrigin === null &&
+            !hasSessionFilterParams));
+      const enteringBareSessionEntry =
+        bareEntryOnInitial || returningToBareSessionEntry;
+      const returningToRootSessionEntry =
+        (isPopState || isInitialRoute) &&
+        route === "sessions" &&
+        !rootLanding &&
+        currentHistoryOrigin === "root" &&
+        !hasSessionFilterParams;
       const matchesBareSeededParams =
         !isPopState &&
         rootResetPending &&
@@ -567,31 +598,61 @@
         (!hasSessionFilterParams || matchesBareSeededParams) &&
         (wasRootLanding ||
           (wasSessionsRoute && previousSessionId === null));
+      const returningToSavedSessionDetail =
+        isPopState &&
+        rootResetPending &&
+        route === "sessions" &&
+        sid !== null &&
+        !hasSessionFilterParams &&
+        currentHistoryOrigin === "saved";
       const enteringUnfilteredSessionDetail =
-        rootResetPending && !wasRootLanding && enteringSessionsRoute &&
-        route === "sessions" && sid !== null && !hasSessionFilterParams &&
-        !enteringBareSessionDeepLink;
+        rootResetPending &&
+        !wasRootLanding &&
+        route === "sessions" &&
+        sid !== null &&
+        !hasSessionFilterParams &&
+        !enteringBareSessionEntry &&
+        !returningToRootSessionEntry &&
+        (enteringSessionsRoute || returningToSavedSessionDetail);
+      const persistenceHeld =
+        sessionFiltersHeld ?? sessions.filterPersistenceHeld;
       if (enteringRootLanding) {
         sessions.resetFiltersForRoot();
         rootResetPending = true;
         rootDetailOpened = false;
+        bareDeepLinkProvenance = false;
         bareDeepLinkSeededParams = null;
         rootDetailDateRestoreSuppressed = false;
         rootDetailExitDateRestorePending = false;
-      } else if (enteringBareSessionDeepLink) {
-        sessions.resetFiltersForRoot({ preserveActiveSession: true });
+      } else if (enteringBareSessionEntry) {
+        sessions.resetFiltersForRoot({ preserveActiveSession: sid !== null });
         rootResetPending = true;
-        rootDetailOpened = true;
+        rootDetailOpened = sid !== null;
+        bareDeepLinkProvenance = true;
         bareDeepLinkSeededParams = null;
         rootDetailDateRestoreSuppressed = true;
-        rootDetailExitDateRestorePending = false;
-        if (historyOrigin !== "bare") {
+        rootDetailExitDateRestorePending = sid === null;
+        if (currentHistoryOrigin !== "bare") {
           stampSessionFilterOrigin("bare");
+          currentHistoryOrigin = "bare";
         }
+      } else if (returningToRootSessionEntry) {
+        sessions.resetFiltersForRoot({ preserveActiveSession: sid !== null });
+        rootResetPending = true;
+        rootDetailOpened = sid !== null;
+        bareDeepLinkProvenance = false;
+        bareDeepLinkSeededParams = null;
+        rootDetailDateRestoreSuppressed = true;
+        rootDetailExitDateRestorePending = sid === null;
       } else if (enteringUnfilteredSessionDetail) {
-        sessions.restoreSavedFilters();
+        sessions.restoreSavedFilters({
+          preserveActiveSession: isPopState && sid !== null,
+        });
         clearRootFilterProvenance();
-        stampSessionFilterOrigin("saved");
+        if (currentHistoryOrigin !== "saved") {
+          stampSessionFilterOrigin("saved");
+          currentHistoryOrigin = "saved";
+        }
       } else if (
         !rootLanding &&
         !hasSessionFilterParams &&
@@ -613,17 +674,29 @@
           }
           clearRootFilterProvenance();
         }
-      } else if (
-        rootResetPending &&
-        bareDeepLinkSeededParams !== null &&
-        route === "sessions"
-      ) {
-        clearRootFilterProvenance();
-      } else if (rootResetPending && sessionFiltersDiverged) {
+      } else if (rootResetPending && !persistenceHeld) {
         clearRootFilterProvenance();
       }
       if (
-        !enteringBareSessionDeepLink &&
+        !enteringBareSessionEntry &&
+        !returningToRootSessionEntry &&
+        !isPopState &&
+        rootResetPending &&
+        sessions.filterPersistenceHeld &&
+        route === "sessions" &&
+        !rootLanding
+      ) {
+        const derivedOrigin: SessionFilterOrigin = bareDeepLinkProvenance
+          ? "bare"
+          : "root";
+        if (currentHistoryOrigin !== derivedOrigin) {
+          stampSessionFilterOrigin(derivedOrigin);
+          currentHistoryOrigin = derivedOrigin;
+        }
+      }
+      if (
+        !enteringBareSessionEntry &&
+        !returningToRootSessionEntry &&
         !isPopState &&
         enteringSessionsRoute &&
         !wasRootLanding &&
@@ -631,10 +704,14 @@
         sid !== null &&
         !hasSessionFilterParams
       ) {
-        stampSessionFilterOrigin("saved");
+        if (currentHistoryOrigin !== "saved") {
+          stampSessionFilterOrigin("saved");
+          currentHistoryOrigin = "saved";
+        }
       }
       if (leavingSessionsRoute) {
         rootDetailOpened = false;
+        bareDeepLinkProvenance = false;
         bareDeepLinkSeededParams = null;
         rootDetailDateRestoreSuppressed = false;
         rootDetailExitDateRestorePending = false;
@@ -655,7 +732,8 @@
       if (
         route === "sessions" &&
         hasFilterParams(effectiveParams) &&
-        !enteringBareSessionDeepLink &&
+        !enteringBareSessionEntry &&
+        !returningToRootSessionEntry &&
         !matchesBareSeededParams &&
         (!sid || enteringSessions || isPopState)
       ) {
@@ -663,7 +741,7 @@
           preserveActiveSession: isPopState && sid !== null,
         });
       }
-      if (enteringBareSessionDeepLink) {
+      if (enteringBareSessionEntry) {
         const entryParams = bareSessionEntryDateParams(effectiveParams);
         if (entryParams) {
           bareDeepLinkSeededParams = entryParams;
@@ -672,8 +750,19 @@
               historyState: withSessionFilterOrigin(window.history.state, "bare"),
             });
           }
+        } else {
+          bareDeepLinkSeededParams = null;
+          if (hasSessionDateIntent(effectiveParams)) {
+            router.replaceParams(stripSessionDateParams(effectiveParams), {
+              historyState: withSessionFilterOrigin(window.history.state, "bare"),
+            });
+          }
         }
-      } else if (enteringSessions && !rootLanding) {
+      } else if (
+        enteringSessions &&
+        !rootLanding &&
+        !returningToRootSessionEntry
+      ) {
         const explicitState = sessionParamsToPanelDate(effectiveParams);
         if (explicitState) yokedDates.updateFromPanel(explicitState);
         const entryParams =
@@ -951,6 +1040,18 @@
         return;
       }
       if (!router.isRootPath && filterParamsEqual(router.params, newParams)) {
+        return;
+      }
+      if (
+        rootResetPending &&
+        bareDeepLinkProvenance &&
+        sessions.filterPersistenceHeld &&
+        bareDeepLinkSeededParams !== null &&
+        filterParamsEqual(newParams, bareDeepLinkSeededParams)
+      ) {
+        router.replaceParams(newParams, {
+          historyState: withSessionFilterOrigin(window.history.state, "bare"),
+        });
         return;
       }
       clearYokeForClearedSessionDates(newParams);
