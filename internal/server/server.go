@@ -77,14 +77,16 @@ type VersionInfo struct {
 
 // APIVersion is shared by HTTP version reporting and local daemon discovery.
 // Bump it when a client-visible contract cannot be decoded safely by an older
-// CLI or daemon. Version 90 adds the fork's usage source directory listing and
-// filtering on top of version 89 (which carries the fork's end mark, folder,
-// curation, input outline and tree, branch point, fork context, hidden session
-// directory and logical continuation routes, and hourly usage breakdowns, on
-// top of upstream 88). Fork builds before it numbered those routes 36-42, which
-// upstream reused for other changes.
+// CLI or daemon. Version 91 adds apply_hidden_dirs on GET /api/v1/branch-names
+// and resolved_scan_dirs on GET /api/v1/settings on top of version 90 (which
+// adds the fork's usage source directory listing and filtering on top of
+// version 89, carrying the fork's end mark, folder, curation, input outline
+// and tree, branch point, fork context, hidden session directory and logical
+// continuation routes, and hourly usage breakdowns, on top of upstream 88).
+// Fork builds before it numbered those routes 36-42, which upstream reused for
+// other changes.
 const (
-	APIVersion = 90
+	APIVersion = 91
 	// SyncPendingAPIVersion reports catch-up in sync status.
 	SyncPendingAPIVersion = 15
 	// UsageWaitAPIVersion supports bounded usage waits and safe refresh retries.

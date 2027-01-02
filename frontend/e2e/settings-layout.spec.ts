@@ -366,6 +366,7 @@ async function withLongProviderPaths(page: Page, scanDirsState: "env" | "saved")
               "/Volumes/ExternalDrive/AnotherExtremelyLongHomeDirectoryNameWithNoSeparatorsAnywhere/.agent/sessions",
             ],
             scan_dirs: [longScanDir],
+            resolved_scan_dirs: [longScanDir],
             scan_dirs_state: scanDirsState,
             homes_supported: true,
             homes: [

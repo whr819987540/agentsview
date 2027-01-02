@@ -13,6 +13,8 @@ export interface SessionProviderResponse {
   homes_supported: boolean;
   id: string;
   post_answer_tool_work?: boolean;
+  /** Canonical runtime session directory for each scan_dirs entry, aligned by index; empty string when unmatched */
+  resolved_scan_dirs: string[];
   scan_dirs: string[];
   scan_dirs_state: SessionProviderResponseScanDirsState;
   session_sources?: ConfigSessionSource[];

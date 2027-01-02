@@ -59,6 +59,7 @@ func SeedHiddenSources(t *testing.T, d *db.DB) {
 	} {
 		SeedSession(t, d, f.id, f.project, func(s *db.Session) {
 			s.Agent = f.agent
+			s.GitBranch = "hs-branch-" + strings.TrimPrefix(f.id, "hs-")
 			if f.path != "" {
 				s.FilePath = new(f.path)
 			}
@@ -159,4 +160,31 @@ func AssertHiddenSources(t *testing.T, store db.Store) {
 			{Name: "hs-underscore", SessionCount: 1},
 		}, got)
 	})
+	for _, scope := range []struct {
+		name  string
+		scope db.BranchScope
+	}{
+		{"roots", db.BranchScopeRoots},
+		{"all", db.BranchScopeAll},
+	} {
+		for _, tc := range cases {
+			t.Run("branch-names/"+scope.name+"/"+tc.name, func(t *testing.T) {
+				res, err := store.SearchBranchNames(t.Context(), db.BranchQuery{
+					Search:        "hs-branch-",
+					Scope:         scope.scope,
+					HiddenSources: tc.hidden,
+					Limit:         50,
+				})
+				require.NoError(t, err)
+				got := make([]string, 0, len(res.Branches))
+				for _, b := range res.Branches {
+					if suffix, ok := strings.CutPrefix(b.Branch, "hs-branch-"); ok {
+						got = append(got, "hs-"+suffix)
+					}
+				}
+				slices.Sort(got)
+				assert.Equal(t, tc.want, got)
+			})
+		}
+	}
 }

@@ -506,6 +506,67 @@ describe("AgentDirSettings", () => {
     await unmount(component);
   });
 
+  it("uses server resolved_scan_dirs for Windows ~/, trailing slashes, and symlinks without duplicating in other dirs", async () => {
+    settings.sessionProviders = [
+      {
+        id: "claude",
+        display_name: "Claude Code",
+        dirs: ["C:\\Users\\example\\.claude\\projects", "/mnt/drive/claude", "/real/target/claude"],
+        found_dirs: [],
+        scan_dirs: ["~/.claude/projects", "/mnt/drive/claude/", "/links/claude"],
+        resolved_scan_dirs: [
+          "C:\\Users\\example\\.claude\\projects",
+          "/mnt/drive/claude",
+          "/real/target/claude",
+        ],
+        scan_dirs_state: "saved",
+        hidden_dirs: ["C:\\Users\\example\\.claude\\projects"],
+        homes_supported: true,
+        homes: [],
+      },
+    ];
+    const component = mount(AgentDirSettings, { target: document.body });
+    await tick();
+
+    const hideButtons = [...document.body.querySelectorAll("button[aria-pressed]")];
+    expect(hideButtons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "Hide Claude Code sessions in C:\\Users\\example\\.claude\\projects from lists and search",
+      "Hide Claude Code sessions in /mnt/drive/claude from lists and search",
+      "Hide Claude Code sessions in /real/target/claude from lists and search",
+    ]);
+    expect(hideButtons[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(document.body.textContent).not.toContain("Other session directories");
+    await unmount(component);
+  });
+
+  it("does not fall back to suffix guessing when resolved_scan_dirs marks an entry unmatched", async () => {
+    settings.sessionProviders = [
+      {
+        id: "claude",
+        display_name: "Claude Code",
+        dirs: ["/elsewhere/unrelated/projects"],
+        found_dirs: [],
+        scan_dirs: ["~/projects"],
+        resolved_scan_dirs: [""],
+        scan_dirs_state: "saved",
+        homes_supported: true,
+        homes: [],
+      },
+    ];
+    const component = mount(AgentDirSettings, { target: document.body });
+    await tick();
+
+    const scanRow = document.body.querySelector(".provider-scan-row");
+    expect(scanRow?.querySelector("button[aria-pressed]")).toBeNull();
+    const other = [...document.body.querySelectorAll(".provider-homes")].find((block) =>
+      block.textContent?.includes("Other session directories"),
+    );
+    expect([...(other?.querySelectorAll("code") ?? [])].map((path) => path.textContent)).toEqual([
+      "/elsewhere/unrelated/projects",
+    ]);
+    await unmount(component);
+  });
+
   it("removes an alternate home", async () => {
     const save = vi.spyOn(settings, "save").mockImplementation(async (patch) => {
       const homes = patch.agent_homes?.claude ?? [];

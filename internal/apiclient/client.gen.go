@@ -37263,17 +37263,20 @@ func (s ServiceUsagePairwiseComparisonSide) Validate() error {
 }
 
 type SessionProviderResponse struct {
-	Dirs               []string                             `json:"dirs" validate:"required"`
-	DisplayName        string                               `json:"display_name" validate:"required"`
-	FoundDirs          []string                             `json:"found_dirs" validate:"required"`
-	HiddenDirs         []string                             `json:"hidden_dirs" validate:"required"`
-	Homes              []string                             `json:"homes" validate:"required"`
-	HomesSupported     bool                                 `json:"homes_supported"`
-	ID                 string                               `json:"id" validate:"required"`
-	PostAnswerToolWork *bool                                `json:"post_answer_tool_work,omitempty"`
-	ScanDirs           []string                             `json:"scan_dirs" validate:"required"`
-	ScanDirsState      SessionProviderResponseScanDirsState `json:"scan_dirs_state" validate:"required"`
-	SessionSources     []ConfigSessionSource                `json:"session_sources,omitempty"`
+	Dirs               []string `json:"dirs" validate:"required"`
+	DisplayName        string   `json:"display_name" validate:"required"`
+	FoundDirs          []string `json:"found_dirs" validate:"required"`
+	HiddenDirs         []string `json:"hidden_dirs" validate:"required"`
+	Homes              []string `json:"homes" validate:"required"`
+	HomesSupported     bool     `json:"homes_supported"`
+	ID                 string   `json:"id" validate:"required"`
+	PostAnswerToolWork *bool    `json:"post_answer_tool_work,omitempty"`
+
+	// ResolvedScanDirs Canonical runtime session directory for each scan_dirs entry, aligned by index; empty string when unmatched
+	ResolvedScanDirs []string                             `json:"resolved_scan_dirs" validate:"required"`
+	ScanDirs         []string                             `json:"scan_dirs" validate:"required"`
+	ScanDirsState    SessionProviderResponseScanDirsState `json:"scan_dirs_state" validate:"required"`
+	SessionSources   []ConfigSessionSource                `json:"session_sources,omitempty"`
 }
 
 func (s SessionProviderResponse) Validate() error {
@@ -37295,6 +37298,9 @@ func (s SessionProviderResponse) Validate() error {
 	}
 	if err := typesValidator.Var(s.ID, "required"); err != nil {
 		errors = errors.Append("ID", err)
+	}
+	if err := typesValidator.Var(s.ResolvedScanDirs, "required"); err != nil {
+		errors = errors.Append("ResolvedScanDirs", err)
 	}
 	if err := typesValidator.Var(s.ScanDirs, "required"); err != nil {
 		errors = errors.Append("ScanDirs", err)

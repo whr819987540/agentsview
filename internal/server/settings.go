@@ -37,12 +37,13 @@ type settingsResponse struct {
 }
 
 type sessionProviderResponse struct {
-	ScanDirs       []string               `json:"scan_dirs"`
-	ScanDirsState  string                 `json:"scan_dirs_state" enum:"default,saved,env"`
-	SessionSources []config.SessionSource `json:"session_sources,omitempty"`
-	ID             parser.AgentType       `json:"id"`
-	DisplayName    string                 `json:"display_name"`
-	Dirs           []string               `json:"dirs"`
+	ScanDirs         []string               `json:"scan_dirs"`
+	ResolvedScanDirs []string               `json:"resolved_scan_dirs" doc:"Canonical runtime session directory for each scan_dirs entry, aligned by index; empty string when unmatched"`
+	ScanDirsState    string                 `json:"scan_dirs_state" enum:"default,saved,env"`
+	SessionSources   []config.SessionSource `json:"session_sources,omitempty"`
+	ID               parser.AgentType       `json:"id"`
+	DisplayName      string                 `json:"display_name"`
+	Dirs             []string               `json:"dirs"`
 	// FoundDirs lists the entries of Dirs that exist on the server's
 	// machine, so a client can say which agents it detected there.
 	FoundDirs          []string `json:"found_dirs"`

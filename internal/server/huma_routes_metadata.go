@@ -226,6 +226,7 @@ type branchNamesInput struct {
 	ExcludeProjectKey string   `query:"exclude_project_key" doc:"Comma-separated opaque project keys to leave out"`
 	Search            string   `query:"search" doc:"Case-insensitive branch name substring"`
 	Limit             int      `query:"limit" minimum:"1" maximum:"100" default:"100" doc:"Maximum number of branch names"`
+	ApplyHiddenDirs   bool     `query:"apply_hidden_dirs" doc:"Leave out branch names from session directories hidden in Settings. The web UI sets it for the session filter; defaults to false so usage and activity pickers are unchanged."`
 }
 
 func (s *Server) humaListBranches(
@@ -269,6 +270,7 @@ func (s *Server) humaSearchBranchNames(
 		Scope:            scope,
 		ExcludeOneShot:   !in.IncludeOneShot,
 		ExcludeAutomated: !in.IncludeAutomated,
+		HiddenSources:    s.requestedHiddenSources(in.ApplyHiddenDirs),
 	})
 	if err != nil {
 		return nil, serverError(err)

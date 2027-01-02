@@ -83,8 +83,13 @@
   }
 
   /** The synced directory a scan folder stands for, or null when it can't be
-   *  told. The server expands "~/" itself, so those match by their ending. */
-  function scanRoot(provider: SessionProvider, dir: string): string | null {
+   *  told. Prefer server-resolved paths so Windows ~/, trailing slashes, and
+   *  symlinks match without client-side suffix guessing. */
+  function scanRoot(provider: SessionProvider, dir: string, index: number): string | null {
+    if (provider.resolved_scan_dirs !== undefined) {
+      const resolved = provider.resolved_scan_dirs[index];
+      return resolved && provider.dirs.includes(resolved) ? resolved : null;
+    }
     if (provider.dirs.includes(dir)) return dir;
     if (!dir.startsWith("~/")) return null;
     const matches = provider.dirs.filter((root) => root.endsWith(dir.slice(1)));
@@ -95,7 +100,7 @@
    *  such as the ones an alternate home adds. */
   function otherDirs(provider: SessionProvider): string[] {
     const shown = new Set([
-      ...provider.scan_dirs.map((dir) => scanRoot(provider, dir)),
+      ...provider.scan_dirs.map((dir, index) => scanRoot(provider, dir, index)),
       ...(provider.session_sources ?? []).map((source) => source.dir),
     ]);
     return provider.dirs.filter((dir) => !shown.has(dir));
@@ -315,14 +320,14 @@
             <span class="provider-not-configured">{m.settings_scan_dirs_empty()}</span>
           {/if}
           {#if provider.scan_dirs_state === "env"}
-            {#each provider.scan_dirs as dir (dir)}
-              {@render pathRow(provider, dir, scanRoot(provider, dir))}
+            {#each provider.scan_dirs as dir, index (dir)}
+              {@render pathRow(provider, dir, scanRoot(provider, dir, index))}
             {/each}
             <p class="provider-scan-hint">{m.settings_scan_dirs_env_hint()}</p>
           {:else}
-            {#each provider.scan_dirs as dir (dir)}
+            {#each provider.scan_dirs as dir, index (dir)}
               {@const key = scanKey(provider.id, dir)}
-              {@const root = scanRoot(provider, dir)}
+              {@const root = scanRoot(provider, dir, index)}
               <div class="provider-dir provider-scan-row">
                 {#key fieldRevision[key]}
                 <TextInput

@@ -7568,6 +7568,8 @@ type BranchQuery struct {
 	Scope            BranchScope
 	ExcludeOneShot   bool
 	ExcludeAutomated bool
+	// HiddenSources leaves out sessions under roots hidden in Settings.
+	HiddenSources []SessionSourceRoot
 }
 
 // BranchOption is one unqualified branch name offered by the picker.
@@ -7650,6 +7652,13 @@ func (db *DB) SearchBranchNames(
 	if query.Search != "" {
 		q += ` AND git_branch LIKE ? ESCAPE '\'`
 		args = append(args, "%"+EscapeLikePattern(query.Search)+"%")
+	}
+	if len(query.HiddenSources) > 0 {
+		b := NewQueryBuilder(SQLiteQueryDialect(), 0)
+		if pred := b.HiddenSourcesPredicate(query.HiddenSources, func(col string) string { return col }); pred != "" {
+			q += " AND " + pred
+			args = append(args, b.Args()...)
+		}
 	}
 	q += ` GROUP BY git_branch
 		ORDER BY MAX(` + activityCoalesceSQLite + `) DESC,

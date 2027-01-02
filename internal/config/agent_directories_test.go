@@ -528,3 +528,42 @@ func TestAgentSourceGroupsAndResolveUsageSourceDir(t *testing.T) {
 	assert.Equal(t, "~", cfg.DisplaySessionPath(home))
 	assert.Equal(t, "s3://bucket/prefix", cfg.DisplaySessionPath("s3://bucket/prefix"))
 }
+
+func TestResolvedScanDirs(t *testing.T) {
+	home := canonicalTempDir(t)
+	setTestHome(t, home)
+	tildeTarget := filepath.Join(home, "custom-claude")
+	trailingTarget := filepath.Join(home, "trailing-claude")
+	realTarget := filepath.Join(home, "real-claude")
+	linkDir := filepath.Join(home, "link-claude")
+	for _, dir := range []string{tildeTarget, trailingTarget, realTarget} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+	}
+	require.NoError(t, os.Symlink(realTarget, linkDir))
+
+	cfg := Config{
+		AgentDirs: map[parser.AgentType][]string{
+			parser.AgentClaude: {
+				tildeTarget,
+				trailingTarget,
+				realTarget,
+				"s3://bucket/claude",
+			},
+		},
+	}
+	got := cfg.ResolvedScanDirs(parser.AgentClaude, []string{
+		"~/custom-claude",
+		trailingTarget + string(filepath.Separator),
+		linkDir,
+		"s3://bucket/claude",
+		filepath.Join(home, "unconfigured"),
+	})
+	assert.Equal(t, []string{
+		tildeTarget,
+		trailingTarget,
+		realTarget,
+		"s3://bucket/claude",
+		"",
+	}, got)
+	assert.Equal(t, []string{}, cfg.ResolvedScanDirs(parser.AgentClaude, nil))
+}

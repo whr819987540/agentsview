@@ -274,6 +274,7 @@
       includeOneShot: sessions.filters.includeOneShot,
       includeAutomated: sessions.filters.includeAutomated,
       scope: "roots",
+      applyHiddenDirs: true,
     });
   }
 </script>

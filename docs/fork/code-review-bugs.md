@@ -180,7 +180,7 @@
 
 ## Batch B：侧栏分支隐藏目录过滤、设置页规范化路径与 OpenAPI 统一升级（Channel 1 · 第二批，串行依赖 Batch A）
 
-### - [ ] `M-01` [Batch B] [Storage / API / Frontend · Medium] 侧栏 Git 分支选择器（`GET /api/v1/branch-names` / `SearchBranchNames`）在所有存储后端泄漏隐藏会话目录（`hidden_dirs`）中的分支名
+### - [x] `M-01` [Batch B] [Storage / API / Frontend · Medium] 侧栏 Git 分支选择器（`GET /api/v1/branch-names` / `SearchBranchNames`）在所有存储后端泄漏隐藏会话目录（`hidden_dirs`）中的分支名（PR #129）
 - **来源 PR**：PR `#105`（`92fea637d`）
 - **位置**：
   - `internal/server/huma_routes_metadata.go:219-230,241-276`（`branchNamesInput`、`humaSearchBranchNames`）
@@ -201,7 +201,7 @@
   - `API_VERSION_BASE=<fork-remote>/main make test-api-version`（当远端名为 `origin` 时可直接运行 `make test-api-version`）
   - `cd frontend && npm run check && npx vitest run src/lib/components/filters`
 
-### - [ ] `L-01` [Batch B] [Config / API / Frontend · Low] `AgentDirSettings` 对 Windows `~/` 路径、末尾斜杠路径及符号链接扫描目录丢失行内隐藏按钮，并在“其他已同步目录”重复列出
+### - [x] `L-01` [Batch B] [Config / API / Frontend · Low] `AgentDirSettings` 对 Windows `~/` 路径、末尾斜杠路径及符号链接扫描目录丢失行内隐藏按钮，并在“其他已同步目录”重复列出（PR #129）
 - **来源 PR**：PR `#105`（`92fea637d`）
 - **位置**：
   - `frontend/src/lib/components/settings/AgentDirSettings.svelte:88-103,344,363-364,473-482`（`scanRoot`、`otherDirs`、行内 `hideControl` 门控与底部兜底列表）

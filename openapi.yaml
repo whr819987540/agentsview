@@ -9534,6 +9534,11 @@ components:
           type: string
         post_answer_tool_work:
           type: boolean
+        resolved_scan_dirs:
+          description: Canonical runtime session directory for each scan_dirs entry, aligned by index; empty string when unmatched
+          items:
+            type: string
+          type: array
         scan_dirs:
           items:
             type: string
@@ -9550,6 +9555,7 @@ components:
           type: array
       required:
         - scan_dirs
+        - resolved_scan_dirs
         - scan_dirs_state
         - id
         - display_name
@@ -14337,6 +14343,13 @@ paths:
             maximum: 100
             minimum: 1
             type: integer
+        - description: Leave out branch names from session directories hidden in Settings. The web UI sets it for the session filter; defaults to false so usage and activity pickers are unchanged.
+          explode: false
+          in: query
+          name: apply_hidden_dirs
+          schema:
+            description: Leave out branch names from session directories hidden in Settings. The web UI sets it for the session filter; defaults to false so usage and activity pickers are unchanged.
+            type: boolean
       responses:
         "200":
           content:

@@ -42,4 +42,8 @@ export type GetApiV1BranchNamesParams = {
    * @maximum 100
    */
   limit?: number;
+  /**
+   * Leave out branch names from session directories hidden in Settings. The web UI sets it for the session filter; defaults to false so usage and activity pickers are unchanged.
+   */
+  apply_hidden_dirs?: boolean;
 };

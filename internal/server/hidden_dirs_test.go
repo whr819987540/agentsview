@@ -31,11 +31,12 @@ func TestHiddenSessionDirs(t *testing.T) {
 		}
 	})
 	te.requireFTS(t)
-	for _, s := range []struct{ id, project, path string }{
-		{"srv-hidden", "srv-hidden-project", filepath.Join(hiddenRoot, "p", "a.jsonl")},
-		{"srv-shown", "srv-shown-project", filepath.Join(shownRoot, "p", "b.jsonl")},
+	for _, s := range []struct{ id, project, branch, path string }{
+		{"srv-hidden", "srv-hidden-project", "srv-hidden-branch", filepath.Join(hiddenRoot, "p", "a.jsonl")},
+		{"srv-shown", "srv-shown-project", "srv-shown-branch", filepath.Join(shownRoot, "p", "b.jsonl")},
 	} {
 		te.seedSession(t, s.id, s.project, 2, func(sess *db.Session) {
+			sess.GitBranch = s.branch
 			sess.FilePath = new(s.path)
 		})
 		te.seedMessages(t, s.id, 2, func(i int, m *db.Message) {
@@ -111,12 +112,16 @@ func TestHiddenSessionDirs(t *testing.T) {
 	assert.Equal(t, shown, ids("/api/v1/sessions/sidebar-index", "sessions", "id"))
 	assert.Equal(t, []string{"srv-shown-project"}, projectNames(t, te.get(t, "/api/v1/projects")))
 
-	// Searches leave them out only when the caller asks, so CLI and MCP
-	// searches keep their results.
+	// Searches and branch pickers leave hidden roots out only when the caller
+	// asks, so CLI, MCP, usage, and activity pickers keep their results.
 	assert.Equal(t, both, ids("/api/v1/search?q=srvneedle", "results", "session_id"))
 	assert.Equal(t, shown, ids("/api/v1/search?q=srvneedle&apply_hidden_dirs=true", "results", "session_id"))
 	assert.Equal(t, both, ids("/api/v1/search/content?pattern=srvneedle", "matches", "session_id"))
 	assert.Equal(t, shown, ids("/api/v1/search/content?pattern=srvneedle&apply_hidden_dirs=true", "matches", "session_id"))
+	assert.Equal(t, []string{"srv-hidden-branch", "srv-shown-branch"},
+		branchNames(t, te.get(t, "/api/v1/branch-names?scope=roots&search=srv-")))
+	assert.Equal(t, []string{"srv-shown-branch"},
+		branchNames(t, te.get(t, "/api/v1/branch-names?scope=roots&search=srv-&apply_hidden_dirs=true")))
 
 	// A direct link still opens a hidden session.
 	assertStatus(t, te.get(t, "/api/v1/sessions/srv-hidden"), http.StatusOK)
@@ -148,4 +153,76 @@ func projectNames(t *testing.T, w *httptest.ResponseRecorder) []string {
 		}
 	}
 	return names
+}
+
+func branchNames(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var body struct {
+		Branches []db.BranchOption `json:"branches"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	var names []string
+	for _, b := range body.Branches {
+		if strings.HasPrefix(b.Branch, "srv-") {
+			names = append(names, b.Branch)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func TestSettingsReturnsResolvedScanDirs(t *testing.T) {
+	base := t.TempDir()
+	realBase, err := filepath.EvalSymlinks(base)
+	require.NoError(t, err)
+	homeDir := filepath.Join(realBase, "home")
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	tildeDir := filepath.Join(homeDir, "custom-claude")
+	trailingDir := filepath.Join(realBase, "trailing-claude")
+	realTarget := filepath.Join(realBase, "real-claude")
+	linkDir := filepath.Join(realBase, "link-claude")
+	for _, dir := range []string{tildeDir, trailingDir, realTarget} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+	}
+	require.NoError(t, os.Symlink(realTarget, linkDir))
+
+	te := setup(t, func(cfg *config.Config) {
+		cfg.AgentDirs = map[parser.AgentType][]string{
+			parser.AgentClaude: {tildeDir, trailingDir, realTarget},
+		}
+	})
+	body, err := json.Marshal(map[string]any{
+		"scan_dirs": map[string][]string{
+			"claude": {"~/custom-claude", trailingDir + string(filepath.Separator), linkDir},
+		},
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings",
+		strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	te.handler.ServeHTTP(w, req)
+	assertStatus(t, w, http.StatusOK)
+
+	var resp struct {
+		SessionProviders []struct {
+			ID               parser.AgentType `json:"id"`
+			Dirs             []string         `json:"dirs"`
+			ScanDirs         []string         `json:"scan_dirs"`
+			ResolvedScanDirs []string         `json:"resolved_scan_dirs"`
+		} `json:"session_providers"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	var found bool
+	for _, p := range resp.SessionProviders {
+		if p.ID != parser.AgentClaude {
+			continue
+		}
+		found = true
+		assert.Equal(t, []string{"~/custom-claude", trailingDir + string(filepath.Separator), linkDir}, p.ScanDirs)
+		assert.Equal(t, []string{tildeDir, trailingDir, realTarget}, p.ResolvedScanDirs)
+	}
+	require.True(t, found, "settings response lists no claude provider")
 }
