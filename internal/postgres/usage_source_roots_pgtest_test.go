@@ -57,17 +57,13 @@ func TestHostedSourceRootsParity(t *testing.T) {
 				SkipAliases: true,
 			}))
 			for _, m := range row.Messages {
-				var tokenUsage any
-				if len(m.TokenUsage) > 0 {
-					tokenUsage = string(m.TokenUsage)
-				}
 				_, err = tx.ExecContext(ctx, `
 					INSERT INTO messages (
 						session_id, ordinal, role, content, timestamp,
 						content_length, model, token_usage
 					) VALUES ($1, $2, $3, $4, $5::timestamptz, $6, $7, $8)`,
 					m.SessionID, m.Ordinal, m.Role, m.Content, m.Timestamp,
-					m.ContentLength, m.Model, tokenUsage)
+					m.ContentLength, m.Model, string(m.TokenUsage))
 				require.NoError(t, err)
 			}
 			require.NoError(t, tx.Commit())

@@ -298,50 +298,78 @@ func expandUsageSourceDirs(rawDirs []string) ([]db.SessionSourceRoot, error) {
 }
 
 // effectiveUsageAgentFilter derives the effective comma-separated agent set
-// selected by agentFilter and sourceRoots (which are ANDed in storage queries).
-func effectiveUsageAgentFilter(agentFilter string, sourceRoots []db.SessionSourceRoot) string {
-	if len(sourceRoots) == 0 {
-		return agentFilter
-	}
-	rootSet := make(map[string]struct{}, len(sourceRoots))
-	rootAgents := make([]string, 0, len(sourceRoots))
-	for _, root := range sourceRoots {
-		agent := strings.TrimSpace(root.Agent)
-		if agent == "" {
-			continue
+// selected by agentFilter, excludeAgentFilter, and sourceRoots (which are
+// ANDed in storage queries).
+func effectiveUsageAgentFilter(
+	agentFilter, excludeAgentFilter string,
+	sourceRoots []db.SessionSourceRoot,
+) string {
+	var rootAgents []string
+	var rootSet map[string]struct{}
+	if len(sourceRoots) > 0 {
+		rootSet = make(map[string]struct{}, len(sourceRoots))
+		rootAgents = make([]string, 0, len(sourceRoots))
+		for _, root := range sourceRoots {
+			agent := strings.TrimSpace(root.Agent)
+			if agent == "" {
+				continue
+			}
+			if _, dup := rootSet[agent]; dup {
+				continue
+			}
+			rootSet[agent] = struct{}{}
+			rootAgents = append(rootAgents, agent)
 		}
-		if _, dup := rootSet[agent]; dup {
-			continue
-		}
-		rootSet[agent] = struct{}{}
-		rootAgents = append(rootAgents, agent)
-	}
-	if len(rootAgents) == 0 {
-		return agentFilter
 	}
 	var explicit []string
+	seenExplicit := make(map[string]struct{})
 	for part := range strings.SplitSeq(agentFilter, ",") {
 		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if _, dup := seenExplicit[part]; dup {
+			continue
+		}
+		seenExplicit[part] = struct{}{}
+		explicit = append(explicit, part)
+	}
+	var candidates []string
+	switch {
+	case len(rootAgents) == 0:
+		candidates = explicit
+	case len(explicit) == 0:
+		candidates = rootAgents
+	default:
+		for _, agent := range explicit {
+			if _, ok := rootSet[agent]; ok {
+				candidates = append(candidates, agent)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	if excludeAgentFilter == "" {
+		return strings.Join(candidates, ",")
+	}
+	excluded := make(map[string]struct{})
+	for part := range strings.SplitSeq(excludeAgentFilter, ",") {
+		part = strings.TrimSpace(part)
 		if part != "" {
-			explicit = append(explicit, part)
+			excluded[part] = struct{}{}
 		}
 	}
-	if len(explicit) == 0 {
-		return strings.Join(rootAgents, ",")
+	if len(excluded) == 0 {
+		return strings.Join(candidates, ",")
 	}
-	var intersected []string
-	seen := make(map[string]struct{}, len(explicit))
-	for _, agent := range explicit {
-		if _, ok := rootSet[agent]; !ok {
-			continue
+	remaining := make([]string, 0, len(candidates))
+	for _, agent := range candidates {
+		if _, drop := excluded[agent]; !drop {
+			remaining = append(remaining, agent)
 		}
-		if _, dup := seen[agent]; dup {
-			continue
-		}
-		seen[agent] = struct{}{}
-		intersected = append(intersected, agent)
 	}
-	return strings.Join(intersected, ",")
+	return strings.Join(remaining, ",")
 }
 
 // BuildUsageFilter validates a UsageRequest and maps it to a

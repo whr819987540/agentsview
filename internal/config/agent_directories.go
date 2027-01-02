@@ -243,27 +243,39 @@ func AgentHomeDirsPreservingStyle(def parser.AgentDef, home string) []string {
 }
 
 // ExpandAgentSourceRootDirs returns the stored file_path roots that belong to
-// one configured session root for agent. For Hermes, a root ending in
-// "sessions" also covers its sibling state.db container (<home>/state.db#<id>).
+// one configured session root for agent. For Hermes and Augure Desktop (which
+// share the Hermes archive layout where state.db and sessions/ are two
+// spellings of one archive), a root ending in "sessions" also covers its
+// sibling state.db container (<home>/state.db#<id>), and a root ending in
+// "state.db" also covers its sibling sessions transcript directory.
 func ExpandAgentSourceRootDirs(agent parser.AgentType, dir string) []string {
-	if agent != parser.AgentHermes || pathutil.IsS3Path(dir) {
+	if (agent != parser.AgentHermes && agent != parser.AgentAugureDesktop) || pathutil.IsS3Path(dir) {
 		return []string{dir}
 	}
 	clean := pathutil.CleanPreservingStyle(dir)
 	base := pathutil.BasePreservingStyle(clean)
-	matchesSessions := base == "sessions"
-	if !matchesSessions && pathutil.IsWindowsPath(clean) {
-		matchesSessions = strings.EqualFold(base, "sessions")
+	foldCase := pathutil.IsWindowsPath(clean)
+	matchesName := func(want string) bool {
+		if foldCase {
+			return strings.EqualFold(base, want)
+		}
+		return base == want
 	}
-	if !matchesSessions {
+	var siblingName string
+	switch {
+	case matchesName("sessions"):
+		siblingName = "state.db"
+	case matchesName("state.db"):
+		siblingName = "sessions"
+	default:
 		return []string{dir}
 	}
 	parent := pathutil.DirPreservingStyle(clean)
-	stateDB := pathutil.JoinPreservingStyle(parent, "state.db")
-	if stateDB == "" || stateDB == clean {
+	sibling := pathutil.JoinPreservingStyle(parent, siblingName)
+	if sibling == "" || sibling == clean {
 		return []string{clean}
 	}
-	return []string{clean, stateDB}
+	return []string{clean, sibling}
 }
 
 // SessionSourceGroupHome returns the logical home directory for one configured
@@ -313,7 +325,7 @@ func (c Config) AgentSourceGroups(agent parser.AgentType) []SessionSourceGroup {
 	groups := make([]SessionSourceGroup, 0, len(dirs))
 	for _, dir := range dirs {
 		home := SessionSourceGroupHome(def, dir)
-		key := home
+		key := pathutil.ComparisonKeyPreservingStyle(home)
 		if !pathutil.IsForeignPath(home) {
 			if k, err := sessionSourceComparisonKey(home); err == nil {
 				key = k
@@ -362,6 +374,7 @@ func (c Config) ResolveUsageSourceDir(agent parser.AgentType, rawPath string) []
 		keys[p] = struct{}{}
 		clean := pathutil.CleanPreservingStyle(p)
 		keys[clean] = struct{}{}
+		keys[pathutil.ComparisonKeyPreservingStyle(clean)] = struct{}{}
 		if pathutil.IsS3Path(clean) || pathutil.IsForeignPath(clean) {
 			return
 		}
@@ -385,6 +398,9 @@ func (c Config) ResolveUsageSourceDir(agent parser.AgentType, rawPath string) []
 		if _, ok := keys[group.Home]; ok {
 			return slices.Clone(group.Dirs)
 		}
+		if _, ok := keys[pathutil.ComparisonKeyPreservingStyle(group.Home)]; ok {
+			return slices.Clone(group.Dirs)
+		}
 		if !pathutil.IsForeignPath(group.Home) {
 			if k, err := sessionSourceComparisonKey(group.Home); err == nil {
 				if _, ok := keys[k]; ok {
@@ -395,6 +411,9 @@ func (c Config) ResolveUsageSourceDir(agent parser.AgentType, rawPath string) []
 	}
 	for _, dir := range c.AgentDirs[agent] {
 		if _, ok := keys[dir]; ok {
+			return ExpandAgentSourceRootDirs(agent, dir)
+		}
+		if _, ok := keys[pathutil.ComparisonKeyPreservingStyle(dir)]; ok {
 			return ExpandAgentSourceRootDirs(agent, dir)
 		}
 		if !pathutil.IsForeignPath(dir) {

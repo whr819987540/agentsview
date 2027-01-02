@@ -226,3 +226,80 @@ func TestSettingsReturnsResolvedScanDirs(t *testing.T) {
 	}
 	require.True(t, found, "settings response lists no claude provider")
 }
+
+func TestHiddenSessionDirsExpandsHermesAndAugureArchiveSiblings(t *testing.T) {
+	t.Parallel()
+	hermesHome := filepath.FromSlash("/roots/hermes-hidden")
+	hermesSessions := filepath.Join(hermesHome, "sessions")
+	augureHome := filepath.FromSlash("/roots/augure-hidden")
+	augureDB := filepath.Join(augureHome, "state.db")
+	shownClaude := filepath.FromSlash("/roots/claude-shown")
+
+	te := setup(t, func(cfg *config.Config) {
+		cfg.AgentDirs = map[parser.AgentType][]string{
+			parser.AgentHermes:        {hermesSessions},
+			parser.AgentAugureDesktop: {augureDB},
+			parser.AgentClaude:        {shownClaude},
+		}
+	})
+	te.requireFTS(t)
+
+	for _, s := range []struct{ id, agent, project, branch, path string }{
+		{"srv-hermes-db", "hermes", "srv-hermes-proj", "srv-hermes-branch", filepath.Join(hermesHome, "state.db") + "#h1"},
+		{"srv-augure-db", "augure-desktop", "srv-augure-proj", "srv-augure-db-branch", augureDB + "#a1"},
+		{"srv-augure-jsonl", "augure-desktop", "srv-augure-proj", "srv-augure-jsonl-branch", filepath.Join(augureHome, "sessions", "a2.jsonl")},
+		{"srv-claude-shown", "claude", "srv-shown-proj", "srv-shown-branch", filepath.Join(shownClaude, "p", "c.jsonl")},
+	} {
+		te.seedSession(t, s.id, s.project, 2, func(sess *db.Session) {
+			sess.Agent = s.agent
+			sess.GitBranch = s.branch
+			sess.FilePath = new(s.path)
+		})
+		te.seedMessages(t, s.id, 2, func(i int, m *db.Message) {
+			if i == 0 {
+				m.Content = "find the srvvirtualneedle"
+				m.ContentLength = len(m.Content)
+			}
+		})
+	}
+
+	body, err := json.Marshal(map[string]map[string][]string{
+		"agent_hidden_dirs": {
+			"hermes":         {hermesSessions},
+			"augure-desktop": {augureDB},
+		},
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/v1/settings",
+		strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	te.handler.ServeHTTP(w, req)
+	assertStatus(t, w, http.StatusOK)
+
+	ids := func(path, list, field string) []string {
+		resp := te.get(t, path)
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		var decoded map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &decoded))
+		var rows []map[string]any
+		require.NoError(t, json.Unmarshal(decoded[list], &rows), "%s.%s", path, list)
+		var out []string
+		for _, row := range rows {
+			if id, _ := row[field].(string); strings.HasPrefix(id, "srv-") {
+				out = append(out, id)
+			}
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+
+	assert.Equal(t, []string{"srv-claude-shown"}, ids("/api/v1/sessions/sidebar-index", "sessions", "id"))
+	assert.Equal(t, []string{"srv-shown-proj"}, projectNames(t, te.get(t, "/api/v1/projects")))
+	assert.Equal(t, []string{"srv-claude-shown"}, ids("/api/v1/search?q=srvvirtualneedle&apply_hidden_dirs=true", "results", "session_id"))
+	assert.Equal(t, []string{"srv-claude-shown"}, ids("/api/v1/search/content?pattern=srvvirtualneedle&apply_hidden_dirs=true", "matches", "session_id"))
+	assert.Equal(t, []string{"srv-shown-branch"},
+		branchNames(t, te.get(t, "/api/v1/branch-names?scope=roots&search=srv-&apply_hidden_dirs=true")))
+	assert.Equal(t, []string{"srv-augure-db-branch", "srv-augure-jsonl-branch", "srv-hermes-branch", "srv-shown-branch"},
+		branchNames(t, te.get(t, "/api/v1/branch-names?scope=roots&search=srv-")))
+}

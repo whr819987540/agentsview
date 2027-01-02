@@ -135,9 +135,9 @@ func CleanPreservingStyle(p string) string {
 	if IsS3Path(p) {
 		trimmed := strings.TrimRight(p, "/")
 		if len(trimmed) < 5 {
-			return p[:5]
+			return "s3://"
 		}
-		return trimmed
+		return "s3://" + trimmed[5:]
 	}
 	if IsWindowsPath(p) {
 		vol := VolumeNamePreservingStyle(p)
@@ -153,6 +153,18 @@ func CleanPreservingStyle(p string) string {
 		return vol + strings.ReplaceAll(cleaned, "/", `\`)
 	}
 	return path.Clean(p)
+}
+
+// ComparisonKeyPreservingStyle returns a separator- and case-normalized key
+// for comparing paths whose style may differ from the host operating system.
+// Windows paths fold case; POSIX paths preserve case; S3 URIs lowercase the
+// scheme and strip trailing slashes.
+func ComparisonKeyPreservingStyle(p string) string {
+	clean := CleanPreservingStyle(p)
+	if IsWindowsPath(clean) {
+		return strings.ToLower(clean)
+	}
+	return clean
 }
 
 // JoinPreservingStyle joins relative elements onto root while preserving root's

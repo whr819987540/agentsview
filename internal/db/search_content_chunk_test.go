@@ -100,3 +100,45 @@ func TestEnrichSemanticHitsOverSQLiteVarLimit(t *testing.T) {
 	assert.Equal(t, "hi back",
 		meta[semanticHitKey{"real-sess", 1}].content)
 }
+
+func TestSemanticAllowedSessionIDsWithManyHiddenSourcesOverSQLiteVarLimit(t *testing.T) {
+	t.Parallel()
+	const varLimit = 999
+	d := testDB(t)
+	ctx := t.Context()
+	forceReaderVarLimit(t, d, varLimit)
+
+	hidden := make([]SessionSourceRoot, 0, 90)
+	for i := range 90 {
+		hidden = append(hidden, SessionSourceRoot{
+			Agent: "claude",
+			Path:  fmt.Sprintf("/roots/hidden-%d", i),
+		})
+	}
+
+	require.NoError(t, d.UpsertSession(ctx, Session{
+		ID: "vis-1", Project: "proj", Machine: "local", Agent: "claude",
+		FilePath: new("/roots/visible/s1.jsonl"), MessageCount: 2, UserMessageCount: 2,
+	}))
+	require.NoError(t, d.UpsertSession(ctx, Session{
+		ID: "hid-1", Project: "proj", Machine: "local", Agent: "claude",
+		FilePath: new("/roots/hidden-0/s2.jsonl"), MessageCount: 2, UserMessageCount: 2,
+	}))
+
+	// 90 hidden roots consume 540 bind variables (6 per root); combined with
+	// a fixed maxSQLVars (500) chunk, one query would exceed the 999 cap.
+	ids := []string{"vis-1", "hid-1"}
+	for i := range 600 {
+		ids = append(ids, fmt.Sprintf("fake-%d", i))
+	}
+
+	allowed, err := d.semanticAllowedSessionIDs(ctx, ContentSearchFilter{
+		IncludeOneShot:   true,
+		IncludeAutomated: true,
+		HiddenSources:    hidden,
+	}, ids)
+	require.NoError(t, err)
+	assert.True(t, allowed["vis-1"])
+	assert.False(t, allowed["hid-1"])
+	assert.Len(t, allowed, 1)
+}

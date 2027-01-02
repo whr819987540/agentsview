@@ -3054,8 +3054,9 @@ func (db *DB) semanticAllowedSessionIDs(
 	filterArgs = append(b.Args(), filterArgs...)
 	query := "SELECT id, " + activity + " FROM sessions WHERE " + where + " AND id IN "
 
+	chunkSize := max(1, maxSQLVars-len(filterArgs))
 	allowed := make(map[string]bool, len(ids))
-	err := queryChunked(ids, func(chunk []string) error {
+	err := QueryChunkedSize(ids, chunkSize, func(chunk []string) error {
 		placeholders, chunkArgs := InPlaceholders(chunk)
 		args := make([]any, 0, len(filterArgs)+len(chunkArgs))
 		args = append(args, filterArgs...)
