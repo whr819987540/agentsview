@@ -210,7 +210,7 @@ func antigravityCLIForkAncestorPaths(
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		return nil, nil //nolint:nilerr // Unreadable or non-fork DB skips ancestor lookup cleanly.
+		return nil, nil
 	}
 	if !fork.ok() {
 		return nil, nil
@@ -249,7 +249,7 @@ func antigravityCLIForkAncestorPaths(
 		out = append(out, parentPath, parentPath+"-wal")
 		cur = parentFork.parentID
 	}
-	return out, nil
+	return out, nil //nolint:nilerr // Missing, escaping, or unreadable ancestor DB stops fork traversal cleanly.
 }
 
 // antigravityCLIRawCapturePath selects the formats supported by hosted capture.
