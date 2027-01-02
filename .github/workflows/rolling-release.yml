@@ -187,12 +187,13 @@ jobs:
         run: |
           if ! command -v kit-retry >/dev/null 2>&1; then
             work_root="$(dirname "$(dirname "$GITHUB_WORKSPACE")")"
+            work_root="${work_root%/}"
             IFS=':' read -r -a path_entries <<< "$PATH"
             for entry in "${path_entries[@]}"; do
               case "$entry" in
                 */_actions/*)
                   candidate="$work_root/_actions/${entry#*/_actions/}"
-                  if [ -x "$candidate/kit-retry" ]; then
+                  if [ -f "$candidate/kit-retry" ] && [ -x "$candidate/kit-retry" ]; then
                     echo "$candidate" >> "$GITHUB_PATH"
                     exit 0
                   fi
@@ -307,8 +308,6 @@ jobs:
   build-windows:
     needs: [metadata, frontend]
     runs-on: windows-latest
-    env:
-      DOWNLOAD_RETRY: kit-retry 3 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -336,22 +335,14 @@ jobs:
           name: frontend-dist
           path: internal/web/dist
 
-      # Download modules and stage the go-sqlite3 amalgamation header that the
-      # sqlite-vec cgo bindings include, which a bare `go build` cannot find.
-      # Run these directly in bash instead of `make pricing-snapshot` because
-      # native GNU Make on Windows invokes `kit-retry` via CreateProcess rather
-      # than bash when a recipe line has no shell syntax.
+      # Windows uses the pure-Go modernc sqlite-vec driver rather than the cgo
+      # sqlite-vec bindings, so it needs no staged sqlite3.h header. Run module
+      # download and snapshot restore directly in bash with kit-retry, matching
+      # ci.yml and fork-checks.yml, rather than through `make pricing-snapshot`
+      # (native Windows GNU Make invokes extensionless scripts via CreateProcess).
       - name: Download Go modules
         shell: bash
         run: kit-retry 3 5 go mod download
-
-      - name: Prepare SQLite header
-        shell: bash
-        run: |
-          mkdir -p .sqlite-include
-          install -m 0644 \
-            "$(go list -m -f '{{.Dir}}' github.com/mattn/go-sqlite3)/sqlite3-binding.h" \
-            .sqlite-include/sqlite3.h
 
       - name: Restore pricing snapshot
         shell: bash
@@ -385,7 +376,6 @@ jobs:
           GOOS: windows
           GOARCH: amd64
           CGO_ENABLED: "1"
-          CGO_CFLAGS: -O2 -g -I${{ github.workspace }}/.sqlite-include
           VERSION: ${{ needs.metadata.outputs.version }}
           BUILD_DATE: ${{ needs.metadata.outputs.build_date }}
         run: |
